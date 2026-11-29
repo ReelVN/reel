@@ -239,7 +239,9 @@ impl<'a> Probe<'a> {
         grid: Grid,
         uncropped: bool,
     ) -> Option<Self> {
-        if super::scopes::intersects_transition(drawing, commands.clone()) {
+        if super::feedback::contains(drawing.commands().get(commands.clone())?)
+            || super::scopes::intersects_transition(drawing, commands.clone())
+        {
             return None;
         }
         Self::single(drawing, commands.clone(), effect, grid, uncropped)

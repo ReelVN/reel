@@ -1,0 +1,155 @@
+//! Static package accounting without a session, VM dispatch, or asset decoding.
+
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+mod resource_indexes;
+
+#[derive(Default)]
+struct ModuleSize {
+    functions: u64,
+    instructions: u64,
+    code_bytes: u64,
+    descriptors: u64,
+}
+
+/// Read an ASB through the distribution loader and report host-side capacities.
+/// This does not measure total process memory or target-device performance.
+pub fn report(input: &Path, output: &Path) -> Result<()> {
+    report_with_resources(input, output, None)
+}
+
+/// Optionally inspect exported archive indexes through the production loader.
+/// Existing bytecode measurements keep their host-native interpretation.
+pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Path>) -> Result<()> {
+    let distribution = reel_player::distribution::load(input, None)
+        .with_context(|| format!("load {}", input.display()))?;
+    validate_output(input, &distribution.packages, output)?;
+    let program = distribution.package.program();
+    let package = program.package();
+    let stats = program.stats();
+    let mut modules = BTreeMap::<&str, ModuleSize>::new();
+    for function in &package.functions {
+        let module = &package.modules[function.module.index()];
+        let path = package.symbols[module.path.index()].as_str();
+        let counts = modules.entry(path).or_default();
+        counts.functions += 1;
+        counts.instructions += function.code.len() as u64;
+        counts.code_bytes += function.code.end_pc() as u64 * 4;
+        counts.descriptors += function.descriptors.len() as u64;
+    }
+    let mut modules: Vec<_> = modules
+        .into_iter()
+        .map(|(path, counts)| {
+            json!({
+                "module": path, "functions": counts.functions,
+                "instructions": counts.instructions,
+                "uncompressed_code_bytes": counts.code_bytes,
+                "descriptors": counts.descriptors
+            })
+        })
+        .collect();
+    modules.sort_by_key(|row| std::cmp::Reverse(row["uncompressed_code_bytes"].as_u64()));
+    let cache = program.code_cache_stats().map(|cache| {
+        json!({
+            "cold_capacity_bytes": cache.cold_capacity_bytes,
+            "resident_capacity_bytes": cache.resident_capacity_bytes,
+            "hot_limit_bytes": cache.hot_limit_bytes,
+            "construction_scratch_bytes": cache.construction_scratch_bytes,
+            "capacity_ceiling_bytes": cache.capacity_ceiling_bytes
+        })
+    });
+    let text_archive_bytes = distribution
+        .package
+        .distribution()
+        .and_then(|manifest| manifest.text.as_ref())
+        .map(|path| fs::metadata(distribution.root.join(path)).map(|file| file.len()))
+        .transpose()?;
+    let mut report = json!({
+        "schema_version": 1,
+        "scope": "static package admission; no story execution or resource decoding",
+        "executed": false,
+        "host_pointer_bits": usize::BITS,
+        "asb_file_bytes": fs::metadata(input)?.len(),
+        "text_archive_file_bytes": text_archive_bytes,
+        "bytecode": {
+            "encoded_bytes": stats.encoded_bytes,
+            "owned_capacity_bytes": stats.owned_capacity_bytes,
+            "derived_capacity_bytes": stats.derived_capacity_bytes,
+            "instruction_bytes": stats.instruction_bytes,
+            "validation_scratch_peak_bytes": stats.validation_scratch_peak,
+            "execution_capacity_bytes": program.execution_capacity_bytes(),
+            "code_cache": cache
+        },
+        "counts": {
+            "modules": package.modules.len(), "functions": package.functions.len(),
+            "constants": package.constants.len(), "symbols": package.symbols.len()
+        },
+        "modules": modules,
+        "excluded": [
+            "resume/effect metadata and loader transient allocations",
+            "VM heap, story state, history and snapshot buffers",
+            "decoded images, audio, video, render targets and GPU residency"
+        ]
+    });
+    if let Some(root) = resources {
+        report["resource_indexes"] = resource_indexes::report(input, root)?;
+    }
+    if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(output, serde_json::to_vec_pretty(&report)?)?;
+    println!("{}", serde_json::to_string(&report["bytecode"])?);
+    Ok(())
+}
+
+fn validate_output(input: &Path, archives: &[PathBuf], output: &Path) -> Result<()> {
+    let output_handle = match same_file::Handle::from_path(output) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("output {}", output.display())),
+    };
+    for source in std::iter::once(input).chain(archives.iter().map(PathBuf::as_path)) {
+        let source_handle = match same_file::Handle::from_path(source) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("package file {}", source.display()));
+            }
+        };
+        ensure!(
+            output_handle != source_handle,
+            "report output would overwrite the package file {}",
+            source.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_cannot_alias_input_or_declared_archives() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("game.asb");
+        let archive = directory.path().join("resources.rpk");
+        let output = directory.path().join("report.json");
+        fs::write(&input, b"bytecode").unwrap();
+        fs::write(&archive, b"resources").unwrap();
+        let archives = [archive.clone()];
+
+        assert!(validate_output(&input, &archives, &input).is_err());
+        assert!(validate_output(&input, &archives, &archive).is_err());
+        assert!(validate_output(&input, &archives, &output).is_ok());
+        fs::hard_link(&archive, &output).unwrap();
+        assert!(validate_output(&input, &archives, &output).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"resources");
+    }
+}

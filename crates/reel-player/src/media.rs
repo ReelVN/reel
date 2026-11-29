@@ -663,6 +663,12 @@ impl MediaBackend for MediaPlayer {
             Some(entry.request.start_position)
         }
     }
+    fn started(&self, id: MediaId) -> Result<bool, &'static str> {
+        self.entries
+            .get(&id)
+            .map(|entry| entry.started)
+            .ok_or("audio startup requires a live audio transport")
+    }
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
         #[cfg(feature = "video")]
         if let Some(entry) = self.movies.entries.get(&id) {
@@ -817,7 +823,7 @@ impl MediaBackend for MediaPlayer {
             return self.video_command(id, command);
         }
         if matches!(command, MediaCommand::Stop)
-            || matches!(command, MediaCommand::FadeOut(duration) if duration.is_zero() || self.entries.get(&id).is_some_and(|e| e.paused || !matches!(e.phase, Phase::Playing(_))))
+            || matches!(command, MediaCommand::FadeOut(duration) if duration.is_zero() || self.entries.get(&id).is_some_and(|e| e.paused || !e.started))
         {
             self.stop_entry(id, true);
             return Ok(());
@@ -919,7 +925,10 @@ impl MediaBackend for MediaPlayer {
         Ok(())
     }
     fn duck_audio(&mut self, id: MediaId, gain: f64, duration: Duration) -> Result<(), String> {
-        let entry = self.entries.get_mut(&id).ok_or("audio duck target has ended")?;
+        let entry = self
+            .entries
+            .get_mut(&id)
+            .ok_or("audio duck target has ended")?;
         if let Phase::Playing(media) = entry.phase {
             self.service
                 .as_mut()
@@ -1115,20 +1124,7 @@ impl MediaBackend for MediaPlayer {
                         }
                     }
                 }
-                if !entry.started
-                    && entry.initial_batch.is_some_and(|tail| {
-                        entry
-                            .queue
-                            .iter()
-                            .filter(|segment| segment.item <= tail)
-                            .all(|segment| matches!(segment.phase, Phase::Playing(_)))
-                    })
-                {
-                    service.start(media);
-                    entry.started = true;
-                }
             }
-            entry.refresh_deadlines(self.suspended);
             let failure = entry
                 .queue
                 .iter()
@@ -1151,7 +1147,20 @@ impl MediaBackend for MediaPlayer {
                     cancel_segment(&self.assets, &mut self.worker, segment.key, &segment.phase);
                 }
                 entry.phase = Phase::Done(MediaResult::Failed(error));
+            } else if !entry.started
+                && !entry.paused
+                && let Phase::Playing(media) = entry.phase
+                && entry.initial_batch.is_some_and(|tail| {
+                    entry
+                        .queue
+                        .iter()
+                        .filter(|segment| segment.item <= tail)
+                        .all(|segment| matches!(segment.phase, Phase::Playing(_)))
+                })
+            {
+                entry.started = self.service.as_mut().unwrap().start(media);
             }
+            entry.refresh_deadlines(self.suspended);
         }
         drop(activities);
         if let Some(service) = &mut self.service {

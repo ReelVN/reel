@@ -13,7 +13,8 @@ pub(super) struct Source {
     pub begin: usize,
 }
 pub(super) fn ordinary(group: &FrameGroup) -> bool {
-    group.effect.is_some()
+    group.feedback.is_none()
+        && group.effect.is_some()
         && group.mask_effect.is_none()
         && group.clip.is_none()
         && group.mask.is_none()

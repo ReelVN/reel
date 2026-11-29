@@ -141,7 +141,8 @@ pub(crate) fn forwards_source(
     parent_size: [u32; 2],
     parent_shared: bool,
 ) -> bool {
-    !parent_shared
+    group.feedback.is_none()
+        && !parent_shared
         && source.size == parent_size
         && source.frame_to_source == parent_transform
         && group.effect.is_some()
@@ -161,7 +162,8 @@ pub(crate) fn direct_mask_projection(
     group: &reel_ui::frame::FrameGroup,
     retained_transitions: bool,
 ) -> bool {
-    group.mask_effect.is_some()
+    group.feedback.is_none()
+        && group.mask_effect.is_some()
         && !retained_transitions
         && group.composite.blend == Default::default()
         && group.invert == 0.
@@ -178,7 +180,8 @@ pub(crate) fn terminal_composite(
     samples: u32,
     boundary: bool,
 ) -> bool {
-    samples == 1
+    group.feedback.is_none()
+        && samples == 1
         && !boundary
         && group.effect.is_some()
         && group.mask_effect.is_none()
@@ -207,7 +210,8 @@ pub(crate) fn terminal_tail(
     if terminal_composite(group, samples, boundary) {
         return Some(OutputTail::Ordinary);
     }
-    if samples != 1
+    if group.feedback.is_some()
+        || samples != 1
         || boundary
         || group.mask_effect.is_some()
         || group.image_mask.is_some()

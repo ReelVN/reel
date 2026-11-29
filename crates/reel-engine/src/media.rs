@@ -53,6 +53,13 @@ pub trait MediaBackend {
         let _ = state;
         Err("video restoration is not installed".into())
     }
+    /// Whether the audio transport accepted its first sealed start command.
+    /// Preparation while paused is not startup; this is not a device/PCM clock.
+    /// The control thread queries this without allocating. Unsupported hosts
+    /// report an error rather than guessing from position.
+    fn started(&self, _id: MediaId) -> Result<bool, &'static str> {
+        Err("audio startup observation is not installed")
+    }
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String>;
     fn position(&self, id: MediaId) -> Option<Duration>;
     fn command(&mut self, id: MediaId, command: MediaCommand) -> Result<(), String>;
@@ -67,12 +74,7 @@ pub trait MediaBackend {
         duration: Duration,
     ) -> Result<(), String>;
     /// Change the aggregate temporary gain independently of a playback's base volume.
-    fn duck_audio(
-        &mut self,
-        _id: MediaId,
-        _gain: f64,
-        _duration: Duration,
-    ) -> Result<(), String> {
+    fn duck_audio(&mut self, _id: MediaId, _gain: f64, _duration: Duration) -> Result<(), String> {
         Err("temporary audio gain is not installed".into())
     }
     fn cancel(&mut self, id: MediaId);

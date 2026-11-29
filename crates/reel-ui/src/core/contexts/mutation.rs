@@ -1018,6 +1018,13 @@ impl PaintCtx<'_> {
         }
     }
 
+    /// Retain one previous output after color effects/inversion and before group
+    /// coverage. This metadata owns no pixels and does not change input geometry.
+    /// Only the renderer's normal accepted submission publishes feedback history.
+    pub fn set_subtree_feedback(&mut self, feedback: Option<crate::frame::FrameFeedback>) {
+        self.widget_state.subtree_feedback = feedback;
+    }
+
     /// Apply scalar shader coverage after the subtree's color effect.
     /// The prepared declaration and image leases persist across cached paints.
     pub fn set_subtree_mask_effect(&mut self, effect: Option<crate::core::PaintEffect>) {

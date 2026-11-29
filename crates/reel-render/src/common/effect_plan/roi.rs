@@ -114,7 +114,8 @@ fn source_inputs(
     [[f32; 4]; crate::effect::CONTEXT_SLOTS],
     EffectSourceFootprint,
 )> {
-    if group.mask_effect.is_some()
+    if group.feedback.is_some()
+        || group.mask_effect.is_some()
         || group.clip.is_some()
         || group.mask.is_some()
         || group.image_mask.is_some()

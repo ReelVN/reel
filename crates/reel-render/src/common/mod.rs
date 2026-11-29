@@ -13,6 +13,7 @@ pub(crate) mod effect_output;
 pub(crate) mod effect_plan;
 pub(crate) mod effect_resolution;
 pub(crate) mod effect_result;
+pub(crate) mod feedback;
 pub(crate) mod glyph;
 pub(crate) mod glyph_plan;
 pub(crate) mod glyph_upload;

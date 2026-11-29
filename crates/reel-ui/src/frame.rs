@@ -29,6 +29,8 @@ use std::{
 mod archive;
 mod blend;
 pub use blend::{BlendMode, GroupComposite};
+mod feedback;
+pub use feedback::{FeedbackCapture, FeedbackSnapshot, FrameFeedback};
 mod retained;
 mod wire;
 pub use archive::{
@@ -225,6 +227,9 @@ pub struct FrameEffect {
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameGroup {
+    /// Live native feedback metadata; history pixels never enter retained files.
+    #[serde(skip, default)]
+    pub feedback: Option<FrameFeedback>,
     pub image_mask: Option<FrameImageMask>,
     pub effect: Option<FrameEffect>,
     /// Scalar shader coverage applied after the subtree's color effect.
@@ -364,6 +369,7 @@ pub struct FrameMask {
 #[derive(Clone, Debug)]
 pub struct RenderFrame {
     inner: Arc<FrameData>,
+    feedback_capture: Option<FeedbackCapture>,
 }
 #[derive(Debug)]
 struct FrameData {
@@ -385,11 +391,31 @@ pub struct FrameDrawing {
     masks: BTreeMap<u32, Arc<FrameMask>>,
     resources: ResourceSnapshot,
     transitions: Vec<SceneTransition>,
+    feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>>,
+    _feedback_capture: Option<FeedbackCapture>,
     accounted_bytes: u64,
     _ticket: BudgetTicket,
 }
 type FrameSubtree = crate::app::SubtreePaint;
 impl FrameDrawing {
+    /// Identity of this exact immutable drawing's feedback output for one owner.
+    /// Retained drawings inherit selected identities; static archives clear them.
+    pub fn feedback_snapshot(&self, owner: WidgetId) -> Option<&Arc<FeedbackSnapshot>> {
+        self.feedback_snapshots
+            .as_ref()?
+            .iter()
+            .find(|sample| sample.owner() == owner)
+    }
+
+    /// Keep completed feedback outputs needed by a pending readback alive.
+    /// Acquire when selecting the presented frame, before newer frames replace it.
+    /// This clones one metadata lease and contains no native handles or scenes.
+    pub fn capture_feedback(&self) -> Option<FeedbackCapture> {
+        self.feedback_snapshots
+            .as_ref()
+            .map(|samples| FeedbackCapture::new(samples.clone()))
+    }
+
     /// Resolve a command's live recording identity and its local payload ID.
     ///
     /// Source indices only identify entries within this drawing. Compare the
@@ -430,6 +456,15 @@ impl FrameDrawing {
     }
 }
 impl RenderFrame {
+    /// Pin completed feedback before presentation or native submission.
+    /// Clones carry this lease through accepted, pending and in-flight ownership.
+    /// Releasing the frame releases its lease; unselected recordings stay unpinned.
+    pub fn retain_feedback(&mut self) {
+        if self.feedback_capture.is_none() {
+            self.feedback_capture = self.drawing().capture_feedback();
+        }
+    }
+
     pub fn drawing(&self) -> &FrameDrawing {
         &self.inner.drawing
     }
@@ -766,6 +801,7 @@ impl FrameBuild {
             mut ticket,
             cursors,
             mappings,
+            limits,
             ..
         } = state;
         let scratch = size_of::<Building>()
@@ -790,15 +826,52 @@ impl FrameBuild {
             guard,
             ..
         } = source;
-        let masks = masks
+        let masks: BTreeMap<u32, Arc<FrameMask>> = masks
             .into_iter()
             .enumerate()
             .map(|(i, mask)| (i as u32, Arc::new(mask)))
             .collect();
         drop((cursors, mappings, transitions));
-        let bytes = bytes - scratch as u64;
-        ticket.resize(bytes).expect("shrinking a frame reservation");
+        let count = commands.iter().chain(masks.values().flat_map(|mask| &mask.commands))
+            .filter(|command| matches!(&command.op, FrameOp::PushGroup(group) if group.feedback.is_some()))
+            .count();
+        let feedback_bytes = if count == 0 {
+            0
+        } else {
+            count * (size_of::<FeedbackSnapshot>() + 4 * size_of::<usize>() + size_of::<WidgetId>())
+                + 2 * size_of::<usize>()
+        };
+        let bytes = (bytes - scratch as u64)
+            .checked_add(feedback_bytes as u64)
+            .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
+        if bytes > limits.max_bytes {
+            return Err(retained::error(BuildErrorKind::Bytes));
+        }
+        ticket
+            .resize(bytes)
+            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
+        let feedback_snapshots = if count == 0 {
+            None
+        } else {
+            let mut owners: Vec<_> = commands
+                .iter()
+                .chain(masks.values().flat_map(|mask| &mask.commands))
+                .filter_map(|command| match &command.op {
+                    FrameOp::PushGroup(group) if group.feedback.is_some() => Some(group.owner),
+                    _ => None,
+                })
+                .collect();
+            owners.sort_unstable_by_key(|owner| owner.0);
+            owners.dedup();
+            Some(Arc::from(
+                owners
+                    .into_iter()
+                    .map(|owner| Arc::new(FeedbackSnapshot::new(owner)))
+                    .collect::<Vec<_>>(),
+            ))
+        };
         Ok(RenderFrame {
+            feedback_capture: None,
             inner: Arc::new(FrameData {
                 key,
                 info,
@@ -810,6 +883,8 @@ impl FrameBuild {
                     masks,
                     resources,
                     transitions: compiled,
+                    feedback_snapshots,
+                    _feedback_capture: None,
                     accounted_bytes: bytes,
                     _ticket: ticket,
                 }),
@@ -1102,6 +1177,7 @@ fn make_op(
                 image_mask,
                 effect: prepared_effect,
                 mask_effect: prepared_mask,
+                feedback,
                 invert,
                 blend,
                 ..
@@ -1164,6 +1240,7 @@ fn make_op(
                 })
                 .transpose()?;
             if !invert.is_finite()
+                || feedback.as_ref().is_some_and(|sample| !sample.is_valid())
                 || !(0. ..=1.).contains(&invert)
                 || !finite(effect)
                 || !valid_composite(g.composite)
@@ -1174,6 +1251,7 @@ fn make_op(
             (
                 LocalId::Group(*id),
                 FrameOp::PushGroup(FrameGroup {
+                    feedback,
                     image_mask,
                     effect: prepared_effect,
                     mask_effect: prepared_mask,

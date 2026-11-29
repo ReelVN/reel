@@ -103,6 +103,8 @@ Registered nominal host types are available to annotations and `is`. Registratio
 `Binding` is the reference returned by `bind` and `derive`. It retains the source's read and write permissions. Reading a node property returns its current value. Constructor parameters and assignments that support bindings accept either a value or a `Binding`.
 
 `value_of(input)` reads the current value of a `Binding` or returns an ordinary value unchanged. Binding reads use the same derived dependencies and scheduling as `input.value`.
+
+Reel's `Text.reveal_fades` uses this same whole-property binding protocol. A derived array can read existing tween-driver properties and return up to 32 ordinary `{from, to, progress, step}` records. Nested records are values, not independent binding targets. This stage feature adds no language syntax, host-range lifetime, or VM snapshot representation; its byte-range and opacity contract belongs to [the common stage model](engine-architecture.md#stage-layout-and-text).
 `CellContract::type_id` is an `Option<TypeId>`. Language bindings store `Some` with an in-package type. Standalone host cells store `None` and follow their own builtin contract. A host cell placeholder therefore cannot be mistaken for a package type index.
 
 ## 4. Objects, collections, and keys

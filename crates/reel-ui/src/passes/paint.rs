@@ -112,12 +112,14 @@ impl LayerCollector {
             .filter(|mask| !mask.is_identity());
         let effect = state.subtree_effect.as_deref();
         let mask_effect = state.subtree_mask_effect.as_deref();
+        let feedback = state.subtree_feedback.as_ref();
         let opacity = state.subtree_opacity;
         let invert = state.subtree_invert;
         let blend = state.subtree_blend;
         if mask.is_none()
             && effect.is_none()
             && mask_effect.is_none()
+            && feedback.is_none()
             && opacity == 1.
             && invert == 0.
             && blend == Default::default()
@@ -135,6 +137,7 @@ impl LayerCollector {
         let command = self.current_scene.commands().len();
         self.current_scene.push_group(group);
         self.groups.push(GroupMetadata {
+            feedback: feedback.cloned(),
             command,
             owner,
             effect_transform: transform,
@@ -474,8 +477,10 @@ fn paint_widget(
     let previous_capture = layer_collector.capture_included;
     layer_collector.capture_included &= widget.capture_included();
     let subtree = layer_collector.begin_subtree(id, previous_suppression);
-    let effect_clip =
-        has_clip && (state.subtree_effect.is_some() || state.subtree_mask_effect.is_some());
+    let effect_clip = has_clip
+        && (state.subtree_effect.is_some()
+            || state.subtree_mask_effect.is_some()
+            || state.subtree_feedback.is_some());
     if effect_clip && !suppress_output {
         layer_collector.paint(id, |scene| {
             scene.push_clip(Clip::Fill {

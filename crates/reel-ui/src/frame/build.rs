@@ -510,6 +510,7 @@ impl Building {
         let layer = &self.source.plan.layers[c.layer];
         let meta = if c.stream.is_some() {
             Some(GroupMetadata {
+                feedback: None,
                 command: c.position,
                 owner: c.owner,
                 effect_transform: Affine::IDENTITY,
@@ -640,7 +641,11 @@ impl Building {
                     unreachable!()
                 };
                 // Filters and shaped glyphs may extend arbitrarily beyond layout boxes.
-                group.ink_bounds = if let Some(effect) = &group.effect {
+                group.ink_bounds = if group.feedback.is_some() {
+                    // Historical pixels can remain after all current ink has
+                    // moved or disappeared. Propagate that uncertainty upward.
+                    InkBounds::Unbounded
+                } else if let Some(effect) = &group.effect {
                     InkBounds::Rect(effect.bounds).transformed(group.effect_to_target)
                 } else if group.filters.is_empty() {
                     scope.ink

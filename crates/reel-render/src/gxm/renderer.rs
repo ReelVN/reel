@@ -49,6 +49,8 @@ fn effect_metadata_pressure(error: &GpuError) -> bool {
                 | "geometry packing"
                 | "geometry"
                 | "mesh scratch"
+                | "feedback metadata"
+                | "feedback target metadata"
         ),
         _ => false,
     }
@@ -91,6 +93,7 @@ pub struct Backend {
     coverage_targets: target_cache::Cache,
     retained: crate::common::retained::Cache<resources::Target, u8>,
     effect_results: crate::common::effect_result::Cache<resources::Target>,
+    feedback: crate::common::feedback::Cache<resources::Target>,
     geometry: geometry::Cache,
     info: Option<SurfaceInfo>,
     suspended: bool,
@@ -184,6 +187,7 @@ impl Backend {
             coverage_targets: Default::default(),
             retained: Default::default(),
             effect_results: Default::default(),
+            feedback: Default::default(),
             geometry: Default::default(),
             info: None,
             suspended: false,
@@ -259,6 +263,7 @@ impl Backend {
         self.check_native()?;
         self.masks = Default::default();
         self.effect_results.clear();
+        self.feedback.clear();
         self.check_native()?;
         self.targets.clear();
         self.coverage_targets.clear();
@@ -374,6 +379,7 @@ impl Backend {
         let effect_results_enabled = retry.is_none();
         self.check_native()?;
         self.masks.prune();
+        self.feedback.prune();
         if self.drain_failed {
             return Err(GpuError::NativeDeviceLost(
                 "GPU failure could not be drained".into(),
@@ -637,6 +643,7 @@ impl Backend {
                 retained: &self.retained,
                 effect_results: &self.effect_results,
                 effect_results_enabled,
+                feedback: &self.feedback,
             },
             images,
             frame,
@@ -651,6 +658,7 @@ impl Backend {
                         token,
                         prepared.output.clone(),
                         prepared.output.view.allocated_bytes() as u64,
+                        prepared.retained_capture_excluded,
                     );
                     self.targets.exclude_retained(&prepared.output);
                     self.coverage_targets.exclude_retained(&prepared.output);
@@ -717,7 +725,18 @@ impl Backend {
         prepared: replay::Prepared,
         submission: Option<(SubmissionId, FrameId)>,
     ) -> Result<(Rc<replay::Prepared>, Rc<native::Fence>), GpuError> {
+        let mut queued_frame = frame.clone();
+        queued_frame.retain_feedback();
         let prepared = Rc::new(prepared);
+        if let Err(error) = prepared.validate_feedback(&self.feedback) {
+            // Replay has already encoded commands. Drain them before releasing
+            // their target leases, even though this frame will not be presented.
+            if let Err(fault) = self.drain_error() {
+                self.failed_prepared.push(prepared);
+                return Err(fault);
+            }
+            return Err(error);
+        }
         let fence_timing = reel_core::profile::Scope::new(reel_core::profile::Phase::RenderFence);
         let fence = match self.context.fence() {
             Ok(fence) => Rc::new(fence),
@@ -742,10 +761,13 @@ impl Backend {
             self.effect_results
                 .publish(pending, &self.budgets.transient);
         }
+        for pending in prepared.take_feedback_pending() {
+            self.feedback.publish(pending);
+        }
         self.flights.push_back(Flight {
             fence: fence.clone(),
             submission,
-            _frame: frame.clone(),
+            _frame: queued_frame,
             _prepared: Some(prepared.clone()),
             uploads: Vec::new(),
             upload: false,
@@ -832,6 +854,11 @@ impl RenderBackend for Backend {
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), GpuError> {
         self.check_native()?;
+        if self.info.as_ref().is_some_and(|old| {
+            old.physical_size != info.physical_size || old.surface_epoch != info.surface_epoch
+        }) {
+            self.feedback.reset_live();
+        }
         self.retained.clear();
         self.effect_results.clear();
         self.check_native()?;
@@ -1052,6 +1079,7 @@ impl crate::capture::CaptureBackend for Backend {
         {
             return Err(GpuError::InvalidSize);
         }
+        let _feedback = frame.drawing().capture_feedback();
         let prepared = self.prepare(frame, size, true)?;
         let (prepared, fence) = self.submit(frame, prepared, None)?;
         wake.wake();

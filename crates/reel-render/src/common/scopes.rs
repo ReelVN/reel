@@ -65,7 +65,7 @@ impl GroupPlan {
                         PlannedGroup {
                             start: index,
                             output_source_over: group.composite.blend == Default::default(),
-                            retained_boundary: boundary,
+                            retained_boundary: boundary || group.feedback.is_some(),
                             child: None,
                             other_content: false,
                             source_over: !boundary
@@ -149,7 +149,8 @@ impl GroupPlan {
 }
 
 pub(super) fn source_over(group: &FrameGroup, empty: bool) -> bool {
-    (group.composite.alpha == 1. || empty)
+    group.feedback.is_none()
+        && (group.composite.alpha == 1. || empty)
         && group.composite.blend == Default::default()
         && group.clip.is_none()
         && group.mask.is_none()
@@ -263,7 +264,8 @@ pub(crate) fn inline_group_fill(
 ) -> Option<InlineFill> {
     use super::scissor::Scissor;
     use reel_ui::{imaging::record::Geometry, peniko::Brush};
-    if group.clip.is_some()
+    if group.feedback.is_some()
+        || group.clip.is_some()
         || group.mask.is_some()
         || group.image_mask.is_some()
         || group.effect.is_some()
@@ -439,6 +441,7 @@ mod tests {
 
     fn ordinary_group() -> FrameGroup {
         FrameGroup {
+            feedback: None,
             image_mask: None,
             effect: None,
             mask_effect: None,
@@ -482,6 +485,55 @@ mod tests {
                 },
             }),
         )
+    }
+
+    #[test]
+    fn feedback_is_a_materialization_barrier_even_for_an_empty_current_source() {
+        let mut group = ordinary_group();
+        group.feedback = Some(reel_ui::frame::FrameFeedback {
+            lifetime: std::sync::Weak::new(),
+            generation: 1,
+            tick: 1,
+            alpha: 0.5,
+            bounds: reel_ui::kurbo::Rect::new(0., 0., 40., 30.),
+        });
+        let commands = [
+            command(0, FrameOp::PushGroup(ordinary_group())),
+            command(1, FrameOp::PushGroup(group.clone())),
+            command(2, FrameOp::PopGroup),
+            command(3, FrameOp::PopGroup),
+        ];
+        let plan = GroupPlan::new(
+            &commands,
+            None,
+            std::iter::empty(),
+            std::iter::empty(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!plan.can_inline(0));
+        assert!(!plan.can_inline(1));
+        assert!(!plan.is_source_child(1));
+        assert!(!source_over(&group, true));
+        assert!(
+            inline_group_fill(
+                &group,
+                &commands[2..],
+                reel_ui::kurbo::Affine::IDENTITY,
+                [40, 30],
+                1
+            )
+            .is_none()
+        );
+        assert!(
+            crate::common::scissor::Scissor::group_bounds(
+                &group,
+                reel_ui::kurbo::Affine::IDENTITY,
+                [40, 30],
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -692,6 +744,7 @@ mod tests {
             peniko::{Brush, Color, Fill},
         };
         let mut group = FrameGroup {
+            feedback: None,
             image_mask: None,
             effect: None,
             mask_effect: None,

@@ -8,6 +8,244 @@ use crate::{
 use std::sync::Arc;
 
 #[test]
+fn reveal_fade_ranges_intersect_with_legacy_fade_independently_of_order() {
+    use crate::core::{RevealFade, RevealFadeRange, reveal_fade_alpha};
+    let starts = [0, 1, 2, 3, 4, 5];
+    let ranges = [
+        RevealFadeRange {
+            from: 1,
+            to: 3,
+            progress: 0.75,
+            step: 0.25,
+        },
+        RevealFadeRange {
+            from: 4,
+            to: 6,
+            progress: 0.5,
+            step: 0.25,
+        },
+        RevealFadeRange {
+            from: 2,
+            to: 5,
+            progress: 0.75,
+            step: 0.25,
+        },
+    ];
+    let old = Some(RevealFade {
+        from: 0,
+        progress: 0.625,
+        step: 0.,
+    });
+    let reversed = [ranges[2], ranges[1], ranges[0]];
+    for (index, expected) in [0.625, 0.625, 0.5, 0.5, 0.25, 0.25].into_iter().enumerate() {
+        assert_eq!(
+            reveal_fade_alpha(old, &ranges, &starts, index..index + 1),
+            expected
+        );
+        assert_eq!(
+            reveal_fade_alpha(old, &reversed, &starts, index..index + 1),
+            expected
+        );
+    }
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..1), 1.);
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..6), 0.25);
+    assert_eq!(reveal_fade_alpha(old, &ranges, &starts, 2..2), 1.);
+}
+
+#[test]
+fn reveal_fade_ranges_keep_scalar_cuts_inside_combining_graphemes_atomic() {
+    use crate::core::{RevealFade, RevealFadeRange, reveal_fade_alpha};
+    let starts = [0, 1, 4]; // "Ae\u{301}Z": the accent begins at byte2.
+    let ranges = [RevealFadeRange {
+        from: 2,
+        to: 4,
+        progress: 0.25,
+        step: 0.5,
+    }];
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 0..1), 1.);
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 1..2), 0.25);
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 2..4), 0.25);
+    assert_eq!(reveal_fade_alpha(None, &ranges, &starts, 4..5), 1.);
+    let empty = [RevealFadeRange {
+        from: 2,
+        to: 2,
+        ..ranges[0]
+    }];
+    assert_eq!(reveal_fade_alpha(None, &empty, &starts, 1..4), 1.);
+    // Preserve the legacy origin rule; only the new ranged API includes a touched grapheme.
+    assert_eq!(
+        RevealFade {
+            from: 2,
+            progress: 0.25,
+            step: 0.5
+        }
+        .alpha(&starts, 1..4),
+        1.
+    );
+}
+
+#[test]
+fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
+    use crate::core::{RevealFade, RevealFadeRange};
+    let font = Blob::from(
+        include_bytes!(
+            "../../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+        )
+        .to_vec(),
+    );
+    let source = Text::parse("[link=entry][u]A[ruby=XY]BC[/ruby]DE[/u][/link]").unwrap();
+    let ranges: Arc<[RevealFadeRange]> = Arc::from([
+        RevealFadeRange {
+            from: 1,
+            to: 3,
+            progress: 0.75,
+            step: 0.25,
+        },
+        RevealFadeRange {
+            from: 3,
+            to: 5,
+            progress: 0.625,
+            step: 0.25,
+        },
+    ]);
+    let label = Label::new("")
+        .with_reveal_fades(ranges.clone())
+        .with_rich_text(source)
+        .with_style(StyleProperty::FontSize(24.))
+        .with_outline(Some(TextOutline {
+            width: 1.,
+            color: crate::peniko::Color::BLACK,
+        }))
+        .with_reveal_fade(Some(RevealFade {
+            from: 0,
+            progress: 0.875,
+            step: 0.,
+        }))
+        .prepare();
+    let id = label.id();
+    let mut root = RenderRoot::new(
+        label,
+        |_| {},
+        RenderRootOptions {
+            default_properties: Arc::new(DefaultProperties::new()),
+            use_system_fonts: false,
+            size_policy: WindowSizePolicy::User,
+            size: PhysicalSize::new(400, 150),
+            scale_factor: 1.,
+            default_font: Some(font),
+        },
+    );
+    let (plan, _) = root.redraw();
+    let mut ruby = 0;
+    let mut outline = 0;
+    let mut prefix = 0;
+    for layer in &plan.layers {
+        if let crate::app::VisualLayerKind::Scene(scene) = &layer.kind {
+            for command in scene.commands() {
+                if let crate::imaging::record::Command::Draw(draw) = command
+                    && let crate::imaging::record::Draw::GlyphRun(run) = scene.draw_op(*draw)
+                {
+                    assert!([0.875, 0.75, 0.5, 0.625, 0.375].contains(&run.composite.alpha));
+                    if run.composite.alpha == 0.875 {
+                        prefix += run.glyphs.len();
+                    }
+                    if run.font_size < 20. {
+                        assert_eq!(run.composite.alpha, 0.5);
+                        ruby += run.glyphs.len();
+                    }
+                    if matches!(run.style, crate::peniko::Style::Stroke(_)) {
+                        outline += run.glyphs.len();
+                    }
+                }
+            }
+        }
+    }
+    assert!(ruby > 0 && outline > 0);
+    assert!(
+        prefix > 0,
+        "fading the ruby base must not fade its preceding glyph"
+    );
+    let before = {
+        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        assert!(label.link_visible(0));
+        (
+            label.cache_time,
+            label.active_layout,
+            label.layouts.len(),
+            label.fade_graphemes.as_ptr(),
+        )
+    };
+    for progress in [0., 0.25, 0.75] {
+        root.edit_widget(id, |mut widget| {
+            Label::set_reveal_fades(
+                &mut widget.downcast::<Label>(),
+                Arc::from([
+                    RevealFadeRange {
+                        progress,
+                        ..ranges[0]
+                    },
+                    ranges[1],
+                ]),
+            );
+        });
+        root.redraw();
+        let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        assert_eq!(
+            (
+                label.cache_time,
+                label.active_layout,
+                label.layouts.len(),
+                label.fade_graphemes.as_ptr()
+            ),
+            before
+        );
+        assert_eq!(label.link_visible(0), progress > 0.25);
+    }
+    root.edit_widget(id, |mut widget| {
+        Label::set_visible_bytes(&mut widget.downcast::<Label>(), 0..2);
+    });
+    let (plan, _) = root.redraw();
+    let mut visible_alpha = Vec::new();
+    for layer in &plan.layers {
+        if let crate::app::VisualLayerKind::Scene(scene) = &layer.kind {
+            for command in scene.commands() {
+                if let crate::imaging::record::Command::Draw(draw) = command
+                    && let crate::imaging::record::Draw::GlyphRun(run) = scene.draw_op(*draw)
+                {
+                    assert!(
+                        run.font_size >= 20.,
+                        "partial ruby base must hide its complete note"
+                    );
+                    assert_eq!(
+                        run.glyphs.len(),
+                        1,
+                        "hard prefix clips the remaining base and text"
+                    );
+                    visible_alpha.push(run.composite.alpha);
+                }
+            }
+        }
+    }
+    assert!(visible_alpha.contains(&0.875) && visible_alpha.contains(&0.75));
+    assert!(
+        visible_alpha
+            .iter()
+            .all(|alpha| [0.875, 0.75].contains(alpha))
+    );
+    let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+    assert!(!label.link_visible(0));
+    assert_eq!(
+        (
+            label.cache_time,
+            label.active_layout,
+            label.layouts.len(),
+            label.fade_graphemes.as_ptr()
+        ),
+        before
+    );
+}
+
+#[test]
 fn reveal_fade_uses_unicode_graphemes_and_preserves_opaque_prefix() {
     let text = "Aé e\u{301}Z";
     let starts: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();

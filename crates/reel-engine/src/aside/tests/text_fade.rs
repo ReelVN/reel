@@ -91,6 +91,72 @@ fn text_fade_origin_is_not_an_animation_target() {
 }
 
 #[test]
+fn text_fade_ranges_source_asb_validation_activity_and_snapshot() {
+    let code = r##"fn opening() {
+        let driver=stack(width:0,height:0);
+        let state=model({enabled:true});
+        let inputs=text("雪AB");
+        let node=text("雪AB", reveal:3, reveal_fades:derive(|| if state.enabled { [
+            {from:0,to:3,progress:driver.x,step:0},
+            {from:3,to:5,progress:driver.y,step:0.5}
+        ] } else { null }));
+        stage.replace(node);
+        let mut rejected=0;
+        try {inputs.reveal_fades=[{from:0,to:1,progress:0,step:-1}];}catch error{rejected+=1;}
+        try {inputs.reveal_fades=[{from:1,to:0,progress:0,step:0}];}catch error{rejected+=1;}
+        try {inputs.reveal_fades=[{from:0,to:0,progress:"bad",step:0}];}catch error{rejected+=1;}
+        try {inputs.reveal_fades=[{from:0,to:0,progress:0,other:0}];}catch error{rejected+=1;}
+        let many=[];
+        for i in 0..33 {many.append({from:0,to:0,progress:0,step:0});}
+        try {inputs.reveal_fades=many;}catch error{rejected+=1;}
+        try {let _=text("雪",reveal_fades:[{from:1,to:3,progress:0,step:0}]);}catch error{rejected+=1;}
+        try {let _=text("雪",reveal_fades:[{from:0,to:4,progress:0,step:0}]);}catch error{rejected+=1;}
+        if rejected!=7 {throw "range validation contract";}
+        let moving=tween(driver,x:1,y:2,duration:2).run();
+        narrator("moving");
+        moving.pause();
+        narrator("paused");
+        moving.resume();
+        narrator("resumed");
+        moving.stop();
+        let terminal=await moving;
+        if terminal!="Stopped" {throw "range driver terminal contract";}
+        state.enabled=false;
+        narrator("cleared");
+    }"##;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, &session, 0.5, 64);
+        models::drive(&mut vm, &mut session, false);
+        vm.sync_stage(&session).unwrap();
+        let root = vm.stage().root().unwrap();
+        let initial = vm.stage().node(root).unwrap().props.reveal_fades.clone();
+        assert_eq!(initial.len(), 2);
+        assert_eq!((initial[0].progress, initial[1].progress), (0.25, 0.5));
+        assert_eq!(vm.stage().node(root).unwrap().props.reveal, Some(3));
+        (session, vm) = restore(&session, &mut vm);
+        vm.sync_stage(&session).unwrap();
+        let root = vm.stage().root().unwrap();
+        assert_eq!(vm.stage().node(root).unwrap().props.reveal_fades, initial);
+        advance(&mut vm, &mut session);
+        activities::advance_clock(&mut vm, &session, 1.0, 64);
+        models::drive(&mut vm, &mut session, false);
+        vm.sync_stage(&session).unwrap();
+        assert_eq!(vm.stage().node(root).unwrap().props.reveal_fades, initial);
+        advance(&mut vm, &mut session);
+        activities::advance_clock(&mut vm, &session, 1.5, 64);
+        models::drive(&mut vm, &mut session, false);
+        vm.sync_stage(&session).unwrap();
+        let ranges = &vm.stage().node(root).unwrap().props.reveal_fades;
+        assert_eq!((ranges[0].progress, ranges[1].progress), (0.5, 1.0));
+        advance(&mut vm, &mut session);
+        vm.sync_stage(&session).unwrap();
+        assert!(vm.stage().node(root).unwrap().props.reveal_fades.is_empty());
+    }
+}
+
+#[test]
 fn manual_advance_request_source_asb_append_playback_and_snapshot() {
     let code = r#"fn opening() {
         let d=game.dialogue();

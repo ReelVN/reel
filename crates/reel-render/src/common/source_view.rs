@@ -39,6 +39,7 @@ impl SourceView {
         max_dimension: u32,
     ) -> Option<Self> {
         if retained_transitions
+            || group.feedback.is_some()
             || group.clip.is_some()
             || group.mask.is_some()
             || group.image_mask.is_some()
@@ -174,6 +175,7 @@ mod tests {
 
     fn group() -> FrameGroup {
         FrameGroup {
+            feedback: None,
             image_mask: None,
             effect: None,
             mask_effect: None,

@@ -101,6 +101,32 @@ impl Target {
         }));
         Some(result)
     }
+    /// Mandatory feedback residency uses the same physical pin as effects and
+    /// transitions, but never labels recursive output as a reusable effect.
+    pub(super) fn pin_feedback(
+        &self,
+        pool: &reel_core::budget::BudgetPool,
+    ) -> Result<Self, GpuError> {
+        let allocation = self
+            .allocation
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(GpuError::InvalidSize)?;
+        let bytes = (size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64;
+        let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
+            domain: "feedback metadata",
+            requested: bytes,
+            available: pool.available_bytes(),
+        })?;
+        allocation.pin();
+        let mut result = self.clone();
+        result.clear_effect_content();
+        result.effect_pin = Some(std::sync::Arc::new(EffectPin {
+            allocation,
+            _metadata: metadata,
+        }));
+        Ok(result)
+    }
     pub fn storage_size(&self) -> [u32; 2] {
         let size = self.texture.size();
         [size.width, size.height]

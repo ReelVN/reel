@@ -6,6 +6,16 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+## 0.4.8 — 2026-11-29
+
+- Update the native ABI of node constructors, `list`, `view`, and `layered_image` for the new node properties. Re-export game ASB files for this runtime. The ASB file format remains at version 1.
+- Add optional exported-resource index accounting to `reel-dev package-size`, separating host admission from a calibrated Vita32 capacity projection.
+- Add `Playback.started()` for an awaitable audio startup barrier, including paused preparation, terminal outcomes, and logical save restoration.
+- Add `reel-dev package-size` for static ASB bytecode capacity and module accounting without starting a game.
+- Add bounded subtree feedback with `feedback_alpha` and `feedback_paused`, a native 60 Hz clock, and transient history that starts fresh after logical restoration. Identity-aligned history composes before group coverage and blending.
+- Preserve exact completed feedback samples for retained transitions and read-only captures, including resized thumbnails, with budgeted leases independent of live history.
+- Add `reveal_fades` to text and control captions for up to 32 independently fading UTF-8 ranges on one shaped layout. Existing bindings, tween activities, hard reveal, ruby, and save restoration retain their usual contracts.
+
 ## 0.4.7 — 2026-11-29
 
 - Share repeated immutable bytecode descriptors across functions to reduce large games' startup and runtime memory use.

@@ -379,6 +379,24 @@ impl Widget for SceneWidget {
             Update::StashedChanged(value) => *value,
             _ => ctx.is_stashed(),
         };
+        if matches!(
+            event,
+            Update::WidgetAdded | Update::StashedChanged(_) | Update::WindowFocusChanged(_)
+        ) && self.node.props.feedback_alpha as f32 > 0.
+        {
+            let window_focused = match event {
+                Update::WindowFocusChanged(value) => *value,
+                _ => ctx.is_window_focused(),
+            };
+            self.feedback.configure(
+                self.node.props.feedback_alpha as f32,
+                self.node.props.feedback_paused || stashed || !window_focused,
+            );
+            ctx.request_pre_paint();
+            if self.feedback.running() {
+                ctx.request_anim_frame();
+            }
+        }
         let focused = match event {
             Update::ChildFocusChanged(value) => *value,
             _ => ctx.has_focus_target(),
@@ -408,6 +426,12 @@ impl Widget for SceneWidget {
             ctx.request_compose();
         }
         if self.scroll.animating() {
+            ctx.request_anim_frame();
+        }
+        if self.feedback.advance(elapsed_ns) {
+            ctx.request_pre_paint();
+        }
+        if self.feedback.running() {
             ctx.request_anim_frame();
         }
     }
@@ -973,6 +997,10 @@ impl Widget for SceneWidget {
         {
             self.paint_work[1] += 1;
         }
+        ctx.set_subtree_feedback(
+            self.feedback
+                .sample(self.node.props.feedback_alpha as f32, self.size.to_rect()),
+        );
         ctx.set_subtree_effect(
             self.node
                 .props

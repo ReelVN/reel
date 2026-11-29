@@ -7,22 +7,26 @@ rust-version.workspace = true
 publish = false
 
 [features]
-device-checks = ["dep:reel-core", "dep:reel-ui", "dep:reel-render", "dep:vita-native"]
+device-checks = ["dep:reel-ui", "dep:reel-render", "dep:vita-native"]
 
 [dependencies]
 anyhow = "=1.0.104"
 walkdir = "=2.5.0"
+same-file = "=1.0.6"
 clap = { version = "=4.6.7", features = ["derive"] }
 reel-package = { path = "../reel-package" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
-reel-core = { path = "../reel-core", features = ["profiling"], optional = true }
+reel-core = { path = "../reel-core", features = ["profiling"] }
 reel-ui = { workspace = true, optional = true }
 reel-render = { path = "../reel-render", features = ["profiling"], optional = true }
 reel-player = { path = "../reel-player", features = ["performance"] }
 vita-native = { workspace = true, features = ["app"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+tempfile = "=3.27.0"
+
+[dev-dependencies]
 tempfile = "=3.27.0"
 
 [target.'cfg(target_os = "vita")'.dependencies]

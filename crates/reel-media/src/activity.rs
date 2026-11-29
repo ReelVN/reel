@@ -495,14 +495,21 @@ impl AudioActivityService {
             .ok_or_else(|| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))?;
         self.mixer.announce(&entry.playback, index)
     }
-    pub fn start(&mut self, id: MediaId) {
-        let entry = self
-            .entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.id == id)
-            .expect("held audio activity");
+    /// Release a held activity and report whether the mixer accepted startup.
+    pub fn start(&mut self, id: MediaId) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let Some(entry) = self.entries.iter().flatten().find(|entry| {
+            entry.id == id
+                && entry.terminal.is_none()
+                && !entry.stopping
+                && entry._descriptor.0.admission_open()
+        }) else {
+            return false;
+        };
         self.mixer.start(&entry.playback);
+        true
     }
     pub fn queue(
         &mut self,

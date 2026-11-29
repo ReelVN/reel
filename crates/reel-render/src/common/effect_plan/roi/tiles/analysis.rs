@@ -52,6 +52,7 @@ fn actual_chain_tile_demand() {
             let [x0, y0, x1, y1] = numbers(fields[3]);
             let ink = InkBounds::Rect(Rect::new(x0, y0, x1, y1));
             let group = FrameGroup {
+                feedback: None,
                 owner: Label::new("").prepare().id(),
                 effect_to_target: Affine::IDENTITY,
                 effect: None,

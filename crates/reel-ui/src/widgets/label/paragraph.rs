@@ -1,8 +1,8 @@
 //! One shaped paragraph with ranged styles and baseline-aligned ruby boxes.
 use crate::{
     core::{
-        BrushIndex, RevealFade, StyleProperty, StyleSet, TextOutline, render_text_faded_lines,
-        render_text_lines,
+        BrushIndex, RevealFade, RevealFadeRange, StyleProperty, StyleSet, TextOutline,
+        render_text_faded_lines, render_text_lines, reveal_fade_alpha,
     },
     imaging::Painter,
     kurbo::{Affine, Line, Rect, Vec2},
@@ -558,6 +558,7 @@ impl Paragraph {
             viewport,
             None,
             &[],
+            &[],
             1.,
             None,
             None,
@@ -577,6 +578,7 @@ impl Paragraph {
         outline: Option<TextOutline>,
         viewport: Option<Rect>,
         fade: Option<RevealFade>,
+        fades: &[RevealFadeRange],
         graphemes: &[usize],
         inherited_alpha: f32,
         brush_override: Option<&Brush>,
@@ -589,7 +591,7 @@ impl Paragraph {
         let lines = self.visible_lines(viewport, transform, outline);
         if range.start == 0
             && range.end == self.shaped_len
-            && fade.is_none_or(|fade| fade.alpha(graphemes, self.plain.clone()) == 1.)
+            && reveal_fade_alpha(fade, fades, graphemes, self.plain.clone()) == 1.
             && inherited_alpha == 1.
         {
             render_text_lines(
@@ -605,12 +607,11 @@ impl Paragraph {
             );
         } else {
             let opacity = |range: Range<usize>| {
-                inherited_alpha
-                    * fade.map_or(1., |fade| {
-                        let start = self.plain_position(range.start).unwrap_or(self.plain.start);
-                        let end = self.plain_position(range.end).unwrap_or(self.plain.end);
-                        fade.alpha(graphemes, start..end)
-                    })
+                let start = self.plain_position(range.start).unwrap_or(self.plain.start);
+                // Shaping splits at ruby boxes, so a cluster's bytes are contiguous
+                // in the source even when the next cluster starts after a ruby base.
+                let end = start + range.len();
+                inherited_alpha * reveal_fade_alpha(fade, fades, graphemes, start..end)
             };
             render_text_faded_lines(
                 painter,
@@ -671,7 +672,7 @@ impl Paragraph {
                         let y =
                             line.metrics().baseline - run.metrics().ascent - run.font_size() * 0.14;
                         let alpha = inherited_alpha
-                            * fade.map_or(1., |fade| fade.alpha(graphemes, offset..end));
+                            * reveal_fade_alpha(fade, fades, graphemes, offset..end);
                         if alpha == 0. {
                             continue;
                         }
@@ -717,6 +718,7 @@ impl Paragraph {
                     outline,
                     None,
                     fade,
+                    fades,
                     graphemes,
                     inherited_alpha,
                     brush_override,
@@ -735,8 +737,9 @@ impl Paragraph {
                         None,
                         None,
                         &[],
+                        &[],
                         inherited_alpha
-                            * fade.map_or(1., |fade| fade.alpha(graphemes, item.range.clone())),
+                            * reveal_fade_alpha(fade, fades, graphemes, item.range.clone()),
                         brush_override,
                         gradient.map(|g| g.translated(Vec2::new(note_x as f64, note_y as f64))),
                     );

@@ -30,6 +30,7 @@ use std::sync::Arc;
 /// navigation completes outside the synchronous keyboard/pointer dispatch span.
 #[derive(Debug)]
 pub(crate) struct NavigationSelection(pub NodeChange);
+mod feedback;
 mod flow;
 mod image_demand;
 mod resource_index;
@@ -693,9 +694,9 @@ impl StageView {
                         NodeKind::Image { repeat, .. } if *repeat != [false; 2] => {
                             Some("repetition requires a whole PNG, JPEG or .reel-texture image")
                         }
-                        NodeKind::Image { corners: Some(_), .. } => {
-                            Some("image corners require a whole image or prepared texture")
-                        }
+                        NodeKind::Image {
+                            corners: Some(_), ..
+                        } => Some("image corners require a whole image or prepared texture"),
                         _ => None,
                     };
                     if let Some(restriction) = restriction {
@@ -1112,6 +1113,7 @@ impl Widget for StageWidget {
 }
 
 struct SceneWidget {
+    feedback: feedback::FeedbackClock,
     effect: Option<ResolvedEffect>,
     mask_effect: Option<ResolvedEffect>,
     node: Arc<SceneProperties>,
@@ -1168,6 +1170,8 @@ fn transform_changed(old: &reel_ui::stage::NodeProps, new: &reel_ui::stage::Node
 }
 fn composite_changed(old: &reel_ui::stage::NodeProps, new: &reel_ui::stage::NodeProps) -> bool {
     old.opacity != new.opacity
+        || old.feedback_alpha != new.feedback_alpha
+        || old.feedback_paused != new.feedback_paused
         || old.invert != new.invert
         || old.blend != new.blend
         || old.mask != new.mask

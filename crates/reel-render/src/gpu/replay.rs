@@ -2,7 +2,9 @@ mod effect_cache;
 mod effect_inputs;
 mod effect_resolution;
 mod effect_tail;
+mod feedback;
 mod source_crop;
+mod stream;
 mod targets;
 use super::{
     Gpu, GpuError, Quality,
@@ -46,6 +48,9 @@ pub(super) struct Context<'a> {
     pub(super) effect_admission: crate::common::effect_result::Admission,
     pub(super) effect_pending: Vec<crate::common::effect_result::Pending<super::retained::Output>>,
     pub(super) effect_pins: Vec<Target>,
+    pub(super) feedback: &'a crate::common::feedback::Cache<Target>,
+    pub(super) feedback_pending: Vec<crate::common::feedback::Pending<Target>>,
+    pub(super) feedback_provenance: crate::common::feedback::CaptureProvenance,
     pub(super) effect_tails: Vec<effect_tail::Tail>,
     pub(super) effect_inputs: Vec<(crate::common::effect_result::Token, super::retained::Output)>,
     pub(super) effect_uniform_cache: &'a super::effect_uniform::Cache,
@@ -63,6 +68,7 @@ pub(super) struct Context<'a> {
     pub(super) transition_reads: Vec<super::retained::TransitionRead>,
     pub(super) warm: Option<usize>,
     pub(super) warmed: bool,
+    pub(super) warmed_capture_excluded: bool,
     pub(super) target_allocations: Vec<Arc<super::target_cache::Allocation>>,
     pub(super) available_targets: Vec<Target>,
     pub(super) target_writes: crate::common::target_writes::TargetWrites,
@@ -77,6 +83,7 @@ pub(super) struct Context<'a> {
     pub(super) geometry: Vec<super::geometry::Storage>,
 }
 struct Scope<'a> {
+    feedback_checkpoint: usize,
     source_input: Option<(usize, Affine, Scissor)>,
     clip_child: Option<&'a reel_ui::frame::FrameGroup>,
     delayed: Option<(&'a reel_ui::frame::FrameEffect, Affine, RecordLocation, f32)>,
@@ -140,8 +147,11 @@ struct DeferredComposite<'a> {
     scissor: Scissor,
 }
 struct Stream<'a> {
+    feedback_checkpoint: usize,
     source_crop: Option<crate::common::source_crop::Planned>,
     retained_context: usize,
+    feedback_live: bool,
+    feedback_depth: usize,
     scheduled: bool,
     deferred: Vec<DeferredComposite<'a>>,
     drawing: &'a FrameDrawing,
@@ -162,6 +172,7 @@ impl Context<'_> {
         &mut self,
         frame: &FrameDrawing,
         transform: Affine,
+        publish_feedback: bool,
     ) -> Result<Target, GpuError> {
         self.geometry_cache.begin_replay();
         let mut first = self.start_stream(
@@ -172,10 +183,12 @@ impl Context<'_> {
             transform,
             Scissor::full(self.size),
         )?;
+        first.feedback_live = publish_feedback;
         first.scheduled = !self.offscreen.is_empty();
         let mut streams = Vec::new();
         push_stack(&mut streams, first, |bytes| self.transient(bytes))?;
         loop {
+            let capture_inside_feedback = self.has_feedback_capture(&streams);
             let current = streams.last_mut().expect("active replay stream");
             // A transition boundary is a gap, including an empty hidden subtree.
             if current.transitions_enabled
@@ -184,7 +197,13 @@ impl Context<'_> {
             {
                 current.transition_next += 1;
                 current.next = transition.commands.end - current.offset.unwrap();
+                self.feedback_provenance.mark(!transition.capture_included);
                 if self.capture && !transition.capture_included {
+                    if capture_inside_feedback {
+                        return Err(GpuError::Readback(
+                            "capture exclusion inside feedback".into(),
+                        ));
+                    }
                     continue;
                 }
                 self.scissor = current.scopes.last().scissor;
@@ -202,14 +221,15 @@ impl Context<'_> {
                     });
                 let (entry, cached) =
                     retained.map_or((None, None), |(index, output)| (Some(index), output));
-                if let Some(previous) = cached {
+                if let Some((previous, capture_excluded)) = cached {
+                    self.feedback_provenance.mark(capture_excluded);
                     let target = previous.target;
                     let mut inputs = std::mem::take(&mut self.transition_reads);
                     let result =
                         push_stack(&mut inputs, previous.read, |bytes| self.transient(bytes));
                     self.transition_reads = inputs;
                     result?;
-                    let child = self.start_stream(
+                    let mut child = self.start_stream(
                         current.drawing,
                         &current.drawing.commands()[transition.commands.clone()],
                         Some(transition.commands.start),
@@ -217,6 +237,7 @@ impl Context<'_> {
                         current.transform,
                         self.scissor,
                     )?;
+                    child.feedback_live = current.feedback_live;
                     self.combine(
                         child.scopes.last().target(),
                         &current.scopes.last().target().view,
@@ -245,6 +266,7 @@ impl Context<'_> {
                     self.scissor,
                 )?;
                 child.retained_context = entry.map_or(0, |index| index + 1);
+                child.feedback_live = false;
                 self.combine(
                     child.scopes.last().target(),
                     &current.scopes.last().target().view,
@@ -267,6 +289,12 @@ impl Context<'_> {
                 && let Some(offset) = current.offset
                 && let Some(end) = current.drawing.capture_exclusion_end(offset + current.next)
             {
+                if capture_inside_feedback {
+                    return Err(GpuError::Unsupported {
+                        at: current.commands[current.next].origin.at,
+                        record: "capture exclusion inside feedback",
+                    });
+                }
                 current.next = (end - offset).min(current.commands.len());
                 current.transition_next = current
                     .drawing
@@ -276,9 +304,16 @@ impl Context<'_> {
             }
             let Some(command) = current.commands.get(current.next) else {
                 self.flush_draws()?;
-                let finished = streams
-                    .pop()
-                    .unwrap()
+                let stream = streams.pop().unwrap();
+                let capture_excluded = self.feedback_provenance.source_excluded(
+                    stream.feedback_checkpoint,
+                    stream.drawing,
+                    stream
+                        .offset
+                        .map(|start| (start, start + stream.commands.len())),
+                );
+                self.feedback_provenance.mark(capture_excluded);
+                let finished = stream
                     .scopes
                     .finish()?
                     .target
@@ -329,9 +364,10 @@ impl Context<'_> {
                     } => {
                         if entry.is_some() && entry == self.selection.warm {
                             self.warmed = true;
+                            self.warmed_capture_excluded = capture_excluded;
                             return Ok(finished);
                         }
-                        let child = self.start_stream(
+                        let mut child = self.start_stream(
                             parent.drawing,
                             &parent.drawing.commands()[definition.commands.clone()],
                             Some(definition.commands.start),
@@ -339,6 +375,7 @@ impl Context<'_> {
                             parent.transform,
                             self.scissor,
                         )?;
+                        child.feedback_live = parent.feedback_live;
                         self.combine(
                             child.scopes.last().target(),
                             &parent.scopes.last().target().view,
@@ -407,6 +444,7 @@ impl Context<'_> {
                         Kind::Clip,
                         at,
                         Scope {
+                            feedback_checkpoint: 0,
                             source_input: None,
                             group: None,
                             clip_child: isolated
@@ -584,8 +622,10 @@ impl Context<'_> {
                         self.size = view.storage_size;
                         self.mesh_clip = None;
                         Some(parent)
-                    } else if let Some(effect) =
-                        group.effect.as_ref().or(group.mask_effect.as_ref())
+                    } else if let Some(effect) = group.effect.as_ref().or(group
+                        .mask_effect
+                        .as_ref()
+                        .filter(|_| group.feedback.is_none()))
                     {
                         let parent = current.scopes.last();
                         let source = if crate::common::effect_plan::same_source_domain(
@@ -633,7 +673,7 @@ impl Context<'_> {
                         );
                         self.flush_draws()?;
                         let parent = (current.transform, self.size, output_scissor);
-                        if group.mask_effect.is_some() {
+                        if group.feedback.is_none() && group.mask_effect.is_some() {
                             source_view = Some(crate::common::source_view::SourceView::local(
                                 source.size,
                                 if transform.determinant() == 0. {
@@ -734,10 +774,12 @@ impl Context<'_> {
                             }
                         }
                     }
+                    current.feedback_depth += usize::from(group.feedback.is_some());
                     current.scopes.push(
                         Kind::Group,
                         at,
                         Scope {
+                            feedback_checkpoint: self.feedback_provenance.checkpoint(),
                             source_input: current.offset.map(|offset| {
                                 (offset + source_push, current.transform, source_scissor)
                             }),
@@ -812,7 +854,12 @@ impl Context<'_> {
                         Kind::Group
                     };
                     let entry = current.scopes.pop(kind, at)?;
-                    let group = entry.value;
+                    let mut group = entry.value;
+                    current.feedback_depth -= usize::from(
+                        group
+                            .group
+                            .is_some_and(|definition| definition.feedback.is_some()),
+                    );
                     let source_commands = current.source_commands(&group, self.capture);
                     if group.isolated {
                         self.flush_draws()?;
@@ -832,8 +879,11 @@ impl Context<'_> {
                         .delayed
                         .map_or(group.opacity, |(_, _, _, opacity)| opacity);
                     let nested = group.delayed.is_some();
-                    let mut source = group.target.expect("completed group source");
-                    if let Some((coverage, to_parent)) = group.mask_effect {
+                    let mut source = group.target.take().expect("completed group source");
+                    if let Some((coverage, to_parent)) = group
+                        .mask_effect
+                        .filter(|_| group.group.is_none_or(|g| g.feedback.is_none()))
+                    {
                         let view = group.source_view.expect("local coverage source");
                         self.scissor = group.scissor;
                         if let Some((effect, to_parent)) = group.effect {
@@ -956,11 +1006,12 @@ impl Context<'_> {
                         source = projected;
                     } else if let Some((effect, transform)) = group.effect {
                         if group.group.is_some_and(|definition| {
-                            current
-                                .scopes
-                                .last()
-                                .clip_child
-                                .is_some_and(|child| std::ptr::eq(child, definition))
+                            definition.feedback.is_none()
+                                && current
+                                    .scopes
+                                    .last()
+                                    .clip_child
+                                    .is_some_and(|child| std::ptr::eq(child, definition))
                         }) && crate::common::effect_plan::coverage_retention(
                             source.size,
                             self.size,
@@ -1034,6 +1085,15 @@ impl Context<'_> {
                             source = processed;
                         }
                     }
+                    source = self.finish_feedback(
+                        current.drawing,
+                        &mut group,
+                        source,
+                        transform,
+                        current.feedback_live,
+                        current.offset.map(|offset| offset + current.next),
+                        entry.at,
+                    )?;
                     if let Some(clip) = group.clip {
                         let single = self.offscreen.coverage_enabled()
                             && crate::common::target_plan::single_clip(
@@ -1118,7 +1178,7 @@ impl Context<'_> {
                                 MaskMode::Luminance => CompositeOperation::LuminanceMask,
                             },
                         }));
-                        let child = self.start_stream(
+                        let mut child = self.start_stream(
                             current.drawing,
                             &definition.commands,
                             None,
@@ -1126,6 +1186,7 @@ impl Context<'_> {
                             transform * mask.transform,
                             self.scissor,
                         )?;
+                        child.feedback_live = current.feedback_live;
                         push_stack(&mut streams, child, |bytes| self.transient(bytes))?;
                     } else {
                         self.combine_group(
@@ -1202,81 +1263,6 @@ impl Context<'_> {
                 }
             }
         }
-    }
-    fn start_stream<'a>(
-        &mut self,
-        drawing: &'a FrameDrawing,
-        commands: &'a [FrameCommand],
-        offset: Option<usize>,
-        transitions_enabled: bool,
-        transform: Affine,
-        scissor: Scissor,
-    ) -> Result<Stream<'a>, GpuError> {
-        let capture = self.capture;
-        let groups = if let Some(groups) = self.offscreen.groups(commands, transitions_enabled) {
-            groups
-        } else {
-            crate::common::scopes::Proof::Owned(crate::common::scopes::GroupPlan::new(
-                commands,
-                offset,
-                drawing
-                    .transitions()
-                    .iter()
-                    .filter(|_| transitions_enabled)
-                    .map(|t| t.commands.clone()),
-                drawing
-                    .capture_exclusions()
-                    .iter()
-                    .filter(|_| capture)
-                    .cloned(),
-                |bytes| self.transient(bytes),
-            )?)
-        };
-        Ok(Stream {
-            source_crop: None,
-            retained_context: 0,
-            scheduled: false,
-            deferred: Vec::new(),
-            drawing,
-            offset,
-            transitions_enabled,
-            transition_next: drawing
-                .transitions()
-                .partition_point(|t| t.commands.start < offset.unwrap_or(0)),
-            commands,
-            groups,
-            next: 0,
-            size: self.size,
-            transform,
-            scopes: Scopes::new(Scope {
-                source_input: None,
-                group: None,
-                clip_child: None,
-                delayed: None,
-                scheduled: None,
-                shared_source: false,
-                target: Some(self.target()?),
-                effect_input: None,
-                mesh_clip: None,
-                clip: None,
-                mask: None,
-                image_mask: None,
-                effect: None,
-                mask_effect: None,
-                direct_mask_projection: false,
-                source_parent: None,
-                source_effect_transform: None,
-                source_view: None,
-                opacity: 1.,
-                invert: 0.,
-                blend: Default::default(),
-                scissor,
-                isolated: true,
-                forward_source: false,
-                early_reusable: false,
-            }),
-            pending: None,
-        })
     }
     pub(super) fn combine(
         &mut self,

@@ -222,7 +222,8 @@ pub(crate) fn plan(
             return None;
         }};
     }
-    if boundary
+    if super::feedback::contains(commands)
+        || boundary
         || source.size.into_iter().any(|size| size > 4096)
         || !drawing.transitions().is_empty()
         || !drawing.masks().is_empty()

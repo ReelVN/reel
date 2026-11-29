@@ -17,6 +17,7 @@ Run these commands from the repository root with the workspace toolchain and loc
 | `perf prepare/run/collect/report/verify/runtime --help` | Build, measure and verify ordinary games through the distribution player |
 | `frame-cost vita/emulator/host INPUT OUTPUT [LIMITS_JSON]` | Per-segment submission intervals and nested phase percentiles from a profiling log |
 | `render-cost vita/emulator/host INPUT OUTPUT` | Fixed-frame repetitions, pass/target events, completion observations and trace integrity |
+| `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Static bytecode accounting, optionally including exported archive indexes |
 
 Build compiler probes first, for example:
 
@@ -28,6 +29,67 @@ cargo run --locked -p reel-dev -- compiler-probe lowering
 The compiler probe command currently resolves Unix executable paths. For UI
 measurements, select ignored cases with `--ignored` or `--include-ignored`.
 Logs and measurements are written under `target/reel-artifacts/`.
+
+`package-size` uses the ordinary distribution loader. It reports actual ASB file
+size, retained bytecode capacities, the bounded execution-page cache and module
+code counts. It does not start a session or decode visual/media assets. Counts
+use the host pointer width and exclude the VM heap, resume/effect metadata,
+loader transients and decoded/GPU resources. They are not Vita memory or
+frame-rate measurements. Module code sizes are uncompressed and do not sum to
+ASB file size. Use a separate JSON output path. The tool rejects an output
+that points to the input ASB or one of its declared archives.
+
+With `--resources DATA_ROOT`, the input ASB must be directly inside that actual
+exported data directory. The tool reads its production distribution manifest and
+mounts the declared text archive followed by resource volumes, without a loose
+overlay. It uses `ArchiveIndex::read_with_admission` and `PackIo::open`; it does
+not parse an alternative RPK format, decode artwork, start a story or render a
+frame. The index-accounting branch reads no archive payloads; the existing ASB
+distribution load may bind its original text pool, as before. A missing/invalid directory or malformed archive is
+an error. Existing invocations without this option retain their current output.
+
+The optional `resource_indexes` report separates `host_native` (the production
+mount's measured metadata reservations, including its parsing peak) from
+`vita32_projection`. The latter uses the ARM32 layout calibrated from the current
+Vita Release ELF: 72 bytes per index record, a 40-byte fixed mount allocation,
+24-byte file slots, 48-byte volume slots and 168-byte compressed-workspace owner.
+The calibration identifies its ELF digest. Host capacities and the parser's
+admission calls must match the calibrated shape; otherwise the projection is
+unavailable instead of silently using a stale layout. This is a logical target
+capacity projection, not a native allocator or device-RAM measurement.
+The host measurement ledger is bounded at 128 MiB, independently of the 32 MiB
+policy being evaluated. A larger host record must not prevent a complete target
+projection merely because the equivalent Vita32 record would fit that policy.
+
+Vita's metadata ceiling is 32 MiB, including mounting/parsing peak. Metadata and
+decoded asset output share a 96 MiB group: the configured 64 MiB resident amount
+is not a separate fixed image limit. The report records retained/peak index
+bytes, metadata headroom and `96 MiB - retained metadata` before any other asset
+metadata or decoded content. Compressed mounts additionally reserve one 128 KiB
+range-read scratch in the separate temporary pool. All volumes retain one shared
+immutable set of indexes, not one copy per foreground/worker consumer. Scene
+resources, fonts/images, VM/code, thread stacks and native MAIN/CDRAM allocations
+are excluded. A valid report can show a rejected host or projected metadata
+admission; inspect those fields rather than interpreting successful JSON output
+as device acceptance.
+
+For a focused, explicitly requested inspection of a real export, the ignored
+`published_resources` integration probes reuse the same manifest/index reader.
+Set `REEL_EXPORTED_ASB` and `REEL_EXPORT_INSPECTION_DIR`, then run
+`cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`.
+Optional `REEL_INSPECT_NAMES` is a JSON array of basenames to list;
+`REEL_INSPECT_EXTRACT` maps selected logical paths to plain output filenames.
+`REEL_INSPECT_EXPECTED_FILES` can map those selected paths to original local files
+for byte equality. Only selected payloads are read, each capped at 32 MiB. The
+probe has no game-specific paths or unlock policy and adds no public CLI.
+
+The separate ignored `inspect_published_font_coverage` probe requires
+`REEL_INSPECT_FONT`, `REEL_FONT_REQUIRED_TEXT` and `REEL_EXPORT_INSPECTION_DIR`.
+It invokes the installed fontTools parser through `REEL_PYTHON` (default `python`)
+and records parser version, missing code points and optional characters from
+`REEL_FONT_PROBE_CHARACTERS`. These probes are ignored by default; explicitly
+running one without its required inputs fails instead of reporting a skipped
+inspection as a success. Neither starts a story or device.
 
 `frame-cost` reads the latest complete version-1 frame report; an incomplete newer
 report is an error. Limits are an optional JSON map such as

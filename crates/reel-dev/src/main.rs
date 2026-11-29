@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use reel_dev::{audio, frame_cost, maintenance, performance, render_cost, root};
+use reel_dev::{audio, frame_cost, maintenance, package_size, performance, render_cost, root};
 use std::{path::PathBuf, process::Command};
 
 #[derive(Parser)]
@@ -37,6 +37,14 @@ enum Action {
         scope: String,
         input: PathBuf,
         output: PathBuf,
+    },
+    /// Account for an ASB's bytecode without starting a game or decoding assets.
+    PackageSize {
+        input: PathBuf,
+        output: PathBuf,
+        /// Account for the declared archives in this exported data directory.
+        #[arg(long, value_name = "DATA_ROOT")]
+        resources: Option<PathBuf>,
     },
     RootNegative,
     CompilerProbe {
@@ -102,6 +110,11 @@ fn main() -> Result<()> {
         } => {
             render_cost::report(&scope, &input, &output)?;
         }
+        Action::PackageSize {
+            input,
+            output,
+            resources,
+        } => package_size::report_with_resources(&input, &output, resources.as_deref())?,
         Action::RootNegative => maintenance::negative_controls()?,
         Action::CompilerProbe { probe, mode } => {
             maintenance::compiler_probe(&probe, mode.as_deref())?
@@ -118,6 +131,29 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_size_resources_is_optional_and_preserves_positionals() {
+        for resources in [false, true] {
+            let mut args = vec!["reel-dev", "package-size", "game.asb", "size.json"];
+            if resources {
+                args.extend(["--resources", "data"]);
+            }
+            let parsed = Cli::try_parse_from(args).unwrap();
+            let Action::PackageSize {
+                input,
+                output,
+                resources: root,
+            } = parsed.command
+            else {
+                panic!("package-size action");
+            };
+            assert_eq!(input, PathBuf::from("game.asb"));
+            assert_eq!(output, PathBuf::from("size.json"));
+            assert_eq!(root, resources.then(|| PathBuf::from("data")));
+        }
+    }
+
     #[test]
     fn command_tree_and_forwarded_arguments() {
         use clap::CommandFactory;

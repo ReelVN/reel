@@ -130,13 +130,15 @@ fn keys(drawing: &FrameDrawing, capture: bool) -> impl Iterator<Item = u8> + '_ 
             touches_boundary(&mut transitions, index) | touches_boundary(&mut exclusions, index);
         let kind = match &command.op {
             FrameOp::PushGroup(group) => {
-                8 | u8::from(source_over(
-                    group,
-                    matches!(
-                        commands.get(index + 1).map(|c| &c.op),
-                        Some(FrameOp::PopGroup)
-                    ),
-                )) | (u8::from(group.composite.blend == Default::default()) << 1)
+                8 | (u8::from(group.feedback.is_some()) << 4)
+                    | u8::from(source_over(
+                        group,
+                        matches!(
+                            commands.get(index + 1).map(|c| &c.op),
+                            Some(FrameOp::PopGroup)
+                        ),
+                    ))
+                    | (u8::from(group.composite.blend == Default::default()) << 1)
             }
             FrameOp::PopGroup => 4,
             FrameOp::PushContext(_) | FrameOp::PopContext => 5,

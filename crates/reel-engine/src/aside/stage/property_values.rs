@@ -782,6 +782,13 @@ pub(in crate::aside) fn validate_text_props(
             "reveal_fade_from must be a UTF-8 byte boundary",
         ));
     }
+    if let Some(text) = source {
+        super::text_fades::validate_text(text, &props.reveal_fades)?;
+    } else if !props.reveal_fades.is_empty() {
+        return Err(AdapterError::Input(
+            "reveal_fades applies to text and control captions",
+        ));
+    }
     Ok(())
 }
 
@@ -1001,6 +1008,8 @@ pub(super) fn read_props(
         align_y: opacity(get(NodeProperty::AlignY)?)?,
         opacity: opacity(get(NodeProperty::Opacity)?)?,
         invert: invert(get(NodeProperty::Invert)?)?,
+        feedback_alpha: opacity(get(NodeProperty::FeedbackAlpha)?)?,
+        feedback_paused: boolean(get(NodeProperty::FeedbackPaused)?)?,
         blend: blend(heap, get(NodeProperty::Blend)?)?,
         visible: boolean(get(NodeProperty::Visible)?)?,
         capture_included: boolean(get(NodeProperty::CaptureIncluded)?)?,
@@ -1016,6 +1025,13 @@ pub(super) fn read_props(
         },
         reveal_fade_from: get(NodeProperty::RevealFadeFrom)?.as_int().unwrap() as usize,
         reveal_fade_step: nonnegative(get(NodeProperty::RevealFadeStep)?)?,
+        reveal_fades: super::text_fades::project(
+            heap,
+            get(NodeProperty::RevealFades)?,
+            previous
+                .as_ref()
+                .map(|previous| &previous.props.reveal_fades),
+        )?,
         gap: nonnegative(get(NodeProperty::Gap)?)?,
         padding: nonnegative(get(NodeProperty::Padding)?)?,
         font_size: nonnegative(get(NodeProperty::FontSize)?)?,

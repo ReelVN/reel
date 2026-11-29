@@ -2,6 +2,7 @@
 pub mod audio;
 pub mod frame_cost;
 pub mod maintenance;
+pub mod package_size;
 pub mod performance;
 pub mod process;
 pub mod render_cost;

@@ -32,6 +32,7 @@ pub struct Prepared {
     retained_inputs: Vec<Arc<super::target_cache::Allocation>>,
     transition_reads: Vec<super::retained::TransitionRead>,
     effect_pending: Vec<crate::common::effect_result::Pending<super::retained::Output>>,
+    feedback_pending: Vec<crate::common::feedback::Pending<super::targets::Target>>,
     effect_pins: Vec<super::targets::Target>,
     effect_uniform_slots: Vec<super::effect_uniform::Storage>,
     geometry: Vec<super::geometry::Storage>,
@@ -98,6 +99,7 @@ fn pressure_pool(cause: &GpuError) -> Option<BudgetCategory> {
         | "retained cache"
         | "retained dependencies"
         | "retained submission"
+        | "feedback metadata"
         | "image plan"
         | "image upload metadata"
         | "glyph preparation" => Some(BudgetCategory::Temporary),
@@ -124,6 +126,7 @@ pub struct Renderer {
     retained: super::retained::Cache,
     pub(super) effect_results: crate::common::effect_result::Cache<super::retained::Output>,
     pub(super) effect_uniforms: super::effect_uniform::Cache,
+    pub(super) feedback: crate::common::feedback::Cache<super::targets::Target>,
 }
 pub(super) use crate::common::renderer::{Budgets, Reservation, reserve};
 
@@ -160,6 +163,7 @@ impl Renderer {
             retained: Default::default(),
             effect_results: Default::default(),
             effect_uniforms: Default::default(),
+            feedback: Default::default(),
         }
     }
     /// Warm the preferred surface quality before showing its first frame.
@@ -279,6 +283,7 @@ impl Renderer {
         mut completed: impl FnMut(u64, &RenderFrame),
     ) -> Result<bool, GpuError> {
         self.gpu.check()?;
+        self.feedback.prune();
         self.images.retire(&[]);
         self.glyphs.retire(&[]);
         let result = self.gpu.device.poll(wgpu::PollType::Poll);
@@ -459,9 +464,13 @@ impl Renderer {
         size: [u32; 2],
         capture: bool,
     ) -> Result<Prepared, GpuError> {
+        if !capture {
+            self.feedback.prune();
+        }
         let mut epoch = self.retained.epoch.lock().unwrap();
         if !capture && *epoch != Some(frame.surface_epoch()) {
             self.retained.inputs.clear();
+            self.feedback.reset_live();
             self.effect_results.clear();
             self.effect_uniforms.clear();
             *self.retained.ceiling.lock().unwrap() = None;
@@ -740,6 +749,26 @@ impl Renderer {
             let mut offscreen_tickets = Vec::new();
             let mut required_target_bytes = 0;
             let mut selected_effect_inputs = None;
+            let feedback_bytes = self.feedback.resident_bytes_unique(
+                &self.budgets.transient,
+                |target| {
+                    target
+                        .allocation
+                        .as_ref()
+                        .expect("pinned feedback allocation")
+                        .as_ptr() as usize
+                },
+                |target, grid| {
+                    super::targets::target_bytes(
+                        target.storage_size(),
+                        Quality {
+                            format: target.texture.format(),
+                            samples: grid.quality[1],
+                            degraded: false,
+                        },
+                    )
+                },
+            )?;
             let mut target_plan = |quality: Quality| {
                 selected_effect_inputs = None;
                 offscreen = Default::default();
@@ -768,7 +797,7 @@ impl Renderer {
                         quality.samples,
                         self.gpu.device.limits().max_texture_dimension_2d,
                         &glyph_plan,
-                        self.gpu.limits.target_bytes,
+                        self.gpu.limits.target_bytes.saturating_sub(feedback_bytes),
                         &|extent| super::targets::target_bytes(extent, quality),
                         coverage_quality
                             .map(|_| &coverage_cost as &dyn Fn([u32; 2]) -> Result<u64, GpuError>),
@@ -826,7 +855,9 @@ impl Renderer {
                 required_target_bytes = targets;
                 offscreen_tickets = retained;
                 selected_effect_inputs = Some(inputs);
-                Ok(targets)
+                targets
+                    .checked_add(feedback_bytes)
+                    .ok_or(GpuError::InvalidSize)
             };
             let quality = if let Some(quality) = preferred {
                 let bytes = target_plan(quality)?;
@@ -956,6 +987,9 @@ impl Renderer {
                     effect_results_enabled && !capture,
                 ),
                 effect_pending: Vec::new(),
+                feedback: &self.feedback,
+                feedback_pending: Vec::new(),
+                feedback_provenance: Default::default(),
                 effect_pins: Vec::new(),
                 effect_tails: Vec::new(),
                 effect_inputs: Vec::new(),
@@ -966,6 +1000,7 @@ impl Renderer {
                 transition_reads: Vec::new(),
                 warm,
                 warmed: false,
+                warmed_capture_excluded: false,
                 target_allocations: Vec::new(),
                 available_targets: Vec::new(),
                 target_writes: Default::default(),
@@ -986,13 +1021,13 @@ impl Renderer {
             ctx.adopt_effect_inputs(
                 selected_effect_inputs.expect("selected target plan owns its resolved inputs"),
             )?;
-            let mut output = ctx.stream(frame.drawing(), transform)?;
+            let mut output = ctx.stream(frame.drawing(), transform, second.is_none())?;
             ctx.offscreen.disable_batches();
             let mut frames = vec![frame.clone()];
             if let Some((second, progress)) = second
                 && !ctx.warmed
             {
-                let b = ctx.stream(second.drawing(), transform)?;
+                let b = ctx.stream(second.drawing(), transform, true)?;
                 if ctx.warmed {
                     output = b;
                 } else {
@@ -1052,6 +1087,7 @@ impl Renderer {
                         target: output.clone(),
                     },
                     super::targets::target_bytes(storage, quality)?,
+                    ctx.warmed_capture_excluded,
                 );
                 Some(token)
             } else {
@@ -1076,6 +1112,7 @@ impl Renderer {
                 retained_inputs: ctx.retained_inputs,
                 transition_reads: ctx.transition_reads,
                 effect_pending: ctx.effect_pending,
+                feedback_pending: ctx.feedback_pending,
                 effect_pins: ctx.effect_pins,
                 effect_uniform_slots: ctx.effect_uniform_slots,
                 geometry: ctx.geometry,
@@ -1163,6 +1200,7 @@ impl Renderer {
     }
     pub fn submit(&mut self, mut prepared: Prepared) -> Result<u64, GpuError> {
         self.validate_prepared(&prepared)?;
+        self.feedback.validate(&prepared.feedback_pending)?;
         if self.inflight.len() >= self.gpu.limits.max_inflight {
             return Err(GpuError::Busy);
         }
@@ -1190,7 +1228,13 @@ impl Renderer {
         for slot in &mut prepared.effect_uniform_slots {
             slot.upload(&self.gpu);
         }
+        for frame in &mut prepared.frames {
+            frame.retain_feedback();
+        }
         self.gpu.submit(prepared.encoder);
+        for pending in prepared.feedback_pending {
+            self.feedback.publish(pending);
+        }
         self.effect_results.submitted();
         self.effect_uniforms.submitted();
         for pending in prepared.effect_pending {

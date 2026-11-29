@@ -846,8 +846,10 @@ impl Input<'_> {
                             current.size = view.storage_size;
                             current.scissor = view.source_rect;
                             Some(restore)
-                        } else if let Some(effect) =
-                            group.effect.as_ref().or(group.mask_effect.as_ref())
+                        } else if let Some(effect) = group.effect.as_ref().or(group
+                            .mask_effect
+                            .as_ref()
+                            .filter(|_| group.feedback.is_none()))
                         {
                             let parent = current.scopes.last().and_then(|scope| scope.group);
                             let source = if super::effect_plan::same_source_domain(group, parent) {
@@ -1135,7 +1137,9 @@ impl Input<'_> {
                             continue;
                         }
                         let mut source = scope.retained_source.unwrap_or(current.size);
-                        if let Some(group) = scope.group.filter(|group| group.mask_effect.is_some())
+                        if let Some(group) = scope
+                            .group
+                            .filter(|group| group.feedback.is_none() && group.mask_effect.is_some())
                         {
                             // Each effect replaces the complete local source. The
                             // scalar mask writes its covered source in one pass.
@@ -1204,11 +1208,12 @@ impl Input<'_> {
                                 continue;
                             }
                             if scope.group.is_some_and(|definition| {
-                                current
-                                    .scopes
-                                    .last()
-                                    .and_then(|parent| parent.clip_child)
-                                    .is_some_and(|child| std::ptr::eq(child, definition))
+                                definition.feedback.is_none()
+                                    && current
+                                        .scopes
+                                        .last()
+                                        .and_then(|parent| parent.clip_child)
+                                        .is_some_and(|child| std::ptr::eq(child, definition))
                             }) && super::effect_plan::coverage_retention(source, parent_size)
                             {
                                 scratch.release(parent_size, &mut reserve)?;
@@ -1223,7 +1228,7 @@ impl Input<'_> {
                                 parent_size,
                                 scope
                                     .group
-                                    .filter(|g| g.mask_effect.is_none())
+                                    .filter(|g| g.mask_effect.is_none() || g.feedback.is_some())
                                     .and_then(|g| g.effect.as_ref()),
                                 &mut reserve,
                             )?;
@@ -1286,6 +1291,7 @@ impl Input<'_> {
                             }
                             scratch.end_resolution(reduced, &mut reserve)?;
                         }
+                        scratch.retain_feedback(scope.group, current.size, &mut reserve)?;
                         let mask = scope.group.and_then(|group| group.mask);
                         let backdrop = scope.group.is_some_and(|group| {
                             schedule.destination().backdrop(

@@ -7,6 +7,7 @@ use reel_ui::{
 
 fn group(transform: Affine) -> FrameGroup {
     FrameGroup {
+        feedback: None,
         image_mask: None,
         mask_effect: None,
         clip: None,

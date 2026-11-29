@@ -10,6 +10,7 @@ use reel_ui::{
 
 fn group() -> FrameGroup {
     FrameGroup {
+        feedback: None,
         owner: reel_ui::widgets::Label::new("").prepare().id(),
         effect: Some(FrameEffect {
             definition: [0; 32],

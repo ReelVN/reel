@@ -16,6 +16,7 @@ use std::{cell::RefCell, rc::Rc};
 struct Backend(Rc<RefCell<Transport>>);
 #[derive(Default)]
 struct Transport {
+    started: bool,
     entries: Vec<MediaPlayback>,
     events: Vec<&'static str>,
     gains: Vec<(MediaId, f64, Duration)>,
@@ -89,6 +90,9 @@ impl MediaBackend for Backend {
             paused,
             result: None,
         })
+    }
+    fn started(&self, _: MediaId) -> Result<bool, &'static str> {
+        Ok(self.0.borrow().started)
     }
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
         Ok(self.0.borrow().entries[id.0 as usize - 1].clone())
@@ -458,6 +462,42 @@ fn terminal_audio_await_returns_its_saved_result_without_starting_transport() {
             .unwrap(),
             "Stopped"
         );
+    }
+}
+
+#[test]
+fn media_started_typed_restore_preserves_true_and_pending_cues_source_asb() {
+    for (encoded, accepted) in [(false, false), (true, false), (false, true), (true, true)] {
+        let before = code(
+            r#"state.track=audio.play("old.ogg");state.cue=state.track.started();
+            point("line");narrator("A");point("startup");await state.cue"#,
+        );
+        let after = code(
+            r#"state.track=audio.play("changed.ogg");state.cue=state.track.started();
+            point("line");narrator("B");point("startup");let ready=await state.cue;
+            if !ready || !(await state.track.started()) {throw "lost startup";}42"#,
+        );
+        let old = Backend::default();
+        let (session, mut vm) = start(&before, encoded, old.clone());
+        old.0.borrow_mut().started = accepted;
+        vm.maintain_media().unwrap();
+        vm.sample_media_positions().unwrap();
+        let record = capture(&mut vm, &session);
+        let backend = Backend::default();
+        let (mut session, mut vm) = restore(&after, encoded, record, backend.clone());
+        advance(&mut session);
+        let first = settle(&mut vm, &mut session);
+        let result = if accepted {
+            first
+        } else {
+            assert!(matches!(first, RunOutcome::Waiting(_)));
+            backend.0.borrow_mut().started = true;
+            settle(&mut vm, &mut session)
+        };
+        let RunOutcome::Returned(delivery) = result else {
+            panic!("startup restore did not complete")
+        };
+        assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
     }
 }
 

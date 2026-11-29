@@ -441,6 +441,11 @@ pub struct NodeProps {
     pub opacity: f64,
     /// Subtree inversion in encoded sRGB, preserving alpha.
     pub invert: f64,
+    /// Previous completed feedback output over the current effect/inversion result.
+    /// Finite 0..1; zero disables and releases transient history.
+    pub feedback_alpha: f64,
+    /// Freeze the native 60 Hz feedback clock, retaining its previous pixels.
+    pub feedback_paused: bool,
     /// Blend the completed subtree with its backdrop.
     pub blend: crate::frame::BlendMode,
     pub visible: bool,
@@ -461,6 +466,9 @@ pub struct NodeProps {
     pub reveal_fade_from: usize,
     /// Opacity difference between adjacent logical graphemes.
     pub reveal_fade_step: f64,
+    /// Independent main-text opacity ranges, intersected with the legacy wavefront.
+    /// Author projection validates at most 32 ranges; progress changes only painting.
+    pub reveal_fades: Arc<[crate::core::RevealFadeRange]>,
     pub gap: f64,
     pub padding: f64,
     pub font_size: f64,
@@ -534,6 +542,8 @@ impl Default for NodeProps {
             stretch: Stretch::None,
             opacity: 1.,
             invert: 0.,
+            feedback_alpha: 0.,
+            feedback_paused: false,
             blend: Default::default(),
             visible: true,
             capture_included: true,
@@ -545,6 +555,7 @@ impl Default for NodeProps {
             reveal_fade: None,
             reveal_fade_from: 0,
             reveal_fade_step: 0.,
+            reveal_fades: Arc::default(),
             gap: 0.,
             padding: 0.,
             font_size: 24.,

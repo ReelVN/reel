@@ -445,9 +445,9 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 name,
                 "page_stack" | "tab_bar" | "input" | "slider" | "camera"
             ) {
-                2
+                3
             } else {
-                1
+                2
             },
             parameters,
             result: BuiltinType::Any,
@@ -550,7 +550,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: "reel::list".into(),
-        abi_version: 1,
+        abi_version: 2,
         parameters: list_parameters,
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
@@ -565,7 +565,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: "reel::view".into(),
-        abi_version: 1,
+        abi_version: 2,
         parameters: view_parameters.clone(),
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
@@ -614,7 +614,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: "reel::layered_image".into(),
-        abi_version: 2,
+        abi_version: 3,
         parameters: view_parameters,
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
@@ -977,6 +977,12 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         (
             "at",
             vec![parameter("activity", None), parameter("seconds", None)],
+            BuiltinType::Any,
+            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
+        ),
+        (
+            "started",
+            vec![parameter("activity", None)],
             BuiltinType::Any,
             Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
         ),

@@ -103,6 +103,8 @@ int 加减乘、负号及整数除法溢出报错；MIN/-1 报错。int/int 的 
 `Binding` 表示 `bind` 和 `derive` 返回的属性引用。引用保留来源的读写权限；节点属性读取返回当前值，接收绑定的构造参数和属性赋值同时接受值与 `Binding`。
 
 `value_of(input)` 读取 Binding 的当前值，或直接返回普通值。读取沿 `input.value` 的派生依赖和调度路径执行。
+
+Reel 的 `Text.reveal_fades` 沿用这一整属性绑定协议。派生数组可以读取已有的补间驱动属性，并返回最多 32 项普通 `{from, to, progress, step}`。每项作为整个属性的值提交。字节边界和透明度规则见[舞台、布局与文字](engine-architecture.zh.md#舞台布局与文字)。
 CellContract 的 type_id 为 Option<TypeId>：语言绑定保存 Some(包内类型)，独立宿主 Cell 保存 None 并服从自身的 builtin 契约；不会把宿主 Cell 的占位索引误当成当前包的类型。
 
 ## 四 对象 集合与键

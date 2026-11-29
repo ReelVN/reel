@@ -5,6 +5,8 @@ use aside_vm::typed_data::{Registry, RegistryInitCursor};
 use std::sync::Arc;
 
 mod random;
+mod feedback;
+mod weather;
 
 fn pending_resource_write(source: &str, encoded: bool) -> (Session, SessionVm, HostTicket, Value) {
     let source = source.replace(

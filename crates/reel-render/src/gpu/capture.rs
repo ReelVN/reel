@@ -41,6 +41,7 @@ impl Renderer {
         output: &BudgetPool,
         wake: WakeSignal,
     ) -> Result<GpuCapture, GpuError> {
+        let _feedback = frame.drawing().capture_feedback();
         let mut prepared = self.prepare_capture(frame, size)?;
         let row = size[0]
             .checked_mul(4)

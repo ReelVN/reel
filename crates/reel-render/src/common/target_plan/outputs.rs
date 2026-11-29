@@ -67,3 +67,23 @@ impl Input<'_> {
         Ok(crop)
     }
 }
+
+impl Scratch {
+    pub(super) fn retain_feedback(
+        &mut self,
+        group: Option<&FrameGroup>,
+        size: [u32; 2],
+        reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
+        if let Some(group) = group.filter(|g| g.feedback.is_some()) {
+            // Submitted feedback output outlives this scratch scope. Keep one
+            // parent-grid target through the complete preparation/in-flight use.
+            self.acquire(size, reserve)?;
+            if group.mask_effect.is_some() {
+                self.acquire(size, reserve)?;
+                self.release(size, reserve)?;
+            }
+        }
+        Ok(())
+    }
+}

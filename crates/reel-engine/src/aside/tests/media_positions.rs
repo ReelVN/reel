@@ -1,12 +1,20 @@
 use super::*;
 use crate::{audio::*, media::*, video::*};
 use aside_vm::snapshot::SnapshotBudget;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 #[derive(Clone, Default)]
-struct Host(Rc<RefCell<Vec<MediaPlayback>>>);
+pub(super) struct Host(
+    Rc<RefCell<Vec<MediaPlayback>>>,
+    Rc<RefCell<Vec<bool>>>,
+    Rc<Cell<Option<usize>>>,
+);
 impl Host {
-    fn set(&self, index: usize, seconds: f64, result: Option<MediaResult>) {
+    pub(super) fn set(&self, index: usize, seconds: f64, result: Option<MediaResult>) {
         let mut entries = self.0.borrow_mut();
         match &mut entries[index] {
             MediaPlayback::Audio(entry) => {
@@ -19,7 +27,14 @@ impl Host {
             }
         }
     }
+    pub(super) fn start(&self, index: usize) {
+        self.1.borrow_mut()[index] = true;
+    }
+    pub(super) fn start_on_next_maintain(&self, index: usize) {
+        self.2.set(Some(index));
+    }
     fn push(&self, value: MediaPlayback) -> MediaId {
+        self.1.borrow_mut().push(false);
         let mut entries = self.0.borrow_mut();
         entries.push(value);
         MediaId(entries.len() as u64)
@@ -46,6 +61,9 @@ impl MediaBackend for Host {
     fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
         Ok(self.push(MediaPlayback::Video(state)))
     }
+    fn started(&self, id: MediaId) -> Result<bool, &'static str> {
+        Ok(self.1.borrow()[id.0 as usize - 1])
+    }
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
         Ok(self.0.borrow()[id.0 as usize - 1].clone())
     }
@@ -67,7 +85,7 @@ impl MediaBackend for Host {
             MediaCommand::Seek(target) => *position = target,
             MediaCommand::Pause => *paused = true,
             MediaCommand::Resume => *paused = false,
-            MediaCommand::Stop => *result = Some(MediaResult::Stopped),
+            MediaCommand::Stop | MediaCommand::FadeOut(_) => *result = Some(MediaResult::Stopped),
             _ => return Err("unsupported fixture command".into()),
         }
         Ok(())
@@ -79,7 +97,13 @@ impl MediaBackend for Host {
     fn group_volume(&mut self, _: Option<AudioGroup>, _: f64, _: Duration) -> Result<(), String> {
         Ok(())
     }
-    fn maintain(&mut self, _: Duration) {}
+    fn maintain(&mut self, _: Duration) {
+        if let Some(index) = self.2.take()
+            && matches!(&self.0.borrow()[index], MediaPlayback::Audio(audio) if audio.result.is_none() && !audio.paused)
+        {
+            self.start(index);
+        }
+    }
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
         let result = match &self.0.borrow()[id.0 as usize - 1] {
             MediaPlayback::Audio(e) => e.result.clone(),
@@ -395,14 +419,14 @@ fn capture_keeps_its_initial_media_position_while_live_playback_advances() {
     }
 }
 
-fn flush(vm: &mut SessionVm, session: &mut Session, seconds: f64) {
+pub(super) fn flush(vm: &mut SessionVm, session: &mut Session, seconds: f64) {
     for _ in 0..10 {
         vm.maintain_media().unwrap();
         vm.advance_time(session, seconds, 1024).unwrap();
         models::drive(vm, session, false);
     }
 }
-fn say(session: &mut Session) {
+pub(super) fn say(session: &mut Session) {
     let id = session.view().interaction.unwrap().id();
     for _ in 0..2 {
         session
@@ -410,7 +434,7 @@ fn say(session: &mut Session) {
             .unwrap();
     }
 }
-fn dialogue(session: &Session, expected: &str) {
+pub(super) fn dialogue(session: &Session, expected: &str) {
     assert!(
         matches!(session.view().interaction,
         Some(crate::InteractionView::Dialogue(d)) if d.text() == expected),

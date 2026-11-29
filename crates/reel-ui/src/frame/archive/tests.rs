@@ -51,6 +51,7 @@ fn restore(value: &SavedRetainedScene) -> Result<RetainedScene, RetainError> {
 }
 fn group() -> FrameGroup {
     FrameGroup {
+        feedback: None,
         image_mask: None,
         effect: None,
         mask_effect: None,
@@ -63,6 +64,32 @@ fn group() -> FrameGroup {
         effect_to_target: Affine::IDENTITY,
         ink_bounds: InkBounds::Empty,
     }
+}
+
+#[test]
+fn feedback_history_identity_is_cleared_by_in_memory_retained_restore() {
+    let lifetime = Arc::new(());
+    let mut group = group();
+    group.feedback = Some(FrameFeedback {
+        lifetime: Arc::downgrade(&lifetime),
+        generation: 7,
+        tick: 90,
+        alpha: 1.,
+        bounds: Rect::new(0., 0., 100., 100.),
+    });
+    let snapshot = saved(
+        vec![
+            command(FrameOp::PushGroup(group)),
+            command(FrameOp::PopGroup),
+        ],
+        BTreeMap::new(),
+    );
+    let restored = restore(&snapshot).unwrap();
+    let FrameOp::PushGroup(group) = &restored.drawing().commands[0].op else {
+        panic!("restored group is absent");
+    };
+    assert!(group.feedback.is_none());
+    assert_eq!(Arc::strong_count(&lifetime), 1);
 }
 
 #[test]
@@ -283,6 +310,8 @@ fn retained(
             masks: BTreeMap::new(),
             resources: ResourceSnapshot::capture(leases.into_iter().map(Ok), pool).unwrap(),
             transitions,
+            feedback_snapshots: None,
+            _feedback_capture: None,
             accounted_bytes: bytes,
             _ticket: pool.reserve(bytes).unwrap(),
         }),
@@ -523,6 +552,8 @@ fn image_color_appearance_restores_with_one_shared_resource() {
             capture_exclusions: Vec::new(),
             masks: BTreeMap::new(),
             transitions: Vec::new(),
+            feedback_snapshots: None,
+            _feedback_capture: None,
             resources: ResourceSnapshot::capture(
                 [Ok(registry.acquire(handle).unwrap())].into_iter(),
                 &pool,

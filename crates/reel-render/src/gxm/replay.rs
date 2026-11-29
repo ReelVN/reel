@@ -61,6 +61,10 @@ pub(super) struct Context<'a> {
     pub effect_results: &'a crate::common::effect_result::Cache<Target>,
     pub effect_admission: crate::common::effect_result::Admission,
     pub effect_pending: Vec<crate::common::effect_result::Pending<Target>>,
+    pub feedback_cache: &'a crate::common::feedback::Cache<Target>,
+    pub feedback_pending: Vec<crate::common::feedback::Pending<Target>>,
+    pub feedback_provenance: crate::common::feedback::CaptureProvenance,
+    pub feedback_inputs: Vec<Target>,
     effect_tails: Vec<effect_tail::Tail>,
     pub effect_pins: Vec<Target>,
     effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
@@ -77,6 +81,7 @@ pub(super) struct Context<'a> {
     pub retained_inputs: Vec<Target>,
     pub warm: Option<usize>,
     pub warmed: bool,
+    pub warmed_capture_excluded: bool,
     pub targets: Vec<Target>,
     pub available_targets: Vec<Target>,
     pub target_writes: crate::common::target_writes::TargetWrites,
@@ -97,6 +102,8 @@ pub(super) struct Work {
     _glyphs: Vec<Rc<draw::Glyph>>,
     _effects: Vec<Rc<super::effect::Compiled>>,
     effect_pending: std::cell::RefCell<Vec<crate::common::effect_result::Pending<Target>>>,
+    feedback_pending: std::cell::RefCell<Vec<crate::common::feedback::Pending<Target>>>,
+    _feedback_inputs: Vec<Target>,
     _effect_pins: Vec<Target>,
     _effect_inputs: Vec<(crate::common::effect_result::Token, Target)>,
     _targets: Vec<Target>,
@@ -106,6 +113,7 @@ pub(super) struct Work {
 pub(super) struct Prepared {
     pub output: Target,
     pub retained: Option<usize>,
+    pub retained_capture_excluded: bool,
     _work: Work,
 }
 impl Prepared {
@@ -114,6 +122,15 @@ impl Prepared {
     }
     pub fn take_effect_pending(&self) -> Vec<crate::common::effect_result::Pending<Target>> {
         std::mem::take(&mut *self._work.effect_pending.borrow_mut())
+    }
+    pub fn validate_feedback(
+        &self,
+        cache: &crate::common::feedback::Cache<Target>,
+    ) -> Result<(), GpuError> {
+        cache.validate(&self._work.feedback_pending.borrow())
+    }
+    pub fn take_feedback_pending(&self) -> Vec<crate::common::feedback::Pending<Target>> {
+        std::mem::take(&mut *self._work.feedback_pending.borrow_mut())
     }
     pub fn targets(&self) -> &[Target] {
         &self._work._targets
@@ -130,6 +147,7 @@ pub(super) struct Caches<'a> {
     pub effects: &'a mut super::effect::Cache,
     pub effect_results: &'a crate::common::effect_result::Cache<Target>,
     pub effect_results_enabled: bool,
+    pub feedback: &'a crate::common::feedback::Cache<Target>,
     pub masks: &'a mut crate::common::mask::split::Cache,
     pub targets: &'a mut super::target_cache::Cache,
     pub coverage_targets: &'a mut super::target_cache::Cache,
@@ -139,9 +157,12 @@ pub(super) struct Caches<'a> {
 
 #[path = "replay/prepare.rs"]
 mod prepare;
+#[path = "replay/stream.rs"]
+mod stream;
 pub(super) use prepare::prepare;
 
 struct Scope<'a> {
+    feedback_checkpoint: usize,
     source_input: Option<(usize, Affine, Scissor)>,
     clip_child: Option<&'a reel_ui::frame::FrameGroup>,
     delayed: Option<(&'a reel_ui::frame::FrameEffect, Affine, RecordLocation, f32)>,
@@ -206,6 +227,9 @@ struct DeferredComposite<'a> {
     mesh_clip: Option<crate::common::mesh::RectClip>,
 }
 struct Stream<'a> {
+    feedback_checkpoint: usize,
+    feedback_live: bool,
+    feedback_depth: usize,
     source_crop: Option<crate::common::source_crop::Planned>,
     retained_context: usize,
     scheduled: bool,
@@ -238,9 +262,11 @@ impl Context<'_> {
             Scissor::full(self.size),
         )?;
         first.scheduled = !self.offscreen.is_empty();
+        first.feedback_live = true;
         let mut streams = Vec::new();
         push_stack(&mut streams, first, |bytes| self.transient(bytes))?;
         loop {
+            let capture_inside_feedback = self.has_feedback_capture(&streams);
             let current = streams.last_mut().expect("active replay stream");
             // A transition boundary is a gap, including an empty hidden subtree.
             if current.transitions_enabled
@@ -249,7 +275,9 @@ impl Context<'_> {
             {
                 current.transition_next += 1;
                 current.next = transition.commands.end - current.offset.unwrap();
+                self.feedback_provenance.mark(!transition.capture_included);
                 if self.capture && !transition.capture_included {
+                    self.check_capture_feedback(capture_inside_feedback)?;
                     continue;
                 }
                 self.scissor = current.scopes.last().scissor;
@@ -267,13 +295,14 @@ impl Context<'_> {
                     });
                 let (entry, cached) =
                     retained.map_or((None, None), |(index, output)| (Some(index), output));
-                if let Some(previous) = cached {
+                if let Some((previous, capture_excluded)) = cached {
+                    self.feedback_provenance.mark(capture_excluded);
                     let mut inputs = std::mem::take(&mut self.retained_inputs);
                     let result =
                         push_stack(&mut inputs, previous.clone(), |bytes| self.transient(bytes));
                     self.retained_inputs = inputs;
                     result?;
-                    let child = self.start_stream(
+                    let mut child = self.start_stream(
                         current.drawing,
                         &current.drawing.commands()[transition.commands.clone()],
                         Some(transition.commands.start),
@@ -281,6 +310,7 @@ impl Context<'_> {
                         current.transform,
                         self.scissor,
                     )?;
+                    child.feedback_live = current.feedback_live;
                     self.combine(
                         child.scopes.last().target(),
                         current.scopes.last().target(),
@@ -331,6 +361,7 @@ impl Context<'_> {
                 && let Some(offset) = current.offset
                 && let Some(end) = current.drawing.capture_exclusion_end(offset + current.next)
             {
+                self.check_capture_feedback(capture_inside_feedback)?;
                 current.next = (end - offset).min(current.commands.len());
                 current.transition_next = current
                     .drawing
@@ -340,9 +371,16 @@ impl Context<'_> {
             }
             let Some(command) = current.commands.get(current.next) else {
                 self.flush_draws()?;
-                let finished = streams
-                    .pop()
-                    .unwrap()
+                let stream = streams.pop().unwrap();
+                let capture_excluded = self.feedback_provenance.source_excluded(
+                    stream.feedback_checkpoint,
+                    stream.drawing,
+                    stream
+                        .offset
+                        .map(|start| (start, start + stream.commands.len())),
+                );
+                self.feedback_provenance.mark(capture_excluded);
+                let finished = stream
                     .scopes
                     .finish()?
                     .target
@@ -395,9 +433,10 @@ impl Context<'_> {
                     } => {
                         if entry.is_some() && entry == self.selection.warm {
                             self.warmed = true;
+                            self.warmed_capture_excluded = capture_excluded;
                             return Ok(finished);
                         }
-                        let child = self.start_stream(
+                        let mut child = self.start_stream(
                             parent.drawing,
                             &parent.drawing.commands()[definition.commands.clone()],
                             Some(definition.commands.start),
@@ -405,6 +444,7 @@ impl Context<'_> {
                             parent.transform,
                             self.scissor,
                         )?;
+                        child.feedback_live = parent.feedback_live;
                         self.combine(
                             child.scopes.last().target(),
                             parent.scopes.last().target(),
@@ -474,6 +514,7 @@ impl Context<'_> {
                         Kind::Clip,
                         at,
                         Scope {
+                            feedback_checkpoint: 0,
                             source_input: None,
                             group: None,
                             clip_child: isolated
@@ -656,8 +697,10 @@ impl Context<'_> {
                         self.size = view.storage_size;
                         self.mesh_clip = None;
                         Some(parent)
-                    } else if let Some(effect) =
-                        group.effect.as_ref().or(group.mask_effect.as_ref())
+                    } else if let Some(effect) = group.effect.as_ref().or(group
+                        .mask_effect
+                        .as_ref()
+                        .filter(|_| group.feedback.is_none()))
                     {
                         let parent = current.scopes.last();
                         let source = if crate::common::effect_plan::same_source_domain(
@@ -735,7 +778,7 @@ impl Context<'_> {
                         }
                         self.flush_draws()?;
                         let parent = (current.transform, self.size, output_scissor);
-                        if group.mask_effect.is_some() {
+                        if group.feedback.is_none() && group.mask_effect.is_some() {
                             source_view = Some(crate::common::source_view::SourceView::local(
                                 source.size,
                                 if transform.determinant() == 0. {
@@ -792,6 +835,7 @@ impl Context<'_> {
                         continue;
                     }
                     let macrotile_source = if effect_input.is_none()
+                        && group.feedback.is_none()
                         && isolated
                         && source_view.is_none()
                         && batch.is_none_or(|entry| entry.view.is_none())
@@ -835,10 +879,12 @@ impl Context<'_> {
                     {
                         self.restrict_source_initialization(target, initialize, current)?;
                     }
+                    current.feedback_depth += usize::from(group.feedback.is_some());
                     current.scopes.push(
                         Kind::Group,
                         at,
                         Scope {
+                            feedback_checkpoint: self.feedback_provenance.checkpoint(),
                             source_input: source_push
                                 .map(|push| (push, current.transform, source_scissor)),
                             group: Some(group),
@@ -890,19 +936,31 @@ impl Context<'_> {
                         Kind::Group
                     };
                     let entry = current.scopes.pop(kind, at)?;
-                    let group = entry.value;
+                    let mut group = entry.value;
+                    current.feedback_depth -= usize::from(
+                        group
+                            .group
+                            .is_some_and(|definition| definition.feedback.is_some()),
+                    );
+                    let has_feedback = group
+                        .group
+                        .is_some_and(|definition| definition.feedback.is_some());
                     let source_commands = current.source_commands(&group, self.capture);
                     if group.isolated {
                         self.flush_draws()?;
                     }
-                    let terminal_tail = group.group.and_then(|definition| {
-                        crate::common::effect_plan::terminal_tail(
-                            current.drawing,
-                            definition,
-                            1,
-                            self.capture || !current.drawing.transitions().is_empty(),
-                        )
-                    });
+                    let terminal_tail =
+                        group
+                            .group
+                            .filter(|_| !has_feedback)
+                            .and_then(|definition| {
+                                crate::common::effect_plan::terminal_tail(
+                                    current.drawing,
+                                    definition,
+                                    1,
+                                    self.capture || !current.drawing.transitions().is_empty(),
+                                )
+                            });
                     let mut terminal_effect = group
                         .delayed
                         .map(|(effect, transform, at, _)| (effect, transform, at));
@@ -911,7 +969,8 @@ impl Context<'_> {
                         .map_or(group.opacity, |(_, _, _, opacity)| opacity);
                     let nested = group.delayed.is_some();
                     let mut source = group.target.expect("completed source target");
-                    if let Some((coverage, to_parent)) = group.mask_effect {
+                    if let Some((coverage, to_parent)) = group.mask_effect.filter(|_| !has_feedback)
+                    {
                         let view = group.source_view.expect("local coverage source");
                         self.scissor = group.scissor;
                         if let Some((effect, to_parent)) = group.effect {
@@ -1034,16 +1093,19 @@ impl Context<'_> {
                         self.recycle_target(source)?;
                         source = projected;
                     } else if let Some((effect, transform)) = group.effect {
-                        if group.group.is_some_and(|definition| {
-                            current
-                                .scopes
-                                .last()
-                                .clip_child
-                                .is_some_and(|child| std::ptr::eq(child, definition))
-                        }) && crate::common::effect_plan::coverage_retention(
-                            source.size,
-                            self.size,
-                        ) {
+                        if !has_feedback
+                            && group.group.is_some_and(|definition| {
+                                current
+                                    .scopes
+                                    .last()
+                                    .clip_child
+                                    .is_some_and(|child| std::ptr::eq(child, definition))
+                            })
+                            && crate::common::effect_plan::coverage_retention(
+                                source.size,
+                                self.size,
+                            )
+                        {
                             let parent = current.scopes.last_mut();
                             let empty = parent.target.replace(source).expect("clip source target");
                             parent.delayed = Some((effect, transform, entry.at, group.opacity));
@@ -1051,13 +1113,15 @@ impl Context<'_> {
                             continue;
                         }
 
-                        if group.group.is_some_and(|definition| {
-                            crate::common::effect_plan::terminal_composite(
-                                definition,
-                                1,
-                                self.capture || !current.drawing.transitions().is_empty(),
-                            )
-                        }) {
+                        if !has_feedback
+                            && group.group.is_some_and(|definition| {
+                                crate::common::effect_plan::terminal_composite(
+                                    definition,
+                                    1,
+                                    self.capture || !current.drawing.transitions().is_empty(),
+                                )
+                            })
+                        {
                             if group.scheduled.is_some() {
                                 self.defer_composite(
                                     current,
@@ -1109,6 +1173,39 @@ impl Context<'_> {
                             )?;
                             self.recycle_target(source)?;
                             source = processed;
+                        }
+                    }
+                    if let Some(definition) = group.group.filter(|_| has_feedback) {
+                        let capture_excluded = self.feedback_provenance.source_excluded(
+                            group.feedback_checkpoint,
+                            current.drawing,
+                            group
+                                .source_input
+                                .map(|(start, _, _)| start)
+                                .zip(current.offset.map(|offset| offset + current.next)),
+                        );
+                        source = self.apply_feedback(
+                            definition,
+                            current.drawing,
+                            source,
+                            transform,
+                            group.invert,
+                            current.feedback_live,
+                            capture_excluded,
+                            entry.at,
+                        )?;
+                        group.invert = 0.;
+                        if let Some((coverage, to_parent)) = group.mask_effect {
+                            let covered = self.effect_mask(
+                                current.drawing,
+                                coverage,
+                                to_parent,
+                                &source,
+                                Affine::IDENTITY,
+                                entry.at,
+                            )?;
+                            self.recycle_target(source)?;
+                            source = covered;
                         }
                     }
                     if let Some(clip) = group.clip {
@@ -1188,7 +1285,7 @@ impl Context<'_> {
                                 MaskMode::Luminance => CompositeOperation::LuminanceMask,
                             },
                         }));
-                        let child = self.start_stream(
+                        let mut child = self.start_stream(
                             current.drawing,
                             &definition.commands,
                             None,
@@ -1196,6 +1293,7 @@ impl Context<'_> {
                             transform * mask.transform,
                             self.scissor,
                         )?;
+                        child.feedback_live = current.feedback_live;
                         push_stack(&mut streams, child, |bytes| self.transient(bytes))?;
                     } else if group.scheduled.is_some() {
                         self.defer_composite(
@@ -1293,82 +1391,6 @@ impl Context<'_> {
             }
         }
     }
-    fn start_stream<'a>(
-        &mut self,
-        drawing: &'a FrameDrawing,
-        commands: &'a [FrameCommand],
-        offset: Option<usize>,
-        transitions_enabled: bool,
-        transform: Affine,
-        scissor: Scissor,
-    ) -> Result<Stream<'a>, GpuError> {
-        let capture = self.capture;
-        let groups = if let Some(groups) = self.offscreen.groups(commands, transitions_enabled) {
-            groups
-        } else {
-            crate::common::scopes::Proof::Owned(crate::common::scopes::GroupPlan::new(
-                commands,
-                offset,
-                drawing
-                    .transitions()
-                    .iter()
-                    .filter(|_| transitions_enabled)
-                    .map(|t| t.commands.clone()),
-                drawing
-                    .capture_exclusions()
-                    .iter()
-                    .filter(|_| capture)
-                    .cloned(),
-                |bytes| self.transient(bytes),
-            )?)
-        };
-        Ok(Stream {
-            source_crop: None,
-            retained_context: 0,
-            scheduled: false,
-            deferred: Vec::new(),
-            drawing,
-            offset,
-            transitions_enabled,
-            transition_next: drawing
-                .transitions()
-                .partition_point(|t| t.commands.start < offset.unwrap_or(0)),
-            commands,
-            groups,
-            next: 0,
-            size: self.size,
-            transform,
-            scopes: Scopes::new(Scope {
-                source_input: None,
-                group: None,
-                clip_child: None,
-                delayed: None,
-                scheduled: None,
-                shared_source: false,
-                target: Some(self.target()?),
-                effect_input: None,
-                mesh_clip: None,
-                clip: None,
-                mask: None,
-                image_mask: None,
-                effect: None,
-                mask_effect: None,
-                direct_mask_projection: false,
-                source_parent: None,
-                source_effect_transform: None,
-                source_view: None,
-                opacity: 1.,
-                invert: 0.,
-                blend: Default::default(),
-                scissor,
-                isolated: true,
-                forward_source: false,
-                early_reusable: false,
-            }),
-            pending: None,
-        })
-    }
-
     pub fn transient(&mut self, bytes: u64) -> Result<(), GpuError> {
         self.tickets.push(reserve(
             &self.budgets.transient,
@@ -1419,6 +1441,8 @@ mod effect_inputs;
 mod effect_resolution;
 #[path = "replay/effect_tail.rs"]
 mod effect_tail;
+#[path = "replay/feedback.rs"]
+mod feedback;
 #[path = "replay/macrotile.rs"]
 mod macrotile;
 #[path = "replay/source_initialization.rs"]

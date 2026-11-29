@@ -80,8 +80,8 @@ fn props_match(a: &NodeProps, b: &NodeProps) -> bool {
         anchor_x,
         anchor_y,
         appearance_origin;
-        semantics, opacity, invert, blend, capture_included, modal,
-        reveal, reveal_fade, reveal_fade_from, reveal_fade_step,
+        semantics, opacity, invert, feedback_alpha, feedback_paused, blend, capture_included, modal,
+        reveal, reveal_fade, reveal_fade_from, reveal_fade_step, reveal_fades,
         text_outline_color, text_shadow_color, color, text_gradient, background,
         border_width, border_color, corner_radius,
         mask, effect, effect_resolution_scale, mask_effect, mask_progress, mask_softness, mask_invert, mask_x, mask_y,

@@ -29,6 +29,7 @@ pub struct RecordWidget {
     pub mask: Option<PaintImageMask>,
     pub effect: Option<PaintEffect>,
     pub mask_effect: Option<PaintEffect>,
+    pub feedback: Option<FrameFeedback>,
     pub capture_included: bool,
     pub sprite_draws: Vec<(
         ResourceLease,
@@ -59,6 +60,7 @@ impl RecordWidget {
             mask: None,
             effect: None,
             mask_effect: None,
+            feedback: None,
             capture_included: true,
             resource_draws: Vec::new(),
             sprite_draws: Vec::new(),
@@ -98,6 +100,7 @@ impl Widget for RecordWidget {
         c.set_subtree_composite(self.opacity, self.invert, self.blend, self.mask.clone());
         c.set_subtree_effect(self.effect.clone());
         c.set_subtree_mask_effect(self.mask_effect.clone());
+        c.set_subtree_feedback(self.feedback.clone());
         p.replay(&self.pre)
     }
     fn paint(&mut self, c: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, p: &mut Painter<'_>) {

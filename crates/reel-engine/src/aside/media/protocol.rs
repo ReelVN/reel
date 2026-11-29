@@ -15,6 +15,7 @@ struct Sample {
     completion: Option<MediaCompletion>,
     payload: RefCell<Option<Vec<u8>>>,
     position: f64,
+    started: Value,
     work: u32,
 }
 /// One fixed transport sample. Encoding is admitted before graph traversal.
@@ -112,6 +113,17 @@ impl Media {
                     completion,
                     payload: RefCell::new(None),
                     position: position.as_secs_f64(),
+                    started: if live.video.is_some() {
+                        Value::NULL
+                    } else {
+                        Value::bool(
+                            heap.host_payload(value, Slot::Started as u32)?.as_bool() == Some(true)
+                                || self
+                                    .backend
+                                    .as_ref()
+                                    .is_some_and(|b| b.started(live.id) == Ok(true)),
+                        )
+                    },
                     work,
                 },
             );
@@ -176,7 +188,12 @@ impl MediaCapture {
     ) -> Option<Result<LogicalReference, TypedDataError>> {
         if is_cue(heap, value) {
             return Some(Ok(LogicalReference {
-                kind: "reel.media.cue".into(),
+                kind: if startup::is_start_cue(heap, value) {
+                    "reel.media.start-cue"
+                } else {
+                    "reel.media.cue"
+                }
+                .into(),
                 version: 1,
                 fields: 7,
                 payload: Vec::new(),
@@ -214,13 +231,7 @@ impl MediaCapture {
             Ok(LogicalReference {
                 kind: kind.into(),
                 version: 1,
-                fields: if kind == "reel.media.playback"
-                    && heap.host_payload(value, Slot::Duck as u32)?.tag() != ValueTag::Null
-                {
-                    7
-                } else {
-                    6
-                },
+                fields: if kind == "reel.media.playback" { 8 } else { 7 },
                 payload,
             })
         })())
@@ -268,7 +279,16 @@ impl MediaCapture {
             6 if is_cue(heap, value) => {
                 ("source".into(), heap.host_payload(value, Slot::Id as u32)?)
             }
-            6 => ("duck".into(), heap.host_payload(value, Slot::Duck as u32)?),
+            6 if sample.is_some_and(|s| s.playback.is_some()) => {
+                ("duck".into(), heap.host_payload(value, Slot::Duck as u32)?)
+            }
+            6 | 7 => (
+                "started".into(),
+                sample.map_or_else(
+                    || heap.host_payload(value, Slot::Started as u32),
+                    |s| Ok(s.started),
+                )?,
+            ),
             _ => return Err(TypedDataError::Contract("unknown media resource field")),
         })
     }
@@ -303,14 +323,16 @@ impl Media {
         header: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
         if !matches!(
-            (header.kind.as_str(), header.fields),
-            ("reel.media.cue", 7) | ("reel.media.playback", 6 | 7) | ("reel.media.terminal", 6)
+            (header.kind.as_str(), header.version, header.fields),
+            ("reel.media.cue" | "reel.media.start-cue", 1, 7)
+                | ("reel.media.playback", 1, 6 | 7 | 8)
+                | ("reel.media.terminal", 1, 6 | 7)
         ) {
             return Err(TypedDataError::Contract(
                 "media fields differ from their protocol",
             ));
         }
-        if header.kind == "reel.media.playback" && header.fields == 7 {
+        if header.kind == "reel.media.playback" && header.fields >= 7 {
             self.logical.restore_ducks = true;
         }
         let (mut playback, mut completion, cue) = match header.kind.as_str() {
@@ -334,7 +356,9 @@ impl Media {
                 },
                 false,
             ),
-            "reel.media.cue" if header.payload.is_empty() => (None, None, true),
+            "reel.media.cue" | "reel.media.start-cue" if header.payload.is_empty() => {
+                (None, None, true)
+            }
             _ => return Err(TypedDataError::Contract("unknown media protocol")),
         };
         if let Some(MediaPlayback::Audio(audio)) = &playback
@@ -354,7 +378,13 @@ impl Media {
                 .record(heap, &[("position", Value::float(0.))], &[])?
         };
         let payload = [
-            Value::int(if cue { CUE_TAG } else { TAG }),
+            Value::int(if header.kind == "reel.media.start-cue" {
+                START_CUE_TAG
+            } else if cue {
+                CUE_TAG
+            } else {
+                TAG
+            }),
             Value::NULL,
             Value::NULL,
             Value::int(0),
@@ -362,9 +392,14 @@ impl Media {
             Value::NULL,
             Value::NULL,
             Value::NULL,
+            if matches!(&playback, Some(MediaPlayback::Video(_))) {
+                Value::NULL
+            } else {
+                Value::bool(false)
+            },
         ];
         let value =
-            heap.alloc_host(fields, &payload[..if cue { 7 } else { 8 }], Some(&READONLY))?;
+            heap.alloc_host(fields, &payload[..if cue { 7 } else { 9 }], Some(&READONLY))?;
         let kind = heap.host_type(if cue {
             "reel::types::MediaCue"
         } else {
@@ -448,6 +483,12 @@ impl Media {
                     }
                     "source" if pending.cue => Slot::Id,
                     "duck" if !pending.cue => Slot::Duck,
+                    "started" if !pending.cue => {
+                        if field.tag() != ValueTag::Null {
+                            field.as_bool().ok_or(HeapError::TypeMismatch)?;
+                        }
+                        Slot::Started
+                    }
                     _ => return Err(TypedDataError::Contract("unknown media resource edge")),
                 };
                 heap.set_host_payload(value, slot as u32, field)?;
@@ -658,6 +699,27 @@ impl Media {
             let value = heap.import_handle(pending.handle)?;
             if pending.root_scope {
                 heap.set_host_payload(value, Slot::Owner as u32, current_default)?;
+            }
+            if pending.cue
+                && startup::is_start_cue(heap, value)
+                && heap.host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null
+            {
+                let source = heap.host_payload(value, Slot::Id as u32)?;
+                if heap.host_payload(source, Slot::Started as u32)?.as_bool() == Some(false)
+                    && heap.host_payload(source, Slot::Result as u32)?.tag() == ValueTag::Null
+                {
+                    let id = MediaId(
+                        heap.host_payload(source, Slot::Id as u32)?
+                            .as_int()
+                            .ok_or(AdapterError::Input("restored startup transport missing"))?
+                            as u64,
+                    );
+                    self.backend
+                        .as_ref()
+                        .ok_or(AdapterError::Input("media backend missing"))?
+                        .started(id)
+                        .map_err(|error| AdapterError::Asset(error.into()))?;
+                }
             }
             if let Some(id) = pending.id {
                 let audio = matches!(pending.playback, Some(MediaPlayback::Audio(_)));

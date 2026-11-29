@@ -191,6 +191,7 @@ impl SceneWidget {
                         })
                         .with_visible_bytes(Self::reveal_range(&view.node))
                         .with_reveal_fade(Self::reveal_fade(&view.node))
+                        .with_reveal_fades(view.node.props.reveal_fades.clone())
                         .with_style(StyleProperty::FontSize(view.node.props.font_size as f32))
                         .with_style(StyleProperty::FontWeight(
                             reel_ui::reel_text::FontWeight::new(view.node.props.font_weight as f32),
@@ -321,6 +322,7 @@ impl SceneWidget {
                 None
             },
             particle_sampler: Default::default(),
+            feedback: Default::default(),
             particle_image: matches!(view.node.kind, NodeKind::Particles(_))
                 .then(|| view.images.image_resource.clone())
                 .flatten(),
@@ -712,6 +714,11 @@ impl SceneWidget {
             {
                 Label::set_reveal_fade(&mut label, Self::reveal_fade(&view.node));
             }
+            if caption_changed
+                || this.widget.node.props.reveal_fades != view.node.props.reveal_fades
+            {
+                Label::set_reveal_fades(&mut label, view.node.props.reveal_fades.clone());
+            }
             if this.widget.node.props.font_size != view.node.props.font_size {
                 Label::insert_style(
                     &mut label,
@@ -940,6 +947,14 @@ impl SceneWidget {
             this.ctx.invalidate_input_configuration();
         }
         this.widget.projection = view.clone();
+        let props = &this.widget.node.props;
+        this.widget.feedback.configure(
+            props.feedback_alpha as f32,
+            props.feedback_paused || this.ctx.is_stashed() || !this.ctx.is_window_focused(),
+        );
+        if this.widget.feedback.running() {
+            this.ctx.request_anim_frame();
+        }
         if matches!(this.widget.node.kind, NodeKind::VirtualList(_)) {
             this.widget
                 .virtual_list

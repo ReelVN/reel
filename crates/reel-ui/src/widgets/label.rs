@@ -3,6 +3,7 @@
 
 use std::any::TypeId;
 use std::mem::Discriminant;
+use std::sync::Arc;
 
 use accesskit::{Node, Role};
 use reel_core::text::Text;
@@ -57,6 +58,7 @@ pub struct Label {
     text: Text,
     visible_bytes: Option<std::ops::Range<usize>>,
     reveal_fade: Option<crate::core::RevealFade>,
+    reveal_fades: Arc<[crate::core::RevealFadeRange]>,
     fade_graphemes: Vec<usize>,
     paint_viewport: Option<Rect>,
     paint_line_range: std::ops::Range<usize>,
@@ -226,6 +228,7 @@ impl Label {
             text: Text::from(text.into()),
             visible_bytes: None,
             reveal_fade: None,
+            reveal_fades: Arc::default(),
             fade_graphemes: Vec::new(),
             paint_viewport: None,
             paint_line_range: 0..0,
@@ -275,23 +278,49 @@ impl Label {
         self.index_fade_graphemes();
         self
     }
+    /// Set independent main-text opacity ranges without splitting or reshaping text.
+    /// Ranges use validated scalar byte boundaries and include touched graphemes.
+    pub fn with_reveal_fades(mut self, fades: Arc<[crate::core::RevealFadeRange]>) -> Self {
+        self.reveal_fades = fades;
+        self.index_fade_graphemes();
+        self
+    }
     fn index_fade_graphemes(&mut self) {
-        if self.reveal_fade.is_none() {
+        if self.reveal_fade.is_none() && self.reveal_fades.is_empty() {
             self.fade_graphemes = Vec::new();
             return;
         }
         self.fade_graphemes.clear();
-        if self.reveal_fade.is_some() {
-            self.fade_graphemes
-                .extend(self.text.grapheme_indices(true).map(|(i, _)| i));
-        }
+        self.fade_graphemes
+            .extend(self.text.grapheme_indices(true).map(|(i, _)| i));
     }
     /// Update only painting and input eligibility; no shaping/layout work.
     pub fn set_reveal_fade(this: &mut WidgetMut<'_, Self>, fade: Option<crate::core::RevealFade>) {
         if this.widget.reveal_fade != fade {
-            let was_enabled = this.widget.reveal_fade.is_some();
+            let was_enabled =
+                this.widget.reveal_fade.is_some() || !this.widget.reveal_fades.is_empty();
             this.widget.reveal_fade = fade;
-            if !was_enabled || fade.is_none() {
+            let enabled = fade.is_some() || !this.widget.reveal_fades.is_empty();
+            if was_enabled != enabled {
+                this.widget.index_fade_graphemes();
+            }
+            this.ctx.request_paint_only();
+            this.ctx.request_accessibility_update();
+        }
+    }
+
+    /// Update range opacity and input eligibility while retaining the cached shape,
+    /// line breaks and grapheme index. The author boundary admits at most 32 ranges.
+    pub fn set_reveal_fades(
+        this: &mut WidgetMut<'_, Self>,
+        fades: Arc<[crate::core::RevealFadeRange]>,
+    ) {
+        if this.widget.reveal_fades != fades {
+            let was_enabled =
+                this.widget.reveal_fade.is_some() || !this.widget.reveal_fades.is_empty();
+            this.widget.reveal_fades = fades;
+            let enabled = this.widget.reveal_fade.is_some() || !this.widget.reveal_fades.is_empty();
+            if was_enabled != enabled {
                 this.widget.index_fade_graphemes();
             }
             this.ctx.request_paint_only();
@@ -806,9 +835,12 @@ impl Label {
     }
     fn link_visible(&self, index: usize) -> bool {
         self.text.links().get(index).is_some_and(|link| {
-            if self
-                .reveal_fade
-                .is_some_and(|fade| fade.alpha(&self.fade_graphemes, link.range.clone()) <= 0.)
+            if crate::core::reveal_fade_alpha(
+                self.reveal_fade,
+                &self.reveal_fades,
+                &self.fade_graphemes,
+                link.range.clone(),
+            ) <= 0.
             {
                 return false;
             }
@@ -1131,6 +1163,7 @@ impl Widget for Label {
                 }),
                 self.paint_viewport,
                 self.reveal_fade,
+                &self.reveal_fades,
                 &self.fade_graphemes,
                 1.,
                 Some(&brush),
@@ -1157,6 +1190,7 @@ impl Widget for Label {
             self.outline,
             self.paint_viewport,
             self.reveal_fade,
+            &self.reveal_fades,
             &self.fade_graphemes,
             1.,
             None,
@@ -1166,9 +1200,12 @@ impl Widget for Label {
             .hovered_link
             .or_else(|| ctx.is_focus_target().then_some(self.focused_link))
             && let Some(link) = self.text.links().get(index)
-            && self
-                .reveal_fade
-                .is_none_or(|fade| fade.alpha(&self.fade_graphemes, link.range.clone()) > 0.)
+            && crate::core::reveal_fade_alpha(
+                self.reveal_fade,
+                &self.reveal_fades,
+                &self.fade_graphemes,
+                link.range.clone(),
+            ) > 0.
             && self
                 .visible_bytes
                 .as_ref()

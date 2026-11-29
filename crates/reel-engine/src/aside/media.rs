@@ -10,12 +10,16 @@ use aside_vm::executor::{Completion, HostResponse, TaskId, WaitId};
 use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::NodeId;
 use std::{collections::VecDeque, time::Duration};
+mod api;
 mod ducking;
 mod protocol;
+mod startup;
+pub(super) use api::{describe, documentation};
 pub(in crate::aside) use protocol::MediaCapture;
 
 const TAG: i64 = -1003;
 const CUE_TAG: i64 = -1009;
+const START_CUE_TAG: i64 = -1010;
 // Cues share the result/error slots with their producer. Id retains the source,
 // and Position stores the requested threshold until settlement.
 #[repr(u32)]
@@ -28,6 +32,7 @@ enum Slot {
     Target,
     Owner,
     Duck,
+    Started,
 }
 struct Live {
     id: MediaId,
@@ -44,6 +49,8 @@ pub(super) struct Media {
     logical: protocol::Restoring,
     backend: Option<Box<dyn MediaBackend>>,
     live: Vec<Live>,
+    owner_revision: Option<(u64, u64)>,
+    owner_scan_remaining: usize,
     waits: VecDeque<(WaitId, Value)>,
     wait_charge: Option<aside_vm::HeapReservation>,
     cursor: usize,
@@ -79,6 +86,52 @@ struct SavedMedia {
     result: Option<MediaCompletion>,
 }
 impl Media {
+    fn retire_unowned(
+        &mut self,
+        heap: &mut Heap,
+        stage: &stage::StageBinding,
+    ) -> Result<bool, AdapterError> {
+        let revision = (heap.host_retirement_revision(), stage.retirement_revision);
+        if self.owner_revision != Some(revision) {
+            self.owner_revision = Some(revision);
+            self.owner_scan_remaining = self.live.len();
+        }
+
+        // Scan backwards: publishing a terminal can swap a checked entry into
+        // the unchecked prefix between turns, but never the other way around.
+        let end = self.owner_scan_remaining.min(self.live.len());
+        let start = end.saturating_sub(64);
+        for live in self.live[start..end].iter_mut().rev() {
+            if live.result.is_some() {
+                continue;
+            }
+            let value = heap.root_value(live.root)?;
+            let owner = heap.host_payload(value, Slot::Owner as u32)?;
+            if super::scopes::owner_live(heap, owner)
+                && live.target.is_none_or(|id| stage.scene.node(id).is_some())
+            {
+                continue;
+            }
+            let backend = self.backend.as_mut().expect("live media backend");
+            if live.video.is_none() {
+                // Preserve a start already accepted before this cancellation.
+                startup::observe(heap, value, backend.as_ref(), live.id)?;
+            }
+            let position = backend
+                .position(live.id)
+                .ok_or(AdapterError::Input("media transport missing"))?;
+            backend.cancel(live.id);
+            live.latest_position = position;
+            live.result = Some(MediaCompletion {
+                result: MediaResult::Cancelled,
+                position,
+            });
+            self.pending_terminals += 1;
+        }
+        self.owner_scan_remaining = start;
+        Ok(start == 0)
+    }
+
     pub(super) fn finish_batch(&mut self, task: TaskId, commit: bool) {
         for live in &mut self.live {
             if live.pending_start != Some(task) {
@@ -300,7 +353,7 @@ pub(super) fn is_cue(heap: &Heap, value: Value) -> bool {
     heap.host_payload(value, Slot::Tag as u32)
         .ok()
         .and_then(Value::as_int)
-        == Some(CUE_TAG)
+        .is_some_and(|tag| tag == CUE_TAG || tag == START_CUE_TAG)
 }
 fn position(heap: &Heap, value: Value) -> Result<Value, AdapterError> {
     let record = heap.host_payload(value, Slot::Position as u32)?;
@@ -314,6 +367,9 @@ fn publish_position(heap: &mut Heap, value: Value, position: Duration) -> Result
     observable::publish(heap, record, 0, Value::float(position.as_secs_f64()))
 }
 fn settle_cue(heap: &mut Heap, cue: Value) -> Result<bool, AdapterError> {
+    if startup::is_start_cue(heap, cue) {
+        return startup::settle(heap, cue);
+    }
     if response(heap, cue)?.is_some() {
         return Ok(true);
     }
@@ -456,7 +512,10 @@ impl SessionVm {
     }
     pub fn media_poll_after(&self) -> Option<std::time::Duration> {
         let backend = self.media.backend.as_ref().and_then(|b| b.poll_after());
-        if self.media.cue_remaining != 0 || self.media.pending_terminals != 0 {
+        if self.media.cue_remaining != 0
+            || self.media.pending_terminals != 0
+            || self.media.owner_scan_remaining != 0
+        {
             Some(Duration::ZERO)
         } else {
             backend.or_else(|| (!self.media.waits.is_empty()).then_some(Duration::from_millis(10)))
@@ -476,6 +535,11 @@ impl SessionVm {
     /// Collect transport progress and request a reactive sampling turn when a
     /// frame, cue, waiter or unpublished terminal result needs delivery.
     pub fn maintain_media(&mut self) -> Result<bool, AdapterError> {
+        // An activity must not accept startup after its owner retired while
+        // the initial queue was still preparing.
+        if !self.media.retire_unowned(self.vm.heap_mut(), &self.stage)? {
+            return Ok(true);
+        }
         let now = self.logical_time();
         let elapsed = std::time::Duration::from_secs_f64((now - self.media.last_time).max(0.));
         self.media.last_time = now;
@@ -495,33 +559,21 @@ impl SessionVm {
                     .as_mut()
                     .ok_or(AdapterError::Input("live media backend missing"))?;
                 let object = self.vm.heap().root_value(live.root)?;
-                let owner = self.vm.heap().host_payload(object, Slot::Owner as u32)?;
-                if !super::scopes::owner_live(self.vm.heap(), owner)
-                    || live
-                        .target
-                        .is_some_and(|id| self.stage.scene.node(id).is_none())
-                {
-                    let position = backend
-                        .position(live.id)
-                        .ok_or(AdapterError::Input("media transport missing"))?;
-                    backend.cancel(live.id);
-                    live.result = Some(MediaCompletion {
-                        result: MediaResult::Cancelled,
-                        position,
-                    });
-                } else {
-                    live.latest_position = backend
-                        .position(live.id)
-                        .ok_or(AdapterError::Input("media transport missing"))?;
-                    if let Some(target) = live.target
-                        && let Some(frame) = backend.take_video_frame(live.id)
-                    {
-                        self.stage.set_video_frame(target, frame)?;
-                        live.has_frame = true;
-                        changed = true;
-                    }
-                    live.result = backend.take_result(live.id);
+                if live.video.is_none() {
+                    changed |=
+                        startup::observe(self.vm.heap_mut(), object, backend.as_ref(), live.id)?;
                 }
+                live.latest_position = backend
+                    .position(live.id)
+                    .ok_or(AdapterError::Input("media transport missing"))?;
+                if let Some(target) = live.target
+                    && let Some(frame) = backend.take_video_frame(live.id)
+                {
+                    self.stage.set_video_frame(target, frame)?;
+                    live.has_frame = true;
+                    changed = true;
+                }
+                live.result = backend.take_result(live.id);
                 self.media.pending_terminals += usize::from(live.result.is_some());
             }
             if let Some(completion) = &live.result {
@@ -582,7 +634,7 @@ impl SessionVm {
     }
     /// Called with the activity clock at the shared reactive sampling boundary.
     pub(super) fn sample_media_positions(&mut self) -> Result<bool, AdapterError> {
-        if self.media.cue_remaining != 0 {
+        if self.media.cue_remaining != 0 || self.media.owner_scan_remaining != 0 {
             return Ok(false);
         }
         for _ in 0..self.media.live.len().min(64) {
@@ -861,8 +913,11 @@ impl SessionVm {
             {
                 return Err(AdapterError::Input("expected media activity"));
             }
-            if symbol == "reel::playback::at" {
-                self.start_media_cue(ticket, value, args[1])?;
+            if symbol == "reel::playback::started" {
+                startup::validate(self, value)?;
+                self.start_media_cue(ticket, value, Value::float(0.), true)?;
+            } else if symbol == "reel::playback::at" {
+                self.start_media_cue(ticket, value, args[1], false)?;
             } else if symbol == "reel::audio::queue" {
                 let source = text::read_string(self.vm.heap(), args[1], self.read_limit)?;
                 let start_position = duration(args[2])?;
@@ -991,6 +1046,7 @@ impl SessionVm {
         ticket: HostTicket,
         source: Value,
         seconds: Value,
+        started: bool,
     ) -> Result<(), AdapterError> {
         let seconds = seconds
             .as_float()
@@ -1021,7 +1077,7 @@ impl SessionVm {
         let value = heap.alloc_host(
             fields,
             &[
-                Value::int(CUE_TAG),
+                Value::int(if started { START_CUE_TAG } else { CUE_TAG }),
                 source,
                 Value::NULL,
                 Value::int(0),
@@ -1085,6 +1141,11 @@ impl SessionVm {
                 target_value,
                 owner_value,
                 Value::NULL,
+                if target_value.tag() == ValueTag::Null {
+                    Value::bool(false)
+                } else {
+                    Value::NULL
+                },
             ],
             Some(&READONLY),
         )?;
@@ -1272,6 +1333,7 @@ impl Media {
         self.cue_charge = None;
         self.cue_remaining = 0;
         self.pending_terminals = 0;
+        self.owner_scan_remaining = 0;
         if let Some(backend) = &mut self.backend {
             backend.close();
         }
@@ -1317,165 +1379,4 @@ fn audio_loop(
     } else {
         Ok(None)
     }
-}
-
-aside_host::native_documentation! {
-    pub(super) fn documentation {
-        /// Start audio playback and return an awaitable media activity immediately.
-        /// `source` is an asset path; `group` is music, voice, effects or ui.
-        /// Volume is finite and nonnegative; pan is in -1..1. All times are seconds.
-        /// `rate` defaults to 1 and is in 0.25..4; speed and pitch change together.
-        /// Positions and loop bounds use source seconds at every rate.
-        /// `start`/`end` select the playback interval; a non-null end must follow start.
-        /// With `looping: true`, `loop_start`/`loop_end` select the repeated interval.
-        /// `fade_in` ramps the initial volume; `paused: true` prepares a paused transport.
-        /// `owner` accepts a stage node or scope handle. When omitted, ownership follows
-        /// the innermost active scope, otherwise the task's inherited resource owner.
-        /// A callback inherits its event node; the main story uses the session.
-        /// Retiring the owner cancels loading and playback.
-        /// For a published, skippable line, `skip: "omit"` skips a new voice during
-        /// fast-forward before opening the asset. It returns an ended activity at `start`
-        /// with outcome "Stopped". Omit requires the voice group. Defaults to "keep".
-        /// Existing activities keep their normal transport and owner rules.
-        /// Awaiting returns "Completed" or "Stopped"; output failures and cancellation throw.
-        "reel::audio::play";
-        /// Append an audio asset to a live audio activity's playback queue.
-        /// Times are seconds. `start`/`end` select the queued interval; looping and
-        /// loop bounds apply to that queued item. The existing activity retains its owner.
-        /// Returns null after queue admission; a terminal or non-audio activity is rejected.
-        "reel::audio::queue";
-        /// Set an activity's finite, nonnegative volume, optionally ramping over
-        /// `duration` seconds. Returns the same activity without waiting for the ramp.
-        "reel::audio::volume";
-        /// Set the finite, nonnegative gain of music, voice, effects, ui or master.
-        /// `duration` is a nonnegative ramp time in seconds. Returns null after admission.
-        /// This changes the shared bus rather than creating an owned playback activity.
-        "reel::audio::group_volume";
-        /// Temporarily multiply one playback's gain while `by` is active.
-        /// Both playbacks must be audio and distinct. Gain is in 0..1.
-        /// Multiple owners multiply their gains. Repeating the call replaces
-        /// that owner's previous layer. Attack and release are seconds.
-        /// The layer retires with its owning playback and returns the target.
-        "reel::audio::duck";
-        /// Set an activity's stereo pan in -1..1, optionally ramping over `duration`
-        /// seconds. Returns the same activity without waiting for the ramp.
-        "reel::audio::pan";
-        /// Set audio content speed in 0.25..4, changing pitch with speed. A rate
-        /// of 2 consumes twice as much source content per output second.
-        /// `duration` defaults to 0; positive durations interpolate linearly in
-        /// active playback seconds. Pausing freezes the ramp, and immediate changes
-        /// apply while paused. Queued items share the transport rate. Snapshots
-        /// preserve its current value and remaining ramp. Returns the activity.
-        "reel::audio::rate";
-        /// Stop a media activity, fading out over `fade` seconds when requested.
-        /// Returns the same activity immediately; await it to observe the terminal result.
-        /// Stopping an already terminal activity preserves its recorded outcome.
-        "reel::audio::stop";
-        /// Seek a media activity to a finite, nonnegative position in seconds.
-        /// Returns null after the transport accepts the command. Position cues are
-        /// reevaluated against the updated transport cursor; terminal activities stay terminal.
-        "reel::playback::seek";
-        /// Create an awaitable cue for a finite, nonnegative transport position in seconds.
-        /// Awaiting returns true once the cursor reaches that position, or false if normal
-        /// playback ends first. Source failure or cancellation throws even at the threshold.
-        /// The cue belongs to the current scope owner and does not pause or stop playback.
-        "reel::playback::at";
-        /// Read the media transport's latest published position in seconds.
-        /// The read participates in reactive dependency tracking. Terminal activities
-        /// retain their final position; this does not wait for playback or a new frame.
-        "reel::playback::position";
-        /// Await a media activity or position cue. Ordinary `await activity` uses this
-        /// same binding. Playback yields "Completed" or "Stopped"; cues yield a bool.
-        /// Repeated awaits preserve the terminal result. Failure or owner cancellation throws.
-        "reel::audio::await";
-        /// Play a video node's source and return an awaitable media activity immediately.
-        /// `start` and optional `end` are seconds; end must follow start. Volume is finite
-        /// and nonnegative. `looping` repeats playback; `paused` prepares a paused transport.
-        /// The activity updates the supplied video node. Its owner defaults to the current
-        /// scope owner; owner retirement cancels playback. Awaiting returns "Completed" or
-        /// "Stopped", while failure and cancellation throw. Completion keeps the last frame.
-        "reel::video::play";
-    }
-}
-pub(super) fn describe(api: &mut aside_host::source::Api) {
-    use aside_compiler::semantic::TypeHint;
-    use aside_host::source::{Member, NamedType, named, nullable, number};
-    let playback_type = named("reel::types::Playback");
-    for symbol in ["reel::audio::play", "reel::video::play"] {
-        api.refine(symbol, playback_type.clone(), &[]);
-    }
-    api.refine(
-        "reel::playback::position",
-        TypeHint::Float,
-        &[("activity", playback_type.clone())],
-    );
-    for (method, result) in [
-        ("seek", TypeHint::Null),
-        ("at", named("reel::types::MediaCue")),
-    ] {
-        api.refine(
-            &format!("reel::playback::{method}"),
-            result,
-            &[("activity", playback_type.clone()), ("seconds", number())],
-        );
-    }
-    let mut playback = NamedType::new(
-        "reel::types::Playback",
-        "An awaitable audio or video playback with controls for its content timeline.",
-        ["position", "seek", "at"]
-            .into_iter()
-            .map(|method| {
-                Member::method(
-                    api.native(&format!("reel::playback::{method}"))
-                        .clone()
-                        .bound(method),
-                )
-            })
-            .collect(),
-    );
-    playback.await_result = Some(TypeHint::String);
-    playback.await_adapter = Some(api.native("reel::audio::await").clone());
-    api.types.push(playback);
-    for prefix in ["reel::audio::", "reel::video::"] {
-        let symbols = api
-            .functions
-            .iter()
-            .filter(|declaration| {
-                aside_host::source::canonical(&declaration.symbol).starts_with(prefix)
-            })
-            .map(|declaration| aside_host::source::canonical(&declaration.symbol))
-            .collect::<Vec<_>>();
-        for symbol in symbols {
-            let signature = api.native_mut(&symbol).symbol.signature.as_mut().unwrap();
-            for parameter in &mut signature.parameters {
-                parameter.ty = match parameter.name.as_str() {
-                    "activity" | "by" => playback_type.clone(),
-                    "source" | "group" => TypeHint::String,
-                    "looping" | "paused" => TypeHint::Bool,
-                    "end" | "loop_end" => nullable(number()),
-                    "skip" => TypeHint::Union(vec![
-                        TypeHint::StringLiteral("keep".into()),
-                        TypeHint::StringLiteral("omit".into()),
-                    ]),
-                    "volume" | "pan" | "fade_in" | "start" | "loop_start" | "value"
-                    | "duration" | "fade" | "rate" | "gain" | "attack" | "release" => number(),
-                    _ => parameter.ty.clone(),
-                };
-            }
-            let function = symbol.rsplit("::").next().unwrap();
-            signature.result = match function {
-                "volume" | "pan" | "stop" | "rate" | "duck" => playback_type.clone(),
-                "queue" | "group_volume" => TypeHint::Null,
-                _ => signature.result.clone(),
-            };
-        }
-    }
-    let mut cue = NamedType::new(
-        "reel::types::MediaCue",
-        "An awaitable playback-position cue. Producer retirement and transport changes settle its wait.",
-        Vec::new(),
-    );
-    cue.await_result = Some(TypeHint::Bool);
-    cue.await_adapter = Some(api.native("reel::audio::await").clone());
-    api.types.push(cue);
 }

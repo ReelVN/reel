@@ -249,6 +249,7 @@ impl SessionVm {
             "reel::video::play"
             | "reel::playback::seek"
             | "reel::playback::at"
+            | "reel::playback::started"
             | "reel::audio::play"
             | "reel::audio::queue"
             | "reel::audio::volume"

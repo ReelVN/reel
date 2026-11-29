@@ -53,6 +53,60 @@ impl RevealFade {
     }
 }
 
+/// An opacity wavefront limited to a half-open UTF-8 byte range in the main text.
+/// Endpoints are scalar boundaries within the source text. A touched grapheme is
+/// included as a whole, even when an endpoint falls inside a combining sequence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevealFadeRange {
+    /// Inclusive main-text byte start.
+    pub from: usize,
+    /// Exclusive main-text byte end; equal endpoints leave the text unchanged.
+    pub to: usize,
+    /// Opacity at the first affected grapheme, before subtracting `step`.
+    pub progress: f64,
+    /// Nonnegative opacity difference between successive affected graphemes.
+    pub step: f64,
+}
+
+/// Minimum opacity of all graphemes touched by a complete shaping cluster or
+/// source range. Independent ranges and the legacy wavefront intersect by min,
+/// regardless of their order; text outside every range remains opaque.
+///
+/// Callers validate finite progress, nonnegative step, and scalar endpoints
+/// within the source text. `graphemes` contains its cached main-text starts.
+/// Hard reveal clipping happens before this paint-only calculation.
+pub fn reveal_fade_alpha(
+    single: Option<RevealFade>,
+    ranges: &[RevealFadeRange],
+    graphemes: &[usize],
+    range: std::ops::Range<usize>,
+) -> f32 {
+    if range.is_empty() || graphemes.is_empty() {
+        return 1.;
+    }
+    let mut alpha = single.map_or(1., |fade| fade.alpha(graphemes, range.clone()));
+    let first = graphemes
+        .partition_point(|&offset| offset <= range.start)
+        .saturating_sub(1);
+    let end = graphemes.partition_point(|&offset| offset < range.end);
+    for fade in ranges {
+        if fade.from >= fade.to {
+            continue;
+        }
+        let origin = graphemes
+            .partition_point(|&offset| offset <= fade.from)
+            .saturating_sub(1);
+        let fade_end = graphemes.partition_point(|&offset| offset < fade.to);
+        let shared_end = end.min(fade_end);
+        if first.max(origin) < shared_end {
+            let last = shared_end - 1;
+            let amount = (fade.progress - (last - origin) as f64 * fade.step).clamp(0., 1.);
+            alpha = alpha.min(amount as f32);
+        }
+    }
+    alpha
+}
+
 /// Width fitting for complete text, independent of its currently revealed prefix.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TextFit {

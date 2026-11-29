@@ -32,6 +32,8 @@ pub struct CommandOwnerRange {
 /// Reliable provenance captured when a widget's cached paint is appended.
 #[derive(Clone, Debug)]
 pub struct GroupMetadata {
+    /// Live one-output feedback declaration, independent of recording ownership.
+    pub feedback: Option<crate::frame::FrameFeedback>,
     /// Index of the `PushGroup` command in this fragment.
     pub command: usize,
     /// Widget whose paint callback produced this group.

@@ -27,6 +27,7 @@ pub(in crate::gxm) fn prepare(
         effects: effect_cache,
         effect_results,
         effect_results_enabled,
+        feedback: feedback_cache,
         masks: mask_cache,
         targets: target_cache,
         coverage_targets: coverage_target_cache,
@@ -58,6 +59,10 @@ pub(in crate::gxm) fn prepare(
         effect_results,
         effect_admission: Default::default(),
         effect_pending: Vec::new(),
+        feedback_cache,
+        feedback_pending: Vec::new(),
+        feedback_provenance: Default::default(),
+        feedback_inputs: Vec::new(),
         effect_tails: Vec::new(),
         effect_pins: Vec::new(),
         effect_inputs: Vec::new(),
@@ -74,6 +79,7 @@ pub(in crate::gxm) fn prepare(
         retained_inputs: Vec::new(),
         warm,
         warmed: false,
+        warmed_capture_excluded: false,
         targets: Vec::new(),
         available_targets: Vec::new(),
         target_writes: Default::default(),
@@ -110,7 +116,15 @@ pub(in crate::gxm) fn prepare(
             .available_bytes()
             .saturating_add(budgets.targets.usage().bytes)
             .min(limits.target_bytes);
-        context.limits.target_bytes = target_capacity;
+        let history_bytes = feedback_cache.resident_bytes_unique(
+            &budgets.transient,
+            Target::allocation_identity,
+            |target, _| Ok(target.view.allocated_bytes() as u64),
+        )?;
+        // Histories are mandatory resident pixels, not reusable scratch. They
+        // reduce admission without adding phantom targets to preallocation.
+        let scratch_capacity = target_capacity.saturating_sub(history_bytes);
+        context.limits.target_bytes = scratch_capacity;
         let groups = context
             .target_cache
             .groups
@@ -151,7 +165,7 @@ pub(in crate::gxm) fn prepare(
                 1,
                 gpu.capabilities().max_texture_size,
                 &context.glyph_plan,
-                target_capacity,
+                scratch_capacity,
                 &color_cost,
                 Some(&coverage_cost),
                 crate::common::target_plan::MaskExecution::Sampled,
@@ -176,10 +190,12 @@ pub(in crate::gxm) fn prepare(
                     )
                 },
             )?;
-        if bytes > target_capacity {
+        if bytes > scratch_capacity {
             return Err(GpuError::Budget {
                 domain: "offscreen targets",
-                requested: bytes,
+                requested: bytes
+                    .checked_add(history_bytes)
+                    .ok_or(GpuError::InvalidSize)?,
                 available: target_capacity,
             });
         }
@@ -191,7 +207,7 @@ pub(in crate::gxm) fn prepare(
         let bytes = context.prepare_target_plan(frame, bytes)?;
         context.effect_admission = crate::common::effect_result::Admission::new(
             bytes,
-            target_capacity,
+            scratch_capacity,
             effect_results_enabled && !capture,
         );
         context.prepare_effect_replacements()?;
@@ -216,6 +232,8 @@ pub(in crate::gxm) fn prepare(
         _glyphs: context.glyphs,
         _effects: context.effects,
         effect_pending: std::cell::RefCell::new(context.effect_pending),
+        feedback_pending: std::cell::RefCell::new(context.feedback_pending),
+        _feedback_inputs: context.feedback_inputs,
         _effect_pins: context.effect_pins,
         _effect_inputs: context.effect_inputs,
         _targets: context.targets,
@@ -226,6 +244,7 @@ pub(in crate::gxm) fn prepare(
         Ok(output) => Ok(Prepared {
             output,
             retained: context.warmed.then_some(context.warm).flatten(),
+            retained_capture_excluded: context.warmed_capture_excluded,
             _work: work,
         }),
         Err(error) => Err((error, work)),

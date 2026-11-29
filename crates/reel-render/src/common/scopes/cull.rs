@@ -43,6 +43,7 @@ mod tests {
 
     fn group(ink_bounds: InkBounds) -> FrameGroup {
         FrameGroup {
+            feedback: None,
             image_mask: None,
             effect: None,
             mask_effect: None,

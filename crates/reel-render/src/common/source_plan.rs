@@ -154,6 +154,9 @@ fn replaces_source(
     Ok(shader.descriptor.output == EffectType::Vec4 && !shader.descriptor.source_sampler)
 }
 fn ordinary(group: &FrameGroup) -> bool {
+    if group.feedback.is_some() {
+        return false;
+    }
     !(group.clip.is_some()
         || group.mask.is_some()
         || group.image_mask.is_some()

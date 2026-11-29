@@ -137,6 +137,7 @@ fn initially_paused_audio_prepares_seeks_and_resumes_before_or_after_decode() {
                 matches!(player.entries[&id].phase, Phase::Ready(..))
             });
             assert!(player.entries[&id].paused);
+            assert!(!player.started(id).unwrap());
             for _ in 0..120 {
                 player.maintain(Duration::from_millis(16));
                 assert_eq!(output.render(), 0.);
@@ -148,6 +149,7 @@ fn initially_paused_audio_prepares_seeks_and_resumes_before_or_after_decode() {
             player.maintain(Duration::from_millis(1));
             output.render() > 0.1
         });
+        assert!(player.started(id).unwrap());
         player.command(id, MediaCommand::Stop).unwrap();
         until(|| {
             player.maintain(Duration::ZERO);
@@ -216,6 +218,7 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
         matches!(player.entries[&id].phase, Phase::Playing(_))
     });
     assert!(!player.entries[&id].started);
+    assert!(!player.started(id).unwrap());
     player
         .queue_audio(
             id,
@@ -242,15 +245,18 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
     }
     assert!(!player.entries[&id].started);
     assert_eq!(player.position(id), Some(Duration::ZERO));
+    player.command(id, MediaCommand::Pause).unwrap();
     until(|| {
         control.lock().unwrap().complete_next_read();
         player.maintain(Duration::ZERO);
-        player.entries[&id].started
+        matches!(player.entries[&id].queue[0].phase, Phase::Playing(_))
     });
-    assert!(matches!(
-        player.entries[&id].queue[0].phase,
-        Phase::Playing(_)
-    ));
+    assert!(!player.started(id).unwrap());
+    assert_eq!(output.render(), 0.0);
+    player.command(id, MediaCommand::Resume).unwrap();
+    player.maintain(Duration::ZERO);
+    assert!(player.started(id).unwrap());
+    assert_eq!(player.position(id), Some(Duration::ZERO));
     until(|| output.render() > 0.1);
     player.close();
     until(|| {
@@ -258,6 +264,37 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
         !player.cleanup_pending()
     });
     assert_eq!(player.pcm_usage().bytes, 0);
+}
+
+#[test]
+fn stopping_held_audio_preserves_unstarted_result() {
+    for command in [
+        MediaCommand::Stop,
+        MediaCommand::FadeOut(Duration::from_millis(10)),
+    ] {
+        let (mut player, output) = rig();
+        let id = player.play_audio(request(false), false).unwrap();
+        until(|| {
+            player.maintain(Duration::ZERO);
+            matches!(player.entries[&id].phase, Phase::Playing(_))
+        });
+        player.commit_audio(id);
+        player.command(id, command).unwrap();
+        until(|| {
+            player.maintain(Duration::ZERO);
+            assert!(!player.started(id).unwrap());
+            assert_eq!(output.render(), 0.0);
+            player.take_result(id).is_some_and(|completion| {
+                assert_eq!(completion.result, MediaResult::Stopped);
+                true
+            })
+        });
+        player.close();
+        until(|| {
+            player.maintain(Duration::ZERO);
+            !player.cleanup_pending()
+        });
+    }
 }
 
 #[test]

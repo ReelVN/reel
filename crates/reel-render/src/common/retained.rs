@@ -68,6 +68,7 @@ enum PaintDependency<'a> {
     Raw(&'a FrameOp),
     Recording(usize, Projection<'a>),
     Context,
+    Feedback(&'a FrameOp, u64, u64, f32, usize, [f64; 4]),
 }
 #[derive(serde::Serialize)]
 enum Projection<'a> {
@@ -207,6 +208,19 @@ impl Key {
                 if matches!(command.op, FrameOp::PushContext(_) | FrameOp::PopContext) {
                     return PaintDependency::Context;
                 }
+                if let FrameOp::PushGroup(group) = &command.op
+                    && let Some(feedback) = &group.feedback
+                {
+                    let b = feedback.bounds;
+                    return PaintDependency::Feedback(
+                        &command.op,
+                        feedback.generation,
+                        feedback.tick,
+                        feedback.alpha,
+                        feedback.lifetime.as_ptr() as usize,
+                        [b.x0, b.y0, b.x1, b.y1],
+                    );
+                }
                 if let Some(projection) = projection(command)
                     && let Some((source, local)) = drawing.recording(command.origin)
                 {
@@ -288,6 +302,7 @@ struct Slot<T, Q> {
     quality: Q,
     candidate: CandidateKey,
     output: Option<T>,
+    capture_excluded: bool,
     ready: bool,
     bytes: u64,
 }
@@ -345,16 +360,15 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
                 token: entry.token,
             })
     }
-    pub(crate) fn output(&self, input: &Input) -> T {
+    pub(crate) fn output(&self, input: &Input) -> (T, bool) {
         self.0
             .lock()
             .unwrap()
             .entries
             .iter()
             .find(|entry| entry.token == input.token)
-            .and_then(|entry| entry.output.as_ref())
+            .and_then(|entry| Some((entry.output.as_ref()?.clone(), entry.capture_excluded)))
             .expect("ready retained input remains active")
-            .clone()
     }
     pub(crate) fn retain(&self, plan: &Plan) {
         self.0
@@ -429,12 +443,13 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
             quality,
             candidate,
             output: None,
+            capture_excluded: false,
             ready: false,
             bytes: 0,
         });
         Ok(token)
     }
-    pub(crate) fn stage(&self, token: usize, output: T, bytes: u64) {
+    pub(crate) fn stage(&self, token: usize, output: T, bytes: u64, capture_excluded: bool) {
         let mut slots = self.0.lock().unwrap();
         let entry = slots
             .entries
@@ -442,6 +457,7 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
             .find(|entry| entry.token == token)
             .expect("admitted retained output");
         entry.output = Some(output);
+        entry.capture_excluded = capture_excluded;
         entry.ready = false;
         entry.bytes = bytes;
     }

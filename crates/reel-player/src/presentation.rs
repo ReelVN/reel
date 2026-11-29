@@ -211,7 +211,7 @@ impl Presentation {
             || self.demand.draw().expect("eligible draw"),
             |frame| frame.draw,
         );
-        let frame = if let Some(preparing) = continuation {
+        let mut frame = if let Some(preparing) = continuation {
             preparing.frame
         } else {
             match draw {
@@ -244,6 +244,7 @@ impl Presentation {
                 }
             }
         };
+        frame.retain_feedback();
         let submitted = {
             let _timing =
                 reel_core::profile::Scope::new(reel_core::profile::Phase::RenderSubmission);

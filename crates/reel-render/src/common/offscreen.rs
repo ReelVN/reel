@@ -697,7 +697,8 @@ impl Plan {
         proof: Option<&std::sync::Arc<super::scopes::Cached>>,
         mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
     ) -> Result<(Self, Vec<R>), GpuError> {
-        if width < 2
+        if super::feedback::contains(drawing.commands())
+            || width < 2
             || !drawing.transitions().is_empty()
             || capture && !drawing.capture_exclusions().is_empty()
         {

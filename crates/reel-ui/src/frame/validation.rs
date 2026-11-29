@@ -125,6 +125,7 @@ pub(super) fn validate_op(op: &FrameOp) -> Result<(), BuildErrorKind> {
         FrameOp::PushClip(c) => valid_clip(c),
         FrameOp::PushGroup(g) => {
             g.clip.as_ref().is_none_or(valid_clip)
+                && g.feedback.as_ref().is_none_or(FrameFeedback::is_valid)
                 && g.effect
                     .iter()
                     .chain(g.mask_effect.iter())

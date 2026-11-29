@@ -147,6 +147,8 @@ pub(super) fn compile_transitions(
 
 pub struct RetainBuild {
     source: Arc<FrameDrawing>,
+    feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>>,
+    feedback_capture: Option<FeedbackCapture>,
     range: Range<usize>,
     to_parent: Affine,
     next: usize,
@@ -206,6 +208,9 @@ impl RetainBuild {
             .iter()
             .filter(|r| r.start < range.end && r.end > range.start)
             .count();
+        let feedback_count = frame.commands()[range.clone()].iter()
+            .filter(|command| matches!(&command.op, FrameOp::PushGroup(group) if group.feedback.is_some()))
+            .count();
         let bytes = size_of::<Self>() as u64
             + size_of::<FrameDrawing>() as u64
             + 2 * size_of::<usize>() as u64
@@ -219,7 +224,13 @@ impl RetainBuild {
                 .map(|source| (source.mask_path.len() * size_of::<record::MaskId>()) as u64)
                 .sum::<u64>()
             + frame.inner.transition_roots.len() as u64
-            + (exclusion_count * size_of::<Range<usize>>()) as u64;
+            + (exclusion_count * size_of::<Range<usize>>()) as u64
+            + if feedback_count == 0 {
+                0
+            } else {
+                (feedback_count * 2 * size_of::<Arc<FeedbackSnapshot>>() + 2 * size_of::<usize>())
+                    as u64
+            };
         if bytes > limits.max_bytes {
             return Err(error(BuildErrorKind::Bytes));
         }
@@ -232,6 +243,24 @@ impl RetainBuild {
             }
         }
         let commands = Vec::with_capacity(range.len());
+        let feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>> = if feedback_count == 0 {
+            None
+        } else {
+            let mut selected = Vec::with_capacity(feedback_count);
+            for command in &frame.commands()[range.clone()] {
+                if let FrameOp::PushGroup(group) = &command.op
+                    && group.feedback.is_some()
+                    && let Some(snapshot) = frame.drawing().feedback_snapshot(group.owner)
+                    && !selected.iter().any(|sample| Arc::ptr_eq(sample, snapshot))
+                {
+                    selected.push(snapshot.clone());
+                }
+            }
+            Some(Arc::from(selected))
+        };
+        let feedback_capture = feedback_snapshots
+            .as_ref()
+            .map(|samples| FeedbackCapture::new(samples.clone()));
         // Numeric command ranges cannot distinguish empty siblings at the same gap.
         // Consult identities only here; the finished drawing retains no widget geometry.
         let transition_selection = frame
@@ -251,6 +280,8 @@ impl RetainBuild {
             .collect();
         Ok(Self {
             source: frame.inner.drawing.clone(),
+            feedback_snapshots,
+            feedback_capture,
             next: range.start,
             range,
             to_parent,
@@ -523,6 +554,8 @@ impl RetainBuild {
                 masks: self.masks,
                 resources,
                 transitions: self.transitions,
+                feedback_snapshots: self.feedback_snapshots,
+                _feedback_capture: self.feedback_capture,
                 accounted_bytes: self.bytes,
                 _ticket: self.ticket,
             }),

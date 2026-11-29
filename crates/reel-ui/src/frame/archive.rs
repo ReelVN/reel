@@ -947,6 +947,11 @@ impl RetainedRestore {
                     }
                 }
                 let mut command = command.clone();
+                if let FrameOp::PushGroup(group) = &mut command.op {
+                    // This also covers an in-memory archive that has not passed
+                    // through serde's skipped transient feedback field.
+                    group.feedback = None;
+                }
                 remap_command(&mut command, &build.handles)?;
                 if let FrameOp::PushGroup(group) = &command.op {
                     for (effect, coverage) in group
@@ -1041,6 +1046,8 @@ impl RetainedRestore {
                 capture_exclusions: build.capture_exclusions,
                 masks: build.masks,
                 transitions: build.transitions,
+                feedback_snapshots: None,
+                _feedback_capture: None,
                 resources,
                 accounted_bytes: build.ticket.bytes(),
                 _ticket: build.ticket,

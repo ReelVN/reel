@@ -52,6 +52,7 @@ impl CachedPaint {
             .enumerate()
             .filter_map(|(command, op)| {
                 matches!(op, imaging::record::Command::PushGroup(_)).then_some(GroupMetadata {
+                    feedback: None,
                     command,
                     owner,
                     effect_transform: crate::kurbo::Affine::IDENTITY,

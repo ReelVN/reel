@@ -95,6 +95,7 @@ struct Pending<C> {
     frame: RenderFrame,
     size: [u32; 2],
     phase: Phase<C>,
+    feedback: Option<reel_ui::frame::FeedbackCapture>,
 }
 pub struct CaptureService<C> {
     active: Option<Pending<C>>,
@@ -241,6 +242,7 @@ impl<C> CaptureService<C> {
                     frame: frame.clone(),
                     size,
                     phase: Phase::Waiting,
+                    feedback: frame.drawing().capture_feedback(),
                 });
             } else {
                 changed |= adapter.complete_capture_request(
@@ -257,6 +259,8 @@ impl<C> CaptureService<C> {
                 match backend.capture(&active.frame, active.size, &self.pool, self.wake.clone()) {
                     Ok(capture) => {
                         active.phase = Phase::Reading(capture);
+                        // The submitted readback now owns native input leases.
+                        active.feedback = None;
                         Ok(())
                     }
                     Err(error) if error.kind() == FailureKind::Pressure => Ok(()),

@@ -745,6 +745,30 @@ impl Target {
         result.trace_event(crate::profiling::TraceKind::TargetCache, "effect-pin");
         Some(result)
     }
+    /// Retain feedback through the existing physical scratch pin protocol.
+    /// Unlike effect results, history has no reusable effect-content token.
+    pub(super) fn pin_feedback(&self, pool: &BudgetPool) -> Result<Self, GpuError> {
+        let bytes = (size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64;
+        let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
+            domain: "feedback target metadata",
+            requested: bytes,
+            available: pool.available_bytes(),
+        })?;
+        let count = self
+            ._storage
+            .effect_pins
+            .get()
+            .checked_add(1)
+            .ok_or(GpuError::InvalidSize)?;
+        self._storage.effect_pins.set(count);
+        let mut result = self.clone();
+        result.clear_effect_content();
+        result.effect_pin = Some(Rc::new(EffectPin {
+            storage: self._storage.clone(),
+            _metadata: metadata,
+        }));
+        Ok(result)
+    }
     pub fn source_uv(&self, parent: [u32; 2], origin: [i32; 2]) -> [f32; 4] {
         let storage = self.view.size();
         crate::common::source_view::uv_mapping(parent, storage, origin)
@@ -754,6 +778,9 @@ impl Target {
     }
     pub fn same_allocation(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self._storage, &other._storage)
+    }
+    pub(super) fn allocation_identity(&self) -> usize {
+        Rc::as_ptr(&self._storage) as usize
     }
     pub(super) fn cache_only(&self) -> bool {
         Rc::strong_count(&self._storage) == 1

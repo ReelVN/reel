@@ -390,6 +390,32 @@ pub(super) enum NodeProperty {
     /// input subtree and independent mask keep their original resolution.
     #[aside(name = "effect_resolution_scale", ty = Any, doc_type = aside_host::source::number(), default = 1, validate = validate_effect_resolution_scale)]
     EffectResolutionScale,
+    /// Independent soft-reveal ranges in plain-text UTF-8 byte coordinates.
+    /// Null or [] disables them. At most 32 records are accepted, each with
+    /// {from: int, to: int, progress: number, step: number}; bounds are half-open,
+    /// ordered and within the text at scalar boundaries. Step is nonnegative.
+    /// Grapheme k in a range uses clamp(progress-k*step, 0, 1). Overlaps and
+    /// reveal_fade combine by minimum opacity; the hard reveal prefix still clips.
+    /// Whole-property bind/derive is supported; nested bindings are not. Replace
+    /// the collection to update it. Opacity changes repaint without reshaping.
+    #[aside(name = "reveal_fades", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Array), default = null, validate = text_fades::validate)]
+    RevealFades,
+    /// Composite the previous feedback output over the current subtree after its
+    /// color effect and inversion, before opacity, masks and blending. Finite 0..1;
+    /// zero disables feedback and releases its transient one-output history.
+    /// Native sampling is 60 Hz; repeated draws and captures do not advance it.
+    /// Logical saves retain this property, but not pixels: restoration starts
+    /// with the freshly drawn current subtree. History has no input or hit targets.
+    /// Captures reject an included feedback group while its current output or
+    /// history can contain excluded pixels. Exclude the whole group or place
+    /// screenshot-excluded UI outside this subtree.
+    #[aside(name = "feedback_alpha", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_opacity, animatable)]
+    FeedbackAlpha,
+    /// Freeze this node's feedback clock while retaining its history. Resume by
+    /// assigning false. This does not pause child activities or change input.
+    /// Pixel history remains transient across logical save restoration.
+    #[aside(name = "feedback_paused", ty = Bool, default = false)]
+    FeedbackPaused,
 }
 
 pub(super) struct StageBinding {
@@ -1069,18 +1095,26 @@ impl StageBinding {
             || !text.links().iter().any(|l| {
                 l.id == link.id
                     && node.props.reveal.is_none_or(|end| l.range.end <= end)
-                    && node.props.reveal_fade.is_none_or(|progress| {
-                        use unicode_segmentation::UnicodeSegmentation;
-                        let graphemes: Vec<_> =
-                            text.grapheme_indices(true).map(|(i, _)| i).collect();
-                        reel_ui::core::RevealFade {
-                            from: node.props.reveal_fade_from,
-                            progress,
-                            step: node.props.reveal_fade_step,
-                        }
-                        .alpha(&graphemes, l.range.clone())
-                            > 0.
-                    })
+                    && ((node.props.reveal_fade.is_none() && node.props.reveal_fades.is_empty())
+                        || {
+                            use unicode_segmentation::UnicodeSegmentation;
+                            let graphemes: Vec<_> =
+                                text.grapheme_indices(true).map(|(i, _)| i).collect();
+                            let single =
+                                node.props
+                                    .reveal_fade
+                                    .map(|progress| reel_ui::core::RevealFade {
+                                        from: node.props.reveal_fade_from,
+                                        progress,
+                                        step: node.props.reveal_fade_step,
+                                    });
+                            reel_ui::core::reveal_fade_alpha(
+                                single,
+                                &node.props.reveal_fades,
+                                &graphemes,
+                                l.range.clone(),
+                            ) > 0.
+                        })
             })
         {
             return Ok(None);
@@ -1426,6 +1460,7 @@ pub(super) fn clear(
 }
 
 pub(super) mod property_values;
+mod text_fades;
 use property_values::read_props;
 pub(super) use property_values::{
     boolean, button_kind, color, effect_stamp, mask_changed, mask_handle, mask_offset, nonnegative,

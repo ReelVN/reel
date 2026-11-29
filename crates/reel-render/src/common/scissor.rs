@@ -144,7 +144,7 @@ impl Scissor {
         size: [u32; 2],
         retained_transitions: bool,
     ) -> Option<Self> {
-        if retained_transitions || !group.filters.is_empty() {
+        if retained_transitions || group.feedback.is_some() || !group.filters.is_empty() {
             return None;
         }
         match group.composite.blend {
@@ -241,6 +241,7 @@ mod tests {
 
     fn group(ink_bounds: InkBounds) -> FrameGroup {
         FrameGroup {
+            feedback: None,
             image_mask: None,
             effect: None,
             mask_effect: None,

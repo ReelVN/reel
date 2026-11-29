@@ -117,7 +117,9 @@ pub(crate) fn source<'a>(
     storage_size: &dyn Fn([u32; 2]) -> [u32; 2],
     pool: &BudgetPool,
 ) -> Option<SourceProof<'a>> {
-    if crate::common::scopes::intersects_transition(drawing, commands.clone()) {
+    if crate::common::feedback::contains(drawing.commands().get(commands.clone())?)
+        || crate::common::scopes::intersects_transition(drawing, commands.clone())
+    {
         return None;
     }
     let mut range = commands;
