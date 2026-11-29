@@ -17,6 +17,7 @@
 | `perf prepare/run/collect/report/verify/runtime --help` | 通过发行播放器构建、测量和验证普通游戏 |
 | `frame-cost vita/emulator/host INPUT OUTPUT [LIMITS_JSON]` | 从性能日志计算分段提交间隔和各级阶段耗时的百分位数 |
 | `render-cost vita/emulator/host INPUT OUTPUT` | 分析固定帧重绘、渲染通道和目标事件、完成观测及追踪完整性 |
+| `save-inspect --saves DIRECTORY [--slot ID]` | 只读检查已提交存档，不运行剧情 |
 
 先构建编译器探针。例如运行以下命令。
 
@@ -28,6 +29,27 @@ cargo run --locked -p reel-dev -- compiler-probe lowering
 编译器探针命令目前按 Unix 路径查找可执行文件。测量 UI 时，用
 `--ignored` 或 `--include-ignored` 选择标记为忽略的用例。日志和测量结果
 写入 `target/reel-artifacts/`。
+
+`save-inspect` 复用生产 `DirectorySaves::list/read` 和 checkpoint reader，
+将 JSON 输出到标准输出；不创建目录、不写存档、不读取缩略图，也不启动
+VM 或恢复原生资源。`--slot` 指定一个逻辑槽 ID；`--max-snapshot-bytes`
+默认 16777216，沿用生产读取器的解压数据与附件上限。单个存档解码错误
+会记录在报告中，并使命令返回失败。
+
+报告含物理文件字节、元数据、读取解码微秒、脱离运行时的宿主容量、
+对象与值数量、原生资源类型，以及稳定 continuation 的帧和绑定
+（每帧最多显示 32 个绑定）。解码耗时包含文件 IO、gzip 和校验，不代表
+实际读档恢复耗时。图统计使用生产值自身的 Serialize 表示，每次只临时
+持有一个槽；值数包含根值、标量和引用条目及表键，字符串与字节内容只
+统计长度、不输出正文。宿主容量不等于进程或设备 RAM。
+目前生产记录未公开私有 SavedReading 控制状态或 executor 等待票据，
+这些字段明确报告 unavailable，不另写 header 或原生 payload 解码器。
+
+可重复传入 `--native-kind KIND`，查看指定逻辑资源的描述，例如
+`--native-kind reel.activity.clock`。这会增加命名标量字段、短字符串
+（最多 256 个 UTF-8 字节）、对象引用及引用它的表/State 字段
+（每个资源最多 32 条）。其余对象内容和不透明 payload 仍不输出。
+浮点数按生产图已保存的位模式转换。这不会创建或启动描述中的活动。
 
 `frame-cost` 读取最新的完整版本 1 帧报告。如果有更新但未写完的报告，
 命令会报错。可选的 JSON 阈值表使用微秒作为单位，例如

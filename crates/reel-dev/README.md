@@ -18,6 +18,7 @@ Run these commands from the repository root with the workspace toolchain and loc
 | `frame-cost vita/emulator/host INPUT OUTPUT [LIMITS_JSON]` | Per-segment submission intervals and nested phase percentiles from a profiling log |
 | `render-cost vita/emulator/host INPUT OUTPUT` | Fixed-frame repetitions, pass/target events, completion observations and trace integrity |
 | `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Static bytecode accounting, optionally including exported archive indexes |
+| `save-inspect --saves DIRECTORY [--slot ID]` | Read committed saves and report checkpoint structure without running a story |
 
 Build compiler probes first, for example:
 
@@ -29,6 +30,32 @@ cargo run --locked -p reel-dev -- compiler-probe lowering
 The compiler probe command currently resolves Unix executable paths. For UI
 measurements, select ignored cases with `--ignored` or `--include-ignored`.
 Logs and measurements are written under `target/reel-artifacts/`.
+
+`save-inspect` uses `DirectorySaves::list/read` and the production checkpoint
+reader. It prints JSON to stdout and never creates a directory, writes a slot,
+loads thumbnails, starts a VM, or reconstructs native resources. `--slot` selects
+one logical identifier. `--max-snapshot-bytes` defaults to 16777216 and applies
+the production decompressed-record and attachment limit. Invalid records are
+reported individually and make the command exit unsuccessfully.
+
+The report includes physical file bytes, metadata, read/decode microseconds,
+detached host capacities, object/value counts, native resource kinds, and stable
+continuation frames and bindings (at most 32 displayed bindings per frame).
+Read/decode time includes file IO, gzip and validation; it is not restore latency.
+Graph counts use the decoded production value's Serialize representation, held
+temporarily for one slot. Values count the root and scalar/reference entries,
+including table keys; byte/string payloads are counted separately and omitted
+from output. Host capacities are not process or device RAM measurements.
+The production record currently exposes neither its private SavedReading
+controls nor executor wait tickets. Those fields explicitly report unavailable;
+the tool does not introduce a second header or native-payload decoder.
+
+Repeat `--native-kind KIND` to inspect selected logical resource descriptions,
+for example `--native-kind reel.activity.clock`. This adds their named scalar
+fields, short string scalars (at most 256 UTF-8 bytes), object references and
+incoming table/State fields (at most 32 per resource). Other object contents and
+opaque payloads remain omitted. Float values use the production graph's saved
+bit pattern. This inspection does not allocate or start the described activity.
 
 `package-size` uses the ordinary distribution loader. It reports actual ASB file
 size, retained bytecode capacities, the bounded execution-page cache and module

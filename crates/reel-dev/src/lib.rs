@@ -6,6 +6,7 @@ pub mod package_size;
 pub mod performance;
 pub mod process;
 pub mod render_cost;
+pub mod save_inspect;
 
 use std::path::{Path, PathBuf};
 

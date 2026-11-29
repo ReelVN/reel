@@ -1,6 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use reel_dev::{audio, frame_cost, maintenance, package_size, performance, render_cost, root};
+use reel_dev::{
+    audio, frame_cost, maintenance, package_size, performance, render_cost, root, save_inspect,
+};
 use std::{path::PathBuf, process::Command};
 
 #[derive(Parser)]
@@ -46,6 +48,8 @@ enum Action {
         #[arg(long, value_name = "DATA_ROOT")]
         resources: Option<PathBuf>,
     },
+    /// Read committed saves without starting a story or restoring native resources.
+    SaveInspect(save_inspect::Options),
     RootNegative,
     CompilerProbe {
         probe: String,
@@ -115,6 +119,7 @@ fn main() -> Result<()> {
             output,
             resources,
         } => package_size::report_with_resources(&input, &output, resources.as_deref())?,
+        Action::SaveInspect(options) => save_inspect::report(&options)?,
         Action::RootNegative => maintenance::negative_controls()?,
         Action::CompilerProbe { probe, mode } => {
             maintenance::compiler_probe(&probe, mode.as_deref())?
@@ -131,6 +136,47 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_inspect_requires_a_directory_and_accepts_a_slot_limit() {
+        assert!(Cli::try_parse_from(["reel-dev", "save-inspect"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "reel-dev",
+                "save-inspect",
+                "--saves",
+                "saves",
+                "--max-snapshot-bytes",
+                "0"
+            ])
+            .is_err()
+        );
+        let parsed = Cli::try_parse_from([
+            "reel-dev",
+            "save-inspect",
+            "--saves",
+            "saves",
+            "--slot",
+            "manual-1",
+            "--native-kind",
+            "reel.activity.clock",
+            "--native-kind",
+            "reel.activity.running",
+            "--max-snapshot-bytes",
+            "65536",
+        ])
+        .unwrap();
+        let Action::SaveInspect(options) = parsed.command else {
+            panic!("save-inspect action");
+        };
+        assert_eq!(options.saves, PathBuf::from("saves"));
+        assert_eq!(options.slot.as_deref(), Some("manual-1"));
+        assert_eq!(
+            options.native_kind,
+            ["reel.activity.clock", "reel.activity.running"]
+        );
+        assert_eq!(options.max_snapshot_bytes, 65536);
+    }
 
     #[test]
     fn package_size_resources_is_optional_and_preserves_positionals() {
