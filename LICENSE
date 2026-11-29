@@ -1,0 +1,9 @@
+Reel licensing
+
+Original Reel code is available under your choice of the MIT License in
+LICENSE-MIT or the Apache License, Version 2.0, in LICENSE-APACHE, unless
+more specific license terms apply to a component or file.
+
+Reel UI uses the Apache License, Version 2.0, in crates/reel-ui/LICENSE.
+Third-party code, test fixtures, and assets retain their original license
+terms and copyright notices alongside the corresponding material.

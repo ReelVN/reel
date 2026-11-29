@@ -36,4 +36,4 @@ cargo build --locked --release -p reel-cli --features window
 - [浏览器预览](crates/reel-web/README.zh.md)介绍 WebGPU 播放器的构建和嵌入。
 - [贡献规则](AGENTS.zh.md)和[更新历史](CHANGELOG.zh.md)记录项目的开发约定和版本改动。
 
-许可声明见各 crate 的清单。[Reel UI](crates/reel-ui/LICENSE)采用 Apache 2.0。借用的代码和测试素材在源码旁保留各自的许可声明。
+[仓库许可证](LICENSE)说明 Reel 自有代码可在 MIT 与 Apache-2.0 中任选一种，并注明组件单独许可的范围。[Reel UI](crates/reel-ui/LICENSE)采用 Apache-2.0。第三方代码、测试样本和素材在各自目录保留原许可与版权声明。
