@@ -288,6 +288,7 @@ impl<T: Clone> Cache<T> {
         entries.prune();
     }
 
+    #[cfg(any(test, all(feature = "gxm", target_os = "vita")))]
     pub(crate) fn clear(&self) {
         let mut entries = self.entries.lock().unwrap();
         entries.values.clear();
@@ -360,10 +361,6 @@ impl<T: Clone> Cache<T> {
         self.begin_sample(owner, feedback, grid, None, Mode::Live, pool)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one feedback sample and its explicit read-only drawing identity"
-    )]
     pub(crate) fn begin_frame(
         &self,
         owner: WidgetId,
@@ -383,10 +380,6 @@ impl<T: Clone> Cache<T> {
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shared live and retained feedback admission"
-    )]
     fn begin_sample(
         &self,
         owner: WidgetId,

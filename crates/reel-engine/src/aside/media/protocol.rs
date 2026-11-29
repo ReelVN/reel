@@ -325,7 +325,7 @@ impl Media {
         if !matches!(
             (header.kind.as_str(), header.version, header.fields),
             ("reel.media.cue" | "reel.media.start-cue", 1, 7)
-                | ("reel.media.playback", 1, 6 | 7 | 8)
+                | ("reel.media.playback", 1, 6..=8)
                 | ("reel.media.terminal", 1, 6 | 7)
         ) {
             return Err(TypedDataError::Contract(

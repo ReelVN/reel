@@ -146,6 +146,10 @@ pub struct FrameCommand {
     pub op: FrameOp,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "recording and replay keep budgeted frame commands inline to avoid per-command allocations"
+)]
 pub enum FrameOp {
     PushClip(#[serde(with = "wire::ClipDef")] Clip),
     PopClip,
