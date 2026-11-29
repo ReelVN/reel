@@ -629,10 +629,15 @@ impl RenderBackend for RecordingBackend {
             rasterizes: false,
             formats: &[
                 PixelFormat::Rgba8,
+                PixelFormat::SrgbRgb8,
+                PixelFormat::SrgbRgba8,
                 PixelFormat::Bgra8,
                 PixelFormat::LinearRgba16Float,
                 PixelFormat::Bc1Rgb,
                 PixelFormat::Bc3Rgba,
+                PixelFormat::SrgbBc1Rgb,
+                PixelFormat::SrgbBc3Rgba,
+                PixelFormat::YCoCgBc3Rgb,
             ],
             effects: &[
                 RenderEffect::Groups,

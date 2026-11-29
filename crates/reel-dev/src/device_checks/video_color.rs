@@ -1,23 +1,17 @@
 //! Device readback oracle for planar and direct NV12 color conversion.
-use super::{DeviceBackend, Error, Result, log, r01_fixture};
+use super::{DeviceBackend, Error, Result, color_capture, log, r01_fixture};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
     image::{Yuv420Image, Yuv420Layout, Yuv420Storage, YuvColor, YuvMatrix, YuvTransfer},
-    wake::WakeSignal,
 };
-use reel_render::RenderBackend;
-use reel_render::capture::{CaptureBackend, CaptureEncoding};
 use reel_ui::{
     frame::{FrameBuild, FrameInfo, RenderFrame},
     imaging::record::Scene,
     kurbo::{Affine, Rect},
     resources::ResourceRegistry,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
 const SAMPLES: [[u8; 3]; 16] = [
     [0, 128, 128],
@@ -167,25 +161,11 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                 for layout in [Yuv420Layout::Planar, Yuv420Layout::Nv12] {
                     id += 1;
                     let frame = frame(&pool, color, layout, id)?;
-                    let mut capture =
-                        renderer.capture(&frame, SIZE, &pool, WakeSignal::new(|| {}))?;
-                    let start = Instant::now();
-                    let pixels = loop {
-                        if let Some(pixels) = renderer.poll_capture(&mut capture, 4096)? {
-                            break pixels;
-                        }
-                        if start.elapsed() > Duration::from_secs(10) {
-                            return Err("video color capture timeout".into());
-                        }
-                        std::thread::sleep(Duration::from_millis(1));
-                    };
-                    if pixels.encoding != CaptureEncoding::Linear {
-                        return Err("expected linear GXM readback".into());
-                    }
+                    let pixels = color_capture::capture(renderer, frame, SIZE)?;
                     for (index, sample) in SAMPLES.into_iter().enumerate() {
                         let offset =
                             ((index / 8 * 8 + 4) * SIZE[0] as usize + index % 8 * 8 + 4) * 4;
-                        let actual = &pixels.rgba.as_slice()[offset..offset + 4];
+                        let actual = &pixels[offset..offset + 4];
                         let expected = expected(sample, color);
                         for channel in 0..3 {
                             let distance = actual[channel].abs_diff(expected[channel]);
@@ -195,8 +175,6 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
                             }
                         }
                     }
-                    drop((pixels, capture, frame));
-                    renderer.poll(&mut Vec::new(), 32)?;
                 }
             }
         }

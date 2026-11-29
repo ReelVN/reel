@@ -138,7 +138,8 @@ impl Context<'_> {
             .storage;
         let mut target = if let Some(index) = self.available_targets.iter().rposition(|target| {
             target.view.size() == storage_size
-                && target.view.format() == texture_format
+                && (target.view.format() == texture_format
+                    || !coverage && target.view.format() == native::TextureFormat::SrgbRgba8)
                 && target.view.target_storage() == Some(storage)
         }) {
             self.available_targets.swap_remove(index)
@@ -147,6 +148,7 @@ impl Context<'_> {
             self.acquire_target(storage_size, coverage)?
         };
         target.size = self.size;
+        target.set_encoding(self.gpu, native::SurfaceEncoding::Linear)?;
         target.source_crop = None;
         target.clear_effect_content();
         target.framebuffer = target.framebuffer.with_write_region(None)?;
@@ -448,22 +450,22 @@ impl Context<'_> {
     pub(super) fn recycle_target(&mut self, mut target: Target) -> Result<(), GpuError> {
         if !target.is_effect_pinned() && target.macrotile_extent().is_none() {
             target.clear_effect_content();
-            target.framebuffer = target
-                .framebuffer
-                .with_write_region(None)
-                .map_err(|error| {
-                    #[cfg(feature = "profiling")]
-                    {
-                        let mut data = target.trace_data();
-                        data.label = "return-region-error";
-                        data.status = crate::profiling::TraceStatus::Error;
-                        crate::profiling::record_trace(
-                            crate::profiling::TraceKind::TargetRecycle,
-                            data,
-                        );
-                    }
-                    error
-                })?;
+            target.framebuffer =
+                target
+                    .framebuffer
+                    .with_write_region(None)
+                    .inspect_err(|_error| {
+                        #[cfg(feature = "profiling")]
+                        {
+                            let mut data = target.trace_data();
+                            data.label = "return-region-error";
+                            data.status = crate::profiling::TraceStatus::Error;
+                            crate::profiling::record_trace(
+                                crate::profiling::TraceKind::TargetRecycle,
+                                data,
+                            );
+                        }
+                    })?;
             target.effect_cache_allowed = true;
             #[cfg(feature = "profiling")]
             {

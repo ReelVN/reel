@@ -50,8 +50,8 @@ impl<'a> Paint<'a> {
             image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
             image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
             match image.format {
-                Some(PixelFormat::Bc1Rgb) => 1.,
-                Some(PixelFormat::Bc3Rgba) => 2.,
+                Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
+                Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
                 _ => 0.,
             },
             f32::from(quality == ImageQuality::Low),

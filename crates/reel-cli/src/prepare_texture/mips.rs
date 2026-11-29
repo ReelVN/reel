@@ -47,8 +47,30 @@ pub(crate) fn encode(
             ..descriptor
         };
         let (blocks, level_meets_quality) = match descriptor.format {
-            TextureFormat::Rgba8 => (quantized_pixels(&linear, layer, dither).into_raw(), true),
-            TextureFormat::Bc1Rgb | TextureFormat::Bc3Rgba => quality::encode(&linear, layer)?,
+            TextureFormat::Rgba8 | TextureFormat::SrgbRgba8 => (
+                quantized_pixels(&linear, layer, dither).into_raw(),
+                quality::rgba8_acceptable(&linear, descriptor.format.is_srgb()),
+            ),
+            TextureFormat::LinearRgba16Float => {
+                let precision = quality::precision::choose(&linear);
+                let mut pixels =
+                    Vec::with_capacity(layer.byte_len().map_err(|e| e.to_string())? as usize);
+                for y in 0..padded[1] {
+                    for x in 0..padded[0] {
+                        let pixel =
+                            linear.get_pixel(x.min(linear.width() - 1), y.min(linear.height() - 1));
+                        for value in quality::precision::pixel(pixel.0, precision) {
+                            pixels.extend_from_slice(&half::f16::from_f32(value).to_le_bytes());
+                        }
+                    }
+                }
+                (pixels, true)
+            }
+            TextureFormat::YCoCgBc3Rgb => quality::ycocg::encode(&linear, layer)?,
+            TextureFormat::Bc1Rgb
+            | TextureFormat::Bc3Rgba
+            | TextureFormat::SrgbBc1Rgb
+            | TextureFormat::SrgbBc3Rgba => quality::encode(&linear, layer)?,
             _ => unreachable!("offline format"),
         };
         meets_quality &= level_meets_quality;
@@ -77,6 +99,27 @@ pub(crate) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_checks_dark_averages_created_by_lower_mips() {
+        let linear = image::Rgba32FImage::from_fn(16, 8, |x, _| {
+            let value = (x % 2) as f32 / 255.;
+            image::Rgba([value, value, value, 1.])
+        });
+        assert!(quality::rgba8_acceptable(&linear, false));
+        let options = Options {
+            gxm_layout: true,
+            mipmaps: true,
+            fallback: Some(Fallback::Rgba8),
+            ..Default::default()
+        };
+        let (descriptor, pixels) =
+            encode_fallback(&linear, TextureLayout::identity([16, 8]), options, false).unwrap();
+        assert_eq!(descriptor.format, TextureFormat::SrgbRgba8);
+        assert_eq!(descriptor.mip_count, 5);
+        descriptor.validate(pixels.len()).unwrap();
+        assert!(encode(&linear, descriptor, Dither::None).unwrap().1);
+    }
+
     #[test]
     fn chain_preserves_premultiplied_edges_and_morton_tail_extents() {
         for format in [Format::Rgba8, Format::Bc3] {

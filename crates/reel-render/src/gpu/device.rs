@@ -21,6 +21,7 @@ type DriverFault = wgpu::Error;
 type DriverFault = str;
 
 pub struct Gpu {
+    pub(super) image_decoder: Arc<std::sync::OnceLock<super::image_decode::Decoder>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: wgpu::Adapter,
@@ -36,6 +37,7 @@ pub struct Gpu {
 impl Clone for Gpu {
     fn clone(&self) -> Self {
         Self {
+            image_decoder: self.image_decoder.clone(),
             device: self.device.clone(),
             queue: self.queue.clone(),
             adapter: self.adapter.clone(),
@@ -132,6 +134,7 @@ impl Gpu {
             remember_driver_error(&capture, error);
         }));
         Ok(Self {
+            image_decoder: Default::default(),
             device,
             queue,
             adapter,

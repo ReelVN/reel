@@ -15,7 +15,7 @@ impl Device {
         #[cfg(feature = "profiling")]
         {
             let data = self.draw_trace_data(&draw);
-            return self.observe("native-draw", data, || self.native.draw(draw));
+            self.observe("native-draw", data, || self.native.draw(draw))
         }
         #[cfg(not(feature = "profiling"))]
         self.native.draw(draw)
@@ -40,7 +40,7 @@ impl Device {
                 count: 1,
                 ..Default::default()
             };
-            return self.observe("native-clear", data, || self.native.clear(target, color));
+            self.observe("native-clear", data, || self.native.clear(target, color))
         }
         #[cfg(not(feature = "profiling"))]
         self.native.clear(target, color)
@@ -78,7 +78,7 @@ impl Device {
         #[cfg(feature = "profiling")]
         {
             let data = self.draw_trace_data(&draw);
-            return self.observe(label, data, || self.native.draw_filtered(draw, filter));
+            self.observe(label, data, || self.native.draw_filtered(draw, filter))
         }
         #[cfg(not(feature = "profiling"))]
         self.native.draw_filtered(draw, filter)

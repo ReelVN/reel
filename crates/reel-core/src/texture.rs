@@ -1,8 +1,24 @@
-//! Portable, linear-premultiplied texture storage and its offline file envelope.
+//! Portable texture storage, its linear-premultiplied sampling contract and file envelope.
 //! BC payloads carry an explicit block layout selected by offline target preparation.
 use crate::budget::OwnedBytes;
+
+/// Inverse of the opaque YCoCg BC3 upload codec, before RGBA8 cache rounding.
+/// Input is a BC3 sample with gamma conversion and filtering disabled. Both
+/// color endpoints carry the same blue five-bit scale code (0, 1, or 3).
+pub fn ycocg_to_srgb(sample: [f32; 4]) -> [f32; 4] {
+    let scale = (sample[2] * 31.).round() + 1.;
+    let co = (sample[0] - 128. / 255.) / scale;
+    let cg = (sample[1] - 128. / 255.) / scale;
+    let y = sample[3];
+    [
+        (y + co - cg).clamp(0., 1.),
+        (y + cg).clamp(0., 1.),
+        (y - co - cg).clamp(0., 1.),
+        1.,
+    ]
+}
 /// Original source-channel transfer function, retained for numeric coverage.
-/// Prepared texture storage itself is always linear premultiplied.
+/// The texture format independently declares how stored RGB becomes linear premultiplied color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColorEncoding {
     /// Source channels use the sRGB transfer function.
@@ -28,6 +44,18 @@ pub enum TextureFormat {
     Rgb8,
     /// One byte per texel indexing the texture's linear-premultiplied RGBA8 palette.
     Indexed8Rgba,
+    /// Opaque sRGB RGB in eight-byte BC1 blocks; decode RGB before filtering.
+    SrgbBc1Rgb,
+    /// BC3 whose RGB encodes linear-premultiplied color through sRGB; alpha is linear.
+    SrgbBc3Rgba,
+    /// Opaque sRGB channels in RGB byte order; decode RGB before filtering.
+    SrgbRgb8,
+    /// Four sRGB-encoded premultiplied RGB and linear alpha bytes in RGBA order.
+    SrgbRgba8,
+    /// Opaque single-level YCoCg in BC3; decode to sRGB RGBA8 before filtering.
+    /// R/G store centered chroma, B's identical RGB565 endpoints store scale,
+    /// and the BC3 alpha plane stores luma. This is an upload codec, not RGBA.
+    YCoCgBc3Rgb,
 }
 impl TextureFormat {
     /// Width and height of one independently stored unit.
@@ -37,10 +65,10 @@ impl TextureFormat {
     /// Bytes in one pixel or compressed block.
     pub const fn block_bytes(self) -> u64 {
         match self {
-            Self::Rgba8 | Self::Bgra8 => 4,
-            Self::LinearRgba16Float | Self::Bc1Rgb => 8,
-            Self::Bc3Rgba => 16,
-            Self::Rgb8 => 3,
+            Self::Rgba8 | Self::Bgra8 | Self::SrgbRgba8 => 4,
+            Self::LinearRgba16Float | Self::Bc1Rgb | Self::SrgbBc1Rgb => 8,
+            Self::Bc3Rgba | Self::SrgbBc3Rgba | Self::YCoCgBc3Rgb => 16,
+            Self::Rgb8 | Self::SrgbRgb8 => 3,
             Self::Indexed8Rgba => 1,
         }
     }
@@ -54,7 +82,18 @@ impl TextureFormat {
     }
     /// Whether storage units cover four-by-four texels instead of one pixel.
     pub const fn is_compressed(self) -> bool {
-        matches!(self, Self::Bc1Rgb | Self::Bc3Rgba)
+        matches!(
+            self,
+            Self::Bc1Rgb | Self::Bc3Rgba | Self::SrgbBc1Rgb | Self::SrgbBc3Rgba | Self::YCoCgBc3Rgb
+        )
+    }
+    /// Whether the sampler decodes stored RGB through sRGB before linear filtering.
+    /// Alpha, when present, remains linear and the sampled color is premultiplied.
+    pub const fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            Self::SrgbBc1Rgb | Self::SrgbBc3Rgba | Self::SrgbRgb8 | Self::SrgbRgba8
+        )
     }
     /// Packed bytes per storage block row, before an adapter's copy alignment.
     pub fn row_bytes(self, width: u32) -> Option<u64> {
@@ -76,6 +115,11 @@ impl TextureFormat {
             Self::Bc3Rgba => 4,
             Self::Rgb8 => 5,
             Self::Indexed8Rgba => 6,
+            Self::SrgbBc1Rgb => 7,
+            Self::SrgbBc3Rgba => 8,
+            Self::SrgbRgb8 => 9,
+            Self::SrgbRgba8 => 10,
+            Self::YCoCgBc3Rgb => 11,
         }
     }
     fn from_code(code: u32) -> Result<Self, TextureError> {
@@ -87,6 +131,11 @@ impl TextureFormat {
             4 => Ok(Self::Bc3Rgba),
             5 => Ok(Self::Rgb8),
             6 => Ok(Self::Indexed8Rgba),
+            7 => Ok(Self::SrgbBc1Rgb),
+            8 => Ok(Self::SrgbBc3Rgba),
+            9 => Ok(Self::SrgbRgb8),
+            10 => Ok(Self::SrgbRgba8),
+            11 => Ok(Self::YCoCgBc3Rgb),
             _ => Err(TextureError::Format),
         }
     }
@@ -206,7 +255,7 @@ pub struct TextureDescriptor {
     pub storage_layout: TextureStorageLayout,
     /// Number of packed mip levels, beginning at the base storage extent.
     pub mip_count: u32,
-    /// Native sample storage; all prepared color channels are linear premultiplied.
+    /// Stored channels and the decoding needed to sample linear premultiplied color.
     pub format: TextureFormat,
     /// Author coordinates and visible/allocated texture extents.
     pub layout: TextureLayout,
@@ -231,6 +280,31 @@ impl std::fmt::Display for TextureError {
 }
 impl std::error::Error for TextureError {}
 impl TextureDescriptor {
+    /// Storage published to ordinary samplers after an upload codec is decoded.
+    /// A YCoCg source is single-level and opaque. Its cache uses an eight-texel
+    /// row alignment shared by both adapters, without power-of-two padding.
+    pub fn sampled_descriptor(self) -> Result<Self, TextureError> {
+        if self.format != TextureFormat::YCoCgBc3Rgb {
+            return Ok(self);
+        }
+        self.byte_len()?;
+        let [width, height] = self.layout.content_size;
+        Ok(Self {
+            format: TextureFormat::SrgbRgba8,
+            storage_layout: TextureStorageLayout::Linear,
+            layout: TextureLayout {
+                storage_size: [
+                    width
+                        .checked_next_multiple_of(8)
+                        .ok_or(TextureError::Dimensions)?,
+                    height,
+                ],
+                ..self.layout
+            },
+            ..self
+        })
+    }
+
     /// Byte length of a complete indexed RGBA8 palette.
     pub const PALETTE_BYTES: usize = 256 * 4;
 
@@ -258,7 +332,10 @@ impl TextureDescriptor {
         }
         if matches!(
             self.format,
-            TextureFormat::Rgb8 | TextureFormat::Indexed8Rgba
+            TextureFormat::Rgb8
+                | TextureFormat::SrgbRgb8
+                | TextureFormat::Indexed8Rgba
+                | TextureFormat::YCoCgBc3Rgb
         ) && self.mip_count != 1
         {
             return Err(TextureError::Dimensions);
@@ -322,8 +399,8 @@ impl TextureDescriptor {
         }
     }
 }
-/// A checked, fully accounted CPU payload. All colors are linear premultiplied;
-/// encoding the original sRGB pixels is the offline tool's responsibility.
+/// A checked, fully accounted CPU payload. The format declares how to decode
+/// stored channels into linear premultiplied color before ordinary sampling.
 #[derive(Debug)]
 pub struct TexturePayload {
     descriptor: TextureDescriptor,
@@ -456,6 +533,53 @@ impl TextureHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_transfer_formats_round_trip_and_upload_codec_has_one_level() {
+        for (format, bytes) in [
+            (TextureFormat::SrgbBc1Rgb, 64),
+            (TextureFormat::SrgbBc3Rgba, 128),
+            (TextureFormat::SrgbRgb8, 384),
+            (TextureFormat::SrgbRgba8, 512),
+            (TextureFormat::YCoCgBc3Rgb, 128),
+        ] {
+            let descriptor = TextureDescriptor {
+                format,
+                storage_layout: if format.is_compressed() {
+                    TextureStorageLayout::GxmBcMorton
+                } else {
+                    TextureStorageLayout::Linear
+                },
+                mip_count: 1,
+                source_encoding: ColorEncoding::Srgb,
+                layout: TextureLayout {
+                    logical_size: [26, 14],
+                    content_size: [13, 7],
+                    storage_size: [16, 8],
+                },
+            };
+            assert_eq!(descriptor.byte_len(), Ok(bytes));
+            let header = TextureHeader::new(descriptor, bytes).unwrap();
+            assert_eq!(TextureHeader::decode(&header.encode()), Ok(header));
+            if format == TextureFormat::YCoCgBc3Rgb {
+                let sampled = descriptor.sampled_descriptor().unwrap();
+                assert_eq!(sampled.format, TextureFormat::SrgbRgba8);
+                assert_eq!(sampled.layout.storage_size, [16, 7]);
+                assert_eq!(sampled.layout.logical_size, [26, 14]);
+                assert_eq!(sampled.byte_len(), Ok(448));
+                assert_eq!(
+                    TextureDescriptor {
+                        mip_count: 2,
+                        ..descriptor
+                    }
+                    .byte_len(),
+                    Err(TextureError::Dimensions)
+                );
+            } else {
+                assert_eq!(descriptor.sampled_descriptor(), Ok(descriptor));
+            }
+        }
+    }
+
     #[test]
     fn morton_order_is_explicit_validated_and_rectangular() {
         let layout = TextureStorageLayout::GxmBcMorton;

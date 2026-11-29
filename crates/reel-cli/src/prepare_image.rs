@@ -182,9 +182,9 @@ fn workspace(
             ];
             let stored_pixels = u128::from(storage[0]) * u128::from(storage[1]);
             // Pinned image/texture converter: source RGBA8 + linear RGBA32F
-            // conversion, float-to-padded RGBA8, then bounded BC/envelope vectors.
+            // conversion, up to padded RGBA16F, then bounded BC/envelope vectors.
             (tile_pixels * 24)
-                .max(tile_pixels * 16 + stored_pixels * 4)
+                .max(tile_pixels * 16 + stored_pixels * 8)
                 .max(
                     if matches!(options.format, crate::prepare_texture::Format::Rgba8) {
                         0

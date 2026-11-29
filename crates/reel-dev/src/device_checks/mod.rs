@@ -13,6 +13,7 @@ mod present_color;
 mod r01_fixture;
 mod render_contracts;
 mod scenes;
+mod texture_codec;
 mod video_color;
 
 use crate::options::{Check, Options};
@@ -101,6 +102,7 @@ fn renderer_checks(selected: Check) -> Result {
             render_contracts::run(&mut renderer, None)
         }
         Check::VideoColor => video_color::run(&mut renderer),
+        Check::TextureCodec => texture_codec::run(&mut renderer),
         Check::BlendColor => blend_color::run(&mut renderer),
         Check::CompositeColor | Check::CompositeReference => {
             composite_color::run(&mut renderer, selected == Check::CompositeReference)

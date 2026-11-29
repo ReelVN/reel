@@ -8,8 +8,11 @@ use std::path::Path;
 pub(crate) mod mips;
 mod palette;
 pub(crate) mod quality;
+mod selection;
 
-/// `Auto` uses BC1 for opaque images and BC3 for images with transparency.
+/// `Auto` begins with BC1 for opaque images and BC3 for images with transparency.
+/// Vita resource rules check all candidates against the unquantized source and
+/// may retain RGBA16F when 8-bit storage itself exceeds the quality threshold.
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -25,7 +28,8 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Fallback {
-    /// Preserve the resized image, with RGBA8 as the final fallback.
+    /// Preserve the resized image with an 8-bit fallback. Vita `Auto` may use
+    /// RGBA16F when 8-bit channel quantization itself exceeds the quality threshold.
     Rgba8,
 }
 
@@ -148,7 +152,7 @@ pub(crate) fn prepare_scaled_bounded(
     // and float destination (16 B/px); apply_color_space then works in place.
     // Triangle resize keeps original float pixels, width*new_height float
     // intermediate, float result and a growing f32 weight vector (<=8 B/axis).
-    // Quantization holds float content and padded RGBA8. BC fitting and quality
+    // Quantization holds float content and up to padded RGBA16F. BC fitting and quality
     // measurement retain the float reference, candidate blocks and RGBA scratch.
     let original_pixels = u128::from(logical[0]) * u128::from(logical[1]);
     let content_pixels = u128::from(content[0]) * u128::from(content[1]);
@@ -162,7 +166,19 @@ pub(crate) fn prepare_scaled_bounded(
     } else {
         0
     };
-    let quantize = content_pixels * 16 + stored_pixels.max(fallback_pixels) * 4;
+    let pixel_bytes = if options.gxm_layout
+        && matches!(options.format, Format::Auto)
+        && options.fallback.is_some()
+    {
+        8
+    } else {
+        4
+    };
+    // A successful upload codec remains live while its ordinary fallback is
+    // prepared for the archive-size comparison.
+    let cached_candidate = if pixel_bytes == 8 { stored_pixels } else { 0 };
+    let quantize =
+        content_pixels * 16 + stored_pixels.max(fallback_pixels) * pixel_bytes + cached_candidate;
     let encode = if !matches!(options.format, Format::Rgba8) {
         // The float reference and baseline blocks survive one candidate's fit
         // and decode.
@@ -217,6 +233,11 @@ pub(crate) fn indexed_workspace(content: [u32; 2], storage: [u32; 2], options: O
         u128::from(content[0]) * u128::from(content[1]) * 16
             + palette::workspace_bytes(content, storage, true)
             + quality::scratch_bytes(content[0])
+            + if matches!(options.format, Format::Rgba8) {
+                0
+            } else {
+                u128::from(storage[0]) * u128::from(storage[1])
+            }
     } else {
         0
     }
@@ -236,10 +257,50 @@ pub(crate) fn prepare_decoded(
 
 fn encode_texture(
     linear: &image::Rgba32FImage,
-    descriptor: TextureDescriptor,
+    mut descriptor: TextureDescriptor,
     options: Options,
 ) -> Result<(TextureDescriptor, Vec<u8>), String> {
-    let (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither)?;
+    if matches!(options.format, Format::Rgba8) {
+        return mips::encode(linear, descriptor, options.dither)
+            .map(|(pixels, _)| (descriptor, pixels));
+    }
+    let automatic =
+        options.gxm_layout && matches!(options.format, Format::Auto) && options.fallback.is_some();
+    // Linear eight-bit storage cannot recover missing shadow levels by fitting
+    // BC endpoints harder. Start with the same-sized sRGB candidate in that case.
+    if automatic && !quality::rgba8_acceptable(linear, false) {
+        descriptor.format = if descriptor.format == TextureFormat::Bc1Rgb {
+            TextureFormat::SrgbBc1Rgb
+        } else {
+            TextureFormat::SrgbBc3Rgba
+        };
+    }
+    let (mut blocks, mut meets_quality) = mips::encode(linear, descriptor, options.dither)?;
+    if !meets_quality
+        && !descriptor.format.is_srgb()
+        && options.gxm_layout
+        && matches!(options.format, Format::Auto)
+        && options.fallback.is_some()
+    {
+        drop(blocks);
+        descriptor.format = if descriptor.format == TextureFormat::Bc1Rgb {
+            TextureFormat::SrgbBc1Rgb
+        } else {
+            TextureFormat::SrgbBc3Rgba
+        };
+        (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither)?;
+    }
+    if !meets_quality
+        && options.gxm_layout
+        && matches!(options.format, Format::Auto)
+        && options.fallback.is_some()
+        && descriptor.mip_count == 1
+        && linear.pixels().all(|pixel| pixel[3] == 1.)
+    {
+        drop(blocks);
+        descriptor.format = TextureFormat::YCoCgBc3Rgb;
+        (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither)?;
+    }
     if meets_quality || options.fallback.is_none() {
         if options.fallback.is_some()
             && options.gxm_layout
@@ -255,6 +316,9 @@ fn encode_texture(
         {
             return Ok(packed);
         }
+        if descriptor.format == TextureFormat::YCoCgBc3Rgb {
+            return select_cached_codec(linear, descriptor, blocks, options, true);
+        }
         validate_target_extent(descriptor, options.gxm_layout)?;
         return Ok((descriptor, blocks));
     }
@@ -262,22 +326,44 @@ fn encode_texture(
     encode_fallback(linear, descriptor.layout, options, true)
 }
 
+pub(crate) use selection::select_cached_codec;
+
 pub(crate) fn encode_fallback(
     linear: &image::Rgba32FImage,
     layout: TextureLayout,
     options: Options,
     allow_lossy_palette: bool,
 ) -> Result<(TextureDescriptor, Vec<u8>), String> {
-    let format = if options.gxm_layout
+    let opaque = options.gxm_layout
         && !options.mipmaps
         && linear
             .pixels()
-            .all(|pixel| (pixel[3] * 255.).round() >= 255.)
+            .all(|pixel| (pixel[3] * 255.).round() >= 255.);
+    let format = if options.gxm_layout
+        && matches!(options.format, Format::Auto)
+        && options.fallback.is_some()
+        && !quality::rgba8_acceptable(linear, false)
     {
+        if quality::rgba8_acceptable(linear, true) {
+            if opaque {
+                TextureFormat::SrgbRgb8
+            } else {
+                TextureFormat::SrgbRgba8
+            }
+        } else {
+            TextureFormat::LinearRgba16Float
+        }
+    } else if opaque {
         TextureFormat::Rgb8
     } else {
         TextureFormat::Rgba8
     };
+    if format == TextureFormat::LinearRgba16Float {
+        let descriptor = texture_descriptor(layout, options, TextureFormat::LinearRgba16Float)?;
+        validate_target_extent(descriptor, true)?;
+        let (pixels, _) = mips::encode(linear, descriptor, Dither::None)?;
+        return Ok((descriptor, pixels));
+    }
     let fallback = texture_descriptor(layout, options, format)?;
     if options.gxm_layout
         && !options.mipmaps
@@ -292,18 +378,41 @@ pub(crate) fn encode_fallback(
         return Ok(packed);
     }
     validate_target_extent(fallback, options.gxm_layout)?;
-    if format == TextureFormat::Rgb8 {
+    if matches!(format, TextureFormat::Rgb8 | TextureFormat::SrgbRgb8) {
         let [width, height] = fallback.layout.storage_size;
         let [content_width, content_height] = fallback.layout.content_size;
         let pixels = image::RgbImage::from_fn(width, height, |x, y| {
             let at = [x.min(content_width - 1), y.min(content_height - 1)];
-            let [r, g, b, _] = quantize(linear.get_pixel(at[0], at[1]).0, options.dither, at);
-            image::Rgb([r, g, b])
+            let source = linear.get_pixel(at[0], at[1]).0;
+            if format.is_srgb() {
+                image::Rgb(std::array::from_fn(|channel| {
+                    quality::display(source[channel]).round() as u8
+                }))
+            } else {
+                let [r, g, b, _] = quantize(source, options.dither, at);
+                image::Rgb([r, g, b])
+            }
         });
         return Ok((fallback, pixels.into_raw()));
     }
-    let (pixels, _) = mips::encode(linear, fallback, options.dither)?;
-    Ok((fallback, pixels))
+    let (pixels, acceptable) = mips::encode(linear, fallback, options.dither)?;
+    if acceptable || !options.gxm_layout || !matches!(options.format, Format::Auto) {
+        return Ok((fallback, pixels));
+    }
+    drop(pixels);
+    // A lower mip can introduce dark averages absent from the base level.
+    // Validate each generated level before committing to eight-bit storage.
+    if !format.is_srgb() {
+        let srgb = texture_descriptor(layout, options, TextureFormat::SrgbRgba8)?;
+        let (pixels, acceptable) = mips::encode(linear, srgb, Dither::None)?;
+        if acceptable {
+            validate_target_extent(srgb, true)?;
+            return Ok((srgb, pixels));
+        }
+    }
+    let half = texture_descriptor(layout, options, TextureFormat::LinearRgba16Float)?;
+    validate_target_extent(half, true)?;
+    mips::encode(linear, half, Dither::None).map(|(pixels, _)| (half, pixels))
 }
 
 fn indexed_texture(
@@ -319,7 +428,7 @@ fn indexed_texture(
         return Ok(None);
     }
     if let Some(payload) = palette::encode(linear, indexed, allow_lossy)?
-        && (!allow_lossy || quality::indexed_acceptable(linear, indexed, &payload))
+        && quality::indexed_acceptable(linear, indexed, &payload)
     {
         validate_target_extent(indexed, options.gxm_layout)?;
         return Ok(Some((indexed, payload)));
@@ -482,6 +591,13 @@ pub(crate) fn prepare_linear(
             content_size[1],
             imageops::FilterType::Triangle,
         );
+        if opaque {
+            // Filtering an opaque source remains opaque; remove only float
+            // summation roundoff so arbitrary scales keep opaque codec choices.
+            for pixel in linear.pixels_mut() {
+                pixel[3] = 1.;
+            }
+        }
     }
     let descriptor = texture_descriptor(
         TextureLayout {
@@ -553,7 +669,11 @@ pub(crate) fn quantized_pixels(
     {
         let (row, padding) = row.split_at_mut(content_width);
         for (x, (output, &input)) in row.iter_mut().zip(source).enumerate() {
-            *output = quantize(input, dither, [x as u32, y as u32]);
+            *output = if descriptor.format.is_srgb() {
+                quantize_srgb(input)
+            } else {
+                quantize(input, dither, [x as u32, y as u32])
+            };
         }
         padding.fill(row[content_width - 1]);
     }
@@ -590,9 +710,36 @@ fn quantize(pixel: [f32; 4], dither: Dither, coordinates: [u32; 2]) -> [u8; 4] {
     result
 }
 
+fn quantize_srgb(pixel: [f32; 4]) -> [u8; 4] {
+    let alpha = (pixel[3].clamp(0., 1.) * 255.).round() as u8;
+    // Encoded RGB bytes may exceed the alpha byte. Their decoded *linear*
+    // values must not, including when rounding alpha down to zero.
+    let limit = quality::display(f32::from(alpha) / 255.).floor() as u8;
+    std::array::from_fn(|channel| {
+        if channel == 3 {
+            alpha
+        } else {
+            (quality::display(pixel[channel]).round() as u8).min(limit)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srgb_quantization_preserves_premultiplication_after_alpha_rounding() {
+        for step in 0..=510 {
+            let alpha = step as f32 / 510.;
+            let source = [alpha, alpha * 0.5, alpha * 0.2, alpha];
+            let bytes = quantize_srgb(source);
+            let decoded = quality::decoded_pixel(bytes, true);
+            assert!(decoded[..3].iter().all(|&channel| channel <= decoded[3]));
+            assert!((decoded[3] - alpha).abs() <= 0.5 / 255. + f32::EPSILON);
+        }
+        assert_eq!(quantize_srgb([0.001; 4]), [0; 4]);
+    }
 
     #[test]
     #[ignore = "offline package measurement"]

@@ -2,6 +2,7 @@
 //! The separate atlas sampling module adds finite numeric readback checks.
 mod adjustment;
 mod atlas_sampling;
+mod codec;
 use super::super::*;
 use crate::gpu::{DeviceGeneration, GpuLimits, resources};
 use crate::test_support::r01_fixture;

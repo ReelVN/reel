@@ -535,8 +535,8 @@ pub(crate) fn texture_metadata(
             layout.content_size[1] as f32 / layout.storage_size[1] as f32,
             f32::from(encoding == reel_ui::resources::ColorEncoding::Linear),
             match format {
-                Some(TextureFormat::Bc1Rgb) => 1.0,
-                Some(TextureFormat::Bc3Rgba) => 2.0,
+                Some(TextureFormat::Bc1Rgb | TextureFormat::SrgbBc1Rgb) => 1.0,
+                Some(TextureFormat::Bc3Rgba | TextureFormat::SrgbBc3Rgba) => 2.0,
                 _ => 0.0,
             },
         ],

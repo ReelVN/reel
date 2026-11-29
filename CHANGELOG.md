@@ -6,10 +6,13 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+## 0.4.9 — 2026-11-29
+
 - Add explicit `Node.reparent` to transfer an attached subtree without restarting its node-owned activities or media; existing `add` and same-parent `move` contracts remain unchanged.
 - Replace stale activity deadlines when rescheduling restored clocks and preserve pause/resume commands issued by the current Root during restoration.
 - Use the remaining host deadline for logical save capture instead of yielding after every work chunk.
 - Add read-only `reel-dev save-inspect` accounting for committed logical saves and selected native resource references without executing a story.
+- Compare automatic textures against the unquantized source, refine BC blocks by displayed error, and consider sRGB storage to preserve dark gradients at compact sizes. High-precision fallbacks reduce unnecessary RGB precision within the same quality limits. Opaque textures may use YCoCg BC3 with one GPU decode on upload when its archive savings justify the cache cost. Vita drawing-stream outputs preserve dark levels through sRGB writeback and half4 blending. Exports using the new formats require an updated player; explicit 8-bit rules retain their precision policy.
 - Defer input-feedback stage projection until pending derived properties settle, so text and reveal ranges update in the same batch.
 - Report per-module maximum register counts and the largest function frames in `reel-dev package-size`; these static counts do not measure runtime RAM use.
 

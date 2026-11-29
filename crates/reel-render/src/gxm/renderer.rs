@@ -5,6 +5,8 @@ mod draw;
 mod effect;
 #[path = "geometry.rs"]
 mod geometry;
+#[path = "image_decode.rs"]
+mod image_decode;
 #[path = "mask.rs"]
 mod mask;
 #[path = "ownership.rs"]
@@ -17,6 +19,8 @@ mod replay;
 mod resources;
 #[path = "target_cache.rs"]
 mod target_cache;
+#[path = "target_encoding.rs"]
+mod target_encoding;
 #[path = "targets.rs"]
 mod targets;
 use super::{Options, native, native_error};
@@ -207,6 +211,19 @@ impl Backend {
     /// Physical output dimensions used when configuring the common surface.
     pub fn output_size(&self) -> [u32; 2] {
         self.context.output_size()
+    }
+    /// Select the legacy linear output only for profiling comparisons. Drains
+    /// the previous session before changing output precision or cached views.
+    #[cfg(feature = "profiling")]
+    pub fn set_legacy_linear_output_for_profiling(&mut self, legacy: bool) -> Result<(), GpuError> {
+        self.reset_session()?;
+        self.programs.srgb_output.set(!legacy);
+        Ok(())
+    }
+    /// Whether this build enabled the experimental current-pixel blend path.
+    #[cfg(feature = "profiling")]
+    pub fn current_pixel_blending_for_profiling(&self) -> bool {
+        cfg!(feature = "gxm-tile-destination")
     }
     /// Renderer-owned domains and their shared simultaneous budget peak.
     /// Native driver allocations have separate ownership from these budgets.
@@ -529,6 +546,7 @@ impl Backend {
                     budgets: &self.budgets,
                     limits,
                 },
+                &self.programs,
                 &plan.images,
                 &mut quota,
                 &mut images,
@@ -805,36 +823,68 @@ impl RenderBackend for Backend {
             ) {
                 (true, true, true) => &[
                     PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::LinearRgba16Float,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
+                    PixelFormat::SrgbBc1Rgb,
+                    PixelFormat::SrgbBc3Rgba,
+                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, true, false) => &[
                     PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
+                    PixelFormat::SrgbBc1Rgb,
+                    PixelFormat::SrgbBc3Rgba,
+                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, false, true) => &[
                     PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
                     PixelFormat::LinearRgba16Float,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
+                    PixelFormat::SrgbBc1Rgb,
+                    PixelFormat::SrgbBc3Rgba,
+                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, false, false) => &[
                     PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
+                    PixelFormat::SrgbBc1Rgb,
+                    PixelFormat::SrgbBc3Rgba,
+                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (false, true, true) => &[
                     PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::LinearRgba16Float,
                 ],
-                (false, true, false) => &[PixelFormat::Rgba8, PixelFormat::Bgra8],
-                (false, false, true) => &[PixelFormat::Rgba8, PixelFormat::LinearRgba16Float],
-                (false, false, false) => &[PixelFormat::Rgba8],
+                (false, true, false) => &[
+                    PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
+                    PixelFormat::Bgra8,
+                ],
+                (false, false, true) => &[
+                    PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::SrgbRgba8,
+                    PixelFormat::LinearRgba16Float,
+                ],
+                (false, false, false) => &[PixelFormat::Rgba8, PixelFormat::SrgbRgb8],
             },
             effects: &[
                 RenderEffect::Groups,
@@ -1138,6 +1188,10 @@ impl crate::capture::CaptureBackend for Backend {
             return Ok(None);
         }
         let prepared = capture.prepared.take().unwrap();
+        let encoding = match prepared.output.framebuffer.encoding() {
+            native::SurfaceEncoding::Linear => crate::capture::CaptureEncoding::Linear,
+            native::SurfaceEncoding::Srgb => crate::capture::CaptureEncoding::Srgb,
+        };
         prepared.recycle_geometry(&mut self.geometry);
         let (rgba, ticket) = capture.pixels.take().unwrap();
         let rgba =
@@ -1145,7 +1199,7 @@ impl crate::capture::CaptureBackend for Backend {
         Ok(Some(crate::capture::CapturedPixels {
             size: capture.size,
             rgba,
-            encoding: crate::capture::CaptureEncoding::Linear,
+            encoding,
         }))
     }
 }

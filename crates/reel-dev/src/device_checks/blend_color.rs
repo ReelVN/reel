@@ -177,6 +177,7 @@ fn scheduled_colors(renderer: &mut DeviceBackend) -> Result {
 }
 
 fn scheduled_color_cases(renderer: &mut DeviceBackend) -> Result {
+    let batch_expected = renderer.current_pixel_blending_for_profiling();
     let reference = capture(renderer, scheduled_frame(true, 1002)?, SIZE)?;
     let mut failed = false;
     for shared in [false, true] {
@@ -201,9 +202,9 @@ fn scheduled_color_cases(renderer: &mut DeviceBackend) -> Result {
             .max()
             .unwrap_or(0);
         log(format_args!(
-            "BATCH COLOR shared={shared} batch_calls={batch_calls} changed_bytes={changed} max_error={max_error}"
+            "BATCH COLOR shared={shared} batch_expected={batch_expected} batch_calls={batch_calls} changed_bytes={changed} max_error={max_error}"
         ));
-        if batch_calls == 0 || changed != 0 {
+        if (batch_expected && batch_calls == 0) || changed != 0 {
             std::fs::write(
                 super::directory().join(format!("batch-shared-{shared}.rgba")),
                 direct,

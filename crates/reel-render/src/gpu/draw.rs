@@ -922,12 +922,14 @@ impl Context<'_> {
         let appearance = appearance_buffer
             .as_ref()
             .unwrap_or_else(|| match texture_format {
-                Some(reel_core::texture::TextureFormat::Bc1Rgb) => {
-                    &self.pipelines.block_appearance[0]
-                }
-                Some(reel_core::texture::TextureFormat::Bc3Rgba) => {
-                    &self.pipelines.block_appearance[1]
-                }
+                Some(
+                    reel_core::texture::TextureFormat::Bc1Rgb
+                    | reel_core::texture::TextureFormat::SrgbBc1Rgb,
+                ) => &self.pipelines.block_appearance[0],
+                Some(
+                    reel_core::texture::TextureFormat::Bc3Rgba
+                    | reel_core::texture::TextureFormat::SrgbBc3Rgba,
+                ) => &self.pipelines.block_appearance[1],
                 _ => &self.pipelines.plain_appearance,
             });
         let base = [
@@ -1160,8 +1162,14 @@ fn image_appearance(
             image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
             image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
             match image.texture_format {
-                Some(reel_core::texture::TextureFormat::Bc1Rgb) => 1.,
-                Some(reel_core::texture::TextureFormat::Bc3Rgba) => 2.,
+                Some(
+                    reel_core::texture::TextureFormat::Bc1Rgb
+                    | reel_core::texture::TextureFormat::SrgbBc1Rgb,
+                ) => 1.,
+                Some(
+                    reel_core::texture::TextureFormat::Bc3Rgba
+                    | reel_core::texture::TextureFormat::SrgbBc3Rgba,
+                ) => 2.,
                 _ => 0.,
             },
             f32::from(quality == ImageQuality::Low),

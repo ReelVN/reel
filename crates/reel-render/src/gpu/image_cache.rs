@@ -47,6 +47,7 @@ struct Copy {
     image: Arc<Image>,
     source: ResourceLease,
     next_row: Option<u32>,
+    _decode_input: Option<Arc<Image>>,
 }
 
 impl ImageCache {
@@ -233,6 +234,80 @@ impl ImageCache {
             if images.contains_key(&handle) {
                 continue;
             }
+            if let Some(descriptor) = item.source.texture_descriptor()
+                && descriptor.format == reel_core::texture::TextureFormat::YCoCgBc3Rgb
+            {
+                let layout = item.texture.expect("planned YCoCg input");
+                let input_bytes = layout.resident_bytes;
+                let stage_bytes = resources::texture_costs(layout).1;
+                if converted && work_remaining < input_bytes {
+                    deferred = Some(GpuError::Preparing);
+                    break;
+                }
+                let peak = item.resident + input_bytes + stage_bytes;
+                glyphs.make_room(pool, peak, limit);
+                self.make_room(pool, peak, limit);
+                if peak > limit.saturating_sub(pool.usage().bytes) {
+                    self.staging.lock().unwrap().clear();
+                }
+                let available = limit.saturating_sub(pool.usage().bytes);
+                if peak > available {
+                    deferred = Some(GpuError::Pressure {
+                        domain: "YCoCg upload",
+                        requested: peak,
+                        available,
+                    });
+                    break;
+                }
+                let output_ticket = reserve_gpu(item.resident)?;
+                let input_ticket = reserve_gpu(input_bytes)?;
+                let pixels = crate::common::image_plan::required_pixels(
+                    item.source,
+                    &budgets.transient,
+                    gpu.limits.transient_bytes,
+                )?;
+                let mut input = resources::create_texture(gpu, descriptor, layout, item.at)?;
+                input.residency = Some(input_ticket);
+                staging.copy_rows(
+                    gpu,
+                    budgets,
+                    &self.staging,
+                    (0..layout.rows, resources::texture_row_bytes(layout)),
+                    |rows, span| {
+                        resources::texture_rows(
+                            gpu,
+                            &mut encoder,
+                            (item.source, &pixels),
+                            &input,
+                            layout,
+                            rows,
+                            span,
+                        )
+                    },
+                )?;
+                let mut image = super::image_decode::decode(gpu, &mut encoder, &input, descriptor)?;
+                image.residency = Some(output_ticket);
+                image
+                    .discard_pending
+                    .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
+                image.source = Some(resources::ResourceSource {
+                    version: item.source.version().clone(),
+                    lease: item.source.downgrade(),
+                });
+                let image = Arc::new(image);
+                images.insert(handle, image.clone());
+                uploaded.push(Copy {
+                    image,
+                    source: item.source.clone(),
+                    next_row: None,
+                    _decode_input: Some(Arc::new(input)),
+                });
+                // Keep one temporary BC input per upload submission. Its flight
+                // retains that input until completion, as included in admission.
+                work_remaining = 0;
+                converted = true;
+                continue;
+            }
             let row = if item.raster_format.is_some() {
                 Some(item.minimum_staging)
             } else {
@@ -410,6 +485,7 @@ impl ImageCache {
                     image: pending.image.clone(),
                     source: item.source.clone(),
                     next_row: Some(next_row),
+                    _decode_input: None,
                 });
                 if next_row == pending.end_row {
                     images.insert(handle, pending.image.clone());
@@ -512,6 +588,7 @@ impl ImageCache {
                     image: pending.image.clone(),
                     source: item.source.clone(),
                     next_row: Some(next_row),
+                    _decode_input: None,
                 });
                 if next_row == pending.end_row {
                     images.insert(handle, pending.image.clone());
@@ -554,6 +631,7 @@ impl ImageCache {
                     image,
                     source: item.source.clone(),
                     next_row: None,
+                    _decode_input: None,
                 });
             }
         }

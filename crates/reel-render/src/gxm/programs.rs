@@ -93,7 +93,18 @@ impl Shader {
         vertex: ShaderCode<'_>,
         fragment: ShaderCode<'_>,
     ) -> Result<Self, GpuError> {
-        Self::with_clipping(context, vertex, fragment, true)
+        // These programs only produce numeric mask targets. Preparing unused
+        // sRGB output variants would consume the fixed fragment patcher pool.
+        let program = create_program_with_output(
+            context,
+            vertex,
+            fragment,
+            true,
+            false,
+            native::FragmentOutput::Patched,
+        )?;
+        let uniforms = std::array::from_fn(|index| program.uniform(NAMES[index]));
+        Ok(Self { program, uniforms })
     }
     fn with_clipping(
         context: &super::ownership::Device,
@@ -175,7 +186,11 @@ fn create_program_with_vertex(
         fragment,
         clipped,
         instanced,
-        native::FragmentOutput::Patched,
+        if cfg!(feature = "gxm-tile-destination") {
+            native::FragmentOutput::Patched
+        } else {
+            native::FragmentOutput::Adaptive
+        },
     )
 }
 
@@ -238,10 +253,12 @@ fn create_program_with_output(
     Ok(program)
 }
 pub(super) struct Programs {
+    pub(super) srgb_output: std::cell::Cell<bool>,
     pub paint: paint::PaintPrograms,
     pub composite: Shader,
     pub extended_blend: Shader,
     transition: [std::cell::OnceCell<Shader>; 2],
+    decode_ycocg: std::cell::OnceCell<Shader>,
     #[cfg(feature = "gxm-tile-destination")]
     tile: [std::cell::OnceCell<Shader>; 13],
     pub source_over: Shader,
@@ -289,8 +306,10 @@ impl Programs {
         });
         Ok(Self {
             transition: std::array::from_fn(|_| std::cell::OnceCell::new()),
+            decode_ycocg: std::cell::OnceCell::new(),
             #[cfg(feature = "gxm-tile-destination")]
             tile: std::array::from_fn(|_| std::cell::OnceCell::new()),
+            srgb_output: std::cell::Cell::new(true),
             paint: paint::PaintPrograms::new(budget),
             composite: Shader::composite(context, shader_code!("composite"))?,
             extended_blend: Shader::composite(context, shader_code!("extended_blend"))?,
@@ -406,6 +425,56 @@ impl Programs {
         Ok(slot.get().unwrap())
     }
     pub fn quad(&self, context: &super::ownership::Device, quad: Quad<'_>) -> Result<(), GpuError> {
+        self.quad_with_filter(context, quad, None)
+    }
+
+    pub(super) fn decode_ycocg(
+        &self,
+        context: &super::ownership::Device,
+        source: &native::Texture,
+        target: &native::Framebuffer,
+    ) -> Result<(), GpuError> {
+        if self.decode_ycocg.get().is_none() {
+            let shader = Shader::composite(context, shader_code!("decode_ycocg"))?;
+            assert!(
+                self.decode_ycocg.set(shader).is_ok(),
+                "single-threaded program creation"
+            );
+        }
+        let shader = self.decode_ycocg.get().unwrap();
+        let size = target.size();
+        let mut values = Values::new();
+        values.extend(shader.int("u_image", 0));
+        values.extend(shader.vec4(
+            "u_source_uv",
+            [
+                size[0] as f32 / source.size()[0] as f32,
+                size[1] as f32 / source.size()[1] as f32,
+                0.,
+                0.,
+            ],
+        ));
+        self.quad_with_filter(
+            context,
+            Quad {
+                target: NativeTarget::Framebuffer(target),
+                size,
+                shader,
+                textures: &[source],
+                values: &values,
+                blend: Blend::Replace,
+                scissor: None,
+            },
+            Some(native::TextureFilter::Nearest),
+        )
+    }
+
+    fn quad_with_filter(
+        &self,
+        context: &super::ownership::Device,
+        quad: Quad<'_>,
+        filter: Option<native::TextureFilter>,
+    ) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
         let Quad {
             target,
@@ -446,7 +515,7 @@ impl Programs {
         } else {
             values
         };
-        context.draw(Draw {
+        let draw = Draw {
             target,
             size: draw_size,
             program: &shader.program,
@@ -458,7 +527,17 @@ impl Programs {
             uniforms: values,
             blend,
             scissor: draw_scissor,
-        })?;
+        };
+        if let Some(filter) = filter {
+            context.draw_filtered(
+                draw,
+                filter,
+                #[cfg(feature = "profiling")]
+                "image-decode",
+            )?;
+        } else {
+            context.draw(draw)?;
+        }
         Ok(())
     }
     pub fn present(
@@ -594,6 +673,7 @@ impl Drop for EffectPin {
 }
 #[derive(Clone)]
 pub(super) struct Target {
+    color_views: Option<Rc<super::target_encoding::Views>>,
     pub effect_cache_allowed: bool,
     pub slot: usize,
     pub size: [u32; 2],
@@ -613,6 +693,27 @@ pub(super) struct Target {
     trace_cell: Option<u32>,
 }
 impl Target {
+    pub(super) fn set_encoding(
+        &mut self,
+        context: &super::ownership::Device,
+        encoding: native::SurfaceEncoding,
+    ) -> Result<(), GpuError> {
+        if self.framebuffer.encoding() == encoding {
+            return Ok(());
+        }
+        if self.color_views.is_none() {
+            self.color_views = Some(Rc::new(super::target_encoding::Views::new(
+                self.view.clone(),
+                self.framebuffer.clone(),
+            )));
+        }
+        (self.view, self.framebuffer) = self
+            .color_views
+            .as_ref()
+            .unwrap()
+            .select(context, encoding)?;
+        Ok(())
+    }
     #[cfg(feature = "profiling")]
     pub(super) fn trace_id(&self) -> u64 {
         self._storage.trace_id
@@ -651,7 +752,7 @@ impl Target {
             data.known |= KNOWN_STORAGE_KIND;
         }
         data.target_format = match self.view.format() {
-            native::TextureFormat::Rgba8 => 1,
+            native::TextureFormat::Rgba8 | native::TextureFormat::SrgbRgba8 => 1,
             native::TextureFormat::Coverage8 => 2,
             _ => 0,
         };
@@ -818,21 +919,20 @@ impl Target {
         trace.stage("reshape-texture");
         let view = context
             .reshape_target_texture(&self.view, size)
-            .map_err(|error| {
+            .inspect_err(|_error| {
                 #[cfg(feature = "profiling")]
-                trace.fail(trace_native_code(&error));
-                error
+                trace.fail(trace_native_code(_error));
             })?;
         #[cfg(feature = "profiling")]
         trace.stage("reshape-framebuffer");
-        let framebuffer = context.framebuffer(&view).map_err(|error| {
+        let framebuffer = context.framebuffer(&view).inspect_err(|_error| {
             #[cfg(feature = "profiling")]
-            trace.fail(trace_native_code(&error));
-            error
+            trace.fail(trace_native_code(_error));
         })?;
         let mut result = self.clone();
         result.view = view;
         result.framebuffer = framebuffer;
+        result.color_views = None;
         result.size = size;
         result.source_crop = None;
         result.clear_effect_content();
@@ -942,6 +1042,7 @@ impl Target {
                 trace_id: crate::profiling::targets::next_id(),
             }),
             effect_content: None,
+            color_views: None,
             effect_pin: None,
             #[cfg(feature = "profiling")]
             trace_view: crate::profiling::targets::next_id(),
@@ -1046,6 +1147,7 @@ impl Target {
                     framebuffer,
                     _storage: storage.clone(),
                     effect_content: None,
+                    color_views: None,
                     effect_pin: None,
                     #[cfg(feature = "profiling")]
                     trace_view: crate::profiling::targets::next_id(),

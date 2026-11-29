@@ -266,6 +266,7 @@ pub(super) fn run(context: &native::Context) -> Result {
                             match feedback_blend {
                                 Blend::Premultiplied => "premult",
                                 Blend::Replace => "replace",
+                                Blend::Custom(_) => "custom",
                             },
                             size[0],
                             size[1]

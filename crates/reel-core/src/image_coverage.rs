@@ -114,7 +114,13 @@ impl ImageCoverage {
         let size = descriptor.layout.content_size;
         let storage = descriptor.layout.storage_size;
         match descriptor.format {
-            TextureFormat::Rgba8 | TextureFormat::Bgra8 => {
+            TextureFormat::YCoCgBc3Rgb => {
+                let mut coverage = Self::empty(size);
+                coverage.include([0, 0, size[0], size[1]]);
+                coverage.opaque = true;
+                Some(coverage)
+            }
+            TextureFormat::Rgba8 | TextureFormat::Bgra8 | TextureFormat::SrgbRgba8 => {
                 Self::uncompressed(size, storage[0] as usize * 4, bytes, false)
             }
             TextureFormat::Indexed8Rgba => {
@@ -150,7 +156,7 @@ impl ImageCoverage {
                 }
                 Some(coverage)
             }
-            TextureFormat::Bc3Rgba => {
+            TextureFormat::Bc3Rgba | TextureFormat::SrgbBc3Rgba => {
                 let mut coverage = Self::empty(size);
                 for y in 0..size[1].div_ceil(4) {
                     let active = |x: u32| {
@@ -169,7 +175,11 @@ impl ImageCoverage {
                 }
                 Some(coverage)
             }
-            TextureFormat::Bc1Rgb | TextureFormat::Rgb8 | TextureFormat::LinearRgba16Float => None,
+            TextureFormat::Bc1Rgb
+            | TextureFormat::SrgbBc1Rgb
+            | TextureFormat::Rgb8
+            | TextureFormat::SrgbRgb8
+            | TextureFormat::LinearRgba16Float => None,
         }
     }
 

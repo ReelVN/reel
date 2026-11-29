@@ -20,6 +20,8 @@ fn main() -> io::Result<()> {
         "crates/reel-cli/src/prepare_texture.rs",
         "crates/reel-cli/src/prepare_texture",
         "crates/reel-core/src/texture.rs",
+        "crates/reel-package/src/archive.rs",
+        "crates/reel-package/src/archive",
         artwork,
     ];
     let mut atlas = texture.to_vec();
@@ -76,17 +78,17 @@ fn main() -> io::Result<()> {
         (
             "TEXTURE",
             texture.as_slice(),
-            ["image", "rgbcx", "libimgquant"].as_slice(),
+            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
         ),
         (
             "ATLAS",
             atlas.as_slice(),
-            ["image", "rgbcx", "libimgquant"].as_slice(),
+            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
         ),
         (
             "TILES",
             tiles.as_slice(),
-            ["image", "rgbcx", "libimgquant"].as_slice(),
+            ["image", "rgbcx", "libimgquant", "half"].as_slice(),
         ),
         (
             "OPUS",

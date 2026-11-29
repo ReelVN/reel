@@ -47,7 +47,18 @@ pub(super) fn collect<'a>(
             let mut raster_format = None;
             let (resident, staging, minimum_staging) = if let Some(upload) = texture {
                 let (resident, staging) = resources::texture_costs(upload);
-                (resident, staging, resources::texture_row_bytes(upload))
+                let descriptor = item.source.texture_descriptor().expect("planned texture");
+                if descriptor.format == reel_core::texture::TextureFormat::YCoCgBc3Rgb {
+                    let decoded = descriptor
+                        .sampled_descriptor()
+                        .map_err(|_| GpuError::InvalidSize)?;
+                    let output = decoded.byte_len().map_err(|_| GpuError::InvalidSize)?;
+                    // This one-shot pass needs the complete BC input and output
+                    // alive together. Ordinary image uploads still progress by row.
+                    (output, resident + staging, resident + staging)
+                } else {
+                    (resident, staging, resources::texture_row_bytes(upload))
+                }
             } else if let Some(image) = item.source.image_descriptor() {
                 let format = if image.format == ImageFormat::Rgba8
                     && image.encoding == ColorEncoding::Srgb

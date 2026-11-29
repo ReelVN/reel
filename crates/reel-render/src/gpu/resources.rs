@@ -25,6 +25,7 @@ pub(super) struct UploadCreations {
     pub(super) textures: std::sync::atomic::AtomicUsize,
     pub(super) staging: std::sync::atomic::AtomicUsize,
     pub(super) copies: std::sync::atomic::AtomicUsize,
+    pub(super) image_decodes: std::sync::atomic::AtomicUsize,
     pub(super) draws: std::sync::atomic::AtomicUsize,
     pub(super) mesh_buffers: std::sync::atomic::AtomicUsize,
     pub(super) geometry_retries: std::sync::atomic::AtomicUsize,
@@ -394,7 +395,10 @@ pub(super) fn texture_format(format: TextureFormat) -> wgpu::TextureFormat {
         TextureFormat::Bgra8 => wgpu::TextureFormat::Bgra8Unorm,
         TextureFormat::LinearRgba16Float => wgpu::TextureFormat::Rgba16Float,
         TextureFormat::Bc1Rgb => wgpu::TextureFormat::Bc1RgbaUnorm,
-        TextureFormat::Bc3Rgba => wgpu::TextureFormat::Bc3RgbaUnorm,
+        TextureFormat::Bc3Rgba | TextureFormat::YCoCgBc3Rgb => wgpu::TextureFormat::Bc3RgbaUnorm,
+        TextureFormat::SrgbBc1Rgb => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        TextureFormat::SrgbBc3Rgba => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+        TextureFormat::SrgbRgb8 | TextureFormat::SrgbRgba8 => wgpu::TextureFormat::Rgba8UnormSrgb,
     }
 }
 
@@ -404,7 +408,7 @@ pub(super) fn texture_upload_layout(
 ) -> Result<TextureUploadLayout, GpuError> {
     if !matches!(
         descriptor.format,
-        TextureFormat::Rgb8 | TextureFormat::Indexed8Rgba
+        TextureFormat::Rgb8 | TextureFormat::SrgbRgb8 | TextureFormat::Indexed8Rgba
     ) {
         return Ok(source);
     }
@@ -426,7 +430,7 @@ pub(super) fn texture_upload_level(
     let (mut level, level_row) = upload.at_row(descriptor, row);
     if matches!(
         descriptor.format,
-        TextureFormat::Rgb8 | TextureFormat::Indexed8Rgba
+        TextureFormat::Rgb8 | TextureFormat::SrgbRgb8 | TextureFormat::Indexed8Rgba
     ) {
         level.row_bytes = u64::from(level.layout.storage_size[0]) * 4;
     }
@@ -506,7 +510,7 @@ pub(super) fn create_texture(
         _view_storage: None,
     })
 }
-fn create_sampled_storage(
+pub(super) fn create_sampled_storage(
     gpu: &Gpu,
     descriptor: &wgpu::TextureDescriptor<'_>,
 ) -> Result<(wgpu::Texture, wgpu::TextureView), GpuError> {
@@ -582,7 +586,7 @@ pub(super) fn texture_rows(
                     (upload.offset + u64::from(rows.start + y) * upload.source_row_bytes) as usize;
                 let width = upload.layout.storage_size[0] as usize;
                 match descriptor.format {
-                    TextureFormat::Rgb8 => {
+                    TextureFormat::Rgb8 | TextureFormat::SrgbRgb8 => {
                         let (colors, _) = pixels.bytes()[src..src + width * 3].as_chunks::<3>();
                         output.write_iter(colors.iter().flat_map(|&[r, g, b]| [r, g, b, 255]));
                     }

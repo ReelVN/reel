@@ -404,8 +404,14 @@ impl Prepared {
                     l.content_size[1] as f32 / l.storage_size[1] as f32,
                     f32::from(image.encoding == reel_ui::resources::ColorEncoding::Linear),
                     match image.texture_format {
-                        Some(reel_core::texture::TextureFormat::Bc1Rgb) => 1.,
-                        Some(reel_core::texture::TextureFormat::Bc3Rgba) => 2.,
+                        Some(
+                            reel_core::texture::TextureFormat::Bc1Rgb
+                            | reel_core::texture::TextureFormat::SrgbBc1Rgb,
+                        ) => 1.,
+                        Some(
+                            reel_core::texture::TextureFormat::Bc3Rgba
+                            | reel_core::texture::TextureFormat::SrgbBc3Rgba,
+                        ) => 2.,
                         _ => 0.,
                     },
                 ]

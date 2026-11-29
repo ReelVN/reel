@@ -175,7 +175,14 @@ fn plan_drawing(
             .image_coverage()
             .is_some_and(|coverage| coverage.is_opaque())
             || lease.texture_descriptor().is_some_and(|desc| {
-                matches!(desc.format, TextureFormat::Bc1Rgb | TextureFormat::Rgb8)
+                matches!(
+                    desc.format,
+                    TextureFormat::Bc1Rgb
+                        | TextureFormat::SrgbBc1Rgb
+                        | TextureFormat::Rgb8
+                        | TextureFormat::SrgbRgb8
+                        | TextureFormat::YCoCgBc3Rgb
+                )
             })
         {
             opaque_images.push((

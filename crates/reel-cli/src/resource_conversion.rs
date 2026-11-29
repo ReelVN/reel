@@ -13,7 +13,9 @@
 //! linear RGB rounding across a fixed 8x8 pattern; the default is `"none"`.
 //! Texture rules may opt into `mipmaps = true`; the default is a single level.
 //! Vita `auto` rules choose a higher-fidelity texture if BC exceeds the display
-//! error threshold. Other rules can opt in with `fallback = "rgba8"`.
+//! error threshold, using the unquantized source as reference. If 8-bit channel
+//! rounding also exceeds the threshold, `auto` keeps linear RGBA16F pixels.
+//! Explicit BC rules can opt into an 8-bit fallback with `fallback = "rgba8"`.
 //! Mips filter the padded linear-premultiplied storage and retain author coordinates.
 //! Tiles own their separate level pyramid and do not accept this option.
 //! Alpha remains undithered. Ordered dithering does not apply to block formats or tiles.

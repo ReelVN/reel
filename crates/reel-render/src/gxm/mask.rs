@@ -170,8 +170,8 @@ impl Context<'_> {
                 image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
                 f32::from(image.encoding == ColorEncoding::Linear),
                 match image.format {
-                    Some(PixelFormat::Bc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba) => 2.,
+                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
+                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
                     _ => 0.,
                 },
             ];
@@ -346,8 +346,8 @@ impl Context<'_> {
                 image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
                 f32::from(image.encoding == ColorEncoding::Linear),
                 match image.format {
-                    Some(PixelFormat::Bc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba) => 2.,
+                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
+                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
                     _ => 0.,
                 },
             ];
@@ -469,8 +469,8 @@ impl Context<'_> {
                 image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
                 f32::from(image.encoding == ColorEncoding::Linear),
                 match image.format {
-                    Some(PixelFormat::Bc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba) => 2.,
+                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
+                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
                     _ => 0.,
                 },
             ],

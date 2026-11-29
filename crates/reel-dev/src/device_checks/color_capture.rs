@@ -13,6 +13,29 @@ pub(super) fn capture(
     frame: RenderFrame,
     size: [u32; 2],
 ) -> Result<Vec<u8>> {
+    let pixels = capture_pixels(renderer, frame, size)?;
+    let mut result = pixels.rgba.as_slice().to_vec();
+    if pixels.encoding == CaptureEncoding::Srgb {
+        for pixel in result.chunks_exact_mut(4) {
+            for channel in &mut pixel[..3] {
+                let value = f64::from(*channel) / 255.;
+                let linear = if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                };
+                *channel = (linear * 255.).round() as u8;
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn capture_pixels(
+    renderer: &mut DeviceBackend,
+    frame: RenderFrame,
+    size: [u32; 2],
+) -> Result<reel_render::capture::CapturedPixels> {
     let pool = r01_fixture::pool();
     let mut capture = renderer.capture(&frame, size, &pool, WakeSignal::new(|| {}))?;
     let start = Instant::now();
@@ -25,11 +48,7 @@ pub(super) fn capture(
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    if pixels.encoding != CaptureEncoding::Linear {
-        return Err("expected linear GXM readback".into());
-    }
-    let result = pixels.rgba.as_slice().to_vec();
-    drop((pixels, capture, frame));
+    drop((capture, frame));
     renderer.poll(&mut Vec::new(), 32)?;
-    Ok(result)
+    Ok(pixels)
 }

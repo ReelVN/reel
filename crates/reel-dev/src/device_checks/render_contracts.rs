@@ -28,7 +28,7 @@ const CASES: &[&str] = &[
     "resources",
 ];
 
-fn poll(
+pub(super) fn poll(
     renderer: &mut DeviceBackend,
     pending: &mut VecDeque<FrameId>,
     completed: &mut usize,
@@ -50,7 +50,7 @@ fn poll(
     Ok(())
 }
 
-fn await_capacity(
+pub(super) fn await_capacity(
     renderer: &mut DeviceBackend,
     pending: &mut VecDeque<FrameId>,
     completed: &mut usize,

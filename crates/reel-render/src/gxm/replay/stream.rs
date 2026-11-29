@@ -12,6 +12,11 @@ impl Context<'_> {
         scissor: Scissor,
     ) -> Result<Stream<'a>, GpuError> {
         let capture = self.capture;
+        let mut output = self.target()?;
+        if self.programs.srgb_output.get() && !cfg!(feature = "gxm-tile-destination") {
+            output.set_encoding(self.gpu, native::SurfaceEncoding::Srgb)?;
+            self.targets[output.slot] = output.clone();
+        }
         let groups = if let Some(groups) = self.offscreen.groups(commands, transitions_enabled) {
             groups
         } else {
@@ -58,7 +63,7 @@ impl Context<'_> {
                 delayed: None,
                 scheduled: None,
                 shared_source: false,
-                target: Some(self.target()?),
+                target: Some(output),
                 effect_input: None,
                 mesh_clip: None,
                 clip: None,

@@ -32,8 +32,10 @@ pub(super) enum Check {
     PresentColor,
     PaintRegion,
     EffectRegion,
+    TextureCodec,
 }
 
+#[cfg(target_os = "vita")]
 impl Check {
     pub(super) fn name(self) -> String {
         self.to_possible_value().unwrap().get_name().to_owned()
