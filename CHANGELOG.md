@@ -7,6 +7,7 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 ## Unreleased
 
 - Defer input-feedback stage projection until pending derived properties settle, so text and reveal ranges update in the same batch.
+- Report per-module maximum register counts and the largest function frames in `reel-dev package-size`; these static counts do not measure runtime RAM use.
 
 ## 0.4.8 — 2026-11-29
 

@@ -16,6 +16,7 @@ struct ModuleSize {
     instructions: u64,
     code_bytes: u64,
     descriptors: u64,
+    max_register_count: u32,
 }
 
 /// Read an ASB through the distribution loader and report host-side capacities.
@@ -26,6 +27,9 @@ pub fn report(input: &Path, output: &Path) -> Result<()> {
 
 /// Optionally inspect exported archive indexes through the production loader.
 /// Existing bytecode measurements keep their host-native interpretation.
+/// Register counts are declared per-function windows, not measured stack or RAM
+/// usage. Each module reports its maximum; `largest_frames` identifies the top
+/// 20 functions by register count, with package function indices breaking ties.
 pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Path>) -> Result<()> {
     let distribution = reel_player::distribution::load(input, None)
         .with_context(|| format!("load {}", input.display()))?;
@@ -42,6 +46,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
         counts.instructions += function.code.len() as u64;
         counts.code_bytes += function.code.end_pc() as u64 * 4;
         counts.descriptors += function.descriptors.len() as u64;
+        counts.max_register_count = counts.max_register_count.max(function.register_count);
     }
     let mut modules: Vec<_> = modules
         .into_iter()
@@ -50,11 +55,31 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
                 "module": path, "functions": counts.functions,
                 "instructions": counts.instructions,
                 "uncompressed_code_bytes": counts.code_bytes,
-                "descriptors": counts.descriptors
+                "descriptors": counts.descriptors,
+                "max_register_count": counts.max_register_count
             })
         })
         .collect();
     modules.sort_by_key(|row| std::cmp::Reverse(row["uncompressed_code_bytes"].as_u64()));
+    let mut largest_frames: Vec<_> = package.functions.iter().enumerate().collect();
+    largest_frames
+        .sort_by_key(|(index, function)| (std::cmp::Reverse(function.register_count), *index));
+    let max_register_count = largest_frames
+        .first()
+        .map_or(0, |(_, function)| function.register_count);
+    largest_frames.truncate(20);
+    let largest_frames: Vec<_> = largest_frames
+        .into_iter()
+        .map(|(index, function)| {
+            let module = &package.modules[function.module.index()];
+            json!({
+                "function_index": index,
+                "module": package.symbols[module.path.index()].as_str(),
+                "function": package.symbols[function.name.index()].as_str(),
+                "register_count": function.register_count
+            })
+        })
+        .collect();
     let cache = program.code_cache_stats().map(|cache| {
         json!({
             "cold_capacity_bytes": cache.cold_capacity_bytes,
@@ -84,6 +109,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
             "instruction_bytes": stats.instruction_bytes,
             "validation_scratch_peak_bytes": stats.validation_scratch_peak,
             "execution_capacity_bytes": program.execution_capacity_bytes(),
+            "max_register_count": max_register_count,
             "code_cache": cache
         },
         "counts": {
@@ -91,6 +117,7 @@ pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Pat
             "constants": package.constants.len(), "symbols": package.symbols.len()
         },
         "modules": modules,
+        "largest_frames": largest_frames,
         "excluded": [
             "resume/effect metadata and loader transient allocations",
             "VM heap, story state, history and snapshot buffers",
