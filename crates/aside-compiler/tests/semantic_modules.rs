@@ -29,7 +29,10 @@ fn effect_proof_preserves_reexport_origin_and_match_exit_paths() {
     let facade = "pub use logic::{helper as choose};";
     for (body, starts_task) in [
         ("match value { true => launch(), _ => launch() }", true),
-        ("match value { true if value => launch(), _ => null }", false),
+        (
+            "match value { true if value => launch(), _ => null }",
+            false,
+        ),
         ("match value { true => launch() }", false),
         ("match value { _ => launch(), true => null }", true),
         ("match value { true => { return; }, _ => launch() }", false),
@@ -46,7 +49,12 @@ fn effect_proof_preserves_reexport_origin_and_match_exit_paths() {
         )
         .unwrap();
         if starts_task {
-            assert_eq!(result.diagnostics.len(), 1, "{body}: {:?}", result.diagnostics);
+            assert_eq!(
+                result.diagnostics.len(),
+                1,
+                "{body}: {:?}",
+                result.diagnostics
+            );
             let report = &result.diagnostics[0];
             assert_eq!(report.module, "main");
             assert_eq!(report.diagnostic.code, DiagnosticCode::NoWait);
@@ -69,14 +77,20 @@ fn effect_proof_preserves_reexport_origin_and_match_exit_paths() {
     )
     .unwrap();
     assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
-    assert_eq!(result.diagnostics[0].diagnostic.code, DiagnosticCode::NoWait);
+    assert_eq!(
+        result.diagnostics[0].diagnostic.code,
+        DiagnosticCode::NoWait
+    );
 }
 
 #[test]
 fn imported_plain_call_uses_inferred_await_diagnostic_at_the_use() {
     let source = "use model::load; fn inspect() { await load(); }";
     let result = analyze_project(
-        &[input("main", source), input("model", "pub fn load() { 42 }")],
+        &[
+            input("main", source),
+            input("model", "pub fn load() { 42 }"),
+        ],
         &AnalysisOptions::default(),
         &mut NoModules,
     )

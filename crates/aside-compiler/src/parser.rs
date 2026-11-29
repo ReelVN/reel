@@ -184,7 +184,9 @@ impl Parser<'_> {
             .map_or(self.tokens.len(), |offset| self.cursor + offset)
     }
     fn nth(&self, n: usize) -> K {
-        if n == 0 && let Some(token) = self.split_token {
+        if n == 0
+            && let Some(token) = self.split_token
+        {
             return token.kind;
         }
         self.tokens[self.cursor..]

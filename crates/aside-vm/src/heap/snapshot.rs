@@ -230,9 +230,10 @@ impl GraphCapture {
                 Payload::Cell(cell) => Layout::Cell(cell.contract, cell.value.is_some()),
                 Payload::Fault(fault) => Layout::Fault(fault.data),
                 Payload::Values(values) => values.array_item().map_or(Layout::Values, |item| {
-                    heap.portable_item(item).map_or(Layout::TypedArray(item), |portable| {
-                        Layout::PortableArray(portable.shape.clone())
-                    })
+                    heap.portable_item(item)
+                        .map_or(Layout::TypedArray(item), |portable| {
+                            Layout::PortableArray(portable.shape.clone())
+                        })
                 }),
                 Payload::Dependencies(_) => Layout::Dependencies,
                 Payload::Table(_) => Layout::Table,
@@ -357,8 +358,14 @@ pub(crate) fn allocate(
                 }
                 Layout::Values if meta.kind.values() => Payload::Values(Values::default()),
                 Layout::TypedArray(item) if meta.kind == ObjectKind::Array => {
-                    if heap.code.as_ref().is_none_or(|code| item.index() >= code.package().types.len()) {
-                        return Err(SnapshotError::Invalid("array element type is outside the code package".into()));
+                    if heap
+                        .code
+                        .as_ref()
+                        .is_none_or(|code| item.index() >= code.package().types.len())
+                    {
+                        return Err(SnapshotError::Invalid(
+                            "array element type is outside the code package".into(),
+                        ));
                     }
                     let mut values = Values::default();
                     values.set_array_item(item);
@@ -366,7 +373,8 @@ pub(crate) fn allocate(
                     Payload::Values(values)
                 }
                 Layout::PortableArray(shape) if meta.kind == ObjectKind::Array => {
-                    let item = heap.restore_array_shape(shape, None)
+                    let item = heap
+                        .restore_array_shape(shape, None)
                         .map_err(|error| SnapshotError::Invalid(error.to_string()))?;
                     let mut values = Values::default();
                     values.set_array_item(item);

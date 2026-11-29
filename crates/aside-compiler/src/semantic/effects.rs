@@ -301,7 +301,9 @@ impl Analysis<'_> {
                     paths = paths.then(Paths::pure().join(self.paths(function.module, default, 0)));
                 }
             }
-            let next = paths.then(self.paths(function.module, definition.body, 0)).summary();
+            let next = paths
+                .then(self.paths(function.module, definition.body, 0))
+                .summary();
             if self.work > self.limits.max_work {
                 return;
             }

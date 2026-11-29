@@ -17,10 +17,11 @@ impl Binder<'_> {
                 let (ty, optional) = field_contract(&self.out.types, field);
                 self.member_write_types.insert(n, Some(ty));
                 self.check(n, RuntimeChecks::RECORD_FIELD);
-                return if optional || matches!(
-                    self.out.hir.node(n).form,
-                    Form::Member { optional: true, .. } | Form::Member { chain: true, .. }
-                ) {
+                return if optional
+                    || matches!(
+                        self.out.hir.node(n).form,
+                        Form::Member { optional: true, .. } | Form::Member { chain: true, .. }
+                    ) {
                     self.nullable_type(ty)
                 } else {
                     ty

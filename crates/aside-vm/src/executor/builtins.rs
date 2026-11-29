@@ -297,7 +297,11 @@ impl Vm {
         } else {
             0
         };
-        let validation = if appending { self.heap.array_item_work(receiver)? } else { 0 };
+        let validation = if appending {
+            self.heap.array_item_work(receiver)?
+        } else {
+            0
+        };
         if !meter.take(0, 3 + validation, extra) {
             return Ok(false);
         }

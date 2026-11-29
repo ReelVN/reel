@@ -198,23 +198,37 @@ impl Binder<'_> {
         self.intern_type(Type::Record(fields))
     }
 
-    fn records_compatible(&self, actual: &[(NameId, TypeId)], expected: &[(NameId, TypeId)]) -> bool {
+    fn records_compatible(
+        &self,
+        actual: &[(NameId, TypeId)],
+        expected: &[(NameId, TypeId)],
+    ) -> bool {
         let mut left = actual.iter().peekable();
         let mut right = expected.iter().peekable();
-        while let (Some(&(a, actual)), Some(&(b, expected))) = (left.peek().copied(), right.peek().copied()) {
+        while let (Some(&(a, actual)), Some(&(b, expected))) =
+            (left.peek().copied(), right.peek().copied())
+        {
             let (actual, actual_optional) = field_contract(&self.out.types, actual);
             let (expected, expected_optional) = field_contract(&self.out.types, expected);
             match a.cmp(&b) {
-                std::cmp::Ordering::Less if actual_optional => { left.next(); }
-                std::cmp::Ordering::Greater if expected_optional => { right.next(); }
-                std::cmp::Ordering::Equal if (actual_optional && expected_optional) || self.compatible(actual, expected) => {
+                std::cmp::Ordering::Less if actual_optional => {
+                    left.next();
+                }
+                std::cmp::Ordering::Greater if expected_optional => {
+                    right.next();
+                }
+                std::cmp::Ordering::Equal
+                    if (actual_optional && expected_optional)
+                        || self.compatible(actual, expected) =>
+                {
                     left.next();
                     right.next();
                 }
                 _ => return false,
             }
         }
-        left.chain(right).all(|&(_, ty)| field_contract(&self.out.types, ty).1)
+        left.chain(right)
+            .all(|&(_, ty)| field_contract(&self.out.types, ty).1)
     }
 
     pub(super) fn union_type(&mut self, mut types: Vec<TypeId>) -> TypeId {

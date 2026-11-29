@@ -415,7 +415,9 @@ impl StaticSound {
 		read_commands_into_parameters!(self, volume, panning);
 		if let Some(command) = self.command_readers.set_ducking.read() {
 			self.ducking
-				.get_or_insert_with(|| Parameter::new(Decibels::IDENTITY.into(), Decibels::IDENTITY))
+				.get_or_insert_with(|| {
+					Parameter::new(Decibels::IDENTITY.into(), Decibels::IDENTITY)
+				})
 				.set(command.target, command.tween);
 		}
 		if let Some(command) = self.command_readers.set_playback_rate.read() {
@@ -678,8 +680,8 @@ impl Sound for StaticSound {
 				}
 			}
 			let time_in_chunk = (i + 1) as f64 / num_frames as f64;
-			let volume = volume.at(time_in_chunk)
-				* ducking.map_or(1., |gain| gain.at(time_in_chunk));
+			let volume =
+				volume.at(time_in_chunk) * ducking.map_or(1., |gain| gain.at(time_in_chunk));
 			let fade_volume = fade.at(time_in_chunk);
 			let playback_rate = self.playback_rate.interpolated_value(time_in_chunk);
 			let resampler_out = self.resampler.get(self.fractional_position as f32);

@@ -186,10 +186,19 @@ impl CheckpointRecord {
         let (values, tail) = TypedDocument::decode_prefix(values)?;
         let mut reading = header.reading;
         if !tail.is_empty() {
-            let history = &mut reading.as_mut().ok_or("voice history without reading")?.data.history;
+            let history = &mut reading
+                .as_mut()
+                .ok_or("voice history without reading")?
+                .data
+                .history;
             voices::read(history, tail)?;
         }
-        let mut record = Self::new(header.root, header.continuation, header.bindings, Arc::new(values))?;
+        let mut record = Self::new(
+            header.root,
+            header.continuation,
+            header.bindings,
+            Arc::new(values),
+        )?;
         record.header.reading = reading;
         Ok(record)
     }

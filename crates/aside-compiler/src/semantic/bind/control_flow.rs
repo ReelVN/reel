@@ -2,7 +2,13 @@
 use super::*;
 
 impl Binder<'_> {
-    pub(super) fn condition(&mut self, n: NodeId, ctx: &Context, is_loop: bool, expected: TypeId) -> TypeId {
+    pub(super) fn condition(
+        &mut self,
+        n: NodeId,
+        ctx: &Context,
+        is_loop: bool,
+        expected: TypeId,
+    ) -> TypeId {
         let Form::Condition {
             pattern,
             condition,
@@ -124,7 +130,11 @@ impl Binder<'_> {
         NULL
     }
     pub(super) fn match_node(
-        &mut self, n: NodeId, children: &[NodeId], ctx: &Context, expected: TypeId
+        &mut self,
+        n: NodeId,
+        children: &[NodeId],
+        ctx: &Context,
+        expected: TypeId,
     ) -> TypeId {
         let value = children.first().map_or(ANY, |&c| self.visit(c, ctx));
         let mut result = None;
@@ -147,7 +157,9 @@ impl Binder<'_> {
             }
             let mut branch = ctx.clone();
             branch.conditional = true;
-            let t = parts.last().map_or(NULL, |&body| self.visit_expected(body, &branch, expected));
+            let t = parts
+                .last()
+                .map_or(NULL, |&body| self.visit_expected(body, &branch, expected));
             result = Some(match result {
                 None => t,
                 Some(old) if old == t => t,

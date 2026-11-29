@@ -36,7 +36,11 @@ impl FunctionBuilder<'_, '_> {
                     let present = self.block()?;
                     let join = self.block()?;
                     self.terminate(
-                        Terminator::BranchBool { value: key, yes: present, no: join },
+                        Terminator::BranchBool {
+                            value: key,
+                            yes: present,
+                            no: join,
+                        },
                         node,
                     )?;
                     self.release(key)?;

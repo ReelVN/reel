@@ -1,7 +1,7 @@
 //! Shared built-in annotation and structural signature projection.
 use super::{CallEffect, ExternalParameter, ExternalSignature, TypeHint};
-use crate::hir::{Form, FunctionKind, Hir, HirKind as H, NodeId};
 use crate::SyntaxKind as K;
+use crate::hir::{Form, FunctionKind, Hir, HirKind as H, NodeId};
 
 macro_rules! builtin_types {
     ($name:ident; $($($spelling:literal)|+ => $ty:expr),+ $(,)?) => {

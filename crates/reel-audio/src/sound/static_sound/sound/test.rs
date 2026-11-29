@@ -963,7 +963,10 @@ fn ducking_scales_current_volume_without_overwriting_it() {
 		slice: None,
 	};
 	let (mut sound, mut handle) = data.split();
-	let now = Tween { duration: Duration::ZERO, ..Default::default() };
+	let now = Tween {
+		duration: Duration::ZERO,
+		..Default::default()
+	};
 	handle.set_ducking(Decibels(-6.0), now);
 	handle.set_volume(-3.0, now);
 	sound.on_start_processing();

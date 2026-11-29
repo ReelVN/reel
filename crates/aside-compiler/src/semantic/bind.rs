@@ -239,7 +239,11 @@ pub(super) fn analyze(
     resolver: &mut dyn ModuleResolver,
 ) -> Analysis {
     let mut result = analyze_editor(hir, options, resolver);
-    if result.diagnostics.is_empty() && result.module.as_ref().is_some_and(super::needs_source_types)
+    if result.diagnostics.is_empty()
+        && result
+            .module
+            .as_ref()
+            .is_some_and(super::needs_source_types)
     {
         super::infer_source_types(&mut result, options, resolver);
     }
@@ -266,16 +270,22 @@ pub(super) fn analyze_editor(
     {
         let mut diagnostics = Vec::new();
         let limits = AnalysisLimits {
-            max_work: options.limits.max_work.saturating_sub(analysis.stats.work_units),
-            max_diagnostics: options.limits.max_diagnostics.max(1).saturating_sub(analysis.diagnostics.len()),
+            max_work: options
+                .limits
+                .max_work
+                .saturating_sub(analysis.stats.work_units),
+            max_diagnostics: options
+                .limits
+                .max_diagnostics
+                .max(1)
+                .saturating_sub(analysis.diagnostics.len()),
             ..options.limits
         };
-        let (work, exhausted) = super::effects::check(
-            std::slice::from_mut(module),
-            limits,
-            &mut diagnostics,
-        );
-        analysis.diagnostics.extend(diagnostics.into_iter().map(|item| item.diagnostic));
+        let (work, exhausted) =
+            super::effects::check(std::slice::from_mut(module), limits, &mut diagnostics);
+        analysis
+            .diagnostics
+            .extend(diagnostics.into_iter().map(|item| item.diagnostic));
         analysis.exhausted |= exhausted;
         analysis.stats.work_units = analysis.stats.work_units.saturating_add(work);
         module.stats.work_units = analysis.stats.work_units;

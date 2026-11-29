@@ -4,7 +4,9 @@ use super::*;
 impl Binder<'_> {
     pub(super) fn collect_effect_calls(&mut self, calls: &[CallSite]) {
         if !self.project_effects
-            && !calls.iter().any(|call| call.derived_forbidden || call.effect == CallEffect::StartsTask)
+            && !calls
+                .iter()
+                .any(|call| call.derived_forbidden || call.effect == CallEffect::StartsTask)
         {
             return;
         }

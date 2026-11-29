@@ -42,7 +42,11 @@ fn optional_record_checks_absence_distinct_from_present_null() {
     .unwrap();
     let package = compiled.program.package();
     let entry = bc::FunctionId(
-        package.functions.iter().position(|f| package.symbols[f.name.index()] == "main").unwrap() as u32,
+        package
+            .functions
+            .iter()
+            .position(|f| package.symbols[f.name.index()] == "main")
+            .unwrap() as u32,
     );
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
@@ -53,8 +57,12 @@ fn optional_record_checks_absence_distinct_from_present_null() {
         SessionEpoch(1),
     )
     .unwrap();
-    let task = vm.start(compiled.entry, &[], RootOwner(1), bc::Context::Init).unwrap();
+    let task = vm
+        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
+        .unwrap();
     finish(&mut vm, task, false);
-    let task = vm.start(entry, &[], RootOwner(1), bc::Context::Ordinary).unwrap();
+    let task = vm
+        .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+        .unwrap();
     assert_eq!(finish(&mut vm, task, true).as_int(), Some(42));
 }

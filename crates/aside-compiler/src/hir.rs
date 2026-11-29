@@ -583,7 +583,12 @@ impl std::fmt::Display for TypeDisplay<'_> {
                     }
                     let (ty, optional) = field_contract(&self.module.types, ty);
                     let presence = if optional { "?" } else { "" };
-                    write!(f, "{}{presence}: {}", self.module.hir.name(name), display(ty))?;
+                    write!(
+                        f,
+                        "{}{presence}: {}",
+                        self.module.hir.name(name),
+                        display(ty)
+                    )?;
                 }
                 f.write_str("}")
             }

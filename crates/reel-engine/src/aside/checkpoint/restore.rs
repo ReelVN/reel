@@ -198,7 +198,8 @@ impl CheckpointDataRestore {
                 .flatten()
                 .filter(|binding| matches!(binding, CheckpointBinding::Data(_)))
                 .count();
-            if info.kind != ObjectKind::Array || !(count..=count + 1).contains(&(info.len as usize)) {
+            if info.kind != ObjectKind::Array || !(count..=count + 1).contains(&(info.len as usize))
+            {
                 return Err(CheckpointError::Contract(
                     "checkpoint root array differs from its binding contract",
                 ));

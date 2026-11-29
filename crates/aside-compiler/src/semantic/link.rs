@@ -714,7 +714,8 @@ fn analyze_project_inner<'a>(
             max_diagnostics: diagnostic_limit.saturating_sub(diagnostics.len()),
             ..options.limits
         };
-        let (effect_work, effect_exhausted) = super::effects::check(&mut modules, limits, &mut diagnostics);
+        let (effect_work, effect_exhausted) =
+            super::effects::check(&mut modules, limits, &mut diagnostics);
         exhausted |= effect_exhausted;
         work = work.saturating_add(effect_work);
         if let Some(module) = modules.first_mut() {

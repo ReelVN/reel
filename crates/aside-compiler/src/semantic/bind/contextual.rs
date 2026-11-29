@@ -8,7 +8,9 @@ impl Binder<'_> {
             Type::Union(types) => {
                 let mut members = types.iter().copied().filter(|&ty| ty != NULL);
                 let only = members.next()?;
-                if members.next().is_none() && let Type::TypedArray(item) = self.out.types[only.0 as usize] {
+                if members.next().is_none()
+                    && let Type::TypedArray(item) = self.out.types[only.0 as usize]
+                {
                     Some((only, item))
                 } else {
                     None

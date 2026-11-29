@@ -95,7 +95,10 @@ impl Vm {
             && (method == Builtin::Map || (method == Builtin::Filter && accepted == Some(true)));
         let (work_units, extra) = if append {
             let output = self.value(s.env, 2)?;
-            (6 + self.heap.array_item_work(output)?, Values::growth_bytes(work.call.index.into(), 1))
+            (
+                6 + self.heap.array_item_work(output)?,
+                Values::growth_bytes(work.call.index.into(), 1),
+            )
         } else {
             (3, 0)
         };
