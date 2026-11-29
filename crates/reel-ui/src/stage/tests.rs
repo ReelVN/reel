@@ -137,6 +137,93 @@ fn restored_nodes_rebuild_sorted_component_roots_through_normal_adoption() {
 }
 
 #[test]
+fn reparent_preserves_descendants_and_prepares_only_direct_child_lists() {
+    for descendant_count in [0, 4096] {
+        let mut stage = Stage::default();
+        let descendants: Vec<_> = (0..descendant_count)
+            .map(|_| stack(&mut stage, vec![]))
+            .collect();
+        let child = stack(&mut stage, descendants.clone());
+        let first = stack(&mut stage, vec![child]);
+        let last = stack(&mut stage, vec![]);
+        let root = stack(&mut stage, vec![first, last]);
+        stage.replace(root).unwrap();
+        let started = std::time::Instant::now();
+        for destination in [last, first].into_iter().cycle().take(2000) {
+            stage
+                .reparent_with(child, destination, None, |_, previous, next| {
+                    assert_eq!(previous.unwrap().len(), 0);
+                    assert_eq!(next, [child]);
+                    Ok::<_, StageError>(())
+                })
+                .unwrap();
+        }
+        eprintln!(
+            "reparent: descendants={descendant_count}, transfers=2000, elapsed={:?}",
+            started.elapsed()
+        );
+        assert_eq!(stage.node(child).unwrap().children, descendants);
+        assert!(
+            descendants
+                .iter()
+                .all(|id| stage.node(*id).unwrap().parent == Some(child))
+        );
+        assert_eq!(stage.remove(last).unwrap(), [last]);
+        assert!(stage.node(child).is_some());
+        assert_eq!(stage.node(child).unwrap().parent, Some(first));
+    }
+}
+
+#[test]
+fn reparent_rejects_invalid_edits_before_preparation_and_preserves_both_trees() {
+    let mut stage = Stage::default();
+    let inner = stack(&mut stage, vec![]);
+    let child = stack(&mut stage, vec![inner]);
+    let first = stack(&mut stage, vec![child]);
+    let sibling = stack(&mut stage, vec![]);
+    let last = stack(&mut stage, vec![sibling]);
+    let root = stack(&mut stage, vec![first, last]);
+    stage.replace(root).unwrap();
+    let detached = stack(&mut stage, vec![]);
+    let revision = stage.revision();
+    let expected_roots = roots(&stage);
+    for (child, parent, index, error) in [
+        (child, inner, None, StageError::Cycle),
+        (child, child, None, StageError::Cycle),
+        (child, last, Some(2), StageError::Index),
+        (child, first, Some(1), StageError::Index),
+        (detached, last, None, StageError::NotParented),
+        (root, last, None, StageError::NotParented),
+    ] {
+        assert_eq!(
+            stage.reparent_with(child, parent, index, |_, _, _| -> Result<(), StageError> {
+                panic!("invalid edit must skip preparation")
+            }),
+            Err(error)
+        );
+    }
+    assert_eq!(
+        stage.reparent_with(child, last, None, |_, _, _| Err(
+            StageError::IdentityExhausted
+        )),
+        Err(StageError::IdentityExhausted)
+    );
+    assert_eq!(stage.revision(), revision);
+    assert_eq!(roots(&stage), expected_roots);
+    assert_eq!(stage.node(first).unwrap().children, [child]);
+    assert_eq!(stage.node(last).unwrap().children, [sibling]);
+    assert_eq!(stage.node(child).unwrap().parent, Some(first));
+    stage
+        .reparent_with(child, last, Some(0), |_, _, _| Ok::<_, StageError>(()))
+        .unwrap();
+    assert_eq!(stage.node(last).unwrap().children, [child, sibling]);
+    stage
+        .reparent_with(child, last, None, |_, _, _| Ok::<_, StageError>(()))
+        .unwrap();
+    assert_eq!(stage.node(last).unwrap().children, [sibling, child]);
+}
+
+#[test]
 fn large_component_adoption_preserves_root_capacity_and_sorted_survivors() {
     let mut stage = Stage::default();
     let children: Vec<_> = (0..10_000).map(|_| stack(&mut stage, vec![])).collect();

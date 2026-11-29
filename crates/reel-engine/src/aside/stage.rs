@@ -1282,7 +1282,10 @@ fn validate_virtual_props(props: &NodeProps) -> Result<(), AdapterError> {
     Ok(())
 }
 
-pub(super) fn bindings() -> [NativeBinding<StageBinding, AdapterError>; 6] {
+mod transfer;
+pub(super) use transfer::reparent;
+
+pub(super) fn bindings() -> [NativeBinding<StageBinding, AdapterError>; 7] {
     [
         add::binding(),
         remove::binding(),
@@ -1290,6 +1293,7 @@ pub(super) fn bindings() -> [NativeBinding<StageBinding, AdapterError>; 6] {
         input::binding::binding(),
         input::value::binding(),
         move_child::binding(),
+        reparent::binding(),
     ]
 }
 

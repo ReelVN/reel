@@ -622,6 +622,7 @@ pub struct StageNode {
 pub enum StageError {
     RetiredNode,
     AlreadyParented,
+    NotParented,
     DuplicateChild,
     IdentityExhausted,
     NotContainer,
@@ -986,6 +987,87 @@ impl Stage {
             .insert(index, child);
         self.nodes.get_mut(&child).unwrap().parent = Some(parent);
         self.remove_detached_root(child);
+        self.changed(parent, true);
+        self.nodes.get_mut(&child).unwrap().revision.properties = self.revision;
+        Ok(())
+    }
+
+    /// Transfer an attached subtree without retiring any node. Preparation runs
+    /// after validation and before either parent publishes its new child order.
+    pub fn reparent_with<E: From<StageError>>(
+        &mut self,
+        child: NodeId,
+        parent: NodeId,
+        index: Option<usize>,
+        prepare: impl FnOnce(NodeId, Option<&[NodeId]>, &[NodeId]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let previous = self
+            .nodes
+            .get(&child)
+            .ok_or(StageError::RetiredNode)?
+            .parent
+            .ok_or(StageError::NotParented)?;
+        let destination = self.nodes.get(&parent).ok_or(StageError::RetiredNode)?;
+        if !matches!(
+            destination.kind,
+            NodeKind::Camera(_)
+                | NodeKind::CameraPlane { .. }
+                | NodeKind::Popup(_)
+                | NodeKind::Row(_)
+                | NodeKind::Column(_)
+                | NodeKind::Grid(_)
+                | NodeKind::VirtualList(_)
+                | NodeKind::Scroll { .. }
+                | NodeKind::Stack
+                | NodeKind::Cursor
+                | NodeKind::Button { .. }
+                | NodeKind::Slider { .. }
+                | NodeKind::ProgressBar { .. }
+                | NodeKind::ScrollBar(_)
+                | NodeKind::Toggle { .. }
+                | NodeKind::Radio { .. }
+                | NodeKind::Input { .. }
+        ) {
+            return Err(StageError::NotContainer.into());
+        }
+        let mut ancestor = Some(parent);
+        while let Some(id) = ancestor {
+            if id == child {
+                return Err(StageError::Cycle.into());
+            }
+            ancestor = self.nodes[&id].parent;
+        }
+        let same_parent = previous == parent;
+        let remaining = destination.children.len() - usize::from(same_parent);
+        let index = index.unwrap_or(remaining);
+        if index > remaining {
+            return Err(StageError::Index.into());
+        }
+        let position = self.nodes[&previous]
+            .children
+            .iter()
+            .position(|&id| id == child)
+            .unwrap();
+        if same_parent && position == index {
+            return Ok(());
+        }
+        let mut children = destination.children.clone();
+        let previous_children = if same_parent {
+            children.remove(position);
+            None
+        } else {
+            let mut retained = self.nodes[&previous].children.clone();
+            retained.remove(position);
+            Some(retained)
+        };
+        children.insert(index, child);
+        prepare(previous, previous_children.as_deref(), &children)?;
+        if let Some(retained) = previous_children {
+            self.nodes.get_mut(&previous).unwrap().children = retained;
+            self.changed(previous, true);
+        }
+        self.nodes.get_mut(&parent).unwrap().children = children;
+        self.nodes.get_mut(&child).unwrap().parent = Some(parent);
         self.changed(parent, true);
         self.nodes.get_mut(&child).unwrap().revision.properties = self.revision;
         Ok(())

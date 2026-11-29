@@ -78,6 +78,13 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         );
         api.native_mut(symbol).returns_parameter("child");
     }
+    api.refine(
+        "reel::node::reparent",
+        node.clone(),
+        &[("receiver", node.clone()), ("parent", node.clone())],
+    );
+    api.native_mut("reel::node::reparent")
+        .returns_parameter("receiver");
     for symbol in ["reel::node::remove", "reel::node::clear"] {
         api.refine(symbol, TypeHint::Null, &[("receiver", node.clone())]);
     }
@@ -109,7 +116,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             Some(aside_vm::bytecode::Const::Bool(false)),
         ));
     }
-    for name in ["add", "remove", "clear", "move"] {
+    for name in ["add", "remove", "clear", "move", "reparent"] {
         members.push(Member::method(
             api.native(&format!("reel::node::{name}"))
                 .clone()

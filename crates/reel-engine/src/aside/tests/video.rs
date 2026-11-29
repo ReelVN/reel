@@ -362,3 +362,51 @@ fn video_nodes_share_activity_ownership_and_restore_live_and_terminal_frames() {
         assert!(!vm.media.active());
     }
 }
+
+#[test]
+fn reparent_preserves_video_transport_and_restoration_until_new_parent_retires() {
+    let code = r#"fn opening() {
+        let movie = video("movie.mp4", width: 320, height: 180);
+        let first = stack { movie; };
+        let second = stack();
+        stage.replace(row { first; second; });
+        let playing = movie.play(start: 0.2, end: 0.8, owner: movie);
+        narrator("before");
+        let moved = movie.reparent(second);
+        if moved != movie { throw "changed video identity"; }
+        first.remove();
+        narrator("after");
+        if playing.position() < 0.3 { throw "transport restarted"; }
+        playing.finish();
+        if await playing != "Completed" { throw "lost original transport"; }
+        let next = movie.play(owner: movie);
+        second.remove();
+        let mut cancelled = false;
+        try { await next; } catch error { cancelled = true; }
+        if !cancelled { throw "new parent did not retire media"; }
+        stage.replace(text("passed"));
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        vm.set_media(Box::new(Backend::new())).unwrap();
+        pump(&mut vm, &mut session);
+        activities::advance_clock(&mut vm, &session, 0.2, 16);
+        pump(&mut vm, &mut session);
+        advance(&mut vm, &mut session);
+        collect(&mut vm);
+        vm.sync_stage(&session).unwrap();
+        assert!(has_frame(&vm));
+        assert!(vm.media.active());
+        restore(&mut vm, &mut session);
+        assert!(has_frame(&vm));
+        advance(&mut vm, &mut session);
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|node| node.kind == NodeKind::Text("passed".into()))
+        );
+        collect(&mut vm);
+        vm.maintain_media().unwrap();
+        assert!(!vm.media.active());
+    }
+}

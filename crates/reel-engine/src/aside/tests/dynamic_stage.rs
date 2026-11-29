@@ -299,6 +299,7 @@ fn main() {
             )
         ).run(owner: left);
 }
+
 "##
     .replace("fn main()", "fn opening()");
     for encoded in [false, true] {
@@ -331,6 +332,60 @@ fn main() {
             vm.activities_need_time(),
             "the original repeating animation survives every reorder"
         );
+    }
+}
+
+#[test]
+fn reparent_keeps_bindings_callbacks_and_node_owned_work_after_old_parent_retires() {
+    let source = r#"fn opening() {
+        let state = model({caption: "moving"});
+        let card = button(derive(|| state.caption), on_click: || { state.caption = "clicked"; });
+        let first = stack { card; };
+        let second = stack();
+        stage.replace(row { first; second; });
+        let moving = tween(card, x: 80, duration: 2).run(owner: card);
+        let transferred = card.reparent(second);
+        if transferred != card { throw "changed node identity"; }
+        first.remove();
+        narrator("transferred");
+        if await moving != "Completed" || card.x != 80 { throw "lost animation"; }
+        if state.caption != "clicked" { throw "lost callback or binding"; }
+        let pending = tween(card, y: 100, duration: 10).run(owner: card);
+        second.remove();
+        let mut cancelled = false;
+        try { await pending; } catch error { cancelled = true; }
+        if !cancelled { throw "new parent does not own lifetime"; }
+        narrator("retired");
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(source, encoded);
+        models::drive(&mut vm, &mut session, false);
+        collect(&mut vm);
+        vm.sync_stage(&session).unwrap();
+        let card = vm
+            .stage()
+            .nodes()
+            .find(|node| {
+                matches!(&node.kind,
+                    reel_ui::stage::NodeKind::Button { label: Some(label), .. } if label == "moving"
+                )
+            })
+            .unwrap()
+            .id;
+        assert!(vm.click(&mut session, card).unwrap());
+        models::drive(&mut vm, &mut session, false);
+        activities::advance_clock(&mut vm, &session, 2., 4);
+        let interaction = session.view().interaction.unwrap().id();
+        for _ in 0..2 {
+            session
+                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+                .unwrap();
+        }
+        models::drive(&mut vm, &mut session, false);
+        collect(&mut vm);
+        vm.sync_stage(&session).unwrap();
+        assert!(vm.stage().node(card).is_none());
+        assert!(!vm.activities_need_time());
     }
 }
 

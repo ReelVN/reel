@@ -514,11 +514,13 @@ impl SessionVm {
             stage::add::SYMBOL
             | stage::remove::SYMBOL
             | stage::clear::SYMBOL
-            | stage::move_child::SYMBOL => {
+            | stage::move_child::SYMBOL
+            | stage::reparent::SYMBOL => {
                 let invoke = match symbol {
                     stage::add::SYMBOL => stage::add::invoke,
                     stage::remove::SYMBOL => stage::remove::invoke,
                     stage::move_child::SYMBOL => stage::move_child::invoke,
+                    stage::reparent::SYMBOL => stage::reparent::invoke,
                     _ => stage::clear::invoke,
                 };
                 invoke(&mut self.stage, &mut self.vm, ticket)?;

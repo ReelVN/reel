@@ -6,6 +6,7 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Add explicit `Node.reparent` to transfer an attached subtree without restarting its node-owned activities or media; existing `add` and same-parent `move` contracts remain unchanged.
 - Replace stale activity deadlines when rescheduling restored clocks and preserve pause/resume commands issued by the current Root during restoration.
 - Use the remaining host deadline for logical save capture instead of yielding after every work chunk.
 - Add read-only `reel-dev save-inspect` accounting for committed logical saves and selected native resource references without executing a story.
