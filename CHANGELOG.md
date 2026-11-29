@@ -6,6 +6,8 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Replace stale activity deadlines when rescheduling restored clocks and preserve pause/resume commands issued by the current Root during restoration.
+- Use the remaining host deadline for logical save capture instead of yielding after every work chunk.
 - Defer input-feedback stage projection until pending derived properties settle, so text and reveal ranges update in the same batch.
 - Report per-module maximum register counts and the largest function frames in `reel-dev package-size`; these static counts do not measure runtime RAM use.
 

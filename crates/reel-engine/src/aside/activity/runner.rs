@@ -202,6 +202,9 @@ impl Activities {
             start
         };
         let deadline = (start + duration).max(minimum.next_up());
+        // Current Root may resume a restored leaf before adoption rebases it.
+        // Replace its previous deadline and counter contribution together.
+        self.remove_event(heap, leaf)?;
         self.deadline_cache.set(None);
         self.events
             .insert(Self::event_key(heap, leaf, deadline)?, leaf);

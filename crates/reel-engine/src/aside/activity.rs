@@ -178,9 +178,11 @@ aside_host::native_documentation! {
         /// cancelling a consumer removes its wait without stopping the producer.
         "reel::activity::await";
         /// Pause the activity at its current progress. Its owner and saved state remain
-        /// active; `resume` continues from that progress.
+        /// active; `resume` continues from that progress. A pause issued by the current
+        /// Root during logical restoration remains effective after resource adoption.
         "reel::activity::pause";
-        /// Resume a paused activity from its saved progress.
+        /// Resume a paused activity from its saved progress. A resume issued by the
+        /// current Root during logical restoration remains effective after adoption.
         "reel::activity::resume";
         /// Stop the activity at its current progress and settle its waiters as Stopped.
         "reel::activity::stop";

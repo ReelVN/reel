@@ -108,6 +108,148 @@ fn start_root(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
+fn restored_clock_resumed_before_adoption_settles_future_rounds() {
+    use crate::aside::data::LogicalReferences;
+
+    for (saved_paused, root_paused, advance_bootstrap) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+        (false, false, false),
+    ] {
+        let code = r#"
+        use std::resume::{state,root,flow,point};
+        class World { let mut timer:Clock|null=null; }
+        state(World,"clock-world");root(start,"clock-root");
+        fn start(world:World=model(World())) {
+            if world.timer==null { world.timer=clock(interval:0.125); }
+            else { ROOT_CONTROL }
+            run_flow(story,world);
+        }
+        fn story(world:World) {
+            flow("clock-story");point("prefix");narrator("Before capture.");
+            PAUSE_BEFORE_CAPTURE
+            point("line");narrator("A generic clock checkpoint.");
+            world.timer.stop();
+            point("stopped");narrator("The restored clock stopped.");
+        }
+    "#;
+        let code = code.replace(
+            "PAUSE_BEFORE_CAPTURE",
+            if saved_paused {
+                "world.timer.pause();"
+            } else {
+                ""
+            },
+        );
+        let code = code.replace(
+            "ROOT_CONTROL",
+            if root_paused {
+                "world.timer.pause();"
+            } else {
+                "world.timer.resume();"
+            },
+        );
+        let (mut session, mut old) = fresh(&code, 1);
+        start_root(&mut old, &mut session);
+        reach_wait(&mut old, &mut session);
+        for _ in 0..100 {
+            if !old.advance_time(&session, 0.3, 64).unwrap().pending {
+                break;
+            }
+        }
+        assert!(!old.activities_pending());
+        advance(&mut old, &mut session);
+        reach_wait(&mut old, &mut session);
+        let mut capture = old.capture_checkpoint_begin(&session).unwrap();
+        while !capture
+            .step(&mut old, &session, NativeBudget::RetryMinimum(64), 64)
+            .unwrap()
+        {}
+        let checkpoint = capture.finish(&mut old).unwrap();
+        let mut bytes = Vec::new();
+        checkpoint.record().write_to(&mut bytes).unwrap();
+        let record = CheckpointRecord::decode(&bytes).unwrap();
+        drop((checkpoint, old, session));
+
+        let (mut session, mut current) = fresh(&code, 2);
+        let mut load = CheckpointLoad::new(record, &current).unwrap();
+        let mut bootstrap_control_reached = false;
+        let mut complete = false;
+        for _ in 0..100_000 {
+            if matches!(load.phase, Phase::Frames) && !bootstrap_control_reached {
+                // Current Root has resumed the restored clock. Let its ordinary
+                // native producer advance before the candidate is finally adopted.
+                if advance_bootstrap {
+                    for _ in 0..100 {
+                        if !current.advance_time(&session, 0.25, 64).unwrap().pending {
+                            break;
+                        }
+                    }
+                    assert!(!current.activities_pending());
+                }
+                bootstrap_control_reached = true;
+            }
+            if load
+                .step(
+                    &mut current,
+                    &mut session,
+                    "en",
+                    NativeBudget::RetryMinimum(1),
+                    64,
+                    SliceBudget::default(),
+                    || 0,
+                )
+                .unwrap()
+            {
+                complete = true;
+                break;
+            }
+        }
+        assert!(complete && bootstrap_control_reached);
+        let world = current.flow_root_state().unwrap().unwrap();
+        let heap = current.vm.heap();
+        let timer = (0..heap.instance_field_count(world).unwrap())
+            .find_map(|index| {
+                let field = heap.instance_field(world, index).unwrap();
+                (field.name == "timer").then(|| heap.cell_read(field.cell).unwrap())
+            })
+            .unwrap();
+        let references = crate::aside::stage::resources::SceneCapture::new(
+            &current.stage,
+            &current.activities,
+            current.read_limit,
+        );
+        let fields = references.capture(heap, timer).unwrap().unwrap().fields;
+        let state = (0..fields).find_map(|index| {
+            let (name, value) = references.capture_field(heap, timer, index).unwrap();
+            (name == "state").then(|| value.as_int().unwrap())
+        });
+        assert_eq!(
+            state,
+            Some(i64::from(root_paused)),
+            "Root paused={root_paused} must override saved_paused={saved_paused}"
+        );
+        for _ in 0..100 {
+            if !current.advance_time(&session, 0.75, 64).unwrap().pending {
+                break;
+            }
+        }
+        assert!(
+            !current.activities_pending(),
+            "resumed and adopted clock must not retain a stale due event"
+        );
+        advance(&mut current, &mut session);
+        reach_wait(&mut current, &mut session);
+        assert!(
+            !current.continuous_time_pending(),
+            "stopping the only clock must release every scheduling contribution"
+        );
+    }
+}
+
+#[test]
 fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_prefix() {
     let (mut session, mut vm) = fresh(&source_code("A"), 1);
     start_root(&mut vm, &mut session);

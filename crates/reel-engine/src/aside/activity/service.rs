@@ -213,6 +213,15 @@ impl Activities {
                 command: Some(command),
             });
             if !terminal(old) {
+                match command {
+                    Command::Pause => {
+                        self.set_restored_control_state(vm.heap(), activity, State::Paused)?;
+                    }
+                    Command::Resume => {
+                        self.set_restored_control_state(vm.heap(), activity, State::Running)?;
+                    }
+                    _ => {}
+                }
                 let heap = vm.heap_mut();
                 let scan = match command {
                     Command::Pause if old == State::Running => {

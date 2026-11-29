@@ -47,6 +47,20 @@ impl Activities {
         )?;
         Ok(())
     }
+    /// Keep explicit current-Root control when the frozen resource is adopted.
+    pub(super) fn set_restored_control_state(
+        &mut self,
+        heap: &Heap,
+        value: Value,
+        state: State,
+    ) -> Result<(), AdapterError> {
+        if !self.logical.entries.is_empty()
+            && let Some(pending) = self.logical.entries.get_mut(&heap.handle(value)?.key)
+        {
+            pending.saved = state;
+        }
+        Ok(())
+    }
     pub(in crate::aside) fn resource_property_name(
         heap: &Heap,
         property: PropertyId,

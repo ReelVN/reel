@@ -298,15 +298,24 @@ impl StoryRuntime {
         }
 
         if let Some(capture) = &mut self.capture {
-            let progress = capture.step(quota).and_then(|complete| {
-                if capture.bytes > saves.max_snapshot_bytes {
-                    Err(CheckpointError::Contract(
-                        "checkpoint exceeds storage budget",
-                    ))
-                } else {
-                    Ok(complete)
+            // Share the host deadline; hosts without one still receive a single slice.
+            let progress = loop {
+                let progress = capture.step(quota).and_then(|complete| {
+                    if capture.bytes > saves.max_snapshot_bytes {
+                        Err(CheckpointError::Contract(
+                            "checkpoint exceeds storage budget",
+                        ))
+                    } else {
+                        Ok(complete)
+                    }
+                });
+                match progress {
+                    Ok(false) if budget.deadline_ns.is_some_and(|deadline| now() < deadline) => {
+                        continue;
+                    }
+                    result => break result,
                 }
-            });
+            };
             match progress {
                 Ok(false) => return Ok(true),
                 Ok(true) => {

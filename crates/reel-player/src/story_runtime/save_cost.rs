@@ -502,6 +502,160 @@ fn save_flow_restores_input_wait_and_external_write_once() {
 }
 
 #[test]
+fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
+    use std::cell::Cell;
+
+    const ROWS: usize = 4096;
+    const HOST_SLICE_NS: u64 = 2_000_000;
+    const CHECK_COST_NS: u64 = 100_000;
+    let source = format!(
+        r#"
+        use std::resume::{{state,root,flow,point}};
+        class World {{ let mut items:array=[]; }}
+        state(World,"capture-world");root(main,"capture-schedule");
+        fn story(data:World) {{
+            flow("capture-story");
+            point("hold");choose([{{key:"hold",label:"Hold"}}]);
+        }}
+        fn main(data:World=model(World())) {{
+            game.configure(width:800,height:600);
+            for i in 0..{ROWS} {{
+                data.items.append({{id:i,name:f"Inventory {{i}}",amount:i+1}});
+            }}
+            stage.replace(stack(width:800,height:600) {{
+                button("Save",width:90,height:40,on_click:|| {{
+                    await saves.save("slot",title:"Capture scheduling");
+                }});
+            }});
+            run_flow(story,data);
+        }}
+        "#
+    );
+    let mut results = Vec::new();
+    for with_deadline in [false, true] {
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/reel-artifacts/save-capture-deadline")
+            .join(format!(
+                "{}-{with_deadline}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+        let driver = AsideSessionUi::from_source(
+            Session::new(SessionId(92), Epoch(1)).unwrap(),
+            &source,
+            "capture_schedule",
+            1,
+            "main",
+            "en",
+            VmLimits::default(),
+        )
+        .unwrap();
+        let service = SaveService::new(
+            storage.clone(),
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: 64 << 20,
+            },
+            WakeSignal::new(|| {}),
+        );
+        let mut runtime =
+            StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 64 << 20));
+        drain(&mut runtime, &mut Flow::new());
+        let mut screen = Screen::new(&runtime);
+        assert!(screen.present(&mut runtime));
+        drain(&mut runtime, &mut Flow::new());
+        screen.click(&mut runtime, 40.);
+        for _ in 0..1000 {
+            if runtime.capturing() {
+                break;
+            }
+            runtime.tick(SliceBudget::default(), || 0).unwrap();
+        }
+        assert!(
+            runtime.capturing(),
+            "the real save request must start capture"
+        );
+
+        // Charge deterministic time to each clock check. This models a bounded
+        // host turn without relying on CPU speed or sleeping in the test.
+        let now = Cell::new(0u64);
+        let start = Instant::now();
+        let mut turns = 0usize;
+        let mut scheduled_wait_ns = 0u64;
+        while runtime.capturing() {
+            assert!(turns < 10000, "capture did not finish");
+            turns += 1;
+            runtime
+                .tick(
+                    SliceBudget {
+                        deadline_ns: with_deadline.then(|| now.get() + HOST_SLICE_NS),
+                        ..Default::default()
+                    },
+                    || {
+                        let value = now.get();
+                        now.set(value + CHECK_COST_NS);
+                        value
+                    },
+                )
+                .unwrap();
+            if runtime.capturing() {
+                let wake = runtime
+                    .wake_deadline(reel_core::clock::MonoTime(now.get()))
+                    .unwrap();
+                let delay = wake.0.saturating_sub(now.get());
+                scheduled_wait_ns += delay;
+                now.set(now.get() + delay);
+            }
+        }
+        let wall = start.elapsed();
+        while runtime.needs_tick() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "save did not settle"
+            );
+            runtime.tick(SliceBudget::default(), || now.get()).unwrap();
+            std::thread::yield_now();
+        }
+        let mut checkpoint = Vec::new();
+        storage
+            .read("slot")
+            .unwrap()
+            .write_to(&mut checkpoint)
+            .unwrap();
+        eprintln!(
+            "capture_schedule,rows={ROWS},deadline={with_deadline},host_turns={turns},scheduled_wait_ns={scheduled_wait_ns},capture_cpu_wall_ns={},checkpoint_bytes={}",
+            wall.as_nanos(),
+            checkpoint.len()
+        );
+        results.push((turns, checkpoint));
+        runtime.close().unwrap();
+        while runtime.needs_tick() {
+            runtime.tick(SliceBudget::default(), || now.get()).unwrap();
+        }
+        assert!(runtime.close_complete());
+        storage.delete("slot").unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+    assert!(results[0].0 > 20, "exercise a multi-slice persistent graph");
+    assert!(
+        results[1].0 * 4 < results[0].0,
+        "a deadline host must use its remaining allowance instead of yielding after every 256 units"
+    );
+    assert_eq!(
+        results[0].1, results[1].1,
+        "scheduling must preserve the complete checkpoint"
+    );
+    eprintln!(
+        "capture_schedule,single_slice_work_grant_upper={},deadline_work_unchanged=true",
+        results[0].0 * 256
+    );
+}
+
+#[test]
 #[ignore = "real save/load stage costs; run alone with --test-threads=1"]
 fn save_flow_cost() {
     for rows in std::env::var("REEL_COST_ROWS")
