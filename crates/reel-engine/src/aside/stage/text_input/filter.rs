@@ -217,7 +217,8 @@ impl SessionVm {
         queue.active = Some(task);
         queue.active_replay = edit.replay;
         self.stage.mark_text_projection(input.node);
-        self.sync_stage_properties(false)?;
+        self.feedback_only = false;
+        self.sync_stage(session)?;
         Ok(Some(true))
     }
 }

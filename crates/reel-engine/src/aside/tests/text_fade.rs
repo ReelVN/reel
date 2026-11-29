@@ -157,6 +157,193 @@ fn text_fade_ranges_source_asb_validation_activity_and_snapshot() {
 }
 
 #[test]
+fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
+    use reel_ui::{
+        stage::{
+            ControlValue, InteractionState, NodeChange, NodeEvent, NodeInteraction, NodeKind,
+            NodeText,
+        },
+        widgets::{SliderRange, TextInputEvent},
+    };
+
+    let code = r#"fn opening() {
+        let state = model({enabled: true});
+        let label = text("wide", reveal_fades: derive(|| if state.enabled {
+            [{from: 0, to: 4, progress: 0.5, step: 0}]
+        } else { [] }));
+        let control = button("toggle", on_click: || {
+            state.enabled = !state.enabled;
+            label.value = "";
+        });
+        let range = slider(value: 0, min: 0, max: 1, on_change: || { control.y = 9; });
+        let editor = text_input(value: "input", on_submit: || { control.x = 7; });
+        stage.replace(column { label; control; range; editor; });
+        narrator("ready");
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, false);
+        let label = vm
+            .stage()
+            .nodes()
+            .find(|node| node.kind == NodeKind::Text("wide".into()))
+            .unwrap()
+            .id;
+        let control = vm
+            .stage()
+            .nodes()
+            .find(|node| matches!(node.kind, NodeKind::Button { .. }))
+            .unwrap()
+            .id;
+        let label_value = vm.stage.value(vm.vm.heap(), label).unwrap();
+        let range = vm
+            .stage()
+            .nodes()
+            .find(|node| matches!(node.kind, NodeKind::Slider { .. }))
+            .unwrap()
+            .id;
+        let editor = vm
+            .stage()
+            .nodes()
+            .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
+            .unwrap()
+            .id;
+        assert!(vm.click(&mut session, control).unwrap());
+
+        // Stop between the ordinary text write and its queued derived-range update.
+        let mut reached_pending_text = false;
+        for _ in 0..1000 {
+            match vm
+                .step(
+                    &mut session,
+                    SessionBudget::RetryMinimum(SliceBudget {
+                        instructions: 1,
+                        ..Default::default()
+                    }),
+                    || 0,
+                )
+                .unwrap()
+            {
+                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                        .unwrap();
+                }
+                SessionStep::Vm(RunOutcome::Fault(fault)) => {
+                    panic!("callback fault: {:?}", vm.vm.delivery_fault(fault).unwrap());
+                }
+                _ => {}
+            }
+            let value = vm
+                .vm
+                .heap()
+                .host_property(aside_vm::PropertyId {
+                    host: label_value,
+                    field: stage::appearance::TextField::Value.index() as u32,
+                })
+                .unwrap();
+            if text::read_string(vm.vm.heap(), value, 32)
+                .unwrap()
+                .is_empty()
+            {
+                reached_pending_text = true;
+                break;
+            }
+        }
+        assert!(reached_pending_text);
+        assert!(vm.vm.heap().derived_pending());
+
+        assert!(
+            vm.interactions(
+                &mut session,
+                &[NodeEvent::Interaction(NodeInteraction {
+                    node: control,
+                    state: InteractionState {
+                        hover: true,
+                        ..Default::default()
+                    },
+                })],
+            )
+            .expect("input feedback must not project text with stale ranges")
+        );
+        assert!(
+            vm.change(
+                &mut session,
+                &NodeChange {
+                    node: range,
+                    value: ControlValue::Number(0.5),
+                    range: Some(SliderRange::new(0., 1., None).unwrap()),
+                },
+            )
+            .expect("control changes must wait for the same stage batch")
+        );
+        assert!(
+            vm.text_input(
+                &mut session,
+                &NodeText {
+                    node: editor,
+                    event: TextInputEvent::Submitted {
+                        value: "input".into(),
+                        replay: None,
+                    },
+                },
+            )
+            .expect("editor input must wait for the same stage batch")
+        );
+        assert_eq!(
+            vm.stage().node(label).unwrap().kind,
+            NodeKind::Text("wide".into())
+        );
+        assert_eq!(vm.stage().node(label).unwrap().props.reveal_fades.len(), 1);
+        models::drive(&mut vm, &mut session, false);
+        assert_eq!(
+            vm.stage().node(label).unwrap().kind,
+            NodeKind::Text("".into())
+        );
+        assert!(
+            vm.stage()
+                .node(label)
+                .unwrap()
+                .props
+                .reveal_fades
+                .is_empty()
+        );
+        let control_props = &vm.stage().node(control).unwrap().props;
+        assert_eq!((control_props.x, control_props.y), (7., 9.));
+
+        // Enabling the original range over an empty final text must still fail.
+        assert!(vm.click(&mut session, control).unwrap());
+        let mut rejected_final_range = false;
+        for _ in 0..1000 {
+            match vm.step(
+                &mut session,
+                SessionBudget::RetryMinimum(SliceBudget {
+                    instructions: 1,
+                    ..Default::default()
+                }),
+                || 0,
+            ) {
+                Err(error) => {
+                    assert!(error.to_string().contains(
+                        "reveal_fades bounds must be UTF-8 byte boundaries within the plain text"
+                    ));
+                    rejected_final_range = true;
+                    break;
+                }
+                Ok(SessionStep::Vm(RunOutcome::HostCall(ticket))) => {
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                        .unwrap();
+                }
+                Ok(SessionStep::Vm(RunOutcome::Fault(fault))) => {
+                    panic!("callback fault: {:?}", vm.vm.delivery_fault(fault).unwrap());
+                }
+                _ => {}
+            }
+        }
+        assert!(rejected_final_range);
+    }
+}
+
+#[test]
 fn manual_advance_request_source_asb_append_playback_and_snapshot() {
     let code = r#"fn opening() {
         let d=game.dialogue();

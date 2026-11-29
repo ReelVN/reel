@@ -6,6 +6,8 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Defer input-feedback stage projection until pending derived properties settle, so text and reveal ranges update in the same batch.
+
 ## 0.4.8 — 2026-11-29
 
 - Update the native ABI of node constructors, `list`, `view`, and `layered_image` for the new node properties. Re-export game ASB files for this runtime. The ASB file format remains at version 1.
