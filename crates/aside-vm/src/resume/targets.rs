@@ -34,17 +34,17 @@ fn register_target(
     b: &mut Budget,
 ) -> Result<FunctionId, ResumeError> {
     let mut end = block.end;
+    let mut window = Default::default();
     while let Some(start) = f.code.previous_pc(end) {
         b.work(1)?;
         if start < block.start {
             break;
         }
         end = start;
-        let instruction = f
+        let (instruction, _) = f
             .code
-            .instruction(start)
-            .map_err(|e| ResumeError::new(e.to_string()))?
-            .unwrap();
+            .fetch_cached(start, &mut window)
+            .map_err(|e| ResumeError::new(e.to_string()))?;
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         if spec.flow != bc::Flow::Next {
             break;
@@ -237,16 +237,16 @@ fn receiver_type(
     mut pc: Pc,
     b: &mut Budget,
 ) -> Result<TypeId, ResumeError> {
+    let mut window = Default::default();
     'resolve: loop {
         let mut end = pc.index();
         while let Some(start) = f.code.previous_pc(end) {
             b.work(1)?;
             end = start;
-            let instruction = f
+            let (instruction, _) = f
                 .code
-                .instruction(start)
-                .map_err(|e| ResumeError::new(e.to_string()))?
-                .unwrap();
+                .fetch_cached(start, &mut window)
+                .map_err(|e| ResumeError::new(e.to_string()))?;
             let spec = bc::instruction_spec(instruction.opcode).unwrap();
             if spec.opcode == bc::Opcode::CheckType && instruction.operands[0] == reg.0 {
                 return Ok(TypeId(instruction.operands[1]));

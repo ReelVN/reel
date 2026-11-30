@@ -86,30 +86,15 @@ impl Metadata {
                     .get(global.index())
                     .is_some_and(|definition| definition.linked_function.is_some())
             });
-            if !can_write_linked {
-                continue;
-            }
-            budget.charge(function.code.len())?;
-            for instruction in function.code.iter() {
-                let instruction = instruction?;
-                if instruction.opcode != bc::Opcode::GlobalInit as u16
-                    && instruction.opcode != bc::Opcode::GlobalWrite as u16
-                {
-                    continue;
-                }
-                let bc::Descriptor::Global { module, global } =
-                    function.descriptors[instruction.operands[1] as usize]
-                else {
-                    unreachable!("verified global descriptor")
-                };
-                let definition = p.modules[module.index()].globals.get(global.index());
-                require(
-                    definition.is_none_or(|d| d.linked_function.is_none()),
-                    Invalid,
-                    "linked declaration binding is initialized or written by code",
-                )?;
+            if can_write_linked {
+                budget.charge(function.code.len())?;
             }
         }
+        require(
+            !program.writes_linked_globals(),
+            Invalid,
+            "linked declaration binding is initialized or written by code",
+        )?;
         for module in &self.modules {
             require(
                 (module.module_id as usize) < p.modules.len(),

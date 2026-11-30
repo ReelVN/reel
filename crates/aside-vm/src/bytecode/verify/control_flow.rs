@@ -175,8 +175,9 @@ pub(super) fn validate_instruction(
         }
     }
     spec.visit_registers_budgeted(f, i, |units| b.work(units), |_, _| {})?;
-    if spec.may_throw {
-        b.work(f.regions.len() as u64)?;
+    let region_count = f.regions.len();
+    if spec.may_throw && region_count != 0 {
+        b.work(region_count as u64)?;
         if let Some(target) = exception_target(f, Pc(pc as u32), None) {
             let r = &f.regions[target.region.index()];
             let range = match target.kind {
@@ -199,11 +200,14 @@ pub(super) fn validate_instruction(
             "CellNew requires an explicit cell binding contract",
         )?;
     }
-    b.work(f.regions.len() as u64)?;
-    let in_finally = f
-        .regions
-        .iter()
-        .any(|r| r.finally.is_some_and(|range| range.contains(Pc(pc as u32))));
+    let in_finally = if region_count == 0 {
+        false
+    } else {
+        b.work(region_count as u64)?;
+        f.regions
+            .iter()
+            .any(|r| r.finally.is_some_and(|range| range.contains(Pc(pc as u32))))
+    };
     let restricted =
         f.context != Context::Ordinary || in_finally || f.kind == FunctionKind::Generator;
     if spec.opcode == Opcode::Await {
@@ -260,17 +264,19 @@ pub(super) fn validate_instruction(
                 ErrorKind::ControlFlow,
                 "fallthrough past code",
             )?;
-            edge(f, pc, range.end, false, b)?;
+            if region_count != 0 {
+                edge(f, pc, range.end, false, b)?;
+            }
         }
-        Flow::Jump => edge(f, pc, i.operands[0] as usize, false, b)?,
+        Flow::Jump if region_count != 0 => edge(f, pc, i.operands[0] as usize, false, b)?,
         Flow::Leave => {
             edge(f, pc, i.operands[0] as usize, true, b)?;
         }
-        Flow::Branch => {
+        Flow::Branch if region_count != 0 => {
             edge(f, pc, i.operands[1] as usize, false, b)?;
             edge(f, pc, i.operands[2] as usize, false, b)?;
         }
-        Flow::Return | Flow::Throw | Flow::EndFinally => {}
+        Flow::Jump | Flow::Branch | Flow::Return | Flow::Throw | Flow::EndFinally => {}
     }
     Ok(())
 }

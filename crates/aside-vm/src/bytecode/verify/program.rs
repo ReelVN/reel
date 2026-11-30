@@ -379,6 +379,7 @@ pub(super) fn validate_program(
         opcodes: b.vec::<OpcodeUse>(code_count.min(INSTRUCTION_SPECS.len()))?,
         seen: [false; 256],
         members: b.vec::<u32>(p.symbols.len().div_ceil(32))?,
+        writes_linked_globals: false,
     };
     uses.members.resize(p.symbols.len().div_ceil(32), 0);
     let mut match_functions = text_matches::MatchFunctions::new();
@@ -403,6 +404,7 @@ pub(super) fn validate_program(
     let InstructionUses {
         opcodes: opcode_uses,
         members: member_bits,
+        writes_linked_globals,
         ..
     } = uses;
     b.work(member_bits.len() as u64 * 2)?;
@@ -465,6 +467,7 @@ pub(super) fn validate_program(
             script_parameters: script_parameter_cells,
             modules: module_bindings,
             opcode_uses,
+            writes_linked_globals,
             member_symbols,
             native_calls,
             compact_derived,

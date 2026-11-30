@@ -68,6 +68,7 @@ struct VerifiedData {
     script_parameter_cells: Vec<(u32, u32)>,
     module_bindings: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
+    writes_linked_globals: bool,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
@@ -98,6 +99,7 @@ struct InstructionUses {
     opcodes: Vec<OpcodeUse>,
     seen: [bool; 256],
     members: Vec<u32>,
+    writes_linked_globals: bool,
 }
 struct DerivedLayouts {
     native_parameters: Vec<(u32, u32)>,
@@ -105,6 +107,7 @@ struct DerivedLayouts {
     script_parameters: Vec<(u32, u32)>,
     modules: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
+    writes_linked_globals: bool,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
@@ -138,6 +141,10 @@ impl VerifiedProgram {
     }
     pub fn package(&self) -> &RuntimePackage {
         &self.0.package
+    }
+    /// Whether any instruction initializes or writes a linked declaration global.
+    pub fn writes_linked_globals(&self) -> bool {
+        self.0.writes_linked_globals
     }
     pub(crate) fn native_function(&self, native: NativeId) -> Option<FunctionId> {
         self.0
@@ -629,6 +636,7 @@ fn publish(
             script_parameter_cells: layouts.script_parameters,
             module_bindings: layouts.modules,
             opcode_uses: layouts.opcode_uses,
+            writes_linked_globals: layouts.writes_linked_globals,
             member_symbols: layouts.member_symbols,
             native_calls: layouts.native_calls,
             compact_derived: layouts.compact_derived,

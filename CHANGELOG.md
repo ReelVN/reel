@@ -6,6 +6,10 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+## 0.4.11 — 2026-12-01
+
+- Reduce packaged game startup work by sharing instruction checks and reusing call targets during save restoration validation.
+
 ## 0.4.10 — 2026-11-30
 
 - Use native YUV422 for opaque Vita textures that pass the visual checks. Improve automatic BC block fitting and P8 palette selection.

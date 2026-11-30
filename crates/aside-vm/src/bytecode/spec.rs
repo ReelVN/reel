@@ -255,13 +255,10 @@ impl InstructionSpec {
         &self,
         f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
         i: &Instruction,
-        mut charge: impl FnMut(u64) -> Result<(), Error>,
-        mut visit: impl FnMut(Reg, Access),
+        charge: impl FnMut(u64) -> Result<(), Error>,
+        visit: impl FnMut(Reg, Access),
     ) -> Result<(), Error> {
-        let mut visitor = RegisterVisitor {
-            charge: &mut charge,
-            visit: &mut visit,
-        };
+        let mut visitor = RegisterVisitor { charge, visit };
         visitor.work(3)?;
         for (kind, operand) in self.operands.iter().zip(i.operands) {
             match kind {
@@ -297,11 +294,15 @@ impl InstructionSpec {
         Ok(())
     }
 }
-struct RegisterVisitor<'a> {
-    charge: &'a mut dyn FnMut(u64) -> Result<(), Error>,
-    visit: &'a mut dyn FnMut(Reg, Access),
+struct RegisterVisitor<Charge, Visit> {
+    charge: Charge,
+    visit: Visit,
 }
-impl RegisterVisitor<'_> {
+impl<Charge, Visit> RegisterVisitor<Charge, Visit>
+where
+    Charge: FnMut(u64) -> Result<(), Error>,
+    Visit: FnMut(Reg, Access),
+{
     fn work(&mut self, units: u64) -> Result<(), Error> {
         (self.charge)(units)
     }
@@ -341,7 +342,13 @@ impl RegisterVisitor<'_> {
     }
 }
 impl CallDesc {
-    fn visit_registers(&self, visitor: &mut RegisterVisitor<'_>) -> Result<(), Error> {
+    fn visit_registers(
+        &self,
+        visitor: &mut RegisterVisitor<
+            impl FnMut(u64) -> Result<(), Error>,
+            impl FnMut(Reg, Access),
+        >,
+    ) -> Result<(), Error> {
         if let CallTarget::Register(reg) = self.target {
             visitor.emit(reg, Access::Read)?;
         }
@@ -355,7 +362,10 @@ impl super::Descriptor {
     fn visit_registers(
         &self,
         f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
-        visitor: &mut RegisterVisitor<'_>,
+        visitor: &mut RegisterVisitor<
+            impl FnMut(u64) -> Result<(), Error>,
+            impl FnMut(Reg, Access),
+        >,
     ) -> Result<(), Error> {
         match self {
             Self::Closure { captures, .. } => visitor.captures(f, captures)?,

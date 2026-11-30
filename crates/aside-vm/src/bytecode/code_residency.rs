@@ -156,17 +156,18 @@ impl CodeStore {
             let source = packed
                 .get(block.offset as usize..offset)
                 .ok_or_else(|| encoding("execution code compressed extent"))?;
-            let size = ((words as usize - page * PAGE_WORDS).min(PAGE_WORDS)) * 4;
+            let start = page * PAGE_WORDS;
+            let page_len = (words as usize - start).min(PAGE_WORDS);
+            let end = start + page_len;
+            let size = page_len * 4;
             inflate(source, &mut scratch[..size])?;
-            for (local, raw) in scratch[..size].as_chunks::<4>().0.iter().enumerate() {
-                let pc = page * PAGE_WORDS + local;
-                if pc == next {
-                    boundaries[pc / 32] |= 1 << (pc % 32);
-                    let head = u32::from_le_bytes(*raw);
-                    next = pc
-                        .checked_add(1 + ((head >> 8) & 3) as usize)
-                        .ok_or_else(|| encoding("execution word extent"))?;
-                }
+            let page_words = scratch[..size].as_chunks::<4>().0;
+            while next < end {
+                boundaries[next / 32] |= 1 << (next % 32);
+                let head = u32::from_le_bytes(page_words[next - start]);
+                next = next
+                    .checked_add(1 + ((head >> 8) & 3) as usize)
+                    .ok_or_else(|| encoding("execution word extent"))?;
             }
         }
         if offset != packed.len() || next != words as usize {

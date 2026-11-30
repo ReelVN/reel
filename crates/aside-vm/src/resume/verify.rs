@@ -186,26 +186,6 @@ fn check_site(
     *checked = true;
     Ok(())
 }
-pub(crate) fn call_descriptor(
-    f: &bc::RuntimeFunction,
-    pc: Pc,
-) -> Result<&bc::CallDesc, ResumeError> {
-    let instruction = f
-        .code
-        .instruction(pc.index())
-        .map_err(|e| ResumeError::new(e.to_string()))?
-        .ok_or_else(|| ResumeError::new("resume call PC"))?;
-    if !matches!(
-        bc::instruction_spec(instruction.opcode).unwrap().opcode,
-        bc::Opcode::Call | bc::Opcode::CallNoWait
-    ) {
-        return Err(ResumeError::new("resume PC does not identify a call"));
-    }
-    match &f.descriptors[instruction.operands[1] as usize] {
-        bc::Descriptor::Call(call) => Ok(call),
-        _ => Err(ResumeError::new("resume call descriptor")),
-    }
-}
 /// Resolve the statically proved native or script target of a current call or await.
 /// This query produces metadata only; execution still requires a verified plan.
 /// Host member calls require a typed receiver and an independently registered method.
@@ -214,23 +194,6 @@ pub fn static_call_target(
     function: FunctionId,
     pc: Pc,
     host_types: &[crate::HostTypeSupport],
-) -> Result<FunctionId, ResumeError> {
-    current_target(
-        program,
-        function,
-        pc,
-        host_types,
-        &mut Budget::new(ResumeLimits::default()),
-        None,
-    )
-}
-pub(crate) fn current_target(
-    program: &bc::VerifiedProgram,
-    function: FunctionId,
-    pc: Pc,
-    host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
-    block_entry: Option<usize>,
 ) -> Result<FunctionId, ResumeError> {
     let f = program
         .package()
@@ -242,6 +205,26 @@ pub(crate) fn current_target(
         .instruction(pc.index())
         .map_err(|e| ResumeError::new(e.to_string()))?
         .ok_or_else(|| ResumeError::new("resume point PC"))?;
+    instruction_target(
+        program,
+        f,
+        instruction,
+        pc,
+        None,
+        host_types,
+        &mut Budget::new(ResumeLimits::default()),
+    )
+}
+
+pub(super) fn instruction_target(
+    program: &bc::VerifiedProgram,
+    f: &bc::RuntimeFunction,
+    instruction: bc::Instruction,
+    pc: Pc,
+    block_entry: Option<usize>,
+    host_types: &[crate::HostTypeSupport],
+    b: &mut Budget,
+) -> Result<FunctionId, ResumeError> {
     if instruction.opcode == bc::Opcode::Await as u16 {
         return super::targets::await_target(
             program,
@@ -252,15 +235,16 @@ pub(crate) fn current_target(
             b,
         );
     }
-    super::targets::static_target(
-        program,
-        f,
-        call_descriptor(f, pc)?.target,
-        pc,
-        block_entry,
-        host_types,
-        b,
-    )
+    if !matches!(
+        bc::instruction_spec(instruction.opcode).unwrap().opcode,
+        bc::Opcode::Call | bc::Opcode::CallNoWait
+    ) {
+        return Err(ResumeError::new("resume PC does not identify a call"));
+    }
+    let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {
+        unreachable!("verified call descriptor");
+    };
+    super::targets::static_target(program, f, call.target, pc, block_entry, host_types, b)
 }
 /// Resolve an immutable module function through the shared current-code proof.
 pub fn static_global_function(

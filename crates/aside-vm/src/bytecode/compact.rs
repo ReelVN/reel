@@ -1,5 +1,5 @@
 use super::code_residency::{CodeStore, CodeWindow};
-use super::{Error, ErrorKind, Instruction, OperandKind, instruction_spec};
+use super::{Error, ErrorKind, Instruction, InstructionSpec, OperandKind, instruction_spec};
 use std::sync::Arc;
 
 /// PCs address entries in editable vectors and words in runtime code.
@@ -168,6 +168,9 @@ impl CompactCode {
     pub(crate) fn shape(i: &Instruction) -> Result<(u32, bool, bool, usize), Error> {
         let spec = instruction_spec(i.opcode)
             .ok_or_else(|| Error::new(ErrorKind::Opcode, "compact opcode"))?;
+        Ok(Self::shape_for(i, spec))
+    }
+    fn shape_for(i: &Instruction, spec: &InstructionSpec) -> (u32, bool, bool, usize) {
         let [a, b, c] = i.operands;
         let wide = a >= FIRST_WIDE || spec.operands[0] == OperandKind::Pc;
         let pc_pair = spec.operands[1..].contains(&OperandKind::Pc);
@@ -186,7 +189,7 @@ impl CompactCode {
             | (tail as u32) << 8
             | (if packed { PACKED_BC } else { 0 })
             | (if wide { FIRST_WIDE } else { a }) << 11;
-        Ok((head, wide, packed, tail))
+        (head, wide, packed, tail)
     }
     fn allocation_words(words: usize) -> usize {
         if words == 0 {
@@ -278,35 +281,33 @@ impl CompactCode {
         mut get: impl FnMut(usize) -> u32,
         mut check: impl FnMut(&Instruction) -> Result<(), Error>,
     ) -> Result<usize, Error> {
-        Self::try_scan_words_checked(words, |pc| Ok(get(pc)), &mut check)
+        Self::try_scan_words_checked(words, |pc| Ok(get(pc)), |instruction, _| check(instruction))
     }
     pub(crate) fn try_scan_words_checked(
         words: usize,
         mut get: impl FnMut(usize) -> Result<u32, Error>,
-        mut check: impl FnMut(&Instruction) -> Result<(), Error>,
+        mut check: impl FnMut(&Instruction, &InstructionSpec) -> Result<(), Error>,
     ) -> Result<usize, Error> {
         let mut pc = 0;
         let mut count = 0;
         while pc < words {
-            let (i, next) = Self::parse_at(pc, words, &mut get)?;
-            let (head, _, _, tail) = Self::shape(&i)?;
-            if head != get(pc)? || next != pc + 1 + tail {
+            let head = get(pc)?;
+            let (i, next) = Self::parse_at(pc, head, words, &mut get)?;
+            let spec = instruction_spec(i.opcode)
+                .ok_or_else(|| Error::new(ErrorKind::Opcode, "compact opcode"))?;
+            let (canonical, _, _, tail) = Self::shape_for(&i, spec);
+            if head != canonical || next != pc + 1 + tail {
                 return Err(Error::new(
                     ErrorKind::Encoding,
                     "noncanonical compact instruction",
                 ));
             }
-            for (kind, value) in instruction_spec(i.opcode)
-                .expect("checked opcode")
-                .operands
-                .iter()
-                .zip(i.operands)
-            {
+            for (kind, value) in spec.operands.iter().zip(i.operands) {
                 if *kind == OperandKind::Unused && value != 0 {
                     return Err(Error::new(ErrorKind::Encoding, "unused compact operand"));
                 }
             }
-            check(&i)?;
+            check(&i, spec)?;
             pc = next;
             count += 1;
         }
@@ -314,10 +315,10 @@ impl CompactCode {
     }
     fn parse_at(
         pc: usize,
+        head: u32,
         words: usize,
         get: &mut impl FnMut(usize) -> Result<u32, Error>,
     ) -> Result<(Instruction, usize), Error> {
-        let head = get(pc)?;
         let tail = ((head >> 8) & 3) as usize;
         let end = pc
             .checked_add(1 + tail)

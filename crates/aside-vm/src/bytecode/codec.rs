@@ -728,7 +728,7 @@ impl Wire for CompactCode {
             let actual = CompactCode::try_scan_words_checked(
                 words as usize,
                 |pc| store.word(start as usize + pc, &mut window),
-                |i| check_instruction_indices(i, r),
+                |i, spec| check_instruction_indices(i, spec, r),
             )?;
             if actual != count as usize {
                 return Err(r.error(ErrorKind::Encoding, "instruction count mismatch"));
@@ -737,13 +737,12 @@ impl Wire for CompactCode {
         Ok(code)
     }
 }
-fn check_instruction_indices(instruction: &Instruction, r: &Reader<'_>) -> Result<(), Error> {
-    for (kind, value) in instruction_spec(instruction.opcode)
-        .expect("checked opcode")
-        .operands
-        .iter()
-        .zip(instruction.operands)
-    {
+fn check_instruction_indices(
+    instruction: &Instruction,
+    spec: &InstructionSpec,
+    r: &Reader<'_>,
+) -> Result<(), Error> {
+    for (kind, value) in spec.operands.iter().zip(instruction.operands) {
         use OperandKind::*;
         match kind {
             ReadReg | WriteReg | ReadWriteReg => r.index(value, r.registers)?,

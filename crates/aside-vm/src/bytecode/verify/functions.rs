@@ -80,6 +80,17 @@ pub(super) fn validate_function(
             let symbol = i.operands[2] as usize;
             uses.members[symbol / 32] |= 1 << (symbol % 32);
         }
+        if matches!(i.opcode, op if op == Opcode::GlobalInit as u16 || op == Opcode::GlobalWrite as u16)
+        {
+            let Descriptor::Global { module, global } = f.descriptors[i.operands[1] as usize]
+            else {
+                unreachable!("verified global descriptor");
+            };
+            uses.writes_linked_globals |= p.modules[module.index()]
+                .globals
+                .get(global.index())
+                .is_some_and(|definition| definition.linked_function.is_some());
+        }
         if !uses.seen[i.opcode as usize] {
             uses.seen[i.opcode as usize] = true;
             uses.opcodes.push(OpcodeUse {

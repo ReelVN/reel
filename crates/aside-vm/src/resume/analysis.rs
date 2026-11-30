@@ -22,6 +22,7 @@ struct Op {
     next_count: usize,
     incoming: Option<(usize, usize)>,
     block_entry: usize,
+    known_callee: Option<FunctionId>,
 }
 impl Op {
     fn successors(&self) -> &[usize] {
@@ -93,6 +94,7 @@ pub(crate) fn prepare_flow<'a>(
             next_count: 0,
             incoming: None,
             block_entry: 0,
+            known_callee: None,
         });
     }
     let mut starts = Vec::new();
@@ -167,8 +169,54 @@ pub(crate) fn prepare_flow<'a>(
     let register_words = registers.div_ceil(usize::BITS as usize);
     let mut uses = Matrix::new(ops.len(), register_words)?;
     let mut defs = Matrix::new(ops.len(), register_words)?;
-    for (i, op) in ops.iter().enumerate() {
+    // Known targets belong to one straight-line block. Other targets use the
+    // existing backward proof with the active host registrations.
+    let mut callees = filled(registers, None::<FunctionId>)?;
+    let mut new_block = true;
+    for (i, op) in ops.iter_mut().enumerate() {
         let spec = bc::instruction_spec(op.instruction.opcode).unwrap();
+        if new_block || op.pc == op.block_entry {
+            b.work(registers as u64)?;
+            callees.fill(None);
+        }
+        new_block = spec.flow != bc::Flow::Next;
+        let [a, d, _] = op.instruction.operands.map(|value| value as usize);
+        if matches!(spec.opcode, bc::Opcode::Call | bc::Opcode::CallNoWait)
+            && let bc::Descriptor::Call(call) = &f.descriptors[d]
+            && let bc::CallTarget::Register(reg) = call.target
+        {
+            op.known_callee = callees[reg.index()];
+        }
+        let (destination, target) = match spec.opcode {
+            bc::Opcode::CheckType => (a, None),
+            bc::Opcode::Move => (a, callees[d]),
+            bc::Opcode::GlobalRead => {
+                let bc::Descriptor::Global { module, global } = f.descriptors[d] else {
+                    unreachable!("verified global descriptor");
+                };
+                let target = program.package().modules[module.index()]
+                    .globals
+                    .get(global.index())
+                    .filter(|binding| !binding.mutable)
+                    .and_then(|binding| binding.linked_function);
+                (a, target)
+            }
+            bc::Opcode::MakeClosure => {
+                let bc::Descriptor::Closure {
+                    function,
+                    ref captures,
+                } = f.descriptors[d]
+                else {
+                    unreachable!("verified closure descriptor");
+                };
+                (a, captures.is_empty().then_some(function))
+            }
+            bc::Opcode::BindRead if !f.bindings[d].mutable => {
+                (a, callees[f.bindings[d].storage.reg().index()])
+            }
+            bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), callees[d]),
+            _ => (registers, None),
+        };
         spec.visit_registers_budgeted(
             f,
             &op.instruction,
@@ -176,18 +224,28 @@ pub(crate) fn prepare_flow<'a>(
                 b.work(n)
                     .map_err(|e| bc::Error::new(bc::ErrorKind::Limit, e.detail))
             },
-            |reg, access| match access {
-                bc::Access::Read => set_bit(&mut uses[i], reg.index()),
-                bc::Access::Write => set_bit(&mut defs[i], reg.index()),
-                bc::Access::ReadWrite => {
-                    set_bit(&mut uses[i], reg.index());
-                    set_bit(&mut defs[i], reg.index());
+            |reg, access| {
+                let reg = reg.index();
+                if access != bc::Access::Read {
+                    callees[reg] = None;
                 }
-                bc::Access::ConditionalWrite => {}
+                match access {
+                    bc::Access::Read => set_bit(&mut uses[i], reg),
+                    bc::Access::Write => set_bit(&mut defs[i], reg),
+                    bc::Access::ReadWrite => {
+                        set_bit(&mut uses[i], reg);
+                        set_bit(&mut defs[i], reg);
+                    }
+                    bc::Access::ConditionalWrite => {}
+                }
             },
         )
         .map_err(|e| ResumeError::new(e.to_string()))?;
+        if destination < registers {
+            callees[destination] = target;
+        }
     }
+    drop(callees);
     let mut live = Matrix::new(ops.len(), register_words)?;
     loop {
         let mut changed = false;
@@ -338,13 +396,18 @@ impl<'a> FlowAnalysis<'a> {
             .ops
             .binary_search_by_key(&call.index(), |op| op.pc)
             .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))?;
-        super::verify::current_target(
+        let op = &self.ops[index];
+        if let Some(target) = op.known_callee {
+            return Ok(target);
+        }
+        super::verify::instruction_target(
             self.program,
-            self.function,
+            &self.program.package().functions[self.function.index()],
+            op.instruction,
             call,
+            Some(op.block_entry),
             host_types,
             budget,
-            Some(self.ops[index].block_entry),
         )
         .map_err(|error| error.at(self.function, call))
     }
@@ -539,6 +602,7 @@ fn admit_scratch(
                 .and_then(|m| n.checked_add(m))
         })
         .and_then(|n| n.checked_add(2 * binding_row_bytes + 3 * size_of::<usize>()))
+        .and_then(|n| n.checked_add(registers * size_of::<Option<FunctionId>>()))
         .ok_or_else(overflow)?;
     // Include all fact rows, two reusable scratch rows, and the returned bindings.
     b.bytes(bytes)?;
@@ -614,15 +678,18 @@ fn readonly(
         let bc::Descriptor::Call(call) = &f.descriptors[instruction.operands[1] as usize] else {
             unreachable!()
         };
-        let target = super::targets::static_target(
-            program,
-            f,
-            call.target,
-            Pc(op.pc as u32),
-            Some(op.block_entry),
-            host_types,
-            b,
-        )?;
+        let target = match op.known_callee {
+            Some(target) => target,
+            None => super::targets::static_target(
+                program,
+                f,
+                call.target,
+                Pc(op.pc as u32),
+                Some(op.block_entry),
+                host_types,
+                b,
+            )?,
+        };
         let target = &program.package().functions[target.index()];
         let signature = &program.package().signatures[target.signature.index()];
         if !matches!(target.kind, bc::FunctionKind::Native(_))
@@ -685,5 +752,61 @@ fn readonly(
             "{} is not supported in point argument preparation",
             spec.mnemonic
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_callee_follows_moves_and_stops_at_writes_or_control_flow_entries() {
+        use bc::{Instruction, Opcode};
+
+        for (instruction, expected) in [
+            (
+                Instruction::new(Opcode::Clear, 2, 0, 0),
+                Some(FunctionId(1)),
+            ),
+            (Instruction::new(Opcode::Clear, 3, 0, 0), None),
+            (Instruction::new(Opcode::Jump, 4, 0, 0), None),
+        ] {
+            let mut package = bc::fixtures::helper_native();
+            let main = &mut package.functions[0];
+            main.register_count = 4;
+            let bc::Descriptor::Call(call) = &mut main.descriptors[0] else {
+                unreachable!();
+            };
+            call.target = bc::CallTarget::Register(Reg(3));
+            main.descriptors.push(bc::Descriptor::Closure {
+                function: FunctionId(1),
+                captures: Vec::new(),
+            });
+            main.code = vec![
+                Instruction::new(Opcode::MakeClosure, 2, 1, 0),
+                Instruction::new(Opcode::Move, 3, 2, 0),
+                Instruction::new(Opcode::LoadConst, 0, 1, 0),
+                instruction,
+                Instruction::new(Opcode::Call, 1, 0, 0),
+                Instruction::new(Opcode::Return, 1, 0, 0),
+            ];
+            let program = bc::verify(package, bc::Limits::default()).unwrap();
+            let function = FunctionId(0);
+            let limits = ResumeLimits::default();
+            let flow = FlowAnalysis::new(&program, function, limits).unwrap();
+            let op = &flow.ops[4];
+            assert_eq!(op.known_callee, expected);
+            let call = Pc(op.pc as u32);
+            assert_eq!(
+                flow.target(call, &[], limits)
+                    .ok()
+                    .map(|(target, _)| target),
+                expected
+            );
+            assert_eq!(
+                super::super::static_call_target(&program, function, call, &[]).ok(),
+                expected
+            );
+        }
     }
 }
