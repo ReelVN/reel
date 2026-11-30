@@ -192,10 +192,20 @@ impl Service {
                 .version
                 .ok_or("atlas view has no fixed version")?,
         };
-        let mut registry = ResourceRegistry::new(1, 1024 + version.key.0.capacity() as u64)
-            .map_err(|e| format!("atlas descriptor: {e:?}"))?;
+        let piece_bytes = view.repacked.as_ref().map_or(0, |layout| {
+            layout.pieces.len() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
+        });
+        let mut registry =
+            ResourceRegistry::new(1, 1024 + (version.key.0.capacity() + piece_bytes) as u64)
+                .map_err(|e| format!("atlas descriptor: {e:?}"))?;
         let handle = registry
-            .register_atlas_view(version, view.image, view.encoding, backing)
+            .register_prepared_atlas_view(
+                version,
+                view.image,
+                view.encoding,
+                backing,
+                view.repacked.clone(),
+            )
             .map_err(|e| format!("atlas view: {e:?}"))?;
         let lease = registry
             .acquire(handle)
@@ -249,6 +259,7 @@ mod tests {
                         content_size: [4, 4],
                     },
                     encoding: ColorEncoding::Srgb,
+                    repacked: None,
                 };
                 files.push((name.into(), view.encode().unwrap()));
             }

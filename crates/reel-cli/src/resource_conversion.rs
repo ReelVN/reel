@@ -12,6 +12,7 @@
 //! Texture rules with `format = "rgba8"` may select `dither = "ordered"` to spread
 //! linear RGB rounding across a fixed 8x8 pattern; the default is `"none"`.
 //! Texture rules may opt into `mipmaps = true`; the default is a single level.
+//! Vita texture rules may set `repack = true` for ordinary stage images.
 //! Vita `auto` rules choose a higher-fidelity texture if BC exceeds the display
 //! error threshold, using the unquantized source as reference. If 8-bit channel
 //! rounding also exceeds the threshold, `auto` keeps linear RGBA16F pixels.
@@ -43,6 +44,7 @@
 mod atlas;
 mod qoi;
 mod raster;
+mod repack;
 mod webp;
 use crate::prepare_texture;
 use globset::{GlobBuilder, GlobMatcher};
@@ -108,6 +110,7 @@ struct RuleInput {
     mipmaps: Option<bool>,
     fallback: Option<prepare_texture::Fallback>,
     power_of_two: Option<bool>,
+    repack: Option<bool>,
     page_size: Option<[u32; 2]>,
     bitrate: Option<u32>,
     tile_size: Option<u32>,
@@ -146,6 +149,8 @@ enum Recipe {
         power_of_two: bool,
         dither: prepare_texture::Dither,
         mipmaps: bool,
+        #[serde(skip)]
+        repack: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         fallback: Option<prepare_texture::Fallback>,
     },
@@ -231,6 +236,18 @@ impl RuleInput {
         }
         if self.page_size.is_some() && !matches!(self.convert, Convert::Atlas) {
             return Err(invalid("page_size belongs to atlas rules"));
+        }
+        if self.repack.is_some()
+            && (target.as_str() != "vita" || !matches!(self.convert, Convert::Texture))
+        {
+            return Err(invalid("repack belongs to Vita texture rules"));
+        }
+        if self.repack == Some(true)
+            && (self.mipmaps == Some(true) || self.power_of_two == Some(true))
+        {
+            return Err(invalid(
+                "repack requires a single level and ordinary Vita row alignment",
+            ));
         }
         let format = self.format.unwrap_or_default();
         let fallback = self.fallback.or_else(|| {
@@ -383,6 +400,7 @@ impl RuleInput {
                     format,
                     dither,
                     mipmaps: self.mipmaps.unwrap_or(false),
+                    repack: self.repack.unwrap_or(false),
                     fallback,
                     power_of_two: self.power_of_two.unwrap_or(false),
                 }
@@ -761,6 +779,8 @@ fn prepare_with_rules<'a>(
                 hash.update(b"Reel resource conversion v1\0");
                 hash.update(identity(recipe).as_bytes());
                 hash.update(source_hash.as_bytes());
+                let repack = matches!(recipe, Recipe::Texture { repack: true, .. });
+                let objects = root.join("build/resources/objects");
                 hash.update(&serde_json::to_vec(recipe).map_err(io::Error::other)?);
                 if matches!(recipe, Recipe::Texture { .. } | Recipe::Tiles { .. }) {
                     hash.update(&[u8::from(gxm_layout)]);
@@ -779,9 +799,17 @@ fn prepare_with_rules<'a>(
                     }
                     hash.update(audio_tools.unwrap().as_bytes());
                 }
+                let ordinary_texture = repack.then(|| {
+                    let ordinary_key = hash.finalize().to_hex();
+                    objects
+                        .join(ordinary_key.as_str())
+                        .join("resource.reel-texture")
+                });
+                if repack {
+                    hash.update(crate::conversion_identity::for_kind("repack").as_bytes());
+                }
                 let key = hash.finalize().to_hex().to_string();
-                let objects = root.join("build/resources/objects");
-                let object = objects.join(key);
+                let object = objects.join(&key);
                 let output_name = match recipe {
                     Recipe::Webp => "resource.webp",
                     Recipe::Qoi => "resource.qoi",
@@ -812,10 +840,23 @@ fn prepare_with_rules<'a>(
                         .tempdir_in(&objects)?;
                     let staged_output = staging.path().join(output_name);
                     let workspace =
-                        convert(&source, &staged_output, recipe, memory_bytes, gxm_layout)
-                            .map_err(conversion_error)?;
-                    prepared.report.workspace_bytes =
-                        prepared.report.workspace_bytes.max(workspace);
+                        if let Some(ordinary) = ordinary_texture.filter(|path| path.is_file()) {
+                            fs::copy(ordinary, &staged_output).map_err(conversion_error)?;
+                            0
+                        } else {
+                            convert(&source, &staged_output, recipe, memory_bytes, gxm_layout)
+                                .map_err(conversion_error)?
+                        };
+                    let repack_workspace = if repack {
+                        repack::prepare(&staged_output, &key, memory_bytes)
+                            .map_err(conversion_error)?
+                    } else {
+                        0
+                    };
+                    prepared.report.workspace_bytes = prepared
+                        .report
+                        .workspace_bytes
+                        .max(workspace.max(repack_workspace));
                     if hash_file(&source)? != source_hash {
                         return Err(io::Error::other(format!(
                             "resource changed during preparation: {}",
@@ -828,6 +869,13 @@ fn prepare_with_rules<'a>(
                         Err(error) => return Err(error),
                     }
                     prepared.report.converted += 1;
+                }
+                if repack {
+                    let page = repack::page_file(&output);
+                    let name = repack::page_name(&key);
+                    if page.is_file() && prepared.files.get(&name) != Some(&page) {
+                        insert_prepared(&mut prepared, name, page)?;
+                    }
                 }
                 output
             }
@@ -944,6 +992,7 @@ fn convert(
             dither,
             mipmaps,
             fallback,
+            ..
         } => {
             let options = prepare_texture::Options {
                 max_size: *size,

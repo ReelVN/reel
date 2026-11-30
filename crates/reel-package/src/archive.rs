@@ -315,6 +315,15 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             scratch: blocks::WriteScratch::default(),
         })
     }
+    /// Create an export writer that encodes independent LZ4 blocks at HC level 9.
+    /// The archive uses the same block codec and reader as the fast writer.
+    #[cfg(feature = "archive-lz4hc")]
+    pub fn new_lz4hc(output: W, kind: ArchiveKind) -> io::Result<Self> {
+        let mut writer = Self::new(output, kind)?;
+        writer.scratch.high_compression = true;
+        Ok(writer)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

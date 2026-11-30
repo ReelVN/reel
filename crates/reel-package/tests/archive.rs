@@ -49,6 +49,39 @@ fn resource_and_text_archives_share_streaming_format_and_exact_content_versions(
     }
 }
 
+#[cfg(feature = "archive-lz4hc")]
+#[test]
+fn high_compression_writer_emits_level_nine_blocks_readable_by_the_standard_decoder() {
+    let payload = b"Reel resource archive payload\0".repeat(2021);
+    let expected = lz4::block::compress(
+        &payload,
+        Some(lz4::block::CompressionMode::HIGHCOMPRESSION(9)),
+        false,
+    )
+    .unwrap();
+    let mut writer =
+        ArchiveWriter::new_lz4hc(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
+    writer.add("image", &mut payload.as_slice()).unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let mut input = Cursor::new(&archive);
+    let index = ArchiveIndex::read(&mut input).unwrap();
+    let entry = index.get("image").unwrap();
+    assert!(matches!(entry.storage, EntryStorage::Blocks { .. }));
+    let start = entry.offset as usize;
+    assert_eq!(
+        &archive[start..start + entry.stored_length as usize],
+        expected
+    );
+
+    let mut decoded = vec![0; payload.len()];
+    entry
+        .read_range(&mut input, 0, &mut decoded, &mut ReadScratch::new(), || {
+            false
+        })
+        .unwrap();
+    assert_eq!(decoded, payload);
+}
+
 #[test]
 fn malformed_index_and_nonportable_names_are_rejected_at_mount() {
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();

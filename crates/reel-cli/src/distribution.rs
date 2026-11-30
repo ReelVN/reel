@@ -131,7 +131,7 @@ fn resource_volumes(
     target: u64,
 ) -> io::Result<(Vec<String>, u64)> {
     let mut names = vec!["resources.rpk".to_owned()];
-    let mut writer = ArchiveWriter::new(
+    let mut writer = ArchiveWriter::new_lz4hc(
         File::create(staging.join(&names[0]))?,
         ArchiveKind::Resources,
     )?;
@@ -141,8 +141,10 @@ fn resource_volumes(
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
             writer.finish()?.sync_all()?;
             let volume = format!("resources-{:03}.rpk", names.len() + 1);
-            writer =
-                ArchiveWriter::new(File::create(staging.join(&volume))?, ArchiveKind::Resources)?;
+            writer = ArchiveWriter::new_lz4hc(
+                File::create(staging.join(&volume))?,
+                ArchiveKind::Resources,
+            )?;
             names.push(volume);
         }
         let entry = if resource_conversion::has_mp4_extension(path)

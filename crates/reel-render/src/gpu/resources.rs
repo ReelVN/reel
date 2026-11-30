@@ -85,7 +85,10 @@ impl Image {
         storage: super::renderer::Reservation,
     ) -> Result<Self, GpuError> {
         let reel_ui::resources::ResourceView::AtlasView {
-            image, encoding, ..
+            image,
+            encoding,
+            repacked: None,
+            ..
         } = source.view()
         else {
             return Err(GpuError::InvalidSize);

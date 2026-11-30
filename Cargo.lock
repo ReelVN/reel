@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "aside-compiler"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-syntax",
  "aside-vm",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "aside-host"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-compiler",
  "aside-host-macros",
@@ -283,14 +283,14 @@ dependencies = [
 
 [[package]]
 name = "aside-host-macros"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "moxy",
 ]
 
 [[package]]
 name = "aside-lsp"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-compiler",
  "lru",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "aside-std"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-host",
  "fastrand",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "aside-syntax"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "countme",
  "hashbrown 0.17.1",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "aside-vm"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "allocation-counter",
  "blake3",
@@ -2205,6 +2205,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4"
+version = "1.28.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a20b523e860d03443e98350ceaac5e71c6ba89aea7d960769ec3ce37f4de5af4"
+dependencies = [
+ "lz4-sys",
+]
+
+[[package]]
+name = "lz4-sys"
+version = "1.11.1+lz4-1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bd8c0d6c6ed0cd30b3652886bb8711dc4bb01d637a68105a3d5158039b418e6"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
 name = "lz4_flex"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3451,7 +3470,7 @@ dependencies = [
 
 [[package]]
 name = "reel-audio"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "approx",
  "atomic-arena",
@@ -3466,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "reel-cli"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-compiler",
  "aside-host",
@@ -3509,7 +3528,7 @@ dependencies = [
 
 [[package]]
 name = "reel-core"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "hashbrown 0.17.1",
  "serde",
@@ -3517,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "reel-dev"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -3536,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "reel-editor"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-compiler",
  "aside-host",
@@ -3547,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "reel-engine"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "arrayvec",
  "aside-compiler",
@@ -3571,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "reel-media"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "atomic_refcell",
  "cpal",
@@ -3592,11 +3611,12 @@ dependencies = [
 
 [[package]]
 name = "reel-package"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "allocation-counter",
  "aside-vm",
  "blake3",
+ "lz4",
  "lz4_flex",
  "serde",
  "serde_json",
@@ -3606,7 +3626,7 @@ dependencies = [
 
 [[package]]
 name = "reel-player"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "allocation-counter",
  "arboard",
@@ -3643,7 +3663,7 @@ dependencies = [
 
 [[package]]
 name = "reel-render"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "bytemuck",
  "guillotiere",
@@ -3666,7 +3686,7 @@ dependencies = [
 
 [[package]]
 name = "reel-storage"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "tempfile",
  "vita-native",
@@ -3674,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "reel-text"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "accesskit",
  "arrayvec",
@@ -3693,7 +3713,7 @@ dependencies = [
 
 [[package]]
 name = "reel-ui"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "accesskit",
  "anymap3",
@@ -3729,7 +3749,7 @@ dependencies = [
 
 [[package]]
 name = "reel-web"
-version = "0.4.9"
+version = "0.4.10"
 dependencies = [
  "aside-compiler",
  "aside-lsp",

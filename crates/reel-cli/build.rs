@@ -21,9 +21,12 @@ fn main() -> io::Result<()> {
         "crates/reel-cli/src/prepare_texture",
         "crates/reel-core/src/texture.rs",
         "crates/reel-core/src/texture/yuv422.rs",
-        "crates/reel-package/src/archive.rs",
-        "crates/reel-package/src/archive",
         artwork,
+    ];
+    let repack = [
+        "crates/reel-cli/src/resource_conversion/repack.rs",
+        "crates/reel-core/src/prepared_atlas.rs",
+        "crates/reel-core/src/prepared_atlas",
     ];
     let mut atlas = texture.to_vec();
     atlas.extend([
@@ -77,6 +80,7 @@ fn main() -> io::Result<()> {
         ("WEBP", webp.as_slice(), ["image"].as_slice()),
         ("QOI", qoi.as_slice(), ["image"].as_slice()),
         ("RASTER", raster.as_slice(), ["image"].as_slice()),
+        ("REPACK", repack.as_slice(), [].as_slice()),
         (
             "TEXTURE",
             texture.as_slice(),

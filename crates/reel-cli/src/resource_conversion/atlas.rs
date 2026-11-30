@@ -275,6 +275,7 @@ pub(super) fn prepare(
                     content_size: item.content,
                 },
                 encoding: ColorEncoding::Srgb,
+                repacked: None,
             };
             fs::write(
                 staging.path().join(format!("{i}.reel-atlas")),

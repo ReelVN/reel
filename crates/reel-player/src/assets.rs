@@ -1080,12 +1080,9 @@ impl Service {
                 let mut probe = matches!(load.phase, Phase::Probe);
                 let decode_bytes = self.options.decode_bytes - self.io_workspace_bytes;
                 if probe
-                    && load
-                        .input
-                        .as_ref()
-                        .unwrap()
-                        .as_slice()
-                        .starts_with(reel_core::prepared_atlas::PreparedAtlasView::MAGIC)
+                    && reel_core::prepared_atlas::PreparedAtlasView::recognizes(
+                        load.input.as_ref().unwrap().as_slice(),
+                    )
                 {
                     let input = load.input.as_ref().unwrap().as_slice();
                     let mut storage = self
@@ -1094,8 +1091,12 @@ impl Service {
                         .map_err(|e| e.message)?;
                     let manifest = reel_core::prepared_atlas::PreparedAtlasView::decode(input)
                         .map_err(str::to_owned)?;
+                    let pieces = manifest.repacked.as_ref().map_or(0, |layout| {
+                        layout.pieces.capacity()
+                            * size_of::<reel_core::prepared_atlas::RepackedPiece>()
+                    });
                     storage
-                        .resize((manifest.page.capacity() + 512) as u64)
+                        .resize((manifest.page.capacity() + pieces + 512) as u64)
                         .map_err(|e| e.message)?;
                     load.input = None;
                     load.phase = Phase::AtlasResolve(atlas::ViewRequest {

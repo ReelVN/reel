@@ -13,7 +13,8 @@ use reel_core::budget::{
     BudgetCategory, BudgetPool, BudgetTicket, BudgetUsage, OwnedBytes, QueueLimits,
 };
 pub use reel_core::identity::ResourceVersion;
-use reel_core::texture::{ImageView, TextureDescriptor, TexturePayload};
+use reel_core::prepared_atlas::RepackedImage;
+use reel_core::texture::{ImageView, TextureDescriptor, TextureFormat, TexturePayload};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -54,6 +55,7 @@ pub enum ResourceData {
         image: ImageView,
         encoding: ColorEncoding,
         backing: ResourceLease,
+        repacked: Option<RepackedImage>,
     },
     Yuv420(reel_core::image::Yuv420Image),
     Font(Blob<u8>),
@@ -108,13 +110,15 @@ impl ResourceData {
                     image: a,
                     encoding: ae,
                     backing: ab,
+                    repacked: ar,
                 },
                 Self::AtlasView {
                     image: b,
                     encoding: be,
                     backing: bb,
+                    repacked: br,
                 },
-            ) => a == b && ae == be && ab.handle() == bb.handle(),
+            ) => ar == br && a == b && ae == be && ab.handle() == bb.handle(),
             (Self::Font(a), Self::Font(b)) => same_blob(a, b),
             (Self::Yuv420(a), Self::Yuv420(b)) => a.same_storage(b),
             (Self::External { token: a }, Self::External { token: b }) => a == b,
@@ -311,6 +315,8 @@ pub enum ResourceView<'a> {
         encoding: ColorEncoding,
         /// Physical texture, shared with other page views.
         backing: &'a ResourceLease,
+        /// Optional disjoint mapping for a repacked stage image.
+        repacked: Option<&'a RepackedImage>,
     },
     /// Producer-owned planar video pixels.
     Yuv420(&'a reel_core::image::Yuv420Image),
@@ -351,10 +357,12 @@ impl ResourceLease {
                 image,
                 encoding,
                 backing,
+                repacked,
             }) => ResourceView::AtlasView {
                 image: *image,
                 encoding: *encoding,
                 backing,
+                repacked: repacked.as_ref(),
             },
             StoredResource::Other(ResourceData::Font(font)) => ResourceView::Font(font),
             StoredResource::Other(ResourceData::External { token }) => {
@@ -402,9 +410,26 @@ impl ResourceLease {
     /// Logical-to-physical texture mapping for a prepared texture or atlas view.
     pub fn image_view(&self) -> Option<ImageView> {
         match self.view() {
-            ResourceView::AtlasView { image, .. } => Some(image),
+            ResourceView::AtlasView {
+                image,
+                repacked: None,
+                ..
+            } => Some(image),
             ResourceView::Texture { descriptor } => Some(ImageView::from_layout(descriptor.layout)),
             _ => None,
+        }
+    }
+    /// A compact stage image and the ordinary texture shared by its pieces.
+    pub fn repacked_image(&self) -> Option<(&RepackedImage, &ResourceLease)> {
+        if let ResourceView::AtlasView {
+            repacked: Some(layout),
+            backing,
+            ..
+        } = self.view()
+        {
+            Some((layout, backing))
+        } else {
+            None
         }
     }
     /// Declared image or texture payload length, independent of residency.
@@ -790,6 +815,18 @@ impl ResourceRegistry {
         encoding: ColorEncoding,
         backing: ResourceLease,
     ) -> Result<ResourceHandle, ResourceError> {
+        self.register_prepared_atlas_view(version, image, encoding, backing, None)
+    }
+
+    /// Register a view loaded from an atlas envelope, including compact stage images.
+    pub fn register_prepared_atlas_view(
+        &mut self,
+        version: ResourceVersion,
+        image: ImageView,
+        encoding: ColorEncoding,
+        backing: ResourceLease,
+        repacked: Option<RepackedImage>,
+    ) -> Result<ResourceHandle, ResourceError> {
         if backing.is_retired() {
             return Err(ResourceError::RetiredOrForeign);
         }
@@ -802,12 +839,27 @@ impl ResourceRegistry {
         image
             .validate(available)
             .map_err(|_| ResourceError::InvalidData)?;
+        if let Some(layout) = &repacked {
+            layout
+                .validate(image)
+                .map_err(|_| ResourceError::InvalidData)?;
+            if !matches!(
+                descriptor.format,
+                TextureFormat::Rgba8 | TextureFormat::SrgbRgba8
+            ) || descriptor.mip_count != 1
+                || image.content_size != descriptor.layout.content_size
+                || descriptor.layout.logical_size != image.content_size
+            {
+                return Err(ResourceError::InvalidData);
+            }
+        }
         self.register_inner(
             version,
             ResourceData::AtlasView {
                 image,
                 encoding,
                 backing,
+                repacked,
             },
             None,
         )
@@ -947,6 +999,12 @@ impl ResourceRegistry {
             + match &data {
                 ResourceData::EffectShader { descriptor, .. } => {
                     descriptor.parameters.capacity() * size_of::<crate::stage::effect::EffectType>()
+                }
+                ResourceData::AtlasView {
+                    repacked: Some(layout),
+                    ..
+                } => {
+                    layout.pieces.capacity() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
                 }
                 _ => 0,
             };

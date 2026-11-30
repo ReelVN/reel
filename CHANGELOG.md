@@ -6,12 +6,12 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
-- Let Vita `auto` use native 16-bit YUV422 for opaque single-level images when smaller candidates miss the visual limits. Test horizontal, vertical and one-texel-shifted chroma pairs and keep the smallest candidate that passes the filtered quality checks. Exports containing YUV422 require a matching updated player.
+## 0.4.10 — 2026-11-30
 
-- Refine BC color and alpha blocks in parallel during texture preparation.
-- Retry BC blocks with isolated color errors during Vita `auto` export and validate the result against the same quality limits.
-- Retire YCoCg BC3 and its upload decode. Re-export resources that used this format before updating the player.
-- Try display-fitted P8 palettes for translucent artwork and large images with a limited color histogram in Vita `auto`. The palette uses the existing native format and passes the same quality checks.
+- Use native YUV422 for opaque Vita textures that pass the visual checks. Improve automatic BC block fitting and P8 palette selection.
+- Retire YCoCg BC3 and its upload decode. Re-export Vita game data and ship it alongside the matching player.
+- Write release RPK resource volumes with LZ4HC level 9 by default using the existing archive format.
+- Add opt-in lossless RGBA8 repacking for ordinary Vita stage images.
 
 ## 0.4.9 — 2026-11-29
 

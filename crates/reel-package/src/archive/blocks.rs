@@ -412,6 +412,24 @@ fn read_exact(
 pub(super) struct WriteScratch {
     raw: Vec<u8>,
     encoded: Vec<u8>,
+    #[cfg(feature = "archive-lz4hc")]
+    pub(super) high_compression: bool,
+}
+
+impl WriteScratch {
+    fn compress(&mut self, size: usize) -> io::Result<usize> {
+        let bytes = &self.raw[..size];
+        #[cfg(feature = "archive-lz4hc")]
+        if self.high_compression {
+            return lz4::block::compress_to_buffer(
+                bytes,
+                Some(lz4::block::CompressionMode::HIGHCOMPRESSION(9)),
+                false,
+                &mut self.encoded,
+            );
+        }
+        lz4_flex::block::compress_into(bytes, &mut self.encoded).map_err(io::Error::other)
+    }
 }
 
 /// Packaging retains directory records, never logical file content. Runtime
@@ -424,10 +442,11 @@ pub(super) fn write(
     compress: bool,
     scratch: &mut WriteScratch,
 ) -> io::Result<(u64, u64, EntryStorage, u64)> {
-    let WriteScratch { raw, encoded } = scratch;
-    raw.resize(BLOCK_BYTES, 0);
+    scratch.raw.resize(BLOCK_BYTES, 0);
     if compress {
-        encoded.resize(lz4_flex::block::get_maximum_output_size(BLOCK_BYTES), 0);
+        scratch
+            .encoded
+            .resize(lz4_flex::block::get_maximum_output_size(BLOCK_BYTES), 0);
     }
     let mut records = Vec::new();
     let mut length = 0u64;
@@ -436,8 +455,8 @@ pub(super) fn write(
     loop {
         // Fill an independent logical block despite short reads from the source.
         let mut size = 0;
-        while size < raw.len() {
-            match input.read(&mut raw[size..]) {
+        while size < scratch.raw.len() {
+            match input.read(&mut scratch.raw[size..]) {
                 Ok(0) => break,
                 Ok(read) => size += read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -447,21 +466,20 @@ pub(super) fn write(
         if size == 0 {
             break;
         }
-        let bytes = &raw[..size];
-        hash.update(bytes);
+        hash.update(&scratch.raw[..size]);
         length = length
             .checked_add(size as u64)
             .ok_or_else(|| invalid("archive entry exceeds format width"))?;
         let encoded_length = if compress {
-            lz4_flex::block::compress_into(bytes, encoded).map_err(io::Error::other)?
+            scratch.compress(size)?
         } else {
             size
         };
         let (payload, codec) = if encoded_length < size {
             has_compressed = true;
-            (&encoded[..encoded_length], 1u32)
+            (&scratch.encoded[..encoded_length], 1u32)
         } else {
-            (bytes, 0u32)
+            (&scratch.raw[..size], 0u32)
         };
         if compress {
             let mut record = [0; RECORD_BYTES as usize];

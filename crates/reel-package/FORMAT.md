@@ -133,3 +133,5 @@ hash logical input incrementally, retain only block records and fixed payload
 workspace, and choose raw storage for blocks that do not shrink. An entry with
 no compressed blocks becomes a contiguous raw entry. Callers may explicitly
 choose raw storage for already compressed content.
+Reel release export uses LZ4HC level 9 for RPK volumes. HC writes the same
+codec 1 blocks and uses the standard LZ4 reader.

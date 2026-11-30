@@ -277,6 +277,7 @@ impl RetainedScene {
                             image,
                             encoding,
                             backing,
+                            repacked: None,
                         } = lease.view()
                         {
                             let backing_slot = if let Some(slot) =

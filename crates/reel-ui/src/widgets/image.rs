@@ -487,6 +487,64 @@ impl Image {
 }
 
 impl Image {
+    fn paint_repacked(
+        &self,
+        ctx: &mut PaintCtx<'_>,
+        painter: &mut Painter<'_>,
+        bounds: Rect,
+        transform: Affine,
+        source_rect: Option<Rect>,
+    ) -> bool {
+        let Some(resource) = &self.resource else {
+            return false;
+        };
+        let Some((layout, page)) = resource.repacked_image() else {
+            return false;
+        };
+        let [width, height] = resource.image_size().expect("repacked image dimensions");
+        let [sx, sy] = [
+            f64::from(layout.content_size[0]) / f64::from(width),
+            f64::from(layout.content_size[1]) / f64::from(height),
+        ];
+        let author_to_texels = Affine::scale_non_uniform(sx, sy);
+        let to_working = if layout.transposed {
+            Affine::new([0., 1., 1., 0., 0., 0.]) * author_to_texels
+        } else {
+            author_to_texels
+        };
+        let to_author = to_working.inverse();
+        let start = source_rect
+            .map_or(Point::ORIGIN, |rect| rect.origin())
+            .to_vec2();
+        ctx.set_image_sampling_transform(true);
+        for piece in &layout.pieces {
+            let [x, y] = piece.source.map(f64::from);
+            let [w, h] = piece.size.map(f64::from);
+            let logical = to_author.transform_rect_bbox(Rect::new(x, y, x + w, y + h));
+            let visible = (logical - start).intersect(bounds);
+            if visible.width() <= 0. || visible.height() <= 0. {
+                continue;
+            }
+            let [u, v] = piece.page.map(f64::from);
+            let author_to_page = Affine::translate((u - x, v - y)) * to_working;
+            let gutter = Rect::new(u - 1., v - 1., u + w + 1., v + h + 1.);
+            let window = source_rect.map_or(gutter, |r| {
+                gutter.intersect(author_to_page.transform_rect_bbox(r))
+            });
+            ctx.set_image_source_rect(Some(window));
+            ctx.draw_resource_image(
+                painter,
+                page,
+                visible,
+                transform,
+                author_to_page * Affine::translate(start),
+                self.sampler(),
+            );
+        }
+        ctx.set_image_source_rect(source_rect);
+        true
+    }
+
     fn color_rect(&self) -> Option<Rect> {
         self.source_rect.or_else(|| {
             (self.alpha_layout == crate::frame::ImageAlphaLayout::TopBottom).then(|| {
@@ -855,6 +913,11 @@ impl Widget for Image {
             self.paint_corners(ctx, painter, bounds, content_box, sampling, **corners);
             return;
         }
+        if self.alpha_layout == crate::frame::ImageAlphaLayout::Native
+            && self.paint_repacked(ctx, painter, bounds, transform, source_rect)
+        {
+            return;
+        }
         if let Some(image) = &self.image_data {
             painter
                 .fill(bounds, image)
@@ -925,6 +988,130 @@ mod tests {
                 matches!(command, Command::Draw(id) if matches!(scene.draw_op(*id), Draw::Fill { brush: Brush::Image(_), .. }))
             }).count()
         }).sum()
+    }
+
+    #[test]
+    fn repacked_crop_records_both_pieces_against_one_page() {
+        use crate::{imaging::record::Geometry, resources::ResourceRegistry};
+        use reel_core::{
+            budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
+            identity::{AssetKey, ContentVersion, ResourceVersion},
+            prepared_atlas::{RepackedImage, RepackedPiece},
+            texture::{
+                ColorEncoding, ImageView, TextureDescriptor, TextureFormat, TextureLayout,
+                TexturePayload, TextureStorageLayout,
+            },
+        };
+        let pool = BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: 2,
+                max_bytes: 4096,
+            },
+        );
+        let mut registry = ResourceRegistry::new(2, 8192).unwrap();
+        let version = |key: &str| ResourceVersion {
+            key: AssetKey(key.into()),
+            version: ContentVersion([0; 32]),
+        };
+        let size: [u32; 2] = [16, 24];
+        let len = u64::from(size[0] * size[1] * 4);
+        let page = registry
+            .register_texture(
+                version("page"),
+                TexturePayload::new(
+                    TextureDescriptor {
+                        format: TextureFormat::SrgbRgba8,
+                        layout: TextureLayout::identity(size),
+                        storage_layout: TextureStorageLayout::Linear,
+                        mip_count: 1,
+                        source_encoding: ColorEncoding::Srgb,
+                    },
+                    OwnedBytes::new(vec![0; len as usize], pool.reserve(len).unwrap()).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let source = registry
+            .register_prepared_atlas_view(
+                version("portrait"),
+                ImageView {
+                    logical_size: [40, 20],
+                    content_origin: [0; 2],
+                    content_size: size,
+                },
+                ColorEncoding::Srgb,
+                registry.acquire(page).unwrap(),
+                Some(RepackedImage {
+                    content_size: [20, 10],
+                    transposed: true,
+                    pieces: vec![
+                        RepackedPiece {
+                            source: [0, 0],
+                            size: [6, 8],
+                            page: [1, 1],
+                        },
+                        RepackedPiece {
+                            source: [2, 8],
+                            size: [7, 12],
+                            page: [1, 11],
+                        },
+                    ],
+                }),
+            )
+            .unwrap();
+        let widget = NewWidget::new(
+            Image::from_resource(registry.acquire(source).unwrap())
+                .with_source_rect(Some(Rect::new(4., 2., 28., 16.))),
+        )
+        .with_props(ObjectFit::Stretch);
+        let mut root = RenderRoot::new(
+            widget,
+            |_| {},
+            RenderRootOptions {
+                default_properties: Arc::new(DefaultProperties::new()),
+                use_system_fonts: false,
+                size_policy: WindowSizePolicy::User,
+                size: PhysicalSize::new(24, 14),
+                scale_factor: 1.,
+                default_font: None,
+            },
+        );
+        let (plan, _) = root.redraw();
+        let mut actual = Vec::new();
+        for layer in &plan.layers {
+            let VisualLayerKind::Scene(scene) = &layer.kind else {
+                continue;
+            };
+            for range in layer
+                .command_owners()
+                .iter()
+                .filter(|v| v.image_resource.is_some())
+            {
+                assert_eq!(range.image_resource.unwrap().resource, page);
+                assert!(range.image_sampling_transform);
+                for command in &scene.commands()[range.commands.clone()] {
+                    let Command::Draw(id) = command else {
+                        continue;
+                    };
+                    if let Draw::Fill {
+                        shape: Geometry::Rect(rect),
+                        brush_transform: Some(sampling),
+                        ..
+                    } = scene.draw_op(*id)
+                    {
+                        actual.push((*rect, *sampling * rect.origin()));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            actual,
+            vec![
+                (Rect::new(0., 0., 12., 10.), Point::new(2., 3.)),
+                (Rect::new(12., 2., 24., 14.), Point::new(1., 11.))
+            ]
+        );
     }
 
     #[test]

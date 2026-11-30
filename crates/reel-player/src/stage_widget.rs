@@ -577,14 +577,16 @@ impl StageView {
             if let Some((source, _)) = image_source(&node.node.kind) {
                 let lease = &images[source];
                 resolved.image_resource = Some(lease.clone());
-                if handles.insert(lease.handle()) {
-                    leases.push(lease.clone());
+                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
+                if handles.insert(paint.handle()) {
+                    leases.push(paint.clone());
                 }
             }
             if let Some(lease) = image_resource(&node.node.kind) {
                 resolved.image_resource = Some(lease.clone());
-                if handles.insert(lease.handle()) {
-                    leases.push(lease.clone());
+                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
+                if handles.insert(paint.handle()) {
+                    leases.push(paint.clone());
                 }
             }
             if let Some(mask) = &node.node.props.mask {
@@ -642,11 +644,13 @@ impl StageView {
                 (&node.node.props.mask_effect, &mut resolved.mask_effect),
             ] {
                 let Some(effect) = effect else { continue };
-                if let Some(source) = effect
-                    .textures()
-                    .iter()
-                    .find(|source| images.manifests.contains_key(source.as_ref()))
-                {
+                if let Some(source) = effect.textures().iter().find(|source| {
+                    images.manifests.contains_key(source.as_ref())
+                        || images
+                            .loaded
+                            .get(source.as_ref())
+                            .is_some_and(|lease| lease.repacked_image().is_some())
+                }) {
                     failure = Some(format!(
                         "{}: effect texture {source:?}: effects require a whole PNG, JPEG or .reel-texture image",
                         node.node
@@ -670,14 +674,20 @@ impl StageView {
             }
             if let Some(lease) = image_resource(&node.node.kind) {
                 resolved.image_resource = Some(lease.clone());
-                if resources.insert(lease.handle()) {
-                    leases.push(lease.clone());
+                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
+                if resources.insert(paint.handle()) {
+                    leases.push(paint.clone());
                 }
             }
             if let Some((source, origin)) = image_source(&node.node.kind)
                 && (!required_only || images.is_required(source))
             {
-                if let Some(manifest) = images.manifests.get(source) {
+                let manifest = images.manifests.get(source);
+                let repacked = images
+                    .loaded
+                    .get(source)
+                    .is_some_and(|lease| lease.repacked_image().is_some());
+                if manifest.is_some() || repacked {
                     let restriction = match &node.node.kind {
                         NodeKind::Particles(_) => {
                             Some("particles require a whole PNG, JPEG or .reel-texture sprite")
@@ -701,17 +711,20 @@ impl StageView {
                     };
                     if let Some(restriction) = restriction {
                         failure = Some(format!(
-                            "{}: image {source:?}: {restriction}; prepared image manifests support ordinary image nodes and source_rect",
+                            "{}: image {source:?}: {restriction}; tiled and repacked images support ordinary image nodes and source_rect",
                             origin.as_deref().unwrap_or("stage")
                         ));
                         return resolved;
                     }
+                }
+                if let Some(manifest) = manifest {
                     resolved.tiled_size =
                         Some(Size::new(manifest.width.into(), manifest.height.into()));
                 } else if let Some(lease) = images.loaded.get(source) {
                     resolved.image_resource = Some(lease.clone());
-                    if resources.insert(lease.handle()) {
-                        leases.push(lease.clone());
+                    let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
+                    if resources.insert(paint.handle()) {
+                        leases.push(paint.clone());
                     }
                 } else if !required_only
                     && node.needs_intrinsic_image_size()
@@ -721,11 +734,13 @@ impl StageView {
                 }
             }
             if let Some(mask) = &node.node.props.mask {
-                if let Some(source) = mask
-                    .sources()
-                    .iter()
-                    .find(|source| images.manifests.contains_key(source.as_ref()))
-                {
+                if let Some(source) = mask.sources().iter().find(|source| {
+                    images.manifests.contains_key(source.as_ref())
+                        || images
+                            .loaded
+                            .get(source.as_ref())
+                            .is_some_and(|lease| lease.repacked_image().is_some())
+                }) {
                     failure = Some(format!(
                         "{}: mask image {source:?}: masks require a whole PNG, JPEG or .reel-texture image",
                         node.node

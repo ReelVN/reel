@@ -1,5 +1,7 @@
 //! Per-image atlas view envelope. The referenced page is a separate Reel texture.
 use crate::texture::{ColorEncoding, ImageView};
+mod repack;
+pub use repack::{RepackedImage, RepackedPiece};
 
 /// One logical image in a shared prepared texture page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,16 +12,27 @@ pub struct PreparedAtlasView {
     pub image: ImageView,
     /// Original channel encoding for numeric coverage samples.
     pub encoding: ColorEncoding,
+    /// Optional mapping for a compact single-image page.
+    pub repacked: Option<RepackedImage>,
 }
 impl PreparedAtlasView {
     /// Fixed signature for the view envelope, independent of the author path.
     pub const MAGIC: &'static [u8; 8] = b"REELATL1";
+    const REPACKED_MAGIC: &'static [u8; 8] = b"REELATL2";
+    /// Check whether the resource starts with either atlas view signature.
+    pub fn recognizes(bytes: &[u8]) -> bool {
+        bytes.starts_with(Self::MAGIC) || bytes.starts_with(Self::REPACKED_MAGIC)
+    }
     /// Validate the view and encode it as fixed little-endian metadata plus UTF-8 path.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let length = u32::try_from(self.page.len()).map_err(|_| "atlas page path too long")?;
         let mut bytes = Vec::with_capacity(40 + self.page.len());
-        bytes.extend_from_slice(Self::MAGIC);
+        bytes.extend_from_slice(if self.repacked.is_some() {
+            Self::REPACKED_MAGIC
+        } else {
+            Self::MAGIC
+        });
         for value in self
             .image
             .logical_size
@@ -37,25 +50,36 @@ impl PreparedAtlasView {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(self.page.as_bytes());
+        if let Some(layout) = &self.repacked {
+            layout.encode(&mut bytes);
+        }
         Ok(bytes)
     }
     /// Parse the complete envelope; page bounds are checked when the page resolves.
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() < 40 || &bytes[..8] != Self::MAGIC {
+        if bytes.len() < 40 || !Self::recognizes(bytes) {
             return Err("invalid atlas view header");
         }
         let word = |i: usize| u32::from_le_bytes(bytes[8 + i * 4..12 + i * 4].try_into().unwrap());
         let length = word(7) as usize;
-        if bytes.len().checked_sub(40) != Some(length) {
+        let rest = &bytes[40..];
+        let (page, tail) = rest
+            .split_at_checked(length)
+            .ok_or("invalid atlas view path length")?;
+        let repacked = if bytes.starts_with(Self::REPACKED_MAGIC) {
+            Some(RepackedImage::decode(tail)?)
+        } else if tail.is_empty() {
+            None
+        } else {
             return Err("invalid atlas view path length");
-        }
+        };
         let encoding = match word(6) {
             0 => ColorEncoding::Srgb,
             1 => ColorEncoding::Linear,
             _ => return Err("invalid atlas view encoding"),
         };
         let result = Self {
-            page: std::str::from_utf8(&bytes[40..])
+            page: std::str::from_utf8(page)
                 .map_err(|_| "invalid atlas page path")?
                 .to_owned(),
             image: ImageView {
@@ -64,6 +88,7 @@ impl PreparedAtlasView {
                 content_size: [word(4), word(5)],
             },
             encoding,
+            repacked,
         };
         result.validate()?;
         Ok(result)
@@ -88,6 +113,9 @@ impl PreparedAtlasView {
         {
             return Err("invalid atlas view dimensions");
         }
+        if let Some(layout) = &self.repacked {
+            layout.validate(self.image)?;
+        }
         Ok(())
     }
 }
@@ -95,6 +123,40 @@ impl PreparedAtlasView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repacked_view_roundtrip_requires_disjoint_interiors_and_gutters() {
+        let mut view = PreparedAtlasView {
+            page: "__reel/repack/test/page.reel-texture".into(),
+            image: ImageView {
+                logical_size: [40, 20],
+                content_origin: [0, 0],
+                content_size: [16, 24],
+            },
+            encoding: ColorEncoding::Srgb,
+            repacked: Some(RepackedImage {
+                content_size: [20, 10],
+                transposed: true,
+                pieces: vec![
+                    RepackedPiece {
+                        source: [0, 0],
+                        size: [6, 8],
+                        page: [1, 1],
+                    },
+                    RepackedPiece {
+                        source: [2, 8],
+                        size: [7, 12],
+                        page: [1, 11],
+                    },
+                ],
+            }),
+        };
+        let encoded = view.encode().unwrap();
+        assert!(encoded.starts_with(b"REELATL2"));
+        assert_eq!(PreparedAtlasView::decode(&encoded).unwrap(), view);
+        assert!(PreparedAtlasView::decode(&encoded[..encoded.len() - 1]).is_err());
+        view.repacked.as_mut().unwrap().pieces[1].page[1] = 10;
+        assert!(view.encode().is_err());
+    }
     #[test]
     fn view_roundtrip_and_page_bounds() {
         let view = PreparedAtlasView {
@@ -105,6 +167,7 @@ mod tests {
                 content_size: [16, 9],
             },
             encoding: ColorEncoding::Srgb,
+            repacked: None,
         };
         let data = view.encode().unwrap();
         assert_eq!(PreparedAtlasView::decode(&data).unwrap(), view);
