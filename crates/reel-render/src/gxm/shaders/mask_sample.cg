@@ -43,9 +43,9 @@ float mask_coverage(){
  if(u_sample_flags.y>1.5)at.y=frac(at.y);
  float2 half_texel=0.5/u_dimensions;
  at=clamp(u_origin+at*u_texels.xy,u_origin+half_texel,u_origin+u_texels.xy-half_texel);
- float4 color=tex2D(u_image,at);
+ float4 color=tex2D(u_image,reel_yuv422_uv(at,step(4.0,u_texels.w)));
  if(u_texels.w==1.0)color.a=1.0;
- if(u_texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));
+ if(u_texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(u_texels.w>=3.0)color=reel_decode_yuv422(color);
  float value=color.a;
 #ifndef REEL_MASK_THRESHOLD
  if(u_sample_flags.x>0.5){

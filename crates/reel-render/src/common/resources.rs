@@ -370,7 +370,7 @@ impl TextureUploadLayout {
             layout,
             source_row_bytes: descriptor
                 .format
-                .row_bytes(descriptor.layout.storage_size[0])
+                .row_bytes(descriptor.mip_size(0)[0])
                 .ok_or(GpuError::InvalidSize)?,
             row_bytes: descriptor
                 .format

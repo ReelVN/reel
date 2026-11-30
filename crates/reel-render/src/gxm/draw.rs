@@ -26,6 +26,7 @@ struct Paint<'a> {
     kind: f32,
     video: &'a [[f32; 4]; 4],
     dimensions: [u32; 2],
+    transposed: bool,
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     coverage: bool,
@@ -45,6 +46,7 @@ struct PaintState {
     kind: f32,
     video: [[f32; 4]; 4],
     dimensions: [u32; 2],
+    transposed: bool,
     appearance: [[f32; 4]; 10],
     repeat: [bool; 2],
     quality: ImageQuality,
@@ -391,6 +393,7 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &source.view,
+                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -472,6 +475,7 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &white.texture,
+                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -622,13 +626,7 @@ impl Context<'_> {
                     brush.sampler.x_extend == Extend::Repeat,
                     brush.sampler.y_extend == Extend::Repeat,
                 ];
-                let sampling = mesh::ImageSampling::for_image(
-                    brush.image.source_rect,
-                    image.layout,
-                    image.normalized_origin(),
-                    repeat,
-                    image._backing.is_some(),
-                );
+                let sampling = image.sampling(brush.image.source_rect, repeat);
                 let color = brush
                     .image
                     .color
@@ -698,6 +696,7 @@ impl Context<'_> {
                     mesh,
                     Paint {
                         texture: &white.texture,
+                        transposed: false,
                         planes: &white.planes,
                         kind: white.kind,
                         video: &white.video,
@@ -794,13 +793,7 @@ impl Context<'_> {
                             .image
                             .color
                             .map(|c| c * composite.alpha * brush.sampler.alpha),
-                        sampling: mesh::ImageSampling::for_image(
-                            brush.image.source_rect,
-                            image.layout,
-                            image.normalized_origin(),
-                            repeat,
-                            image._backing.is_some(),
-                        ),
+                        sampling: image.sampling(brush.image.source_rect, repeat),
                     },
                     command.origin.at,
                 )?;
@@ -982,6 +975,7 @@ impl Context<'_> {
             mesh,
             Paint {
                 texture: &page.texture,
+                transposed: false,
                 planes: &[],
                 kind: 0.,
                 video: &[[0.; 4]; 4],
@@ -1177,6 +1171,7 @@ impl Context<'_> {
                 kind,
                 video,
                 dimensions,
+                transposed,
                 appearance,
                 repeat,
                 quality,
@@ -1196,7 +1191,12 @@ impl Context<'_> {
             });
             {
                 let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Sampler);
-                self.gpu.set_repeat(&texture, repeat)?;
+                let physical_repeat = if transposed {
+                    [repeat[1], repeat[0]]
+                } else {
+                    repeat
+                };
+                self.gpu.set_repeat(&texture, physical_repeat)?;
                 for plane in &planes {
                     self.gpu.set_repeat(plane, repeat)?;
                 }
@@ -1219,12 +1219,14 @@ impl Context<'_> {
                     program,
                     !scissor.tile_exact(32, batch.target.view.size()),
                     false,
+                    texture.format() == native::TextureFormat::Yuv422,
                 )?;
                 let mut values = Values::new();
                 for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
                     values.extend(shader.int(name, unit));
                 }
                 values.extend(shader.vec2("u_dimensions", dimensions.map(|n| n as f32)));
+                values.extend(shader.float("u_yuv_transposed", f32::from(transposed)));
                 values.extend(shader.vec2("u_output_size", self.size.map(|n| n as f32)));
                 values.extend(shader.vec2("u_repeat", repeat.map(f32::from)));
                 values.extend(shader.array("u_appearance[0]", &appearance));

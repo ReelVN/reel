@@ -12,7 +12,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 reel-ui = { path = "crates/reel-ui", default-features = false }
-vita-native = { git = "https://github.com/jhq223/vita-native.git", rev = "c85001d031977c2fe45c5b7fae5f9f4f6c935fab", default-features = false }
+vita-native = { version = "=1.0.0", git = "https://github.com/jhq223/vita-native.git", rev = "104ce2c93d3545fc8154ec6e432ce889f94588b9", default-features = false }
 
 anymore = "=1.0.0"
 imaging = "=0.0.1"

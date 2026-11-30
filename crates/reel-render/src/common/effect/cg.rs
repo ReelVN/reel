@@ -241,6 +241,7 @@ fn texture_functions(
         }
     }
     writeln!(source, "uniform float4 reel_texture_meta[{}];", count * 2).unwrap();
+    source.push_str(include_str!("../../gxm/shaders/yuv422.cg"));
     if channels.iter().any(|usage| usage & 4 != 0) {
         source.push_str("float3 reel_texture_encode(float3 x){return lerp(1.055*pow(max(x,float3(0.0)),float3(1.0/2.4))-0.055,12.92*x,step(x,float3(0.0031308)));}\n");
     }
@@ -254,7 +255,7 @@ fn texture_functions(
             binding + usize::from(source_sampler)
         )
         .unwrap();
-        writeln!(source, "float4 reel_texture_{binding}_read(float2 uv){{float4 t=reel_texture_meta[{}];float4 m=reel_texture_meta[{}];float2 h=m.xy,o=m.zw;float4 s=tex2Dlod(reel_texture_{binding},float4(clamp(o+uv*t.xy,o+h,o+t.xy-h),0.0,0.0));if(t.w==1.0)s.a=1.0;if(t.w==2.0)s.rgb=min(s.rgb,float3(s.a));return s;}}", binding*2,binding*2+1).unwrap();
+        writeln!(source, "float4 reel_texture_{binding}_read(float2 uv){{float4 t=reel_texture_meta[{}];float4 m=reel_texture_meta[{}];float2 h=m.xy,o=m.zw;float2 at=clamp(o+uv*t.xy,o+h,o+t.xy-h);float4 s=tex2Dlod(reel_texture_{binding},float4(reel_yuv422_uv(at,step(4.0,t.w)),0.0,0.0));if(t.w==1.0)s.a=1.0;if(t.w==2.0)s.rgb=min(s.rgb,float3(s.a));if(t.w>=3.0)s=reel_decode_yuv422(s);return s;}}", binding*2,binding*2+1).unwrap();
         if usage & 1 != 0 {
             writeln!(source,"float4 reel_texture_{binding}_color(float2 uv){{return reel_texture_{binding}_read(uv);}}").unwrap();
         }

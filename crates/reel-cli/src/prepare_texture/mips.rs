@@ -6,6 +6,7 @@ pub(crate) fn encode(
     linear: &image::Rgba32FImage,
     descriptor: TextureDescriptor,
     dither: Dither,
+    repair_peaks: bool,
 ) -> Result<(Vec<u8>, bool), String> {
     let capacity = descriptor.byte_len().map_err(|e| e.to_string())? as usize;
     let direct = descriptor.mip_count == 1
@@ -66,11 +67,10 @@ pub(crate) fn encode(
                 }
                 (pixels, true)
             }
-            TextureFormat::YCoCgBc3Rgb => quality::ycocg::encode(&linear, layer)?,
             TextureFormat::Bc1Rgb
             | TextureFormat::Bc3Rgba
             | TextureFormat::SrgbBc1Rgb
-            | TextureFormat::SrgbBc3Rgba => quality::encode(&linear, layer)?,
+            | TextureFormat::SrgbBc3Rgba => quality::encode(&linear, layer, repair_peaks)?,
             _ => unreachable!("offline format"),
         };
         meets_quality &= level_meets_quality;
@@ -112,12 +112,18 @@ mod tests {
             fallback: Some(Fallback::Rgba8),
             ..Default::default()
         };
-        let (descriptor, pixels) =
-            encode_fallback(&linear, TextureLayout::identity([16, 8]), options, false).unwrap();
+        let (descriptor, pixels) = encode_fallback(
+            &linear,
+            TextureLayout::identity([16, 8]),
+            options,
+            false,
+            &[],
+        )
+        .unwrap();
         assert_eq!(descriptor.format, TextureFormat::SrgbRgba8);
         assert_eq!(descriptor.mip_count, 5);
         descriptor.validate(pixels.len()).unwrap();
-        assert!(encode(&linear, descriptor, Dither::None).unwrap().1);
+        assert!(encode(&linear, descriptor, Dither::None, false).unwrap().1);
     }
 
     #[test]
@@ -134,7 +140,7 @@ mod tests {
                     ..Default::default()
                 };
                 let (d, linear) = prepare_linear(image, options, 1.).unwrap();
-                let (bytes, _) = encode(&linear, d, Dither::None).unwrap();
+                let (bytes, _) = encode(&linear, d, Dither::None, false).unwrap();
                 d.validate(bytes.len()).unwrap();
                 assert_eq!(d.layout.logical_size, [13, 7]);
                 assert_eq!(d.layout.content_size, [13, 7]);
@@ -169,7 +175,7 @@ fn transparent_rgb_does_not_bleed_into_coarser_levels() {
         1.,
     )
     .unwrap();
-    let (bytes, _) = encode(&linear, d, Dither::None).unwrap();
+    let (bytes, _) = encode(&linear, d, Dither::None, false).unwrap();
     assert_eq!(
         &bytes[d.mip_offset(1).unwrap() as usize..],
         &[128, 0, 0, 128]

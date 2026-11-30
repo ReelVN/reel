@@ -506,3 +506,39 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
         ResourceError::ConflictingVersion
     );
 }
+
+#[test]
+fn shifted_yuv_atlas_views_fit_after_the_leading_column() {
+    use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
+    let p = pool();
+    let mut registry = ResourceRegistry::new(4, 1 << 20).unwrap();
+    let descriptor = TextureDescriptor {
+        format: TextureFormat::Yuv422,
+        storage_layout: TextureStorageLayout::Yuv422Shifted,
+        mip_count: 1,
+        layout: TextureLayout {
+            storage_size: [8, 2],
+            ..TextureLayout::identity([7, 2])
+        },
+        source_encoding: ColorEncoding::Srgb,
+    };
+    let len = descriptor.byte_len().unwrap();
+    let bytes = OwnedBytes::new(vec![0; len as usize], p.reserve(len).unwrap()).unwrap();
+    let handle = registry
+        .register_texture(version(0), TexturePayload::new(descriptor, bytes).unwrap())
+        .unwrap();
+    let backing = registry.acquire(handle).unwrap();
+    let mut view = ImageView {
+        logical_size: [1, 1],
+        content_origin: [6, 0],
+        content_size: [1, 1],
+    };
+    registry
+        .register_atlas_view(version(1), view, ColorEncoding::Srgb, backing.clone())
+        .unwrap();
+    view.content_origin[0] = 7;
+    assert_eq!(
+        registry.register_atlas_view(version(2), view, ColorEncoding::Srgb, backing),
+        Err(ResourceError::InvalidData)
+    );
+}

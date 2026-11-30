@@ -5,8 +5,6 @@ mod draw;
 mod effect;
 #[path = "geometry.rs"]
 mod geometry;
-#[path = "image_decode.rs"]
-mod image_decode;
 #[path = "mask.rs"]
 mod mask;
 #[path = "ownership.rs"]
@@ -546,7 +544,6 @@ impl Backend {
                     budgets: &self.budgets,
                     limits,
                 },
-                &self.programs,
                 &plan.images,
                 &mut quota,
                 &mut images,
@@ -824,6 +821,7 @@ impl RenderBackend for Backend {
                 (true, true, true) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::LinearRgba16Float,
@@ -831,43 +829,43 @@ impl RenderBackend for Backend {
                     PixelFormat::Bc3Rgba,
                     PixelFormat::SrgbBc1Rgb,
                     PixelFormat::SrgbBc3Rgba,
-                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, true, false) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
                     PixelFormat::SrgbBc1Rgb,
                     PixelFormat::SrgbBc3Rgba,
-                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, false, true) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::LinearRgba16Float,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
                     PixelFormat::SrgbBc1Rgb,
                     PixelFormat::SrgbBc3Rgba,
-                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (true, false, false) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::Bc1Rgb,
                     PixelFormat::Bc3Rgba,
                     PixelFormat::SrgbBc1Rgb,
                     PixelFormat::SrgbBc3Rgba,
-                    PixelFormat::YCoCgBc3Rgb,
                 ],
                 (false, true, true) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                     PixelFormat::LinearRgba16Float,
@@ -875,16 +873,22 @@ impl RenderBackend for Backend {
                 (false, true, false) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::Bgra8,
                 ],
                 (false, false, true) => &[
                     PixelFormat::Rgba8,
                     PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
                     PixelFormat::SrgbRgba8,
                     PixelFormat::LinearRgba16Float,
                 ],
-                (false, false, false) => &[PixelFormat::Rgba8, PixelFormat::SrgbRgb8],
+                (false, false, false) => &[
+                    PixelFormat::Rgba8,
+                    PixelFormat::SrgbRgb8,
+                    PixelFormat::Yuv422,
+                ],
             },
             effects: &[
                 RenderEffect::Groups,

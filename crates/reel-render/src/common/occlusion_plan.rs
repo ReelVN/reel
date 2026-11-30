@@ -181,7 +181,7 @@ fn plan_drawing(
                         | TextureFormat::SrgbBc1Rgb
                         | TextureFormat::Rgb8
                         | TextureFormat::SrgbRgb8
-                        | TextureFormat::YCoCgBc3Rgb
+                        | TextureFormat::Yuv422
                 )
             })
         {

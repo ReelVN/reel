@@ -4,16 +4,20 @@ use std::sync::LazyLock;
 
 mod alpha;
 mod color;
+mod peak;
 pub(super) mod precision;
-pub(crate) mod ycocg;
 
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
 mod shader_probe;
 
+const MAX_TEXEL_ERROR: u16 = 24;
+const TEXEL_P99_LIMIT: u16 = 8;
+const PERCEPTUAL_P99_LIMIT: u16 = 4;
+
 #[derive(serde::Serialize)]
-struct Metrics {
+pub(super) struct Metrics {
     display_rmse_codes: f64,
     p99_abs_error_codes: u16,
     max_abs_error_codes: u16,
@@ -26,22 +30,33 @@ struct Metrics {
     filtered_translucent_max_error_codes: u16,
     smooth_bias_rmse_codes: f64,
     smooth_gradient_rmse_codes: f64,
+    #[serde(skip)]
+    minimum_texels_to_repair: u64,
 }
 
 impl Metrics {
-    fn needs_refinement(&self) -> bool {
+    pub(super) fn needs_refinement(&self) -> bool {
         // Fine texture can mask small texel errors. Flat colors, gradients and
         // translucent edges retain strict limits, with a separate absolute tail cap.
         self.perceptual_rmse_codes > 1.
-            || self.perceptual_p99_error_codes > 4
-            || self.p99_abs_error_codes > 8
-            || self.max_abs_error_codes > 24
+            || self.perceptual_p99_error_codes > PERCEPTUAL_P99_LIMIT
+            || self.p99_abs_error_codes > TEXEL_P99_LIMIT
+            || self.max_abs_error_codes > MAX_TEXEL_ERROR
             || self.worst_region_rmse_codes > 6.
             || self.smooth_bias_rmse_codes > 0.5
             || self.smooth_gradient_rmse_codes > 0.5
             || self.translucent_rmse_codes > 1.
             || self.filtered_translucent_rmse_codes > 1.
             || self.filtered_translucent_max_error_codes > 8
+    }
+
+    pub(super) fn can_refit_palette(&self) -> bool {
+        // A discrete centroid adjustment can recover candidates near the
+        // quality limits without spending repeated fits on complex textures.
+        self.perceptual_rmse_codes <= 2.
+            && self.translucent_rmse_codes <= 2.
+            && self.filtered_translucent_rmse_codes <= 2.
+            && self.max_abs_error_codes <= MAX_TEXEL_ERROR * 2
     }
 
     fn score(&self) -> f64 {
@@ -66,6 +81,7 @@ impl Metrics {
 pub(crate) fn encode(
     linear: &image::Rgba32FImage,
     descriptor: TextureDescriptor,
+    repair_peaks: bool,
 ) -> Result<(Vec<u8>, bool), String> {
     let [width, height] = descriptor.layout.storage_size;
     let format = if matches!(
@@ -87,13 +103,24 @@ pub(crate) fn encode(
         Ok::<_, String>(
             measure_samples(linear, |x, y| {
                 let at = (y as usize * width as usize + x as usize) * 4;
-                decoded_pixel(
-                    decoded[at..at + 4].try_into().unwrap(),
-                    descriptor.format.is_srgb(),
-                )
+                decoded_bc_pixel(decoded[at..at + 4].try_into().unwrap(), descriptor.format)
             })
             .finish(),
         )
+    };
+    let finish = |blocks: Vec<u8>, error: &Metrics| {
+        // A repaired block can fix more than one quality limit. The histograms
+        // still give a lower bound on how many texels must change to pass.
+        if repair_peaks
+            && error.max_abs_error_codes > MAX_TEXEL_ERROR
+            && error.minimum_texels_to_repair <= peak::MAX_REPAIR_TEXELS
+            && let Some(repaired) =
+                peak::repair(linear, width, format, descriptor.format.is_srgb(), &blocks)?
+            && !assess(&repaired)?.needs_refinement()
+        {
+            return Ok((repaired, true));
+        }
+        Ok::<_, String>((blocks, !error.needs_refinement()))
     };
     let baseline = candidate(rgbcx::Quality::Balanced)?;
     let baseline_error = assess(&baseline)?;
@@ -129,10 +156,10 @@ pub(crate) fn encode(
         {
             let adjusted_error = assess(&adjusted)?;
             if adjusted_error.improves(&refined_error) {
-                return Ok((adjusted, !adjusted_error.needs_refinement()));
+                return finish(adjusted, &adjusted_error);
             }
         }
-        return Ok((refined, false));
+        return finish(refined, &refined_error);
     }
     drop(refined);
     let prefer_high = high_error.improves(&baseline_error);
@@ -154,14 +181,18 @@ pub(crate) fn encode(
         let high_adjusted_error = assess(&adjusted)?;
         if high_adjusted_error.improves(&baseline_adjusted_error) {
             if high_adjusted_error.improves(best_error) {
-                return Ok((adjusted, !high_adjusted_error.needs_refinement()));
+                drop(baseline);
+                drop(high);
+                return finish(adjusted, &high_adjusted_error);
             }
         } else if baseline_adjusted_error.improves(best_error) {
             replace_color(&mut adjusted, &baseline);
-            return Ok((adjusted, false));
+            drop(baseline);
+            drop(high);
+            return finish(adjusted, &baseline_adjusted_error);
         }
     }
-    Ok((if prefer_high { high } else { baseline }, false))
+    finish(if prefer_high { high } else { baseline }, best_error)
 }
 
 fn replace_color(destination: &mut [u8], source: &[u8]) {
@@ -235,6 +266,16 @@ impl Stats {
             }
             255
         };
+        let within_limit = |histogram: &[u64; 256], limit: u16| {
+            histogram[..=usize::from(limit)].iter().sum::<u64>()
+        };
+        let minimum_texels_to_repair = (self.pixels
+            - within_limit(&self.histogram, MAX_TEXEL_ERROR))
+        .max(threshold.saturating_sub(within_limit(&self.histogram, TEXEL_P99_LIMIT)))
+        .max(threshold.saturating_sub(within_limit(
+            &self.perceptual_histogram,
+            PERCEPTUAL_P99_LIMIT,
+        )));
         Metrics {
             display_rmse_codes: rmse(self.display_squared, self.pixels * 9),
             p99_abs_error_codes: percentile(&self.histogram),
@@ -252,6 +293,7 @@ impl Stats {
             filtered_translucent_max_error_codes: self.filtered_peak.ceil() as u16,
             smooth_bias_rmse_codes: rmse(self.smooth_bias_squared, self.smooth),
             smooth_gradient_rmse_codes: rmse(self.gradient_squared, self.pairs),
+            minimum_texels_to_repair,
         }
     }
 }
@@ -290,6 +332,15 @@ pub(super) fn decoded_pixel(pixel: [u8; 4], srgb: bool) -> [f32; 4] {
     })
 }
 
+fn decoded_bc_pixel(mut pixel: [u8; 4], format: TextureFormat) -> [f32; 4] {
+    // Both renderers supply opaque alpha for BC1's RGB format, including the
+    // black selector in its three-interpolant mode.
+    if matches!(format, TextureFormat::Bc1Rgb | TextureFormat::SrgbBc1Rgb) {
+        pixel[3] = 255;
+    }
+    decoded_pixel(pixel, format.is_srgb())
+}
+
 pub(super) fn display(value: f32) -> f64 {
     let index = value.clamp(0., 1.) * 65535.;
     let lower = index as usize;
@@ -322,16 +373,32 @@ pub(super) fn indexed_acceptable(
     descriptor: TextureDescriptor,
     payload: &[u8],
 ) -> bool {
+    !indexed_metrics(reference, descriptor, payload).needs_refinement()
+}
+
+pub(super) fn sampled_acceptable(
+    reference: &image::Rgba32FImage,
+    sample: impl Fn(u32, u32) -> [f32; 4],
+) -> bool {
+    !measure_samples(reference, sample)
+        .finish()
+        .needs_refinement()
+}
+
+pub(super) fn indexed_metrics(
+    reference: &image::Rgba32FImage,
+    descriptor: TextureDescriptor,
+    payload: &[u8],
+) -> Metrics {
     let stride = descriptor.layout.storage_size[0] as usize;
     let palette = payload[descriptor.palette_offset().unwrap() as usize..]
         .as_chunks::<4>()
         .0;
-    !measure_samples(reference, |x, y| {
+    measure_samples(reference, |x, y| {
         palette[usize::from(payload[y as usize * stride + x as usize])]
             .map(|value| f32::from(value) / 255.)
     })
     .finish()
-    .needs_refinement()
 }
 
 pub(super) fn rgba8_acceptable(reference: &image::Rgba32FImage, srgb: bool) -> bool {
@@ -492,6 +559,7 @@ fn measure_filtered_edges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn transparent_rgb_must_not_leak_after_bilinear_filtering() {
         let reference =
@@ -561,7 +629,9 @@ mod tests {
         };
         let (descriptor, linear) = prepare_linear(source.into(), options, 1.).unwrap();
         assert!(!rgba8_acceptable(&linear, false));
-        let (selected, bytes) = encode_fallback(&linear, descriptor.layout, options, true).unwrap();
+        let (yuv, _) = super::super::yuv422_candidates(descriptor.layout, options, u64::MAX);
+        let (selected, bytes) =
+            encode_fallback(&linear, descriptor.layout, options, true, &yuv).unwrap();
         assert_eq!(selected.format, TextureFormat::SrgbRgb8);
         let stride = selected.layout.storage_size[0] as usize;
         let error = measure_samples(&linear, |x, y| {
@@ -577,7 +647,7 @@ mod tests {
             format: Format::Bc1,
             ..options
         };
-        let (selected, _) = encode_texture(&linear, descriptor, explicit).unwrap();
+        let (selected, _) = encode_texture(&linear, descriptor, explicit, &[]).unwrap();
         assert_ne!(selected.format, TextureFormat::LinearRgba16Float);
     }
 
@@ -659,7 +729,7 @@ mod tests {
             let pixels = quantized_pixels(&linear, descriptor, Dither::None);
             let baseline =
                 rgbcx::encode(64, 32, pixels.as_raw(), codec, rgbcx::Quality::Balanced).unwrap();
-            let (selected, _) = encode(&linear, descriptor).unwrap();
+            let (selected, _) = encode(&linear, descriptor, false).unwrap();
             assert_eq!(selected.len(), baseline.len());
             let assess = |blocks: &[u8]| {
                 measure(&linear, &rgbcx::decode(64, 32, blocks, codec).unwrap(), 64).finish()
@@ -713,7 +783,7 @@ mod tests {
             rgbcx::Quality::High,
         )
         .unwrap();
-        let (selected, _) = encode(&linear, descriptor).unwrap();
+        let (selected, _) = encode(&linear, descriptor, false).unwrap();
         assert_eq!(selected.len(), baseline.len());
         assert_eq!(selected[8..], baseline[8..]);
         assert!(selected[0] < selected[1]);

@@ -4,22 +4,29 @@ use image::Rgba32FImage;
 use reel_core::texture::TextureDescriptor;
 use std::collections::{BTreeMap, btree_map::Entry};
 
+pub(super) mod fit;
+
 const MAX_QUANTIZED_PIXELS: u128 = 1 << 20;
 
 /// Additional preparation memory alongside the resized float image.
-pub(crate) fn workspace_bytes(content: [u32; 2], storage: [u32; 2], allow_lossy: bool) -> u128 {
+pub(crate) fn workspace_bytes(content: [u32; 2], storage: [u32; 2], fitted_palette: bool) -> u128 {
     let pixels = u128::from(content[0]) * u128::from(content[1]);
     let payload = (u128::from(storage[0]) * u128::from(storage[1])).next_multiple_of(64)
         + TextureDescriptor::PALETTE_BYTES as u128;
     // The exact dictionary holds at most 256 entries. The pinned single-thread
     // quantizer holds 4-byte input and 16-byte color caches, histogram tables,
     // remapping and contrast buffers. Reserve their worst simultaneous extent.
-    let quantizer = if allow_lossy && pixels <= MAX_QUANTIZED_PIXELS {
+    let quantizer = if pixels <= MAX_QUANTIZED_PIXELS {
         pixels * 128 + (4 << 20)
     } else {
         0
     };
-    payload + (16 << 10) + quantizer
+    let fitting = if fitted_palette {
+        fit::WORKSPACE_BYTES
+    } else {
+        0
+    };
+    payload + (16 << 10) + quantizer.max(fitting)
 }
 
 pub(crate) fn encode(
@@ -46,6 +53,11 @@ pub(crate) fn encode(
         }
     }
 
+    pad_indices(index_plane, stride, width, height);
+    Ok(Some(payload))
+}
+
+fn pad_indices(index_plane: &mut [u8], stride: usize, width: usize, height: usize) {
     let (content_rows, padding_rows) = index_plane.split_at_mut(stride * height);
     for row in content_rows.chunks_mut(stride) {
         let edge = row[width - 1];
@@ -54,7 +66,6 @@ pub(crate) fn encode(
     for row in padding_rows.chunks_mut(stride) {
         row.copy_from_slice(&content_rows[(height - 1) * stride..]);
     }
-    Ok(Some(payload))
 }
 
 fn exact(linear: &Rgba32FImage, indices: &mut [u8], stride: usize, palette: &mut [u8]) -> bool {

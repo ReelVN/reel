@@ -27,7 +27,6 @@ mod draw;
 mod geometry;
 mod image_batch;
 mod image_cache;
-mod image_decode;
 mod image_plan;
 mod replay;
 mod upload;

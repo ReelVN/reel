@@ -1,5 +1,6 @@
 //! Refine the scalar plane of difficult BC3 images without changing their RGB blocks.
 use super::{Dither, quantize};
+use rayon::prelude::*;
 
 pub(super) fn refine(
     blocks: &[u8],
@@ -7,27 +8,41 @@ pub(super) fn refine(
     storage_width: u32,
 ) -> Option<Vec<u8>> {
     let blocks_per_row = storage_width / 4;
-    let mut refined = None;
-    for (index, block) in blocks.as_chunks::<16>().0.iter().enumerate() {
-        if block[0] == block[1] {
-            // rgbcx fixes the alpha endpoints to the block minimum and maximum.
-            // Equal endpoints therefore identify a constant block.
-            continue;
-        }
-        let x = index as u32 % blocks_per_row * 4;
-        let y = index as u32 / blocks_per_row * 4;
-        let alpha = std::array::from_fn(|texel| {
-            let x = (x + texel as u32 % 4).min(linear.width() - 1);
-            let y = (y + texel as u32 / 4).min(linear.height() - 1);
-            quantize(linear.get_pixel(x, y).0, Dither::None, [x, y])[3]
-        });
-        if let Some(plane) = fit(alpha, block.first_chunk::<8>().unwrap()) {
-            let bytes = refined.get_or_insert_with(|| blocks.to_vec());
-            let start = index * 16;
-            bytes[start..start + 8].copy_from_slice(&plane);
-        }
+    if blocks
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .all(|block| block[0] == block[1])
+    {
+        return None;
     }
-    refined
+    let mut refined = blocks.to_vec();
+    let changed = refined
+        .par_chunks_exact_mut(16)
+        .enumerate()
+        .with_min_len(64)
+        .map(|(index, block)| {
+            if block[0] == block[1] {
+                // rgbcx fixes the alpha endpoints to the block minimum and maximum.
+                // Equal endpoints therefore identify a constant block.
+                return false;
+            }
+            let x = index as u32 % blocks_per_row * 4;
+            let y = index as u32 / blocks_per_row * 4;
+            let alpha = std::array::from_fn(|texel| {
+                let x = (x + texel as u32 % 4).min(linear.width() - 1);
+                let y = (y + texel as u32 / 4).min(linear.height() - 1);
+                quantize(linear.get_pixel(x, y).0, Dither::None, [x, y])[3]
+            });
+            if let Some(plane) = fit(alpha, block.first_chunk::<8>().unwrap()) {
+                block[..8].copy_from_slice(&plane);
+                true
+            } else {
+                false
+            }
+        })
+        .reduce(|| false, |left, right| left | right);
+    changed.then_some(refined)
 }
 
 fn fit(alpha: [u8; 16], block: &[u8; 8]) -> Option<[u8; 8]> {

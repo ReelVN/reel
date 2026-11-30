@@ -35,7 +35,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         add(name, true, &read(name), "");
     }
     add("effect_resample", false, &read("effect_resample"), "");
-    add("decode_ycocg", false, &read("decode_ycocg"), "");
     let composite = read("composite");
     for (name, define) in [
         ("composite", ""),
@@ -78,7 +77,9 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             ),
         );
     }
-    let mask = read("mask");
+    let yuv_color = read("yuv422");
+    let mask_shader = |name| format!("{yuv_color}\n{}", read(name));
+    let mask = mask_shader("mask");
     add("mask", false, &mask, "");
     for capacity in [8, 16] {
         add(
@@ -96,7 +97,7 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             &format!("#define REEL_MASK_NODES {capacity}\n#define REEL_MASK_SLOTS 8"),
         );
     }
-    let split = read("mask_split");
+    let split = mask_shader("mask_split");
     for (name, fetches, math, alpha) in [
         ("mask_split_1", 1, 8, false),
         ("mask_split_2", 2, 16, false),
@@ -116,7 +117,7 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             ),
         );
     }
-    let paired = read("mask_paired");
+    let paired = mask_shader("mask_paired");
     for (channels, defines) in [
         ("aa", ""),
         ("ag", "#define REEL_MASK_SECOND_GRAY"),
@@ -145,7 +146,7 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             );
         }
     }
-    let sample = read("mask_sample");
+    let sample = mask_shader("mask_sample");
     for composite in [false, true] {
         for threshold in [false, true] {
             let name = if threshold {
@@ -345,5 +346,49 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
     add("present", false, &read("present"), "");
     add("clear_vertex", true, &read("clear_vertex"), "");
     add("clear", false, &read("clear"), "");
+    const YUV_PAINT: &[&str] = &[
+        "paint_direct",
+        "paint_regional",
+        "paint_direct_bounded",
+        "paint_regional_bounded",
+        "paint_rgba",
+        "paint_gradient",
+        "paint_appearance",
+        "paint_packed",
+        "paint_appearance_constant",
+        "paint_packed_constant",
+        "paint_appearance_direct",
+        "paint_appearance_region",
+        "paint_constant_direct",
+        "paint_constant_region",
+        "paint_adjust_direct",
+        "paint_adjust_region",
+        "paint_constant_plain_direct",
+        "paint_constant_plain_region",
+        "paint_monochrome_direct",
+        "paint_monochrome_region",
+        "paint_monochrome_opaque_direct",
+        "paint_monochrome_opaque_region",
+    ];
+    let yuv = shaders
+        .iter()
+        .filter(|shader| {
+            matches!(
+                shader.name.as_str(),
+                "vertex" | "vertex_bounded" | "vertex_instances" | "vertex_instances_bounded"
+            ) || YUV_PAINT.contains(
+                &shader
+                    .name
+                    .strip_suffix("_unclipped")
+                    .unwrap_or(&shader.name),
+            )
+        })
+        .map(|shader| Shader {
+            name: format!("{}_yuv", shader.name),
+            vertex: shader.vertex,
+            source: format!("#define REEL_YUV422\n{yuv_color}\n{}", shader.source),
+        })
+        .collect::<Vec<_>>();
+    shaders.extend(yuv);
     shaders
 }

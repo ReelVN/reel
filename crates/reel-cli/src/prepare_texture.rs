@@ -3,12 +3,13 @@ use image::{ColorType, DynamicImage, RgbaImage, imageops, metadata::Cicp};
 use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_core::texture::{
     ColorEncoding, TextureDescriptor, TextureFormat, TextureHeader, TextureLayout,
+    TextureStorageLayout,
 };
 use std::path::Path;
 pub(crate) mod mips;
 mod palette;
 pub(crate) mod quality;
-mod selection;
+mod yuv422;
 
 /// `Auto` begins with BC1 for opaque images and BC3 for images with transparency.
 /// Vita resource rules check all candidates against the unquantized source and
@@ -77,6 +78,10 @@ pub struct Options {
 }
 
 impl Options {
+    pub(crate) fn checks_vita_auto_quality(self) -> bool {
+        self.gxm_layout && matches!(self.format, Format::Auto) && self.fallback.is_some()
+    }
+
     pub(crate) fn validate(self) -> Result<(), String> {
         if self.dither == Dither::Ordered && !matches!(self.format, Format::Rgba8) {
             return Err(
@@ -174,11 +179,7 @@ pub(crate) fn prepare_scaled_bounded(
     } else {
         4
     };
-    // A successful upload codec remains live while its ordinary fallback is
-    // prepared for the archive-size comparison.
-    let cached_candidate = if pixel_bytes == 8 { stored_pixels } else { 0 };
-    let quantize =
-        content_pixels * 16 + stored_pixels.max(fallback_pixels) * pixel_bytes + cached_candidate;
+    let quantize = content_pixels * 16 + stored_pixels.max(fallback_pixels) * pixel_bytes;
     let encode = if !matches!(options.format, Format::Rgba8) {
         // The float reference and baseline blocks survive one candidate's fit
         // and decode.
@@ -187,6 +188,15 @@ pub(crate) fn prepare_scaled_bounded(
         0
     };
     let indexed = indexed_workspace(content, fallback_storage, options);
+    let (yuv_candidates, yuv_workspace) = yuv422_candidates(
+        TextureLayout {
+            logical_size: logical,
+            content_size: content,
+            storage_size: content,
+        },
+        options,
+        memory_bytes,
+    );
     let mip_workspace = if options.mipmaps {
         stored_pixels.max(fallback_pixels) * 48 + bc_workspace(storage, storage)
     } else {
@@ -199,6 +209,7 @@ pub(crate) fn prepare_scaled_bounded(
             .max(encode)
             .max(indexed)
             .max(mip_workspace)
+            .max(yuv_workspace)
             + (1 << 20),
     )
     .map_err(|_| "image workspace size overflow")?;
@@ -217,7 +228,7 @@ pub(crate) fn prepare_scaled_bounded(
     })?;
     let pixels = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (descriptor, linear) = prepare_linear(pixels, options, scale)?;
-    let (descriptor, blocks) = encode_texture(&linear, descriptor, options)?;
+    let (descriptor, blocks) = encode_texture(&linear, descriptor, options, &yuv_candidates)?;
     publish_texture(output, descriptor, &blocks).map(|header| (header, workspace))
 }
 
@@ -231,7 +242,7 @@ pub(crate) fn bc_workspace(content: [u32; 2], storage: [u32; 2]) -> u128 {
 pub(crate) fn indexed_workspace(content: [u32; 2], storage: [u32; 2], options: Options) -> u128 {
     if options.gxm_layout && !options.mipmaps && options.fallback.is_some() {
         u128::from(content[0]) * u128::from(content[1]) * 16
-            + palette::workspace_bytes(content, storage, true)
+            + palette::workspace_bytes(content, storage, options.checks_vita_auto_quality())
             + quality::scratch_bytes(content[0])
             + if matches!(options.format, Format::Rgba8) {
                 0
@@ -251,7 +262,7 @@ pub(crate) fn prepare_decoded(
     options: Options,
 ) -> Result<TextureHeader, String> {
     let (descriptor, linear) = prepare_linear(pixels, options, 1.)?;
-    let (descriptor, blocks) = encode_texture(&linear, descriptor, options)?;
+    let (descriptor, blocks) = encode_texture(&linear, descriptor, options, &[])?;
     publish_texture(output, descriptor, &blocks)
 }
 
@@ -259,13 +270,13 @@ fn encode_texture(
     linear: &image::Rgba32FImage,
     mut descriptor: TextureDescriptor,
     options: Options,
+    yuv_candidates: &[TextureDescriptor],
 ) -> Result<(TextureDescriptor, Vec<u8>), String> {
     if matches!(options.format, Format::Rgba8) {
-        return mips::encode(linear, descriptor, options.dither)
+        return mips::encode(linear, descriptor, options.dither, false)
             .map(|(pixels, _)| (descriptor, pixels));
     }
-    let automatic =
-        options.gxm_layout && matches!(options.format, Format::Auto) && options.fallback.is_some();
+    let automatic = options.checks_vita_auto_quality();
     // Linear eight-bit storage cannot recover missing shadow levels by fitting
     // BC endpoints harder. Start with the same-sized sRGB candidate in that case.
     if automatic && !quality::rgba8_acceptable(linear, false) {
@@ -275,31 +286,16 @@ fn encode_texture(
             TextureFormat::SrgbBc3Rgba
         };
     }
-    let (mut blocks, mut meets_quality) = mips::encode(linear, descriptor, options.dither)?;
-    if !meets_quality
-        && !descriptor.format.is_srgb()
-        && options.gxm_layout
-        && matches!(options.format, Format::Auto)
-        && options.fallback.is_some()
-    {
+    let (mut blocks, mut meets_quality) =
+        mips::encode(linear, descriptor, options.dither, automatic)?;
+    if !meets_quality && !descriptor.format.is_srgb() && automatic {
         drop(blocks);
         descriptor.format = if descriptor.format == TextureFormat::Bc1Rgb {
             TextureFormat::SrgbBc1Rgb
         } else {
             TextureFormat::SrgbBc3Rgba
         };
-        (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither)?;
-    }
-    if !meets_quality
-        && options.gxm_layout
-        && matches!(options.format, Format::Auto)
-        && options.fallback.is_some()
-        && descriptor.mip_count == 1
-        && linear.pixels().all(|pixel| pixel[3] == 1.)
-    {
-        drop(blocks);
-        descriptor.format = TextureFormat::YCoCgBc3Rgb;
-        (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither)?;
+        (blocks, meets_quality) = mips::encode(linear, descriptor, options.dither, automatic)?;
     }
     if meets_quality || options.fallback.is_none() {
         if options.fallback.is_some()
@@ -316,23 +312,19 @@ fn encode_texture(
         {
             return Ok(packed);
         }
-        if descriptor.format == TextureFormat::YCoCgBc3Rgb {
-            return select_cached_codec(linear, descriptor, blocks, options, true);
-        }
         validate_target_extent(descriptor, options.gxm_layout)?;
         return Ok((descriptor, blocks));
     }
     drop(blocks);
-    encode_fallback(linear, descriptor.layout, options, true)
+    encode_fallback(linear, descriptor.layout, options, true, yuv_candidates)
 }
-
-pub(crate) use selection::select_cached_codec;
 
 pub(crate) fn encode_fallback(
     linear: &image::Rgba32FImage,
     layout: TextureLayout,
     options: Options,
     allow_lossy_palette: bool,
+    yuv_candidates: &[TextureDescriptor],
 ) -> Result<(TextureDescriptor, Vec<u8>), String> {
     let opaque = options.gxm_layout
         && !options.mipmaps
@@ -358,26 +350,37 @@ pub(crate) fn encode_fallback(
     } else {
         TextureFormat::Rgba8
     };
-    if format == TextureFormat::LinearRgba16Float {
-        let descriptor = texture_descriptor(layout, options, TextureFormat::LinearRgba16Float)?;
-        validate_target_extent(descriptor, true)?;
-        let (pixels, _) = mips::encode(linear, descriptor, Dither::None)?;
-        return Ok((descriptor, pixels));
-    }
     let fallback = texture_descriptor(layout, options, format)?;
+    let fallback_bytes = fallback.byte_len().map_err(|error| error.to_string())?;
     if options.gxm_layout
         && !options.mipmaps
-        && let Some(packed) = indexed_texture(
-            linear,
-            layout,
-            options,
-            fallback.byte_len().map_err(|error| error.to_string())?,
-            allow_lossy_palette,
-        )?
+        && let Some(packed) =
+            indexed_texture(linear, layout, options, fallback_bytes, allow_lossy_palette)?
     {
         return Ok(packed);
     }
+    if !yuv_candidates.is_empty()
+        && opaque
+        && linear.pixels().all(|pixel| pixel[3] == 1.)
+        && linear
+            .pixels()
+            .any(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2])
+    {
+        for &descriptor in yuv_candidates {
+            if descriptor
+                .byte_len()
+                .is_ok_and(|size| size < fallback_bytes)
+                && let Some(payload) = yuv422::encode(linear, descriptor)
+            {
+                return Ok((descriptor, payload));
+            }
+        }
+    }
     validate_target_extent(fallback, options.gxm_layout)?;
+    if format == TextureFormat::LinearRgba16Float {
+        return mips::encode(linear, fallback, Dither::None, false)
+            .map(|(pixels, _)| (fallback, pixels));
+    }
     if matches!(format, TextureFormat::Rgb8 | TextureFormat::SrgbRgb8) {
         let [width, height] = fallback.layout.storage_size;
         let [content_width, content_height] = fallback.layout.content_size;
@@ -395,7 +398,7 @@ pub(crate) fn encode_fallback(
         });
         return Ok((fallback, pixels.into_raw()));
     }
-    let (pixels, acceptable) = mips::encode(linear, fallback, options.dither)?;
+    let (pixels, acceptable) = mips::encode(linear, fallback, options.dither, false)?;
     if acceptable || !options.gxm_layout || !matches!(options.format, Format::Auto) {
         return Ok((fallback, pixels));
     }
@@ -404,7 +407,7 @@ pub(crate) fn encode_fallback(
     // Validate each generated level before committing to eight-bit storage.
     if !format.is_srgb() {
         let srgb = texture_descriptor(layout, options, TextureFormat::SrgbRgba8)?;
-        let (pixels, acceptable) = mips::encode(linear, srgb, Dither::None)?;
+        let (pixels, acceptable) = mips::encode(linear, srgb, Dither::None, false)?;
         if acceptable {
             validate_target_extent(srgb, true)?;
             return Ok((srgb, pixels));
@@ -412,7 +415,7 @@ pub(crate) fn encode_fallback(
     }
     let half = texture_descriptor(layout, options, TextureFormat::LinearRgba16Float)?;
     validate_target_extent(half, true)?;
-    mips::encode(linear, half, Dither::None).map(|(pixels, _)| (half, pixels))
+    mips::encode(linear, half, Dither::None, false).map(|(pixels, _)| (half, pixels))
 }
 
 fn indexed_texture(
@@ -429,6 +432,13 @@ fn indexed_texture(
     }
     if let Some(payload) = palette::encode(linear, indexed, allow_lossy)?
         && quality::indexed_acceptable(linear, indexed, &payload)
+    {
+        validate_target_extent(indexed, options.gxm_layout)?;
+        return Ok(Some((indexed, payload)));
+    }
+    if allow_lossy
+        && options.checks_vita_auto_quality()
+        && let Some(payload) = palette::fit::encode(linear, indexed)?
     {
         validate_target_extent(indexed, options.gxm_layout)?;
         return Ok(Some((indexed, payload)));
@@ -551,6 +561,53 @@ fn texture_storage_size(
         return Err("Vita texture storage exceeds 4096 texels on one axis. Set size or scale, or use tiles for large images.".into());
     }
     Ok(storage)
+}
+
+fn yuv422_candidates(
+    layout: TextureLayout,
+    options: Options,
+    memory_bytes: u64,
+) -> (Vec<TextureDescriptor>, u128) {
+    let mut candidates = Vec::new();
+    let mut workspace = 0;
+    if !options.checks_vita_auto_quality() || options.mipmaps {
+        return (candidates, workspace);
+    }
+    for storage_layout in [
+        TextureStorageLayout::Linear,
+        TextureStorageLayout::Yuv422Transposed,
+        TextureStorageLayout::Yuv422Shifted,
+    ] {
+        let [width, height] = layout.content_size;
+        let content =
+            storage_layout.physical_size([width + storage_layout.content_origin()[0], height]);
+        let Ok(storage) = texture_storage_size(content, options, TextureFormat::Yuv422) else {
+            continue;
+        };
+        let descriptor = TextureDescriptor {
+            format: TextureFormat::Yuv422,
+            storage_layout,
+            mip_count: 1,
+            source_encoding: ColorEncoding::Srgb,
+            layout: TextureLayout {
+                storage_size: storage_layout.physical_size(storage),
+                ..layout
+            },
+        };
+        let mut required = yuv422::workspace_bytes(content, storage);
+        if storage_layout != TextureStorageLayout::Linear {
+            required += u128::from(width) * u128::from(height) * 16
+                + quality::scratch_bytes(width.max(height).saturating_mul(2));
+        }
+        if required + (1 << 20) <= u128::from(memory_bytes)
+            && validate_target_extent(descriptor, true).is_ok()
+        {
+            workspace = workspace.max(required);
+            candidates.push(descriptor);
+        }
+    }
+    candidates.sort_by_key(|descriptor| descriptor.byte_len().expect("validated YUV422 candidate"));
+    (candidates, workspace)
 }
 
 pub(crate) fn prepare_linear(

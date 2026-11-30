@@ -23,20 +23,10 @@ fn inspect_texture_candidates() -> Result<(), Box<dyn std::error::Error>> {
     });
     original.save(output.join("reference.png"))?;
     let mut candidates = Vec::new();
-    let (automatic, payload) = encode_texture(&linear, bc, options)?;
+    let (yuv, _) = super::super::yuv422_candidates(bc.layout, options, u64::MAX);
+    let (automatic, payload) = encode_texture(&linear, bc, options, &yuv)?;
     candidates.push(("auto", automatic, payload));
-    if linear.pixels().all(|pixel| pixel[3] == 1.) {
-        let ycocg = TextureDescriptor {
-            format: TextureFormat::YCoCgBc3Rgb,
-            ..bc
-        };
-        candidates.push((
-            "ycocg-bc3",
-            ycocg,
-            mips::encode(&linear, ycocg, Dither::None)?.0,
-        ));
-    }
-    candidates.push(("bc", bc, mips::encode(&linear, bc, Dither::None)?.0));
+    candidates.push(("bc", bc, mips::encode(&linear, bc, Dither::None, false)?.0));
     let pixels = quantized_pixels(&linear, bc, Dither::None);
     let srgb = TextureDescriptor {
         format: if bc.format == TextureFormat::Bc1Rgb {
@@ -49,7 +39,7 @@ fn inspect_texture_candidates() -> Result<(), Box<dyn std::error::Error>> {
     candidates.push((
         "bc-srgb",
         srgb,
-        mips::encode(&linear, srgb, Dither::None)?.0,
+        mips::encode(&linear, srgb, Dither::None, false)?.0,
     ));
     let codec = if bc.format == TextureFormat::Bc1Rgb {
         rgbcx::Format::Bc1
@@ -103,7 +93,7 @@ fn inspect_texture_candidates() -> Result<(), Box<dyn std::error::Error>> {
                     .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                     .collect()
             }
-            TextureFormat::LinearRgba16Float => mips::encode(&linear, descriptor, dither)?.0,
+            TextureFormat::LinearRgba16Float => mips::encode(&linear, descriptor, dither, false)?.0,
             TextureFormat::Indexed8Rgba => {
                 let Some(payload) = palette::encode(&linear, descriptor, true)? else {
                     continue;
@@ -164,6 +154,15 @@ fn inspect_texture_candidates() -> Result<(), Box<dyn std::error::Error>> {
                     ],
                     descriptor.format.is_srgb(),
                 ),
+                TextureFormat::Yuv422 => {
+                    use reel_core::texture::yuv422;
+                    let [x, y] = descriptor.storage_layout.physical_texel([x, y]);
+                    let row_bytes = descriptor.mip_size(0)[0] as usize * 2;
+                    let row = y as usize * row_bytes;
+                    let pairs = payload[row..row + row_bytes].as_chunks::<4>().0;
+                    let [r, g, b] = yuv422::texel(pairs, x, false).map(yuv422::linear);
+                    [r, g, b, 1.]
+                }
                 TextureFormat::Indexed8Rgba => {
                     let offset = descriptor.palette_offset().unwrap() as usize
                         + usize::from(payload[at]) * 4;
@@ -174,11 +173,7 @@ fn inspect_texture_candidates() -> Result<(), Box<dyn std::error::Error>> {
                     let pixel: [u8; 4] = decoded_bc.as_ref().unwrap()[at * 4..at * 4 + 4]
                         .try_into()
                         .unwrap();
-                    if descriptor.format == TextureFormat::YCoCgBc3Rgb {
-                        decoded_pixel(ycocg::cache_pixel(pixel), true)
-                    } else {
-                        decoded_pixel(pixel, descriptor.format.is_srgb())
-                    }
+                    decoded_bc_pixel(pixel, descriptor.format)
                 }
             }
         };

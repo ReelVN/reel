@@ -37,12 +37,13 @@ float2 coordinates(float2 uv,float4 c,float4 texels,float4 dimensions,float2 ori
  if(reel_mod(dimensions.z,2.0)>0.5)at.x=frac(at.x);
  if(dimensions.z>1.5)at.y=frac(at.y);
  float2 half_texel=0.5/dimensions.xy;
- return clamp(origin+at*texels.xy,origin+half_texel,origin+texels.xy-half_texel);
+ at=clamp(origin+at*texels.xy,origin+half_texel,origin+texels.xy-half_texel);
+ return reel_yuv422_uv(at,step(4.0,texels.w));
 }
 float alpha(float4 color,float4 texels){return texels.w==1.0?1.0:color.a;}
 float gray(float4 color,float4 texels){
  if(texels.w==1.0)color.a=1.0;
- if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));
+ if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(texels.w>=3.0)color=reel_decode_yuv422(color);
  if(!(color.a>0.0))return 0.0;
  float3 rgb=clamp(color.rgb/color.a,0.0,1.0);
  if(texels.z==0.0)rgb=encoded(rgb);

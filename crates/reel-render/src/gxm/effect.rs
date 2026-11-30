@@ -596,12 +596,7 @@ impl Context<'_> {
                     .map(|u| native::UniformValue::Int(u, images.len() as i32)),
             );
             images.push(&image.texture);
-            metadata.extend(effect_plan::texture_metadata(
-                image.layout,
-                image.origin,
-                image.encoding,
-                image.format,
-            ));
+            metadata.extend(image.texture_metadata());
         }
         if let Some(mask) = coverage {
             let unit = images.len() as i32;

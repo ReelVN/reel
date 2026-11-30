@@ -1,7 +1,7 @@
 pub(super) use super::programs::Target;
 use super::*;
 use crate::common::resources::{ResidentImage, ResourceSource};
-use reel_core::texture::{TextureFormat, TextureLayout};
+use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
     resources::ResourcePixels,
@@ -14,6 +14,7 @@ pub(super) struct Image {
     pub kind: f32,
     pub layout: TextureLayout,
     pub origin: [u32; 2],
+    pub transposed: bool,
     pub format: Option<TextureFormat>,
     pub encoding: ColorEncoding,
     pub coverage: bool,
@@ -26,6 +27,19 @@ pub(super) struct Image {
     _view_storage: Option<crate::common::renderer::Reservation>,
 }
 impl Image {
+    /// Metadata for explicit GXM image sampling in masks and effects.
+    pub(super) fn texture_metadata(&self) -> [[f32; 4]; 2] {
+        let mut metadata = crate::common::effect_plan::texture_metadata(
+            self.layout,
+            self.origin,
+            self.encoding,
+            self.format,
+        );
+        if self.format == Some(TextureFormat::Yuv422) {
+            metadata[0][3] = if self.transposed { 4. } else { 3. };
+        }
+        metadata
+    }
     pub(super) fn normalized_origin(&self) -> [f64; 2] {
         std::array::from_fn(|i| f64::from(self.origin[i]) / f64::from(self.layout.storage_size[i]))
     }
@@ -35,6 +49,36 @@ impl Image {
             f64::from(self.origin[0]) / f64::from(self.layout.storage_size[0]),
             f64::from(self.origin[1]) / f64::from(self.layout.storage_size[1]),
         )) * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
+    }
+    pub(super) fn sampling(
+        &self,
+        source: Option<reel_ui::kurbo::Rect>,
+        repeat: [bool; 2],
+    ) -> crate::common::mesh::ImageSampling {
+        use crate::common::mesh::ImageSampling;
+        let full = reel_ui::kurbo::Rect::new(
+            0.,
+            0.,
+            f64::from(self.layout.logical_size[0]),
+            f64::from(self.layout.logical_size[1]),
+        );
+        if self.format == Some(TextureFormat::Yuv422)
+            && (self.transposed || self.origin != [0; 2])
+            && self._backing.is_none()
+            && repeat == [false; 2]
+            && source.is_none_or(|rect| rect == full)
+        {
+            // Encoded padding repeats the edge color, including both texels
+            // of the first shifted pair. Hardware clamp gives the same edge.
+            return ImageSampling::default();
+        }
+        ImageSampling::for_image(
+            source,
+            self.layout,
+            self.normalized_origin(),
+            repeat,
+            self._backing.is_some() || self.origin != [0; 2],
+        )
     }
     pub(super) fn atlas(
         backing: Rc<Image>,
@@ -48,7 +92,9 @@ impl Image {
             return Err(GpuError::InvalidSize);
         };
         image
-            .validate(backing.layout.storage_size)
+            .validate(std::array::from_fn(|i| {
+                backing.layout.storage_size[i] - backing.origin[i]
+            }))
             .map_err(|_| GpuError::InvalidSize)?;
         Ok(Self {
             texture: backing.texture.clone(),
@@ -60,7 +106,8 @@ impl Image {
                 content_size: image.content_size,
                 storage_size: backing.layout.storage_size,
             },
-            origin: image.content_origin,
+            origin: std::array::from_fn(|i| image.content_origin[i] + backing.origin[i]),
+            transposed: backing.transposed,
             format: backing.format,
             encoding,
             coverage: false,
@@ -82,13 +129,11 @@ struct Pending {
     image: Rc<Image>,
     plane: usize,
     row: u32,
-    decode_input: Option<super::image_decode::Input>,
 }
 
 pub(super) struct UploadImage {
     image: Rc<Image>,
     complete: bool,
-    _decode_input: Option<super::image_decode::Input>,
 }
 
 #[derive(Default)]
@@ -156,8 +201,6 @@ impl Images {
         let mut additional = 0u64;
         let mut staging = 0;
         let mut pending_staging = 0;
-        let mut decode_peak = 0;
-        let mut pending_decode = 0;
         let mut claimed = [false; 64];
         for item in required {
             if let Some(descriptor) = item.source.texture_descriptor() {
@@ -165,14 +208,14 @@ impl Images {
                     TextureFormat::Bc1Rgb
                     | TextureFormat::Bc3Rgba
                     | TextureFormat::SrgbBc1Rgb
-                    | TextureFormat::SrgbBc3Rgba
-                    | TextureFormat::YCoCgBc3Rgb => !caps.bc,
+                    | TextureFormat::SrgbBc3Rgba => !caps.bc,
                     TextureFormat::Bgra8 => !caps.bgra,
                     TextureFormat::LinearRgba16Float => !caps.half_float,
                     TextureFormat::Rgba8
                     | TextureFormat::Rgb8
                     | TextureFormat::SrgbRgb8
                     | TextureFormat::Indexed8Rgba
+                    | TextureFormat::Yuv422
                     | TextureFormat::SrgbRgba8 => false,
                 } {
                     return Err(GpuError::Unsupported {
@@ -194,17 +237,8 @@ impl Images {
                 }
             }
             let (bytes, upload) = costs(item)?;
-            let decode = item
-                .source
-                .texture_descriptor()
-                .filter(|descriptor| descriptor.format == TextureFormat::YCoCgBc3Rgb)
-                .map(super::image_decode::input_bytes)
-                .transpose()?
-                .unwrap_or(0);
             resident = resident.checked_add(bytes).ok_or(GpuError::InvalidSize)?;
             if !self.entries.contains_key(&item.source.handle()) {
-                decode_peak = decode_peak.max(decode);
-                pending_decode = pending_decode.max(decode);
                 pending_staging = pending_staging.max(upload);
                 if !self.pending.contains_key(&item.source.handle()) {
                     let reusable =
@@ -227,16 +261,10 @@ impl Images {
                 available: limits.transient_bytes,
             });
         }
-        crate::common::image_plan::peak(
-            std::iter::once((resident, decode_peak)),
-            limits.resource_bytes,
-        )?;
-        crate::common::image_plan::peak(
-            std::iter::once((resident, staging + decode_peak)),
-            total_bytes,
-        )?;
+        crate::common::image_plan::peak(std::iter::once((resident, 0)), limits.resource_bytes)?;
+        crate::common::image_plan::peak(std::iter::once((resident, staging)), total_bytes)?;
         additional
-            .checked_add(pending_staging + pending_decode)
+            .checked_add(pending_staging)
             .ok_or(GpuError::InvalidSize)
     }
     pub fn prune(&mut self, versions: &[ResourceVersion]) {
@@ -351,6 +379,7 @@ impl Images {
             kind: 0.,
             layout: TextureLayout::identity([1, 1]),
             origin: [0; 2],
+            transposed: false,
             format: None,
             encoding: ColorEncoding::Linear,
             coverage: false,
@@ -368,7 +397,6 @@ impl Images {
     fn allocate(
         &mut self,
         gpu: &super::ownership::Device,
-        programs: &super::programs::Programs,
         budgets: &Budgets,
         limits: crate::common::GpuLimits,
         item: &crate::common::image_plan::Required<'_>,
@@ -393,17 +421,7 @@ impl Images {
         let at = item.at;
         let native_import = matches!(source.view(), reel_ui::resources::ResourceView::Yuv420(image) if native_frame(image).is_some());
         let (bytes, _) = costs(item)?;
-        let decode_bytes = source
-            .texture_descriptor()
-            .filter(|descriptor| descriptor.format == TextureFormat::YCoCgBc3Rgb)
-            .map(super::image_decode::input_bytes)
-            .transpose()?
-            .unwrap_or(0);
-        self.make_room(
-            &budgets.resources,
-            bytes + decode_bytes,
-            limits.resource_bytes,
-        );
+        self.make_room(&budgets.resources, bytes, limits.resource_bytes);
         let (layout, format, encoding, kind) = if let Some(image) = source.image_descriptor() {
             if image.format != ImageFormat::Rgba8 {
                 return Err(GpuError::Unsupported {
@@ -419,16 +437,9 @@ impl Images {
             )
         } else if let Some(descriptor) = source.texture_descriptor() {
             let upload = item.texture.expect("planned texture");
-            let sampled = descriptor
-                .sampled_descriptor()
-                .map_err(|_| GpuError::InvalidSize)?;
             (
-                if decode_bytes != 0 {
-                    sampled.layout
-                } else {
-                    upload.layout
-                },
-                Some(sampled.format),
+                upload.layout,
+                Some(descriptor.format),
                 descriptor.source_encoding,
                 0.,
             )
@@ -449,9 +460,10 @@ impl Images {
                 record: "non-image upload",
             });
         };
-        let mip_count = source
-            .texture_descriptor()
-            .map_or(1, |descriptor| descriptor.mip_count);
+        let descriptor = source.texture_descriptor();
+        let mip_count = descriptor.map_or(1, |descriptor| descriptor.mip_count);
+        let storage_layout = descriptor.map_or(TextureStorageLayout::Linear, |d| d.storage_layout);
+        let physical_size = storage_layout.physical_size(layout.storage_size);
         let recycled = self
             .retired
             .take_if(|image| recyclable(image, item, bytes))
@@ -463,7 +475,6 @@ impl Images {
                 image.reuse_count.saturating_add(1),
             )
         } else {
-            self.make_room(&budgets.resources, bytes, limits.resource_bytes);
             (
                 gpu.ticket(reserve(
                     &budgets.resources,
@@ -475,7 +486,6 @@ impl Images {
                 0,
             )
         };
-        let mut decode_input = None;
         let built = (|| {
             let mut planes = Vec::new();
             let mut video = [[0.; 4]; 4];
@@ -500,22 +510,6 @@ impl Images {
                     }
                     planes.remove(0)
                 }
-            } else if decode_bytes != 0 {
-                let texture = gpu.create_texture(
-                    layout.storage_size,
-                    native::TextureFormat::SrgbRgba8,
-                    native::TextureMemory::Main,
-                )?;
-                decode_input = Some(super::image_decode::Input::new(
-                    gpu,
-                    budgets,
-                    limits.resource_bytes,
-                    source.texture_descriptor().unwrap(),
-                    pixels.as_ref().expect("texture pixel reader").bytes(),
-                    &texture,
-                )?);
-                decode_input.as_ref().unwrap().submit(gpu, programs)?;
-                texture
             } else if format.is_some_and(TextureFormat::is_compressed) {
                 // Compressed allocation is inseparable from its complete mip upload.
                 let descriptor = source.texture_descriptor().expect("compressed texture");
@@ -533,12 +527,13 @@ impl Images {
                 let _transfer =
                     reel_core::profile::Scope::new(reel_core::profile::Phase::ImageTransfer);
                 match descriptor.storage_layout {
-                    reel_core::texture::TextureStorageLayout::Linear => {
+                    TextureStorageLayout::Linear => {
                         gpu.upload_bc_texture(&texture, blocks.bytes())?
                     }
-                    reel_core::texture::TextureStorageLayout::GxmBcMorton => {
+                    TextureStorageLayout::GxmBcMorton => {
                         gpu.upload_bc_morton_texture(&texture, blocks.bytes())?
                     }
+                    _ => return Err(GpuError::InvalidSize),
                 }
                 texture
             } else {
@@ -546,7 +541,7 @@ impl Images {
                     texture
                 } else {
                     gpu.create_mip_texture(
-                        layout.storage_size,
+                        physical_size,
                         native_format(format.unwrap_or(TextureFormat::Rgba8)),
                         mip_count,
                         native::TextureMemory::Main,
@@ -560,11 +555,6 @@ impl Images {
             Err(error) => {
                 if gpu.finish().is_err() {
                     self.failures.push(storage);
-                    if let Some(input) = decode_input {
-                        // Native readers may still own these pixels. Keep the
-                        // temporary input charged alongside the failed output.
-                        self.failures.push(input.storage);
-                    }
                 }
                 return Err(error);
             }
@@ -575,7 +565,8 @@ impl Images {
             video,
             kind,
             layout,
-            origin: [0; 2],
+            origin: storage_layout.content_origin(),
+            transposed: storage_layout == TextureStorageLayout::Yuv422Transposed,
             format,
             encoding,
             coverage: false,
@@ -597,7 +588,6 @@ impl Images {
             image,
             plane: 0,
             row: 0,
-            decode_input,
         })
     }
     /// Progress at most the remaining slice, except one complete row or compressed
@@ -606,7 +596,6 @@ impl Images {
     pub fn prepare(
         &mut self,
         device: DeviceResources<'_>,
-        programs: &super::programs::Programs,
         required: &[crate::common::image_plan::Required<'_>],
         quota: &mut u64,
         output: &mut HashMap<ResourceHandle, Rc<Image>>,
@@ -653,30 +642,23 @@ impl Images {
                 continue;
             }
             if !self.pending.contains_key(&source.handle()) {
-                let mut pending = self.allocate(gpu, programs, budgets, limits, item)?;
-                if pending.decode_input.is_some()
-                    || pending
-                        .image
-                        .format
-                        .is_some_and(TextureFormat::is_compressed)
+                let pending = self.allocate(gpu, budgets, limits, item)?;
+                if pending
+                    .image
+                    .format
+                    .is_some_and(TextureFormat::is_compressed)
                 {
-                    if pending.decode_input.is_some() {
-                        // Only one decode input overlaps this upload flight.
-                        *quota = 0;
-                    } else {
-                        *quota = quota.saturating_sub(
-                            pending
-                                .image
-                                ._storage
-                                .as_ref()
-                                .expect("physical image")
-                                .bytes(),
-                        );
-                    }
+                    *quota = quota.saturating_sub(
+                        pending
+                            .image
+                            ._storage
+                            .as_ref()
+                            .expect("physical image")
+                            .bytes(),
+                    );
                     touched.push(UploadImage {
                         image: pending.image.clone(),
                         complete: true,
-                        _decode_input: pending.decode_input.take(),
                     });
                     self.entries
                         .insert(source.handle(), ResidentImage::new(pending.image.clone()));
@@ -689,7 +671,6 @@ impl Images {
             touched.push(UploadImage {
                 image: pending.image.clone(),
                 complete: false,
-                _decode_input: None,
             });
             let complete = progress(gpu, budgets, limits, pending, quota, &mut self.scratch)?;
             if complete {
@@ -713,12 +694,12 @@ fn native_format(format: TextureFormat) -> native::TextureFormat {
         TextureFormat::Bc1Rgb => native::TextureFormat::Bc1Rgb,
         TextureFormat::Bc3Rgba => native::TextureFormat::Bc3Rgba,
         TextureFormat::Rgb8 => native::TextureFormat::Rgb8,
+        TextureFormat::Yuv422 => native::TextureFormat::Yuv422,
         TextureFormat::Indexed8Rgba => native::TextureFormat::Indexed8Rgba,
         TextureFormat::SrgbBc1Rgb => native::TextureFormat::SrgbBc1Rgb,
         TextureFormat::SrgbBc3Rgba => native::TextureFormat::SrgbBc3Rgba,
         TextureFormat::SrgbRgb8 => native::TextureFormat::SrgbRgb8,
         TextureFormat::SrgbRgba8 => native::TextureFormat::SrgbRgba8,
-        TextureFormat::YCoCgBc3Rgb => native::TextureFormat::Bc3Rgba,
     }
 }
 
@@ -740,17 +721,12 @@ fn costs(item: &crate::common::image_plan::Required<'_>) -> Result<(u64, u64), G
         ))
     } else if let Some(descriptor) = item.source.texture_descriptor() {
         let upload = item.texture.expect("planned texture");
-        let sampled = descriptor
-            .sampled_descriptor()
-            .map_err(|_| GpuError::InvalidSize)?;
         Ok((
             native::mip_texture_layout(
-                if descriptor.format == TextureFormat::YCoCgBc3Rgb {
-                    sampled.layout.storage_size
-                } else {
-                    upload.layout.storage_size
-                },
-                native_format(sampled.format),
+                descriptor
+                    .storage_layout
+                    .physical_size(upload.layout.storage_size),
+                native_format(descriptor.format),
                 descriptor.mip_count,
             )?
             .bytes as u64,
@@ -800,8 +776,10 @@ fn recyclable(
             image.kind == 0.
                 && image.format == Some(descriptor.format)
                 && image.texture.mip_count() == descriptor.mip_count
-                && image.layout.storage_size
-                    == item.texture.expect("planned texture").layout.storage_size
+                && image.texture.size()
+                    == descriptor
+                        .storage_layout
+                        .physical_size(item.texture.expect("planned texture").layout.storage_size)
         } else if let reel_ui::resources::ResourceView::Yuv420(source) = item.source.view() {
             image.layout.storage_size == source.size()
                 && image.planes.len() + 1 == source.plane_count()
@@ -842,7 +820,7 @@ fn progress(
                     return Ok(true);
                 }
                 let size = if descriptor.mip_count == 1 {
-                    pending.image.layout.storage_size
+                    pending.image.texture.size()
                 } else {
                     descriptor.mip_size(pending.plane as u32)
                 };

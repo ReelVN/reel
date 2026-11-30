@@ -49,7 +49,7 @@ impl BoundedColor {
                             | TextureFormat::SrgbBc3Rgba
                             | TextureFormat::SrgbRgb8
                             | TextureFormat::SrgbRgba8
-                            | TextureFormat::YCoCgBc3Rgb
+                            | TextureFormat::Yuv422
                     )
                 ),
                 _ => false,

@@ -25,7 +25,6 @@ pub(super) struct UploadCreations {
     pub(super) textures: std::sync::atomic::AtomicUsize,
     pub(super) staging: std::sync::atomic::AtomicUsize,
     pub(super) copies: std::sync::atomic::AtomicUsize,
-    pub(super) image_decodes: std::sync::atomic::AtomicUsize,
     pub(super) draws: std::sync::atomic::AtomicUsize,
     pub(super) mesh_buffers: std::sync::atomic::AtomicUsize,
     pub(super) geometry_retries: std::sync::atomic::AtomicUsize,
@@ -395,10 +394,12 @@ pub(super) fn texture_format(format: TextureFormat) -> wgpu::TextureFormat {
         TextureFormat::Bgra8 => wgpu::TextureFormat::Bgra8Unorm,
         TextureFormat::LinearRgba16Float => wgpu::TextureFormat::Rgba16Float,
         TextureFormat::Bc1Rgb => wgpu::TextureFormat::Bc1RgbaUnorm,
-        TextureFormat::Bc3Rgba | TextureFormat::YCoCgBc3Rgb => wgpu::TextureFormat::Bc3RgbaUnorm,
+        TextureFormat::Bc3Rgba => wgpu::TextureFormat::Bc3RgbaUnorm,
         TextureFormat::SrgbBc1Rgb => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
         TextureFormat::SrgbBc3Rgba => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
-        TextureFormat::SrgbRgb8 | TextureFormat::SrgbRgba8 => wgpu::TextureFormat::Rgba8UnormSrgb,
+        TextureFormat::SrgbRgb8 | TextureFormat::SrgbRgba8 | TextureFormat::Yuv422 => {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        }
     }
 }
 
@@ -408,12 +409,16 @@ pub(super) fn texture_upload_layout(
 ) -> Result<TextureUploadLayout, GpuError> {
     if !matches!(
         descriptor.format,
-        TextureFormat::Rgb8 | TextureFormat::SrgbRgb8 | TextureFormat::Indexed8Rgba
+        TextureFormat::Rgb8
+            | TextureFormat::SrgbRgb8
+            | TextureFormat::Indexed8Rgba
+            | TextureFormat::Yuv422
     ) {
         return Ok(source);
     }
     let target = TextureUploadLayout::new(TextureDescriptor {
         format: TextureFormat::Rgba8,
+        storage_layout: reel_core::texture::TextureStorageLayout::Linear,
         ..descriptor
     })?;
     Ok(TextureUploadLayout {
@@ -430,7 +435,10 @@ pub(super) fn texture_upload_level(
     let (mut level, level_row) = upload.at_row(descriptor, row);
     if matches!(
         descriptor.format,
-        TextureFormat::Rgb8 | TextureFormat::SrgbRgb8 | TextureFormat::Indexed8Rgba
+        TextureFormat::Rgb8
+            | TextureFormat::SrgbRgb8
+            | TextureFormat::Indexed8Rgba
+            | TextureFormat::Yuv422
     ) {
         level.row_bytes = u64::from(level.layout.storage_size[0]) * 4;
     }
@@ -581,7 +589,7 @@ pub(super) fn texture_rows(
         for y in 0..count {
             let dest = u64::from(y) * row;
             let mut output = mapping.slice(dest as usize..(dest + packed) as usize);
-            if descriptor.storage_layout == reel_core::texture::TextureStorageLayout::Linear {
+            if descriptor.storage_layout != reel_core::texture::TextureStorageLayout::GxmBcMorton {
                 let src =
                     (upload.offset + u64::from(rows.start + y) * upload.source_row_bytes) as usize;
                 let width = upload.layout.storage_size[0] as usize;
@@ -597,6 +605,29 @@ pub(super) fn texture_rows(
                                 .iter()
                                 .flat_map(|&index| entries[usize::from(index)]),
                         );
+                    }
+                    TextureFormat::Yuv422 => {
+                        use reel_core::texture::yuv422;
+                        let [content_width, content_height] = descriptor.layout.content_size;
+                        let row_bytes = upload.source_row_bytes as usize;
+                        output.write_iter((0..width as u32).flat_map(|x| {
+                            let [x, y] = descriptor.storage_layout.physical_texel([
+                                x.min(content_width - 1),
+                                (rows.start + y).min(content_height - 1),
+                            ]);
+                            let start = y as usize * row_bytes;
+                            let pairs = pixels.bytes()[start..start + row_bytes].as_chunks::<4>().0;
+                            let [r, g, b] = yuv422::texel(pairs, x, true).map(|code| {
+                                let linear = yuv422::linear(code);
+                                let srgb = if linear <= 0.0031308 {
+                                    linear * 12.92
+                                } else {
+                                    1.055 * linear.powf(1. / 2.4) - 0.055
+                                };
+                                (srgb * 255.).round() as u8
+                            });
+                            [r, g, b, 255]
+                        }));
                     }
                     _ => output.copy_from_slice(&pixels.bytes()[src..src + packed as usize]),
                 }

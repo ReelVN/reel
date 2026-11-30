@@ -1,5 +1,6 @@
 //! Choose and refine BC blocks using source-relative displayed color error.
 use super::{Dither, decoded_pixel, display, quantize, quantize_srgb};
+use rayon::prelude::*;
 
 struct Reference {
     colors: [[f64; 9]; 16],
@@ -146,49 +147,55 @@ pub(super) fn refine(
     let block_bytes = if format == rgbcx::Format::Bc1 { 8 } else { 16 };
     let columns = storage_width / 4;
     let mut output = baseline.to_vec();
-    for (index, block) in output.chunks_exact_mut(block_bytes).enumerate() {
-        let x = index as u32 % columns * 4;
-        let y = index as u32 / columns * 4;
-        if x >= linear.width() || y >= linear.height() {
-            continue;
-        }
-        let reference = Reference::new(linear, x, y, srgb);
-        let mut decoded = [0; 64];
-        rgbcx::decode_into(4, 4, block, format, &mut decoded).map_err(|error| error.to_string())?;
-        let mut best = reference.error(&decoded);
-        let start = index * block_bytes;
-        let alternate = &high[start..start + block_bytes];
-        rgbcx::decode_into(4, 4, alternate, format, &mut decoded)
-            .map_err(|error| error.to_string())?;
-        let error = reference.error(&decoded);
-        if error.improves(best) {
-            block.copy_from_slice(alternate);
-            best = error;
-        }
-        if best.score <= reference.count as f64 * 9. && best.peak <= 4. {
-            continue;
-        }
-        let mut trial = [0; 16];
-        trial[..block_bytes].copy_from_slice(block);
-        reference.selectors(&mut trial[..block_bytes], format)?;
-        rgbcx::decode_into(4, 4, &trial[..block_bytes], format, &mut decoded)
-            .map_err(|error| error.to_string())?;
-        let error = reference.error(&decoded);
-        if error.improves(best) {
-            block.copy_from_slice(&trial[..block_bytes]);
-            best = error;
-        }
-        trial[..block_bytes].copy_from_slice(block);
-        // Reuse rgbcx's bounded RGB565 endpoint search, then fit selectors to
-        // the unquantized displayed source rather than rounded linear bytes.
-        rgbcx::refine(4, 4, &reference.pixels, format, &mut trial[..block_bytes])
-            .map_err(|error| error.to_string())?;
-        reference.selectors(&mut trial[..block_bytes], format)?;
-        rgbcx::decode_into(4, 4, &trial[..block_bytes], format, &mut decoded)
-            .map_err(|error| error.to_string())?;
-        if reference.error(&decoded).improves(best) {
-            block.copy_from_slice(&trial[..block_bytes]);
-        }
-    }
+    output
+        .par_chunks_exact_mut(block_bytes)
+        .enumerate()
+        .with_min_len(64)
+        .try_for_each(|(index, block)| -> Result<(), String> {
+            let x = index as u32 % columns * 4;
+            let y = index as u32 / columns * 4;
+            if x >= linear.width() || y >= linear.height() {
+                return Ok(());
+            }
+            let reference = Reference::new(linear, x, y, srgb);
+            let mut decoded = [0; 64];
+            rgbcx::decode_into(4, 4, block, format, &mut decoded)
+                .map_err(|error| error.to_string())?;
+            let mut best = reference.error(&decoded);
+            let start = index * block_bytes;
+            let alternate = &high[start..start + block_bytes];
+            rgbcx::decode_into(4, 4, alternate, format, &mut decoded)
+                .map_err(|error| error.to_string())?;
+            let error = reference.error(&decoded);
+            if error.improves(best) {
+                block.copy_from_slice(alternate);
+                best = error;
+            }
+            if best.score <= reference.count as f64 * 9. && best.peak <= 4. {
+                return Ok(());
+            }
+            let mut trial = [0; 16];
+            trial[..block_bytes].copy_from_slice(block);
+            reference.selectors(&mut trial[..block_bytes], format)?;
+            rgbcx::decode_into(4, 4, &trial[..block_bytes], format, &mut decoded)
+                .map_err(|error| error.to_string())?;
+            let error = reference.error(&decoded);
+            if error.improves(best) {
+                block.copy_from_slice(&trial[..block_bytes]);
+                best = error;
+            }
+            trial[..block_bytes].copy_from_slice(block);
+            // Reuse rgbcx's bounded RGB565 endpoint search, then fit selectors to
+            // the unquantized displayed source rather than rounded linear bytes.
+            rgbcx::refine(4, 4, &reference.pixels, format, &mut trial[..block_bytes])
+                .map_err(|error| error.to_string())?;
+            reference.selectors(&mut trial[..block_bytes], format)?;
+            rgbcx::decode_into(4, 4, &trial[..block_bytes], format, &mut decoded)
+                .map_err(|error| error.to_string())?;
+            if reference.error(&decoded).improves(best) {
+                block.copy_from_slice(&trial[..block_bytes]);
+            }
+            Ok(())
+        })?;
     Ok(output)
 }

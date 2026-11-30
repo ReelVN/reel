@@ -6,6 +6,13 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Let Vita `auto` use native 16-bit YUV422 for opaque single-level images when smaller candidates miss the visual limits. Test horizontal, vertical and one-texel-shifted chroma pairs and keep the smallest candidate that passes the filtered quality checks. Exports containing YUV422 require a matching updated player.
+
+- Refine BC color and alpha blocks in parallel during texture preparation.
+- Retry BC blocks with isolated color errors during Vita `auto` export and validate the result against the same quality limits.
+- Retire YCoCg BC3 and its upload decode. Re-export resources that used this format before updating the player.
+- Try display-fitted P8 palettes for translucent artwork and large images with a limited color histogram in Vita `auto`. The palette uses the existing native format and passes the same quality checks.
+
 ## 0.4.9 — 2026-11-29
 
 - Add explicit `Node.reparent` to transfer an attached subtree without restarting its node-owned activities or media; existing `add` and same-parent `move` contracts remain unchanged.

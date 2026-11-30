@@ -19,6 +19,7 @@ const NAMES: &[&str] = &[
     "u_chroma_u",
     "u_chroma_v",
     "u_dimensions",
+    "u_yuv_transposed",
     "u_output_size",
     "u_repeat",
     "u_appearance[0]",
@@ -258,7 +259,6 @@ pub(super) struct Programs {
     pub composite: Shader,
     pub extended_blend: Shader,
     transition: [std::cell::OnceCell<Shader>; 2],
-    decode_ycocg: std::cell::OnceCell<Shader>,
     #[cfg(feature = "gxm-tile-destination")]
     tile: [std::cell::OnceCell<Shader>; 13],
     pub source_over: Shader,
@@ -306,7 +306,6 @@ impl Programs {
         });
         Ok(Self {
             transition: std::array::from_fn(|_| std::cell::OnceCell::new()),
-            decode_ycocg: std::cell::OnceCell::new(),
             #[cfg(feature = "gxm-tile-destination")]
             tile: std::array::from_fn(|_| std::cell::OnceCell::new()),
             srgb_output: std::cell::Cell::new(true),
@@ -425,56 +424,6 @@ impl Programs {
         Ok(slot.get().unwrap())
     }
     pub fn quad(&self, context: &super::ownership::Device, quad: Quad<'_>) -> Result<(), GpuError> {
-        self.quad_with_filter(context, quad, None)
-    }
-
-    pub(super) fn decode_ycocg(
-        &self,
-        context: &super::ownership::Device,
-        source: &native::Texture,
-        target: &native::Framebuffer,
-    ) -> Result<(), GpuError> {
-        if self.decode_ycocg.get().is_none() {
-            let shader = Shader::composite(context, shader_code!("decode_ycocg"))?;
-            assert!(
-                self.decode_ycocg.set(shader).is_ok(),
-                "single-threaded program creation"
-            );
-        }
-        let shader = self.decode_ycocg.get().unwrap();
-        let size = target.size();
-        let mut values = Values::new();
-        values.extend(shader.int("u_image", 0));
-        values.extend(shader.vec4(
-            "u_source_uv",
-            [
-                size[0] as f32 / source.size()[0] as f32,
-                size[1] as f32 / source.size()[1] as f32,
-                0.,
-                0.,
-            ],
-        ));
-        self.quad_with_filter(
-            context,
-            Quad {
-                target: NativeTarget::Framebuffer(target),
-                size,
-                shader,
-                textures: &[source],
-                values: &values,
-                blend: Blend::Replace,
-                scissor: None,
-            },
-            Some(native::TextureFilter::Nearest),
-        )
-    }
-
-    fn quad_with_filter(
-        &self,
-        context: &super::ownership::Device,
-        quad: Quad<'_>,
-        filter: Option<native::TextureFilter>,
-    ) -> Result<(), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
         let Quad {
             target,
@@ -528,16 +477,7 @@ impl Programs {
             blend,
             scissor: draw_scissor,
         };
-        if let Some(filter) = filter {
-            context.draw_filtered(
-                draw,
-                filter,
-                #[cfg(feature = "profiling")]
-                "image-decode",
-            )?;
-        } else {
-            context.draw(draw)?;
-        }
+        context.draw(draw)?;
         Ok(())
     }
     pub fn present(

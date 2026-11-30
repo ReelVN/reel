@@ -952,14 +952,12 @@ pub(crate) fn direct_paint(
     }) {
         return None;
     }
-    use reel_core::texture::TextureFormat::{
-        Bc1Rgb, Bc3Rgba, SrgbBc1Rgb, SrgbBc3Rgba, YCoCgBc3Rgb,
-    };
+    use reel_core::texture::TextureFormat::{Bc1Rgb, Bc3Rgba, SrgbBc1Rgb, SrgbBc3Rgba};
     Some(match (regional, format) {
-        (false, Some(Bc1Rgb | SrgbBc1Rgb | YCoCgBc3Rgb)) => DirectPaint::Bc1,
+        (false, Some(Bc1Rgb | SrgbBc1Rgb)) => DirectPaint::Bc1,
         (false, Some(Bc3Rgba | SrgbBc3Rgba)) => DirectPaint::Bc3,
         (false, _) => DirectPaint::Rgba,
-        (true, Some(Bc1Rgb | SrgbBc1Rgb | YCoCgBc3Rgb)) => DirectPaint::RegionalBc1,
+        (true, Some(Bc1Rgb | SrgbBc1Rgb)) => DirectPaint::RegionalBc1,
         (true, Some(Bc3Rgba | SrgbBc3Rgba)) => DirectPaint::RegionalBc3,
         (true, _) => DirectPaint::RegionalRgba,
     })

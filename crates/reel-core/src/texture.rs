@@ -2,21 +2,8 @@
 //! BC payloads carry an explicit block layout selected by offline target preparation.
 use crate::budget::OwnedBytes;
 
-/// Inverse of the opaque YCoCg BC3 upload codec, before RGBA8 cache rounding.
-/// Input is a BC3 sample with gamma conversion and filtering disabled. Both
-/// color endpoints carry the same blue five-bit scale code (0, 1, or 3).
-pub fn ycocg_to_srgb(sample: [f32; 4]) -> [f32; 4] {
-    let scale = (sample[2] * 31.).round() + 1.;
-    let co = (sample[0] - 128. / 255.) / scale;
-    let cg = (sample[1] - 128. / 255.) / scale;
-    let y = sample[3];
-    [
-        (y + co - cg).clamp(0., 1.),
-        (y + cg).clamp(0., 1.),
-        (y - co - cg).clamp(0., 1.),
-        1.,
-    ]
-}
+pub mod yuv422;
+
 /// Original source-channel transfer function, retained for numeric coverage.
 /// The texture format independently declares how stored RGB becomes linear premultiplied color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -52,10 +39,9 @@ pub enum TextureFormat {
     SrgbRgb8,
     /// Four sRGB-encoded premultiplied RGB and linear alpha bytes in RGBA order.
     SrgbRgba8,
-    /// Opaque single-level YCoCg in BC3; decode to sRGB RGBA8 before filtering.
-    /// R/G store centered chroma, B's identical RGB565 endpoints store scale,
-    /// and the BC3 alpha plane stores luma. This is an upload codec, not RGBA.
-    YCoCgBc3Rgb,
+    /// Opaque two-texel VYUY pairs in BT.601 limited range. Apply the
+    /// shifted square-root inverse to the sampled RGB before compositing.
+    Yuv422,
 }
 impl TextureFormat {
     /// Width and height of one independently stored unit.
@@ -67,9 +53,10 @@ impl TextureFormat {
         match self {
             Self::Rgba8 | Self::Bgra8 | Self::SrgbRgba8 => 4,
             Self::LinearRgba16Float | Self::Bc1Rgb | Self::SrgbBc1Rgb => 8,
-            Self::Bc3Rgba | Self::SrgbBc3Rgba | Self::YCoCgBc3Rgb => 16,
+            Self::Bc3Rgba | Self::SrgbBc3Rgba => 16,
             Self::Rgb8 | Self::SrgbRgb8 => 3,
             Self::Indexed8Rgba => 1,
+            Self::Yuv422 => 2,
         }
     }
     /// Compressed formats have no per-pixel byte stride.
@@ -84,7 +71,7 @@ impl TextureFormat {
     pub const fn is_compressed(self) -> bool {
         matches!(
             self,
-            Self::Bc1Rgb | Self::Bc3Rgba | Self::SrgbBc1Rgb | Self::SrgbBc3Rgba | Self::YCoCgBc3Rgb
+            Self::Bc1Rgb | Self::Bc3Rgba | Self::SrgbBc1Rgb | Self::SrgbBc3Rgba
         )
     }
     /// Whether the sampler decodes stored RGB through sRGB before linear filtering.
@@ -119,7 +106,7 @@ impl TextureFormat {
             Self::SrgbBc3Rgba => 8,
             Self::SrgbRgb8 => 9,
             Self::SrgbRgba8 => 10,
-            Self::YCoCgBc3Rgb => 11,
+            Self::Yuv422 => 12,
         }
     }
     fn from_code(code: u32) -> Result<Self, TextureError> {
@@ -135,7 +122,8 @@ impl TextureFormat {
             8 => Ok(Self::SrgbBc3Rgba),
             9 => Ok(Self::SrgbRgb8),
             10 => Ok(Self::SrgbRgba8),
-            11 => Ok(Self::YCoCgBc3Rgb),
+            // Code 11 is reserved for the retired YCoCg BC3 upload codec.
+            12 => Ok(Self::Yuv422),
             _ => Err(TextureError::Format),
         }
     }
@@ -149,13 +137,38 @@ pub enum TextureStorageLayout {
     /// GXM BC blocks with y in the low Morton bit; rectangular axes interleave
     /// until the shorter axis is exhausted, then append the longer axis bits.
     GxmBcMorton,
+    /// Row-major YUV422 with exchanged axes and replicated edge padding.
+    Yuv422Transposed,
+    /// Row-major YUV422 with a replicated leading texel and edge padding.
+    Yuv422Shifted,
 }
 impl TextureStorageLayout {
+    /// Convert an extent in author orientation to the stored axis order.
+    pub fn physical_size(self, [width, height]: [u32; 2]) -> [u32; 2] {
+        if self == Self::Yuv422Transposed {
+            [height, width]
+        } else {
+            [width, height]
+        }
+    }
+
+    /// Origin of the visible region in author orientation, in stored texels.
+    pub fn content_origin(self) -> [u32; 2] {
+        [u32::from(self == Self::Yuv422Shifted), 0]
+    }
+
+    /// Map a texel inside the visible region to a texel in the payload.
+    pub fn physical_texel(self, [x, y]: [u32; 2]) -> [u32; 2] {
+        self.physical_size([x + self.content_origin()[0], y])
+    }
+
     /// Byte offset of a validated base-level compressed block.
     pub fn block_offset(self, size: [u32; 2], block_bytes: usize, x: u32, y: u32) -> usize {
         let [width, height] = size.map(|n| n.div_ceil(4));
         let index = match self {
-            Self::Linear => y as usize * width as usize + x as usize,
+            Self::Linear | Self::Yuv422Transposed | Self::Yuv422Shifted => {
+                y as usize * width as usize + x as usize
+            }
             Self::GxmBcMorton => {
                 let (mut address, mut bit) = (0usize, 0);
                 for axis in 0..width.ilog2().max(height.ilog2()) {
@@ -175,14 +188,14 @@ impl TextureStorageLayout {
     }
 }
 /// Author coordinates, visible texels and allocated texels are independent.
-/// Visible content starts at zero; any padding extends its right/bottom edges.
+/// Logical images start at zero; the storage layout describes physical offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextureLayout {
     /// Extent used by author layout, source rectangles, slices and input.
     pub logical_size: [u32; 2],
     /// Filtered, visible texels before block or device padding.
     pub content_size: [u32; 2],
-    /// Complete allocated texture extent, including right/bottom edge padding.
+    /// Allocated extent in author orientation, including storage padding.
     pub storage_size: [u32; 2],
 }
 impl TextureLayout {
@@ -280,31 +293,6 @@ impl std::fmt::Display for TextureError {
 }
 impl std::error::Error for TextureError {}
 impl TextureDescriptor {
-    /// Storage published to ordinary samplers after an upload codec is decoded.
-    /// A YCoCg source is single-level and opaque. Its cache uses an eight-texel
-    /// row alignment shared by both adapters, without power-of-two padding.
-    pub fn sampled_descriptor(self) -> Result<Self, TextureError> {
-        if self.format != TextureFormat::YCoCgBc3Rgb {
-            return Ok(self);
-        }
-        self.byte_len()?;
-        let [width, height] = self.layout.content_size;
-        Ok(Self {
-            format: TextureFormat::SrgbRgba8,
-            storage_layout: TextureStorageLayout::Linear,
-            layout: TextureLayout {
-                storage_size: [
-                    width
-                        .checked_next_multiple_of(8)
-                        .ok_or(TextureError::Dimensions)?,
-                    height,
-                ],
-                ..self.layout
-            },
-            ..self
-        })
-    }
-
     /// Byte length of a complete indexed RGBA8 palette.
     pub const PALETTE_BYTES: usize = 256 * 4;
 
@@ -335,8 +323,19 @@ impl TextureDescriptor {
             TextureFormat::Rgb8
                 | TextureFormat::SrgbRgb8
                 | TextureFormat::Indexed8Rgba
-                | TextureFormat::YCoCgBc3Rgb
+                | TextureFormat::Yuv422
         ) && self.mip_count != 1
+        {
+            return Err(TextureError::Dimensions);
+        }
+        let packed_yuv = matches!(
+            self.storage_layout,
+            TextureStorageLayout::Yuv422Transposed | TextureStorageLayout::Yuv422Shifted
+        );
+        if (packed_yuv && self.format != TextureFormat::Yuv422)
+            || (self.format == TextureFormat::Yuv422 && !self.mip_size(0)[0].is_multiple_of(8))
+            || (self.storage_layout == TextureStorageLayout::Yuv422Shifted
+                && l.content_size[0] >= l.storage_size[0])
         {
             return Err(TextureError::Dimensions);
         }
@@ -377,8 +376,8 @@ impl TextureDescriptor {
     }
     /// Stored texel extent at a level; each axis halves with a minimum of one.
     pub fn mip_size(self, level: u32) -> [u32; 2] {
-        self.layout
-            .storage_size
+        self.storage_layout
+            .physical_size(self.layout.storage_size)
             .map(|axis| axis.checked_shr(level).unwrap_or(0).max(1))
     }
     /// Packed byte offset of a level in the validated contiguous payload.
@@ -479,6 +478,8 @@ impl TextureHeader {
         let layout: u32 = match self.descriptor.storage_layout {
             TextureStorageLayout::Linear => 0,
             TextureStorageLayout::GxmBcMorton => 1,
+            TextureStorageLayout::Yuv422Transposed => 2,
+            TextureStorageLayout::Yuv422Shifted => 3,
         };
         out[60..64].copy_from_slice(&layout.to_le_bytes());
         out[64..68].copy_from_slice(&self.descriptor.mip_count.to_le_bytes());
@@ -497,6 +498,8 @@ impl TextureHeader {
             storage_layout: match word(60) {
                 0 => TextureStorageLayout::Linear,
                 1 => TextureStorageLayout::GxmBcMorton,
+                2 => TextureStorageLayout::Yuv422Transposed,
+                3 => TextureStorageLayout::Yuv422Shifted,
                 _ => return Err(TextureError::Format),
             },
             mip_count: word(64),
@@ -534,13 +537,12 @@ impl TextureHeader {
 mod tests {
     use super::*;
     #[test]
-    fn source_transfer_formats_round_trip_and_upload_codec_has_one_level() {
+    fn source_transfer_formats_round_trip_and_retired_code_is_rejected() {
         for (format, bytes) in [
             (TextureFormat::SrgbBc1Rgb, 64),
             (TextureFormat::SrgbBc3Rgba, 128),
             (TextureFormat::SrgbRgb8, 384),
             (TextureFormat::SrgbRgba8, 512),
-            (TextureFormat::YCoCgBc3Rgb, 128),
         ] {
             let descriptor = TextureDescriptor {
                 format,
@@ -560,24 +562,8 @@ mod tests {
             assert_eq!(descriptor.byte_len(), Ok(bytes));
             let header = TextureHeader::new(descriptor, bytes).unwrap();
             assert_eq!(TextureHeader::decode(&header.encode()), Ok(header));
-            if format == TextureFormat::YCoCgBc3Rgb {
-                let sampled = descriptor.sampled_descriptor().unwrap();
-                assert_eq!(sampled.format, TextureFormat::SrgbRgba8);
-                assert_eq!(sampled.layout.storage_size, [16, 7]);
-                assert_eq!(sampled.layout.logical_size, [26, 14]);
-                assert_eq!(sampled.byte_len(), Ok(448));
-                assert_eq!(
-                    TextureDescriptor {
-                        mip_count: 2,
-                        ..descriptor
-                    }
-                    .byte_len(),
-                    Err(TextureError::Dimensions)
-                );
-            } else {
-                assert_eq!(descriptor.sampled_descriptor(), Ok(descriptor));
-            }
         }
+        assert_eq!(TextureFormat::from_code(11), Err(TextureError::Format));
     }
 
     #[test]
@@ -607,8 +593,48 @@ mod tests {
         d.layout.storage_size = [12, 8];
         assert_eq!(d.byte_len(), Err(TextureError::Dimensions));
         let mut bytes = h.encode();
-        bytes[60] = 2;
+        bytes[60] = 4;
         assert_eq!(TextureHeader::decode(&bytes), Err(TextureError::Format));
+    }
+
+    #[test]
+    fn native_yuv_layouts_preserve_visible_dimensions_and_validate_padding() {
+        for (storage_layout, storage_size, physical_size, last) in [
+            (
+                TextureStorageLayout::Yuv422Transposed,
+                [8, 16],
+                [16, 8],
+                [2, 7],
+            ),
+            (
+                TextureStorageLayout::Yuv422Shifted,
+                [16, 3],
+                [16, 3],
+                [8, 2],
+            ),
+        ] {
+            let mut descriptor = TextureDescriptor {
+                format: TextureFormat::Yuv422,
+                storage_layout,
+                mip_count: 1,
+                source_encoding: ColorEncoding::Srgb,
+                layout: TextureLayout {
+                    logical_size: [20, 6],
+                    content_size: [8, 3],
+                    storage_size,
+                },
+            };
+            assert_eq!(descriptor.mip_size(0), physical_size);
+            assert_eq!(storage_layout.physical_texel([7, 2]), last);
+            let bytes = u64::from(physical_size[0] * physical_size[1] * 2);
+            let header = TextureHeader::new(descriptor, bytes).unwrap();
+            assert_eq!(TextureHeader::decode(&header.encode()), Ok(header));
+            descriptor.layout.storage_size = [8, 3];
+            assert_eq!(descriptor.byte_len(), Err(TextureError::Dimensions));
+            descriptor.layout.storage_size = storage_size;
+            descriptor.format = TextureFormat::Rgba8;
+            assert_eq!(descriptor.byte_len(), Err(TextureError::Dimensions));
+        }
     }
 
     #[test]

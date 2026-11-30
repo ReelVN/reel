@@ -165,16 +165,7 @@ impl Context<'_> {
                 .get(handle)
                 .cloned()
                 .ok_or_else(|| reject("mask image is not resident"))?;
-            texels[index] = [
-                image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
-                image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
-                f32::from(image.encoding == ColorEncoding::Linear),
-                match image.format {
-                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
-                    _ => 0.,
-                },
-            ];
+            texels[index] = image.texture_metadata()[0];
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
                 image.layout.storage_size[1] as f32,
@@ -258,12 +249,7 @@ impl Context<'_> {
                 .get(&definition.images[sample.image as usize])
                 .ok_or_else(|| GpuError::Device("mask image is not resident".into()))?;
             textures.push(&image.texture);
-            texels[index] = crate::common::effect_plan::texture_metadata(
-                image.layout,
-                image.origin,
-                image.encoding,
-                image.format,
-            )[0];
+            texels[index] = image.texture_metadata()[0];
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
                 image.layout.storage_size[1] as f32,
@@ -341,16 +327,7 @@ impl Context<'_> {
                 .get(&definition.images[fetch.image as usize])
                 .ok_or_else(|| GpuError::Device("mask image is not resident".into()))?;
             images.push(&image.texture);
-            texels[index] = [
-                image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
-                image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
-                f32::from(image.encoding == ColorEncoding::Linear),
-                match image.format {
-                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
-                    _ => 0.,
-                },
-            ];
+            texels[index] = image.texture_metadata()[0];
             dimensions[index] = [
                 image.layout.storage_size[0] as f32,
                 image.layout.storage_size[1] as f32,
@@ -462,19 +439,7 @@ impl Context<'_> {
             ],
         ));
         values.extend(shader.vec2("u_output_size", self.size.map(|v| v as f32)));
-        values.extend(shader.vec4(
-            "u_texels",
-            [
-                image.layout.content_size[0] as f32 / image.layout.storage_size[0] as f32,
-                image.layout.content_size[1] as f32 / image.layout.storage_size[1] as f32,
-                f32::from(image.encoding == ColorEncoding::Linear),
-                match image.format {
-                    Some(PixelFormat::Bc1Rgb | PixelFormat::SrgbBc1Rgb) => 1.,
-                    Some(PixelFormat::Bc3Rgba | PixelFormat::SrgbBc3Rgba) => 2.,
-                    _ => 0.,
-                },
-            ],
-        ));
+        values.extend(shader.vec4("u_texels", image.texture_metadata()[0]));
         for (name, step) in [
             "u_step0", "u_step1", "u_step2", "u_step3", "u_step4", "u_step5", "u_step6", "u_step7",
         ]

@@ -21,7 +21,7 @@ fn inspect_shader_candidates() -> Result<(), Box<dyn std::error::Error>> {
     );
     let size = descriptor.layout.storage_size;
     let stride = size[0] as usize;
-    let base = encode(&linear, descriptor)?.0;
+    let base = encode(&linear, descriptor, false)?.0;
     let base_pixels = rgbcx::decode(size[0], size[1], &base, rgbcx::Format::Bc1)?;
     let native = |blocks: &[u8], block_bytes: usize| {
         let mut payload = vec![0; blocks.len()];

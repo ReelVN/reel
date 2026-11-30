@@ -217,25 +217,19 @@ pub(super) fn prepare(
         };
         let blocks = if try_bc {
             let mut selected = None;
-            let automatic = vita
-                && matches!(options.format, prepare_texture::Format::Auto)
-                && fallback.is_some();
+            let automatic = options.checks_vita_auto_quality();
             let srgb = if descriptor.format == TextureFormat::Bc1Rgb {
                 TextureFormat::SrgbBc1Rgb
             } else {
                 TextureFormat::SrgbBc3Rgba
             };
-            for candidate in [
-                Some(descriptor.format),
-                automatic.then_some(srgb),
-                (automatic && opaque).then_some(TextureFormat::YCoCgBc3Rgb),
-            ]
-            .into_iter()
-            .flatten()
+            for candidate in [Some(descriptor.format), automatic.then_some(srgb)]
+                .into_iter()
+                .flatten()
             {
                 descriptor.format = candidate;
                 let (blocks, meets_quality) =
-                    encode_independent_blocks(&atlas, descriptor, &items)?;
+                    encode_independent_blocks(&atlas, descriptor, &items, automatic)?;
                 if meets_quality || fallback.is_none() {
                     selected = Some(blocks);
                     break;
@@ -246,19 +240,16 @@ pub(super) fn prepare(
             None
         };
         let payload = match blocks {
-            Some(blocks) if descriptor.format == TextureFormat::YCoCgBc3Rgb => {
-                let (selected, payload) = prepare_texture::select_cached_codec(
-                    &atlas, descriptor, blocks, options, false,
-                )
-                .map_err(invalid)?;
-                descriptor = selected;
-                payload
-            }
             Some(blocks) => blocks,
             None if !matches!(descriptor.format, TextureFormat::Rgba8) && fallback.is_some() => {
-                let (selected, payload) =
-                    prepare_texture::encode_fallback(&atlas, descriptor.layout, options, false)
-                        .map_err(invalid)?;
+                let (selected, payload) = prepare_texture::encode_fallback(
+                    &atlas,
+                    descriptor.layout,
+                    options,
+                    false,
+                    &[],
+                )
+                .map_err(invalid)?;
                 descriptor = selected;
                 payload
             }
@@ -317,6 +308,7 @@ fn encode_independent_blocks(
     atlas: &Rgba32FImage,
     page: TextureDescriptor,
     items: &[Item<'_>],
+    repair_peaks: bool,
 ) -> io::Result<(Vec<u8>, bool)> {
     let size = page.layout.storage_size;
     let block_bytes = page.format.block_bytes() as usize;
@@ -324,9 +316,7 @@ fn encode_independent_blocks(
     let mut meets_quality = true;
     let format = match page.format {
         TextureFormat::Bc1Rgb | TextureFormat::SrgbBc1Rgb => rgbcx::Format::Bc1,
-        TextureFormat::Bc3Rgba | TextureFormat::SrgbBc3Rgba | TextureFormat::YCoCgBc3Rgb => {
-            rgbcx::Format::Bc3
-        }
+        TextureFormat::Bc3Rgba | TextureFormat::SrgbBc3Rgba => rgbcx::Format::Bc3,
         _ => unreachable!(),
     };
     for item in items {
@@ -340,25 +330,19 @@ fn encode_independent_blocks(
             layout: TextureLayout::identity(padded),
             ..page
         };
-        let gutters = if page.format == TextureFormat::YCoCgBc3Rgb {
-            prepare_texture::quality::ycocg::encode(&region, region_descriptor)
-                .map_err(invalid)?
-                .0
-        } else {
-            let quantized = prepare_texture::quantized_pixels(
-                &region,
-                region_descriptor,
-                prepare_texture::Dither::None,
-            );
-            rgbcx::encode(
-                padded[0],
-                padded[1],
-                quantized.as_raw(),
-                format,
-                rgbcx::Quality::Balanced,
-            )
-            .map_err(invalid)?
-        };
+        let quantized = prepare_texture::quantized_pixels(
+            &region,
+            region_descriptor,
+            prepare_texture::Dither::None,
+        );
+        let gutters = rgbcx::encode(
+            padded[0],
+            padded[1],
+            quantized.as_raw(),
+            format,
+            rgbcx::Quality::Balanced,
+        )
+        .map_err(invalid)?;
         for y in 0..padded[1] / 4 {
             for x in 0..padded[0] / 4 {
                 let from = ((y * (padded[0] / 4) + x) as usize) * block_bytes;
@@ -385,11 +369,9 @@ fn encode_independent_blocks(
             },
             ..page
         };
-        let (blocks, acceptable) = if page.format == TextureFormat::YCoCgBc3Rgb {
-            prepare_texture::quality::ycocg::encode(&visible, descriptor).map_err(invalid)?
-        } else {
-            prepare_texture::quality::encode(&visible, descriptor).map_err(invalid)?
-        };
+        let (blocks, acceptable) =
+            prepare_texture::quality::encode(&visible, descriptor, repair_peaks)
+                .map_err(invalid)?;
         meets_quality &= acceptable;
         for y in 0..storage[1] / 4 {
             for x in 0..storage[0] / 4 {

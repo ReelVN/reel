@@ -3485,6 +3485,7 @@ dependencies = [
  "libimgquant",
  "lsp-server",
  "pollster",
+ "rayon",
  "read-fonts 0.47.0",
  "reel-core",
  "reel-editor",
@@ -4993,7 +4994,7 @@ dependencies = [
 [[package]]
 name = "vita-native"
 version = "1.0.0"
-source = "git+https://github.com/jhq223/vita-native.git?rev=c85001d031977c2fe45c5b7fae5f9f4f6c935fab#c85001d031977c2fe45c5b7fae5f9f4f6c935fab"
+source = "git+https://github.com/jhq223/vita-native.git?rev=104ce2c93d3545fc8154ec6e432ce889f94588b9#104ce2c93d3545fc8154ec6e432ce889f94588b9"
 dependencies = [
  "cc",
  "vitasdk-sys",

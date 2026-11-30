@@ -48,11 +48,12 @@ float2 coordinates(float2 uv,float4 c,float repeat,float4 texels,float4 dimensio
  if(reel_mod(repeat,2.0)>0.5)at.x=frac(at.x);
  if(repeat>1.5)at.y=frac(at.y);
  float2 half_texel=0.5/dimensions.xy;
- return clamp(dimensions.zw+at*texels.xy,dimensions.zw+half_texel,dimensions.zw+texels.xy-half_texel);
+ at=clamp(dimensions.zw+at*texels.xy,dimensions.zw+half_texel,dimensions.zw+texels.xy-half_texel);
+ return reel_yuv422_uv(at,step(4.0,texels.w));
 }
 void sampled(float4 color,float4 texels,float4 fetch){
  if(texels.w==1.0)color.a=1.0;
- if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));
+ if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(texels.w>=3.0)color=reel_decode_yuv422(color);
  if(fetch.y>=0.0)write_node(fetch.y,color.a);
 #ifndef REEL_MASK_ALPHA_ONLY
  if(fetch.z>=0.0){

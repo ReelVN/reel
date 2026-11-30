@@ -33,6 +33,23 @@ pub(crate) enum Kind {
     },
 }
 impl Kind {
+    fn yuv_vertex_mapping(self) -> bool {
+        use crate::common::mesh::DirectPaint::Rgba;
+        matches!(
+            self,
+            Self::Direct(Rgba)
+                | Self::Bounded(Rgba)
+                | Self::AppearanceSimple {
+                    regional: false,
+                    ..
+                }
+                | Self::Monochrome {
+                    regional: false,
+                    ..
+                }
+        )
+    }
+
     /// The same color arithmetic with an independently proved inactive clamp.
     pub(crate) fn unclamped(self) -> Option<Self> {
         use crate::common::mesh::DirectPaint;
@@ -182,7 +199,7 @@ impl Kind {
             } => 38 + 2 * usize::from(opaque_white) + usize::from(regional),
         }
     }
-    fn code(self, clipped: bool) -> native::ShaderCode<'static> {
+    fn code(self, clipped: bool, yuv: bool) -> native::ShaderCode<'static> {
         macro_rules! pair {
             ($name:literal) => {
                 if clipped {
@@ -197,49 +214,62 @@ impl Kind {
                 }
             };
         }
+        macro_rules! color_pair {
+            ($name:literal) => {
+                if yuv {
+                    native::ShaderCode::GxpBinary(if clipped {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "_yuv.gxp"))
+                    } else {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "_unclipped_yuv.gxp"))
+                    })
+                } else {
+                    pair!($name)
+                }
+            };
+        }
         match self.index() {
-            0 => pair!("paint_direct"),
+            0 => color_pair!("paint_direct"),
             1 => pair!("paint_direct_bc1"),
             2 => pair!("paint_direct_bc3"),
-            3 => pair!("paint_regional"),
+            3 => color_pair!("paint_regional"),
             4 => pair!("paint_regional_bc1"),
             5 => pair!("paint_regional_bc3"),
             6 => pair!("paint_direct_coverage"),
             7 => pair!("paint_solid"),
-            8 => pair!("paint_rgba"),
+            8 => color_pair!("paint_rgba"),
             9 => pair!("paint_coverage"),
-            10 => pair!("paint_gradient"),
+            10 => color_pair!("paint_gradient"),
             11 => pair!("paint_glyph_gradient"),
-            12 => pair!("paint_appearance"),
-            13 => pair!("paint_packed"),
+            12 => color_pair!("paint_appearance"),
+            13 => color_pair!("paint_packed"),
             14 => pair!("paint_video"),
             15 => pair!("paint_video_appearance"),
-            16 => pair!("paint_direct_bounded"),
+            16 => color_pair!("paint_direct_bounded"),
             17 => pair!("paint_direct_bc1_bounded"),
             18 => pair!("paint_direct_bc3_bounded"),
             19 => pair!("paint_solid_bounded"),
             20 => pair!("paint_video_direct_nv12"),
-            21 => pair!("paint_appearance_constant"),
-            22 => pair!("paint_packed_constant"),
+            21 => color_pair!("paint_appearance_constant"),
+            22 => color_pair!("paint_packed_constant"),
             23 => pair!("paint_video_constant"),
-            24 => pair!("paint_appearance_direct"),
-            25 => pair!("paint_appearance_region"),
-            26 => pair!("paint_constant_direct"),
-            27 => pair!("paint_constant_region"),
-            28 => pair!("paint_adjust_direct"),
-            29 => pair!("paint_adjust_region"),
-            30 => pair!("paint_constant_plain_direct"),
-            31 => pair!("paint_constant_plain_region"),
-            32 => pair!("paint_regional_bounded"),
+            24 => color_pair!("paint_appearance_direct"),
+            25 => color_pair!("paint_appearance_region"),
+            26 => color_pair!("paint_constant_direct"),
+            27 => color_pair!("paint_constant_region"),
+            28 => color_pair!("paint_adjust_direct"),
+            29 => color_pair!("paint_adjust_region"),
+            30 => color_pair!("paint_constant_plain_direct"),
+            31 => color_pair!("paint_constant_plain_region"),
+            32 => color_pair!("paint_regional_bounded"),
             33 => pair!("paint_regional_bc1_bounded"),
             34 => pair!("paint_regional_bc3_bounded"),
             35 => pair!("paint_alpha_solid"),
             36 => pair!("paint_alpha_direct"),
             37 => pair!("paint_alpha_region"),
-            38 => pair!("paint_monochrome_direct"),
-            39 => pair!("paint_monochrome_region"),
-            40 => pair!("paint_monochrome_opaque_direct"),
-            41 => pair!("paint_monochrome_opaque_region"),
+            38 => color_pair!("paint_monochrome_direct"),
+            39 => color_pair!("paint_monochrome_region"),
+            40 => color_pair!("paint_monochrome_opaque_direct"),
+            41 => color_pair!("paint_monochrome_opaque_region"),
             _ => unreachable!(),
         }
     }
@@ -250,12 +280,14 @@ struct Entry {
 }
 pub(crate) struct PaintPrograms {
     entries: [OnceCell<Box<Entry>>; 168],
+    yuv_entries: [OnceCell<Box<Entry>>; 168],
     budget: BudgetPool,
 }
 impl PaintPrograms {
     pub fn new(budget: &BudgetPool) -> Self {
         Self {
             entries: std::array::from_fn(|_| OnceCell::new()),
+            yuv_entries: std::array::from_fn(|_| OnceCell::new()),
             budget: budget.clone(),
         }
     }
@@ -265,9 +297,14 @@ impl PaintPrograms {
         kind: Kind,
         clipped: bool,
         instanced: bool,
+        yuv: bool,
     ) -> Result<&Shader, GpuError> {
-        let slot =
-            &self.entries[kind.index() * 4 + usize::from(clipped) * 2 + usize::from(instanced)];
+        let entries = if yuv {
+            &self.yuv_entries
+        } else {
+            &self.entries
+        };
+        let slot = &entries[kind.index() * 4 + usize::from(clipped) * 2 + usize::from(instanced)];
         if slot.get().is_none() {
             #[cfg(feature = "profiling")]
             eprintln!(
@@ -278,18 +315,21 @@ impl PaintPrograms {
                     .reserve(size_of::<Entry>() as u64)
                     .map_err(|error| GpuError::Device(error.message))?,
             );
+            let bounded = matches!(kind, Kind::Bounded(_) | Kind::AlphaTint { .. });
+            let vertex = match (instanced, bounded, yuv && kind.yuv_vertex_mapping()) {
+                (false, false, false) => shader_code!("vertex"),
+                (false, true, false) => shader_code!("vertex_bounded"),
+                (true, false, false) => shader_code!("vertex_instances"),
+                (true, true, false) => shader_code!("vertex_instances_bounded"),
+                (false, false, true) => shader_code!("vertex_yuv"),
+                (false, true, true) => shader_code!("vertex_bounded_yuv"),
+                (true, false, true) => shader_code!("vertex_instances_yuv"),
+                (true, true, true) => shader_code!("vertex_instances_bounded_yuv"),
+            };
             let program = create_program_with_vertex(
                 device,
-                if instanced && matches!(kind, Kind::Bounded(_) | Kind::AlphaTint { .. }) {
-                    shader_code!("vertex_instances_bounded")
-                } else if instanced {
-                    shader_code!("vertex_instances")
-                } else if matches!(kind, Kind::Bounded(_) | Kind::AlphaTint { .. }) {
-                    shader_code!("vertex_bounded")
-                } else {
-                    shader_code!("vertex")
-                },
-                kind.code(clipped),
+                vertex,
+                kind.code(clipped, yuv),
                 clipped,
                 instanced,
             )?;

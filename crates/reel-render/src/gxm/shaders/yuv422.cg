@@ -1,0 +1,10 @@
+// Undo the transfer curve of the opaque BT.601 packed texture after sampling.
+float4 reel_decode_yuv422(float4 color) {
+ const float floor=sqrt(0.003),span=sqrt(1.003)-floor;
+ float3 x=saturate(color.rgb)*span;
+ return float4(x*(x+2.0*floor),1.0);
+}
+// Logical clipping and wrapping take place before the optional axis exchange.
+float2 reel_yuv422_uv(float2 uv,float transposed) {
+ return lerp(uv,uv.yx,transposed);
+}

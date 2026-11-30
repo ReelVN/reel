@@ -796,8 +796,11 @@ impl ResourceRegistry {
         let ResourceView::Texture { descriptor } = backing.view() else {
             return Err(ResourceError::InvalidData);
         };
+        let origin = descriptor.storage_layout.content_origin();
+        let available =
+            std::array::from_fn(|axis| descriptor.layout.storage_size[axis] - origin[axis]);
         image
-            .validate(descriptor.layout.storage_size)
+            .validate(available)
             .map_err(|_| ResourceError::InvalidData)?;
         self.register_inner(
             version,

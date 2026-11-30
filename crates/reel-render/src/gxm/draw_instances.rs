@@ -43,7 +43,9 @@ impl<'a> Paint<'a> {
             return None;
         }
         let mut values = appearance.map(appearance_uniform).unwrap_or([[0.; 4]; 10]);
-        if image._backing.is_some() {
+        if image._backing.is_some()
+            || (image.origin != [0; 2] && repeat.into_iter().any(|axis| axis))
+        {
             values[9] = crate::common::appearance::view_bounds(image.layout, image.origin, repeat);
         }
         values[8] = [
@@ -65,6 +67,7 @@ impl<'a> Paint<'a> {
             kind: image.kind,
             video: &image.video,
             dimensions: image.layout.storage_size,
+            transposed: image.transposed,
             appearance: values,
             repeat,
             coverage: image.coverage,
@@ -87,6 +90,7 @@ impl<'a> Paint<'a> {
             kind: self.kind,
             video: *self.video,
             dimensions: self.dimensions,
+            transposed: self.transposed,
             appearance: if direct.is_some() {
                 [[0.; 4]; 10]
             } else {
@@ -114,6 +118,7 @@ impl PaintState {
             && self.kind == other.kind
             && self.video == other.video
             && self.dimensions == other.dimensions
+            && self.transposed == other.transposed
             && self.appearance == other.appearance
             && self.repeat == other.repeat
             && self.quality == other.quality
@@ -370,12 +375,14 @@ impl Context<'_> {
             state.shader_kind(),
             !state.scissor.tile_exact(32, pending.target.view.size()),
             true,
+            state.texture.format() == native::TextureFormat::Yuv422,
         )?;
         let mut values = Values::new();
         for (name, unit) in [("u_image", 0), ("u_chroma_u", 1), ("u_chroma_v", 2)] {
             values.extend(shader.int(name, unit));
         }
         values.extend(shader.vec2("u_dimensions", state.dimensions.map(|n| n as f32)));
+        values.extend(shader.float("u_yuv_transposed", f32::from(state.transposed)));
         values.extend(shader.vec2("u_output_size", pending.size.map(|n| n as f32)));
         values.extend(shader.vec2("u_repeat", state.repeat.map(f32::from)));
         values.extend(shader.array("u_appearance[0]", &state.appearance));
@@ -383,7 +390,12 @@ impl Context<'_> {
         values.extend(shader.float("u_video_kind", state.kind));
         values.extend(shader.float("u_image_flip", 0.));
         values.extend(shader.float("u_coverage", f32::from(state.coverage)));
-        self.gpu.set_repeat(&state.texture, state.repeat)?;
+        let repeat = if state.transposed {
+            [state.repeat[1], state.repeat[0]]
+        } else {
+            state.repeat
+        };
+        self.gpu.set_repeat(&state.texture, repeat)?;
         let textures = [
             &state.texture,
             state.planes.first().unwrap_or(&state.texture),

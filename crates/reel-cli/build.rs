@@ -20,6 +20,7 @@ fn main() -> io::Result<()> {
         "crates/reel-cli/src/prepare_texture.rs",
         "crates/reel-cli/src/prepare_texture",
         "crates/reel-core/src/texture.rs",
+        "crates/reel-core/src/texture/yuv422.rs",
         "crates/reel-package/src/archive.rs",
         "crates/reel-package/src/archive",
         artwork,
@@ -63,6 +64,7 @@ fn main() -> io::Result<()> {
         "crates/reel-render/src/common/effect",
         "crates/reel-render/src/gxm/shaders/effect_vertex.cg",
         "crates/reel-render/src/gxm/shaders/effect_padded_vertex.cg",
+        "crates/reel-render/src/gxm/shaders/yuv422.cg",
         "crates/reel-ui/src/resources/effect.rs",
         "crates/reel-ui/src/stage/effect.rs",
     ];

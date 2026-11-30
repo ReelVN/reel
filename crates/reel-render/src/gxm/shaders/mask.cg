@@ -98,8 +98,8 @@ float evaluate(float4 a,float2 uv){
    if(reel_mod(repeat,2.0)>0.5)at.x=frac(at.x);if(repeat>1.5)at.y=frac(at.y);
    float4 texels=u_texels[image],dimensions=u_dimensions[image];float2 half_texel=0.5/dimensions.xy;
    at=clamp(dimensions.zw+at*texels.xy,dimensions.zw+half_texel,dimensions.zw+texels.xy-half_texel);
-   float4 color=image_sample(image,at);
-   if(texels.w==1.0)color.a=1.0;if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));
+   float4 color=image_sample(image,reel_yuv422_uv(at,step(4.0,texels.w)));
+   if(texels.w==1.0)color.a=1.0;if(texels.w==2.0)color.rgb=min(color.rgb,float3(color.a));if(texels.w>=3.0)color=reel_decode_yuv422(color);
    if(op==2)value=color.a;
    else {float3 rgb=color.a>0.0?clamp(color.rgb/color.a,0.0,1.0):float3(0.0);if(texels.z==0.0)rgb=encoded(rgb);value=dot(rgb,float3(0.2126,0.7152,0.0722));}
   }
