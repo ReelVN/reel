@@ -3,6 +3,7 @@ use reel_cli::{
     BuildProfile, build_export,
     distribution::{self, ExportOptions, Mount},
     project,
+    resource_conversion::{MEMORY_BYTES, prepare_project_with_limit},
 };
 use reel_engine::{
     Epoch, InteractionView, Session, SessionId,
@@ -61,10 +62,10 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
-    let selected = ResourceTarget::parse("vita")
+    let vita = ResourceTarget::parse("vita").unwrap();
+    let selected = prepare_project_with_limit(&source, &vita, MEMORY_BYTES)
         .unwrap()
-        .collect(&resources)
-        .unwrap();
+        .files;
     let expected = BTreeMap::from([
         ("bg/room.bin", b"vita room".as_slice()),
         ("common.bin", b"common only".as_slice()),
@@ -93,8 +94,6 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     drop(live);
     let loaded = project::load(&source).unwrap_or_else(|error| panic!("{:?}", error.failure));
     let checked = loaded.check().unwrap();
-    let player = root.join("platform-player");
-    fs::write(&player, b"current platform player").unwrap();
     let mut outputs = Vec::new();
     for profile in [BuildProfile::Debug, BuildProfile::Release] {
         let output = root.join(profile.name());
@@ -106,9 +105,9 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
                 directory: resources.clone(),
             }],
             text: vec![],
-            resource_target: "vita".into(),
+            resource_target: vita.clone(),
             pack_bytes: 4096.try_into().unwrap(),
-            runtime: Some(reel_cli::distribution::Runtime::Executable(player.clone())),
+            runtime: None,
         };
         let artifact = build_export(&checked, project::ENTRY, profile).unwrap();
         if profile == BuildProfile::Debug {
@@ -133,9 +132,10 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     for (profile, relocated) in outputs {
         let loaded = reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
         if profile == BuildProfile::Debug {
-            let exported = ResourceTarget::default()
-                .collect(loaded.loose.as_ref().unwrap())
-                .unwrap();
+            let exported =
+                prepare_project_with_limit(&relocated, &ResourceTarget::default(), MEMORY_BYTES)
+                    .unwrap()
+                    .files;
             assert_eq!(
                 exported.keys().collect::<Vec<_>>(),
                 selected.keys().collect::<Vec<_>>()
@@ -258,7 +258,7 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
     let loaded = project::load(&source).unwrap_or_else(|e| panic!("{:?}", e.failure));
     let checked = loaded.check().unwrap();
     let mut options = ExportOptions {
-        resource_target: std::env::consts::OS.into(),
+        resource_target: ResourceTarget::default(),
         output: root.join("development"),
         overwrite: false,
         pack_bytes: std::num::NonZeroU64::new(256).unwrap(),
@@ -587,7 +587,7 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
     let player = root.join("player");
     fs::write(&player, "player fixture").unwrap();
     let mut options = ExportOptions {
-        resource_target: std::env::consts::OS.into(),
+        resource_target: ResourceTarget::default(),
         output: root.join("release"),
         overwrite: false,
         pack_bytes: std::num::NonZeroU64::new(1024).unwrap(),

@@ -3,7 +3,10 @@ use reel_cli::{
     prepare_effects::{self, Target},
     project,
 };
-use reel_package::archive::{ArchiveIndex, ReadScratch};
+use reel_package::{
+    archive::{ArchiveIndex, ReadScratch},
+    resource_target::ResourceTarget,
+};
 use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
 use std::{
     collections::BTreeMap,
@@ -155,8 +158,13 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
         keys(&original),
         "names/defaults change definitions while keeping compiled code identity"
     );
-    let (_, files) =
-        reel_cli::playback::prepare_story_assets(root, None, "vita", &changed.effects).unwrap();
+    let (_, files) = reel_cli::playback::prepare_story_assets(
+        root,
+        None,
+        &ResourceTarget::parse("vita").unwrap(),
+        &changed.effects,
+    )
+    .unwrap();
     let files = files.unwrap();
     assert!(files.contains_key("marker"));
     assert_eq!(
@@ -260,12 +268,12 @@ fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() 
             directory: loaded.assets(),
         }],
         text: vec![],
-        resource_target: if compiler_available {
+        resource_target: ResourceTarget::parse(if compiler_available {
             "vita"
         } else {
             "desktop"
-        }
-        .into(),
+        })
+        .unwrap(),
         pack_bytes: 1_048_576.try_into().unwrap(),
         runtime: None,
     };

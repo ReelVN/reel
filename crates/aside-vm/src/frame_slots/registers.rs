@@ -150,48 +150,6 @@ impl RegisterWindow<'_> {
         Ok(())
     }
 
-    /// Admit once after the original producer's fallible insertion barrier. The
-    /// caller has proved there is no clock/GC boundary inside this lifetime tail.
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    pub(crate) fn write_suffix(
-        &mut self,
-        destination: u32,
-        value: Value,
-        clears: &[u32],
-        dead: bool,
-        admit: impl FnOnce(),
-    ) -> Result<(), HeapError> {
-        if destination as usize >= self.values.len()
-            || clears.iter().any(|&r| r as usize >= self.values.len())
-        {
-            return Err(HeapError::OutOfBounds);
-        }
-        self.heap.root_insertion_barrier(value)?;
-        admit();
-        if !dead {
-            #[cfg(feature = "execution-counts")]
-            self.counts.add(SlotCounter::Writes, 1);
-            self.values[destination as usize] = value;
-            let bit = self.first_bit + destination as usize;
-            self.bitmap[bit / 64].set(bit, true);
-        }
-        #[cfg(feature = "execution-counts")]
-        {
-            self.counts.add(SlotCounter::ClearCalls, 1);
-            self.counts
-                .add(SlotCounter::ClearValues, clears.len() as u64);
-        }
-        for &register in clears {
-            if !dead && register == destination {
-                continue;
-            }
-            self.values[register as usize] = Value::NULL;
-            let bit = self.first_bit + register as usize;
-            self.bitmap[bit / 64].set(bit, false);
-        }
-        Ok(())
-    }
-
     fn put(&mut self, register: u32, value: Value, initialized: bool) -> Result<(), HeapError> {
         let index = register as usize;
         let slot = self.values.get_mut(index).ok_or(HeapError::OutOfBounds)?;

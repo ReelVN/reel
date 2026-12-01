@@ -3,12 +3,6 @@ use super::*;
 use crate::frame_slots::EnvironmentWindow;
 use crate::frame_slots::RegisterWindow;
 mod registers;
-#[cfg(any(test, feature = "vm-validation-oracle"))]
-mod residual;
-#[cfg(any(test, feature = "vm-validation-oracle"))]
-pub(super) use residual::State as ResidualState;
-#[cfg(any(test, feature = "vm-validation-oracle"))]
-mod suffixes;
 mod synchronous;
 use registers::Registers;
 
@@ -136,8 +130,6 @@ struct Block<'a> {
     profile: &'a step_costs::State,
     #[cfg(feature = "execution-counts")]
     execution_counts: &'a execution_counts::State,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    residual: Option<&'a ResidualState>,
 }
 
 #[derive(Clone, Copy)]
@@ -308,8 +300,6 @@ impl Vm {
             profile: &self.step_costs,
             #[cfg(feature = "execution-counts")]
             execution_counts: &self.execution_counts,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual: Some(&self.residual_body),
         };
         let Some(Frame::Script(stored)) = self.active.frames.data.last_mut() else {
             unreachable!("a borrowed Body window retains its frame")
@@ -364,21 +354,6 @@ impl Block<'_> {
         mut first: Option<BodyInstruction>,
         check_clock: &mut dyn FnMut(&Cursor, &mut Meter) -> Option<bool>,
     ) -> Result<Exit, VmError> {
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        self.residual_begin();
-        let result = self.run_inner(meter, first.take(), check_clock);
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        self.residual_finish(matches!(result, Ok(Exit::Done | Exit::General(_))));
-        result
-    }
-
-    #[inline(always)]
-    fn run_inner(
-        &mut self,
-        meter: &mut Meter,
-        mut first: Option<BodyInstruction>,
-        check_clock: &mut dyn FnMut(&Cursor, &mut Meter) -> Option<bool>,
-    ) -> Result<Exit, VmError> {
         let limit = 32;
         let mut step = 0;
         while step < limit {
@@ -392,20 +367,11 @@ impl Block<'_> {
                 }
             }
             step += 1;
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            let remaining = limit - step;
             match step_cost!(
                 self.profile,
                 Scalar,
                 self.point(),
-                self.step(
-                    meter,
-                    first.take(),
-                    #[cfg(any(test, feature = "vm-validation-oracle"))]
-                    remaining,
-                    #[cfg(any(test, feature = "vm-validation-oracle"))]
-                    &mut step,
-                )
+                self.step(meter, first.take())
             )? {
                 Exit::Done => {}
                 exit => return Ok(exit),
@@ -419,13 +385,7 @@ impl Block<'_> {
         self.cursor.point()
     }
 
-    fn step(
-        &mut self,
-        meter: &mut Meter,
-        first: Option<BodyInstruction>,
-        #[cfg(any(test, feature = "vm-validation-oracle"))] remaining: u8,
-        #[cfg(any(test, feature = "vm-validation-oracle"))] step: &mut u8,
-    ) -> Result<Exit, VmError> {
+    fn step(&mut self, meter: &mut Meter, first: Option<BodyInstruction>) -> Result<Exit, VmError> {
         let decoded = if let Some(first) = first {
             first
         } else {
@@ -446,10 +406,6 @@ impl Block<'_> {
             opcode: op,
             next,
         } = decoded;
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        if let Some(exit) = self.residual_step(meter, decoded, remaining, step) {
-            return Ok(exit);
-        }
         let [a, b, c] = instruction.operands;
         if self.environment.is_some() && synchronous_opcode(op) {
             return self.synchronous_step(meter, decoded);
@@ -498,10 +454,6 @@ impl Block<'_> {
             let Ok(Some(value)) = self.value(op, b, c) else {
                 return Ok(Exit::General(op));
             };
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            if let Some(exit) = self.value_suffix(meter, op, value, remaining, step) {
-                return Ok(exit);
-            }
             assert!(meter.take(1, 1, 0));
             instruction_admitted!(self, op);
             execution_count!(self, BytecodeExecutions, 1);

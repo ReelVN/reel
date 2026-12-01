@@ -61,17 +61,6 @@ impl FrameSlots {
     pub(crate) fn read_vm(&self, at: RangePosition) -> Result<Value, HeapError> {
         self.read_in::<true>(at)
     }
-    pub(crate) fn read_pair_vm(
-        &self,
-        range: RootRangeToken,
-        a: u32,
-        b: u32,
-    ) -> Result<(Value, Value), HeapError> {
-        if !self.vm_access_active() {
-            return self.read_pair(range, a, b);
-        }
-        self.read_pair_in::<true>(range, a, b)
-    }
     pub(crate) fn write_vm(
         &mut self,
         heap: &mut Heap,
@@ -82,17 +71,6 @@ impl FrameSlots {
     }
     pub(crate) fn clear_vm(&mut self, heap: &mut Heap, at: RangePosition) -> Result<(), HeapError> {
         self.clear_in::<true>(heap, at)
-    }
-    pub(crate) fn clear_registers_vm<const N: usize>(
-        &mut self,
-        heap: &mut Heap,
-        range: RootRangeToken,
-        registers: [u32; N],
-    ) -> Result<(), HeapError> {
-        if !self.vm_access_active() {
-            return self.clear_registers(heap, range, registers);
-        }
-        self.clear_registers_in::<true, N>(heap, range, registers)
     }
     pub(crate) fn open_vm(
         &mut self,

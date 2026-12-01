@@ -161,7 +161,7 @@ pub fn lower(
 pub struct Compilation {
     pub program: bc::VerifiedProgram,
     /// Versioned current-code logical continuation contract.
-    pub resume: aside_vm::resume::ResumeTable,
+    pub resume: aside_vm::resume::VerifiedResumeTable,
     pub stats: Stats,
     pub metadata: Metadata,
     pub entry: bc::FunctionId,

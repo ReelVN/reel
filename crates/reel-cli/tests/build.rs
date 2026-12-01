@@ -386,12 +386,14 @@ fn concurrent_explicit_outputs_publish_exactly_one_complete_artifact() {
 
 mod build_profiles {
     //! Real ASB execution without a window or GPU.
-    use reel_cli::{BuildProfile, build_with_profile, check};
+    use reel_cli::{BuildProfile, build_with_profile, check, distribution, project};
     use reel_engine::aside::{
         NativeDispatch, RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits,
+        source::CompiledStory,
     };
     use reel_engine::{Epoch, InputAction, InteractionId, Session, SessionId};
     use reel_player::distribution::decode_story;
+    use std::fs;
 
     #[test]
     fn release_keeps_runtime_data_and_faults_but_drops_resident_debug_data() {
@@ -520,6 +522,104 @@ mod build_profiles {
         panic!("story did not reach dialogue");
     }
 
+    fn start_story(story: CompiledStory) -> (Session, SessionVm) {
+        let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let (initializer, entry) = (story.initializer, story.entry);
+        let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
+        vm.start(&session, initializer).unwrap();
+        loop {
+            match vm
+                .step(
+                    &mut session,
+                    reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
+                    || 0,
+                )
+                .unwrap()
+            {
+                SessionStep::Vm(RunOutcome::BudgetYield(_)) => {}
+                SessionStep::Vm(RunOutcome::Returned(_)) => {
+                    vm.discard_delivery(&mut session).unwrap();
+                    break;
+                }
+                other => panic!("initializer: {other:?}"),
+            }
+        }
+        vm.start(&session, entry).unwrap();
+        (session, vm)
+    }
+
+    #[test]
+    fn visual_hints_follow_build_and_export_resource_selection() {
+        let source = r#"
+            fn main() {
+                narrator("Ready");
+                stage.replace(image("missing.png"));
+                stage.replace(image("target.png"));
+                stage.replace(image("other-target.png"));
+                stage.replace(image("art/mounted.png"));
+            }
+        "#;
+        let case = super::Case::new(source);
+        let root = case.dir.path();
+        for path in [
+            "resources/@vita/target.png",
+            "resources/@other/other-target.png",
+            "mount/@vita/mounted.png",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, []).unwrap();
+        }
+        let project = project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
+        let vita = reel_package::resource_target::ResourceTarget::parse("vita").unwrap();
+        let checked = project.check_with_progress(&vita, &mut |_| {}).unwrap();
+        let standalone = check(source, "main.aside").unwrap();
+        let check_hints = |story, expected: &[&str]| {
+            let (mut session, mut vm) = start_story(story);
+            until_dialogue(&mut vm, &mut session);
+            assert_eq!(
+                vm.predicted_images(&session)
+                    .iter()
+                    .map(Box::as_ref)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        };
+        for profile in [BuildProfile::Debug, BuildProfile::Release] {
+            let artifact = build_with_profile(&checked, Some(project::ENTRY), profile).unwrap();
+            check_hints(decode_story(&artifact.bytes).unwrap(), &["target.png"]);
+            let artifact = build_with_profile(&standalone, Some(project::ENTRY), profile).unwrap();
+            check_hints(
+                decode_story(&artifact.bytes).unwrap(),
+                &[
+                    "missing.png",
+                    "target.png",
+                    "other-target.png",
+                    "art/mounted.png",
+                ],
+            );
+
+            let artifact = reel_cli::build_export(&checked, project::ENTRY, profile).unwrap();
+            let output = root.join(profile.name());
+            let options = distribution::ExportOptions {
+                output: output.clone(),
+                overwrite: false,
+                resources: vec![distribution::Mount {
+                    prefix: "art".into(),
+                    directory: root.join("mount"),
+                }],
+                text: vec![],
+                resource_target: vita.clone(),
+                pack_bytes: 4096.try_into().unwrap(),
+                runtime: None,
+            };
+            distribution::export(&project, &artifact, &options).unwrap();
+            let loaded = reel_player::distribution::load(&output.join("game.asb"), None).unwrap();
+            let story = reel_player::distribution::story_from_package(loaded.package).unwrap();
+            check_hints(story, &["art/mounted.png"]);
+        }
+    }
+
     #[test]
     fn both_profiles_continue_the_story_after_dialogue() {
         let source = r#"
@@ -541,29 +641,7 @@ mod build_profiles {
         let artifacts = [BuildProfile::Debug, BuildProfile::Release]
             .map(|profile| build_with_profile(&checked, Some("main::main"), profile).unwrap());
         for artifact in &artifacts {
-            let story = decode_story(&artifact.bytes).unwrap();
-            let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-            let mut vm =
-                SessionVm::load(&session, story.program.clone(), VmLimits::default()).unwrap();
-            vm.start(&session, story.initializer).unwrap();
-            loop {
-                match vm
-                    .step(
-                        &mut session,
-                        reel_engine::aside::SessionBudget::Exact(SliceBudget::default()),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    SessionStep::Vm(RunOutcome::BudgetYield(_)) => {}
-                    SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        vm.discard_delivery(&mut session).unwrap();
-                        break;
-                    }
-                    other => panic!("initializer: {other:?}"),
-                }
-            }
-            vm.start(&session, story.entry).unwrap();
+            let (mut session, mut vm) = start_story(decode_story(&artifact.bytes).unwrap());
             let interaction = until_dialogue(&mut vm, &mut session);
             let owner = session.root_owner();
             session

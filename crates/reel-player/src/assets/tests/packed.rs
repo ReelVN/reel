@@ -123,7 +123,7 @@ impl Requests {
     }
 }
 fn events(
-    io: &mut PackIo,
+    io: &mut dyn AssetIo,
     wake: &WakeSignal,
     receiver: &mpsc::Receiver<()>,
     count: usize,
@@ -156,6 +156,42 @@ fn wait_for_pool_release(pool: &BudgetPool) {
             "closed IO worker retained its physical storage"
         );
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn malformed_paths_complete_with_a_storage_error() {
+    let requests = Requests::new();
+    let (send, receive) = mpsc::channel();
+    let wake = WakeSignal::new(move || {
+        let _ = send.send(());
+    });
+    let mut loose = DirectoryIo::selected(BTreeMap::new(), LIMITS, wake.clone());
+    let mut packed = PackIo::open(
+        [],
+        None,
+        "vita".into(),
+        &requests.temporary,
+        &requests.metadata,
+        LIMITS,
+        wake.clone(),
+    )
+    .unwrap();
+    for io in [&mut loose as &mut dyn AssetIo, &mut packed] {
+        let path = "../image.png";
+        let described = io.describe(requests.describe(path)).unwrap();
+        let read = io
+            .read(requests.read(path, 0, 16, None, Priority::Normal))
+            .unwrap();
+        for event in events(io, &wake, &receive, 2) {
+            assert!(event.id == described || event.id == read);
+            assert!(matches!(
+                event.result,
+                Terminal::Failed(error) if error.code == IoErrorCode::StorageFailure
+                    && error.message.contains("invalid archive logical path")
+            ));
+        }
+        requests.settled();
     }
 }
 

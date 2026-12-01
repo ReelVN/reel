@@ -382,12 +382,14 @@ fn two_versions_restore_real_nested_frames_cells_and_current_return_code() {
     let b = compile(&format!("{HEADER}{B}"), 2).unwrap();
     assert_ne!(
         a.resume
+            .table()
             .flows
             .iter()
             .find(|flow| flow.key.0 == "root")
             .unwrap()
             .function,
         b.resume
+            .table()
             .flows
             .iter()
             .find(|flow| flow.key.0 == "root")
@@ -404,7 +406,7 @@ fn two_versions_restore_real_nested_frames_cells_and_current_return_code() {
         .unwrap();
     let verified_a = old
         .program()
-        .verify_resume(a.resume.clone(), &[], ResumeLimits::default())
+        .verify_resume(a.resume.table().clone(), &[], ResumeLimits::default())
         .unwrap();
     let mut capture = old.capture_resume(&verified_a, task, boundary).unwrap();
     let descriptor = capture.descriptor().clone();
@@ -423,7 +425,7 @@ fn two_versions_restore_real_nested_frames_cells_and_current_return_code() {
         let current_boundary = ticket.frame;
         let verified_b = current
             .program()
-            .verify_resume(b.resume.clone(), &[], ResumeLimits::default())
+            .verify_resume(b.resume.table().clone(), &[], ResumeLimits::default())
             .unwrap();
         let plan = verified_b.verify_plan(&descriptor).unwrap();
         let mut roots = Vec::new();
@@ -559,7 +561,7 @@ fn two_versions_restore_real_nested_frames_cells_and_current_return_code() {
 #[test]
 fn forged_metadata_and_wrong_keys_never_produce_an_executable_plan() {
     let compiled = compile(&format!("{HEADER}{A}"), 1).unwrap();
-    let mut forged = compiled.resume.clone();
+    let mut forged = compiled.resume.table().clone();
     let leaf = forged
         .flows
         .iter_mut()
@@ -572,10 +574,7 @@ fn forged_metadata_and_wrong_keys_never_produce_an_executable_plan() {
             .verify_resume(forged, &[], ResumeLimits::default())
             .is_err()
     );
-    let table = compiled
-        .program
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
-        .unwrap();
+    let table = compiled.resume;
     assert!(
         table
             .verify_plan(&ContinuationDescriptor {
@@ -600,11 +599,7 @@ fn point_after_for_closes_iterator_before_resume_boundary() {
         wait(count);
     }"#;
     let compiled = compile(&format!("{HEADER}{source}"), 1).unwrap();
-    assert_eq!(compiled.resume.flows[0].points[0].key.0, "choose");
-    compiled
-        .program
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
-        .unwrap();
+    assert_eq!(compiled.resume.table().flows[0].points[0].key.0, "choose");
 
     let inside = r#"fn main(){
         flow("x");
@@ -651,12 +646,14 @@ fn single_module_static_calls_are_proved_from_the_real_closure_initializer() {
     );
     let root = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "root")
         .unwrap();
     let child = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "child")
@@ -665,10 +662,6 @@ fn single_module_static_calls_are_proved_from_the_real_closure_initializer() {
         static_call_target(&compiled.program, root.function, root.returns[0].call, &[]).unwrap(),
         child.function
     );
-    compiled
-        .program
-        .verify_resume(compiled.resume.clone(), &[], ResumeLimits::default())
-        .unwrap();
 
     let dynamic = source
         .replace(
@@ -731,6 +724,7 @@ fn one_point_marker_classifies_cross_module_flow_calls() {
     .unwrap();
     let parent = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "parent")
@@ -740,15 +734,12 @@ fn one_point_marker_classifies_cross_module_flow_calls() {
     assert_eq!(parent.returns[0].key.0, "child-call");
     let child = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "child")
         .unwrap();
     assert_eq!(parent.returns[0].callee, child.function);
-    compiled
-        .program
-        .verify_resume(compiled.resume, &[], Default::default())
-        .unwrap();
 }
 
 #[test]
@@ -759,7 +750,7 @@ fn interaction_and_flow_calls_share_one_point_key_namespace() {
         fn main(){{flow("parent");point("interaction");wait(1);point("child-call");let result=child(2);result}}"#
     );
     let compiled = compile(&source, 1).unwrap();
-    let mut forged = compiled.resume.clone();
+    let mut forged = compiled.resume.table().clone();
     let parent = forged
         .flows
         .iter_mut()
@@ -797,7 +788,11 @@ fn detached_capture_cursor_interleaves_roots_and_rejects_an_advanced_wait() {
         .unwrap();
     let table = current
         .program()
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
+        .verify_resume(
+            compiled.resume.table().clone(),
+            &[],
+            ResumeLimits::default(),
+        )
         .unwrap();
     assert!(
         current
@@ -861,7 +856,11 @@ fn partial_restoration_cancellation_and_bad_roots_retire_the_candidate_task() {
         let (_, ticket) = flow_ticket(&mut current, 999);
         let table = current
             .program()
-            .verify_resume(compiled.resume.clone(), &[], ResumeLimits::default())
+            .verify_resume(
+                compiled.resume.table().clone(),
+                &[],
+                ResumeLimits::default(),
+            )
             .unwrap();
         let plan = table.verify_plan(&descriptor).unwrap();
         let roots: Vec<_> = (0..3)
@@ -979,6 +978,7 @@ fn binding_keys_only_require_unique_names_among_live_values_at_each_site() {
     let compiled = compile(&format!("{HEADER}{allowed}"), 1).unwrap();
     let flow = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "one")
@@ -1014,6 +1014,7 @@ fn read_only_point_preparation_supports_real_text_and_scalar_opcodes() {
     let compiled = compile(&format!("{HEADER}{source}"), 1).unwrap();
     let flow = compiled
         .resume
+        .table()
         .flows
         .iter()
         .find(|flow| flow.key.0 == "one")
@@ -1103,7 +1104,11 @@ fn sample_resume(
     };
     let table = vm
         .program()
-        .verify_resume(compiled.resume.clone(), &[], ResumeLimits::default())
+        .verify_resume(
+            compiled.resume.table().clone(),
+            &[],
+            ResumeLimits::default(),
+        )
         .unwrap();
     let plan = table.verify_plan(&descriptor).unwrap();
     assert_eq!(plan.entry_function(), function(vm, "main"));

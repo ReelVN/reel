@@ -202,7 +202,7 @@ fn panel(title, children = []) {
 ## 17. 快照、恢复与版本
 
 Aside 支持两类互补的持久化边界：
-1. **跨版本逻辑恢复（`std::resume`）**：`std::resume::root`、`state`、`flow` 与 `point` 生成版本 1 的 `ResumeTable`，将稳定流程、恢复点与状态键映射到当前代码，加载时核验契约以在不重放前置副作用的前提下接回业务状态。
+1. **跨版本逻辑恢复（`std::resume`）**：`std::resume::root`、`state`、`flow` 与 `point` 生成版本 1 的 `ResumeTable`，将稳定流程、恢复点与状态键映射到当前代码。编译结果携带与该不可变程序配套的已核验恢复表。加载已编码的恢复表时对照程序重新核验契约，以在不重放前置副作用的前提下接回业务状态。
 2. **精确 VM 执行快照（格式 v1）**：在工作量与字节预算内将强可达对象图、调用帧、cell、弱引用（仅当目标强可达）、挂起等待与代码版本捕获到独立存储；恢复时验证匹配的代码与 ABI 版本并更新 `SessionEpoch`。
 
 不可变字符串常量（`Utf8` 或经 `VerifiedProgram::bind_text_pool` 绑定的外置 `Text{offset, len}`）与已验证代码在会话间共享只读存储，同时仍计入各 VM 容量账本。

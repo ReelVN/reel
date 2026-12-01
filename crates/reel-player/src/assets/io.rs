@@ -58,7 +58,12 @@ impl Reading {
         cancelled: &AtomicBool,
         read_ahead: bool,
     ) -> Result<bool, IoError> {
-        let mut file = files.open(&self.request.resource, self.location, cancelled)?;
+        let mut file = files.open(
+            &self.request.resource,
+            self.location,
+            self.length.is_none(),
+            cancelled,
+        )?;
         self.location = file.location;
         let length = if let Some(length) = self.length {
             length
@@ -217,13 +222,14 @@ impl Files {
         &mut self,
         source: &AssetSource,
         location: Option<pack::Location>,
+        validate_path: bool,
         cancelled: &AtomicBool,
     ) -> Result<ReadFile<'_>, IoError> {
         let _timing = Scope::new(Phase::ReadOpen);
         if cancelled.load(Ordering::Acquire) {
             return Err(failure("read cancelled"));
         }
-        if location.is_none() {
+        if validate_path {
             reel_package::archive::validate_path(&source.key.0).map_err(io_error)?;
         }
         let file = match self {
@@ -346,7 +352,7 @@ impl FileIo {
                             let result = files
                                 .lock()
                                 .unwrap()
-                                .open(&r.resource, None, cancelled)
+                                .open(&r.resource, None, true, cancelled)
                                 .map(|file| {
                                     IoPayload::Described(AssetInfo {
                                         length: Some(file.length),

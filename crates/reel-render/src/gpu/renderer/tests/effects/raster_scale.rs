@@ -1,6 +1,6 @@
-//! Experimental density changes have a separate quality oracle from cache reuse.
+//! Check rotation, source demand and cache reuse at the rendered raster size.
 use super::*;
-use crate::common::effect_plan::{raster_scale::testing::with_enabled, roi::testing::collect};
+use crate::common::effect_plan::roi::testing::collect;
 use reel_ui::resources::{ResourceLease, ResourceSnapshot};
 
 mod archive;
@@ -99,10 +99,6 @@ fn blur_program(axis: u8, radius: i32) -> std::sync::Arc<EffectProgram> {
         },
     );
     EffectProgram::new(Vec::new(), nodes, mean).unwrap()
-}
-
-fn blurred_chain(transform: Affine) -> (RenderFrame, PresentationBridge) {
-    blurred_chain_radii(transform, [2, 2, 1, 1])
 }
 
 fn blurred_chain_radii(transform: Affine, radii: [i32; 4]) -> (RenderFrame, PresentationBridge) {
@@ -239,19 +235,6 @@ fn build_blur_chain(
 }
 
 #[test]
-#[ignore = "actual GPU rotating local-raster experiment: cache hits and fresh-pixel oracle"]
-fn rotation_invariant_raster_measures_cache_reuse_without_relaxing_geometry() {
-    let (original, bridge) = blurred_chain_radii(Affine::IDENTITY, [30, 30, 1, 1]);
-    let transforms = [0., 0., 0.11, 0.37, 0.82, -0.26, -0.82].map(|angle| {
-        Affine::translate((32., 24.))
-            * Affine::scale_non_uniform(1.875, 0.609375)
-            * Affine::rotate(angle)
-            * Affine::translate((-32., -24.))
-    });
-    check_rotation_grid(original, bridge, &transforms, 64 << 20, true, None);
-}
-
-#[test]
 #[ignore = "actual GPU rotation demand, unchanged pixels and cached repeated poses"]
 fn submitted_rotation_preserves_the_demand_grid_and_reuses_repeated_poses() {
     let transforms = [0., 0., 0.11, 0.37, 0.37, 0.37, 0.82, -0.26, -0.26, -0.26].map(|angle| {
@@ -262,7 +245,7 @@ fn submitted_rotation_preserves_the_demand_grid_and_reuses_repeated_poses() {
     });
     for limit in [64 << 20, 90_000] {
         let (frame, bridge) = blurred_chain_radii(Affine::IDENTITY, [30, 30, 1, 1]);
-        let (hits, grids) = check_rotation_grid(frame, bridge, &transforms, limit, false, None);
+        let (hits, grids) = check_rotation_grid(frame, bridge, &transforms, limit, None);
         assert!(hits > 0, "repeated poses must still reuse submitted pixels");
         assert_ne!(
             grids[0], grids[2],
@@ -279,14 +262,8 @@ fn cached_prefix_admits_a_grid_that_exceeds_the_cold_scratch_budget() {
     // A 64-square source keeps the physical mapping unchanged when the budget
     // tightens. Only a retained input can remove the second scratch owner.
     let transforms = [Affine::scale_non_uniform(1., 4. / 3.); 4];
-    let (hits, grids) = check_rotation_grid(
-        frame,
-        bridge,
-        &transforms,
-        64 << 20,
-        false,
-        Some((2, 40_000)),
-    );
+    let (hits, grids) =
+        check_rotation_grid(frame, bridge, &transforms, 64 << 20, Some((2, 40_000)));
     assert!(hits > 0);
     assert!(grids.iter().all(|size| *size == [64, 64]));
 }
@@ -356,7 +333,7 @@ fn archived_image_rotation_keeps_visible_work_bounded_and_cache_pixels_exact() {
         Affine::IDENTITY,
         [30, 30, 1, 1],
     );
-    let (hits, grids) = check_rotation_grid(original, bridge, &transforms, 90 << 20, false, None);
+    let (hits, grids) = check_rotation_grid(original, bridge, &transforms, 90 << 20, None);
     assert!(
         hits > 0,
         "actual source must reuse submitted intermediate pixels"
@@ -370,7 +347,6 @@ fn check_rotation_grid(
     mut bridge: PresentationBridge,
     transforms: &[Affine],
     target_limit: u64,
-    experiment: bool,
     budget_after: Option<(usize, u64)>,
 ) -> (usize, Vec<[u32; 2]>) {
     use reel_ui::frame::FrameOp;
@@ -383,11 +359,9 @@ fn check_rotation_grid(
         })
         .unwrap();
     let pool = r01_fixture::pool();
-    let mut exact = renderer(target_limit);
     let mut fresh = renderer(target_limit);
     let mut cached = renderer(target_limit);
     let mut moved_hits = 0;
-    let mut grid = None;
     let mut grids = Vec::new();
     for (index, &transform) in transforms.iter().enumerate() {
         bridge.edit_widget(owner, |mut widget| widget.set_transform(transform));
@@ -402,12 +376,8 @@ fn check_rotation_grid(
         .unwrap();
         while !build.step(r01_fixture::step_budget()).unwrap().complete {}
         let frame = build.finish().unwrap();
-        exact.effect_results.clear();
-        let reference = with_enabled(false, || prepare_color8(&exact, &frame));
-        let reference = exact.readback(reference).unwrap();
         while fresh.effect_results.reclaim_output() {}
-        let (reference_grid, source_passes) =
-            rotation_policy(experiment, || collect(|| prepare_color8(&fresh, &frame)));
+        let (reference_grid, source_passes) = collect(|| prepare_color8(&fresh, &frame));
         if let Some((first, limit)) = budget_after
             && index >= first
         {
@@ -425,7 +395,7 @@ fn check_rotation_grid(
             .take(source_passes.len() - 1)
             .map(|(_, _, scissor)| u64::from(scissor.width) * u64::from(scissor.height))
             .sum();
-        if !experiment && original.info().physical_size == [960, 544] {
+        if original.info().physical_size == [960, 544] {
             assert!(
                 source_pixels < 3 * 2866 * 2866 / 2,
                 "a visible window must not warm three complete 2866-square passes"
@@ -434,13 +404,8 @@ fn check_rotation_grid(
         let expected = fresh.readback(reference_grid).unwrap();
         let current_grid = source_passes[0].1;
         grids.push(current_grid);
-        if experiment {
-            assert_eq!(*grid.get_or_insert(current_grid), current_grid);
-        }
-        let ((candidate, passes), inputs) = rotation_policy(experiment, || {
-            crate::common::effect_inputs::testing::collect(|| {
-                collect(|| prepare_color8(&cached, &frame))
-            })
+        let ((candidate, passes), inputs) = crate::common::effect_inputs::testing::collect(|| {
+            collect(|| prepare_color8(&cached, &frame))
         });
         let physical_bytes = candidate.budget_scope.targets.usage().bytes;
         let peak_bytes = candidate.budget_scope.targets.usage().peak_bytes;
@@ -472,33 +437,14 @@ fn check_rotation_grid(
         if index > 1 {
             moved_hits += hits;
         }
-        let changed = reference
-            .iter()
-            .zip(&actual)
-            .filter(|(a, b)| a != b)
-            .count();
-        let max_error = reference
-            .iter()
-            .zip(&actual)
-            .flat_map(|(a, b)| a.iter().zip(b))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
         eprintln!(
-            "orientation_raster pose={index} grid={current_grid:?} inputs={hits} effects={} fresh_effects={} source_pixels={source_pixels} physical_bytes={physical_bytes} peak_bytes={peak_bytes} cached_changed_pixels={cache_changed} original_changed_pixels={changed} max_linear_error={max_error}",
+            "orientation_raster pose={index} grid={current_grid:?} inputs={hits} effects={} fresh_effects={} source_pixels={source_pixels} physical_bytes={physical_bytes} peak_bytes={peak_bytes} cached_changed_pixels={cache_changed}",
             passes.len(),
             source_passes.len()
         );
     }
     eprintln!("orientation_raster moving_input_hits={moved_hits}");
     (moved_hits, grids)
-}
-
-fn rotation_policy<T>(experiment: bool, run: impl FnOnce() -> T) -> T {
-    if experiment {
-        crate::common::effect_plan::raster_scale::testing::with_orientation_stable(run)
-    } else {
-        run()
-    }
 }
 
 fn prepare_color8(renderer: &Renderer, frame: &RenderFrame) -> crate::gpu::Prepared {
@@ -514,104 +460,4 @@ fn prepare_color8(renderer: &Renderer, frame: &RenderFrame) -> crate::gpu::Prepa
         },
     ));
     renderer.prepare(frame).unwrap()
-}
-
-#[test]
-#[ignore = "actual GPU experimental density, texture/rotation and cache pixel comparison"]
-fn upward_source_raster_keeps_same_grid_cached_pixels_exact() {
-    let mut control = renderer(50 << 10);
-    let mut subject = renderer(50 << 10);
-    let mut changed_total = 0;
-    let mut input_hits = 0;
-    for (case, (angle, sx, sy, tx, ty)) in [
-        (0., 0.837, 1.213, 0.125, -0.375),
-        (0.37, 0.837, 1.213, -3.7, 5.3),
-        (-0.82, 1.117, 0.763, 9.7, -7.3),
-        (0.31, -0.913, 1.071, -0.5, 0.5),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let transform = Affine::translate((32. + tx, 24. + ty))
-            * Affine::rotate(angle)
-            * Affine::scale_non_uniform(sx, sy)
-            * Affine::translate((-32., -24.));
-        // Existing styled texture includes transparent texels, per-pass tint,
-        // seven RGBA stores, noninteger scale, rotation and reflected geometry.
-        let (frame, _recording) = if case % 2 == 0 {
-            transformed_chain([64, 48], transform, true)
-        } else {
-            blurred_chain(transform)
-        };
-        control.effect_results.clear();
-        subject.effect_results.clear();
-        let (baseline, exact_passes) =
-            with_enabled(false, || collect(|| control.prepare(&frame).unwrap()));
-        let quality = baseline.quality();
-        assert_eq!(quality.format, wgpu::TextureFormat::Rgba8Unorm);
-        assert_eq!(quality.samples, 1);
-        let exact = control.readback(baseline).unwrap();
-        let (prepared, selected_passes) =
-            with_enabled(true, || collect(|| subject.prepare(&frame).unwrap()));
-        assert_eq!(
-            prepared.quality(),
-            quality,
-            "density experiment must not change format/MSAA"
-        );
-        let usage = subject.usage();
-        let fresh = subject.readback(prepared).unwrap();
-        assert!(
-            fresh.iter().any(|pixel| pixel[3] > 0.1),
-            "visible translucent source at case {case}"
-        );
-        assert_eq!(selected_passes.len(), exact_passes.len());
-        assert!(selected_passes.len() >= 3);
-        let exact_grid = exact_passes[0].1;
-        let selected_grid = selected_passes[0].1;
-        assert_ne!(selected_grid, exact_grid);
-        assert!(selected_grid.iter().zip(exact_grid).all(|(&a, b)| a >= b));
-        assert!(
-            selected_passes[..selected_passes.len() - 1]
-                .iter()
-                .all(|pass| pass.1 == selected_grid),
-            "nested effects must inherit one grid"
-        );
-        let (cached, inputs) = with_enabled(true, || {
-            crate::common::effect_inputs::testing::collect(|| subject.prepare(&frame).unwrap())
-        });
-        assert_eq!(cached.quality(), quality);
-        input_hits += inputs.iter().map(|input| input.inputs).sum::<usize>();
-        assert_eq!(
-            subject.readback(cached).unwrap(),
-            fresh,
-            "same selected grid cache versus fresh at case {case}"
-        );
-        control.effect_results.clear();
-        let reference = with_enabled(true, || control.prepare(&frame).unwrap());
-        assert_eq!(reference.quality(), quality);
-        assert_eq!(
-            control.readback(reference).unwrap(),
-            fresh,
-            "independent fresh grid reference"
-        );
-        let changed = exact.iter().zip(&fresh).filter(|(a, b)| a != b).count();
-        let max = exact
-            .iter()
-            .zip(&fresh)
-            .flat_map(|(a, b)| a.iter().zip(b))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        changed_total += changed;
-        eprintln!(
-            "source_raster_pixels case={case} exact_grid={exact_grid:?} selected_grid={selected_grid:?} quality={quality:?} usage={usage:?} exact_vs_selected_changed_pixels={changed} max_linear_error={max} cached_vs_fresh_changed_pixels=0"
-        );
-    }
-    assert!(
-        input_hits > 0,
-        "the pixel comparison must exercise prepared cached inputs"
-    );
-    assert!(
-        changed_total > 0,
-        "higher density is an explicitly different pixel policy"
-    );
 }

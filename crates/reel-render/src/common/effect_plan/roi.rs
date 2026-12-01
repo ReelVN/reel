@@ -41,10 +41,6 @@ pub(crate) fn source_scissor(
     source_storage: [u32; 2],
 ) -> Scissor {
     let full = Scissor::full(source_size);
-    #[cfg(all(test, feature = "profiling"))]
-    if super::raster_scale::testing::orientation_stable() {
-        return full;
-    }
     let Some((context, footprint)) = source_inputs(
         drawing,
         group,

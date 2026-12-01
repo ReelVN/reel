@@ -4,17 +4,6 @@ use super::*;
 pub(super) struct Registers<'a>(pub(super) RegisterWindow<'a>);
 
 impl Registers<'_> {
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    pub(super) fn write_suffix(
-        &mut self,
-        destination: u32,
-        value: Value,
-        clears: &[u32],
-        dead: bool,
-        admit: impl FnOnce(),
-    ) -> Result<(), HeapError> {
-        self.0.write_suffix(destination, value, clears, dead, admit)
-    }
     pub(super) fn heap_read(&self) -> &Heap {
         self.0.heap_read()
     }

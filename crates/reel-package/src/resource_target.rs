@@ -1,6 +1,5 @@
 //! Select source resources by logical path before development reads or export.
 use std::{
-    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -35,7 +34,17 @@ impl ResourceDirectory {
                 })
                 .collect()
         });
-        resolve_in(&self.root, logical, overlays)
+        validate_logical_path(logical)?;
+        for overlay in overlays {
+            let variant = overlay.join(logical);
+            match fs::metadata(&variant) {
+                Ok(metadata) if metadata.is_file() => return Ok(variant),
+                Ok(_) => {}
+                Err(error) if missing_path(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self.root.join(logical))
     }
 }
 
@@ -65,12 +74,13 @@ impl ResourceTarget {
         self.as_str() != "vita"
     }
 
-    /// Shared source overlay and conversion rules below the exact target.
-    pub fn fallback(&self) -> Option<&'static str> {
-        match self.as_str() {
+    /// Source overlays and conversion rule names in descending precedence.
+    pub fn overlays(&self) -> impl DoubleEndedIterator<Item = &str> {
+        let shared = match self.as_str() {
             "windows" | "linux" | "macos" => Some("desktop"),
             _ => None,
-        }
+        };
+        std::iter::once(self.as_str()).chain(shared)
     }
 
     /// Bind a resource root for repeated lookups. File IO starts on first use.
@@ -83,46 +93,7 @@ impl ResourceTarget {
     }
 
     fn overlay_paths<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
-        std::iter::once(self.as_str())
-            .chain(self.fallback())
-            .map(|name| root.join(format!("@{name}")))
-    }
-
-    /// Resolve a logical file directly in its source tree, without copying it.
-    /// The exact target takes precedence over the shared overlay and common file.
-    /// Top-level `@NAME/` paths belong to selection and cannot be requested as
-    /// logical resource paths; nested `@NAME` directories remain ordinary paths.
-    pub fn resolve(&self, root: &Path, logical: &str) -> io::Result<PathBuf> {
-        resolve_in(root, logical, self.overlay_paths(root))
-    }
-
-    /// Collect selected logical names in stable order while retaining source
-    /// paths. Only the root's `@NAME` directories are reserved. Other target
-    /// directories are skipped; selected files replace exact common paths and
-    /// target-only files are included. Payload bytes remain on disk.
-    pub fn collect(&self, root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
-        let mut files = BTreeMap::new();
-        for item in fs::read_dir(root)? {
-            let item = item?;
-            let kind = item.file_type()?;
-            let path = item.path();
-            if kind.is_dir() && item.file_name().as_encoded_bytes().starts_with(b"@") {
-                continue;
-            }
-            collect_entry(root, &path, kind, &mut files)?;
-        }
-        for name in self.fallback().into_iter().chain([self.as_str()]) {
-            let selected = root.join(format!("@{name}"));
-            match fs::metadata(&selected) {
-                Ok(metadata) if metadata.is_dir() => {
-                    collect_directory(&selected, &selected, &mut files)?
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(files)
+        self.overlays().map(|name| root.join(format!("@{name}")))
     }
 }
 
@@ -139,73 +110,17 @@ fn missing_path(error: &io::Error) -> bool {
     )
 }
 
-fn resolve_in(
-    root: &Path,
-    logical: &str,
-    overlays: impl IntoIterator<Item = impl AsRef<Path>>,
-) -> io::Result<PathBuf> {
-    validate_logical_path(logical, io::ErrorKind::NotFound)?;
-    for overlay in overlays {
-        let variant = overlay.as_ref().join(logical);
-        match fs::metadata(&variant) {
-            Ok(metadata) if metadata.is_file() => return Ok(variant),
-            Ok(_) => {}
-            Err(error) if missing_path(&error) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(root.join(logical))
-}
-
-fn collect_directory(
-    root: &Path,
-    directory: &Path,
-    files: &mut BTreeMap<String, PathBuf>,
-) -> io::Result<()> {
-    for item in walkdir::WalkDir::new(directory).min_depth(1) {
-        let item = item?;
-        if item.file_type().is_dir() {
-            continue;
-        }
-        collect_entry(root, item.path(), item.file_type(), files)?;
-    }
-    Ok(())
-}
-
-fn collect_entry(
-    root: &Path,
-    path: &Path,
-    kind: fs::FileType,
-    files: &mut BTreeMap<String, PathBuf>,
-) -> io::Result<()> {
-    if kind.is_dir() {
-        return collect_directory(root, path, files);
-    }
-    if !kind.is_file() {
-        return Err(io::Error::other(format!(
-            "resource selection requires regular files: {}",
-            path.display()
-        )));
-    }
-    let name = path
-        .strip_prefix(root)
-        .expect("collected resource remains under its root")
-        .to_str()
-        .ok_or_else(|| io::Error::other("resource path must be UTF-8"))?
-        .replace('\\', "/");
-    validate_logical_path(&name, io::ErrorKind::InvalidData)?;
-    files.insert(name, path.into());
-    Ok(())
-}
-
-fn validate_logical_path(logical: &str, reserved: io::ErrorKind) -> io::Result<()> {
+/// Validate a logical source key before resolving or packaging selected resources.
+/// Top-level `@NAME/` directories are outside the logical namespace and return
+/// `NotFound`.
+pub fn validate_logical_path(logical: &str) -> io::Result<()> {
     crate::archive::validate_path(logical)?;
     if logical
         .split_once('/')
         .is_some_and(|(first, _)| first.starts_with('@'))
     {
         return Err(io::Error::new(
-            reserved,
+            io::ErrorKind::NotFound,
             format!(
                 "resource target directories are outside the logical resource namespace: {logical:?}"
             ),

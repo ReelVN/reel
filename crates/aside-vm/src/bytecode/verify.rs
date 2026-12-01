@@ -72,8 +72,6 @@ struct VerifiedData {
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    scalar_suffixes: scalar_suffixes::ScalarSuffixes,
     scalar_entries: scalar_entry::ScalarEntries,
 }
 
@@ -111,8 +109,6 @@ struct DerivedLayouts {
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    scalar_suffixes: scalar_suffixes::ScalarSuffixes,
     scalar_entries: scalar_entry::ScalarEntries,
     match_functions: text_matches::MatchFunctions,
 }
@@ -592,14 +588,7 @@ pub trait VerifiablePackage {
 impl VerifiablePackage for BytecodePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
         let (mut stats, mut layouts) = validate_program(&self, limits)?;
-        let package = compact_package(
-            self,
-            &mut stats,
-            &mut layouts.opcode_uses,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            &mut layouts.scalar_suffixes,
-            limits,
-        )?;
+        let package = compact_package(self, &mut stats, &mut layouts.opcode_uses, limits)?;
         let identity = super::codec::identity(&package, limits)?;
         publish(package, stats, layouts, limits, identity)
     }
@@ -640,8 +629,6 @@ fn publish(
             member_symbols: layouts.member_symbols,
             native_calls: layouts.native_calls,
             compact_derived: layouts.compact_derived,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            scalar_suffixes: layouts.scalar_suffixes,
             scalar_entries: layouts.scalar_entries,
         }),
         None,
@@ -670,8 +657,6 @@ fn compact_package(
     p: BytecodePackage,
     stats: &mut PackageStats,
     opcode_uses: &mut [OpcodeUse],
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    scalar_suffixes: &mut scalar_suffixes::ScalarSuffixes,
     limits: Limits,
 ) -> Result<RuntimePackage, Error> {
     let original_capacity = stats.owned_capacity_bytes;
@@ -709,12 +694,9 @@ fn compact_package(
     )?;
     let mut use_cursor = 0;
     for (fi, mut f) in p.functions.into_iter().enumerate() {
-        let compact_work = 6;
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        let compact_work = compact_work + 4;
         budget.work(
             (f.code.len() as u64)
-                .checked_mul(compact_work)
+                .checked_mul(6)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "compact work"))?,
         )?;
         let bytes = CompactCode::planned_bytes(&f.code)?;
@@ -737,8 +719,6 @@ fn compact_package(
             build_bound + descriptors.scratch_bytes() + bytes + map_bytes + source_bound,
         )?;
         let (code, pcs) = CompactCode::from_ordinal(&f.code)?;
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        scalar_suffixes.rebase(fi, &pcs);
         super::compact::map_metadata_pcs(&mut f.regions, &mut f.source_map, |pc| {
             pcs.get(pc.index())
                 .copied()
@@ -1439,8 +1419,6 @@ mod compact_derived;
 mod functions;
 mod native_calls;
 mod scalar_entry;
-#[cfg(any(test, feature = "vm-validation-oracle"))]
-mod scalar_suffixes;
 mod text_matches;
 use functions::validate_function;
 

@@ -1,5 +1,5 @@
 //! Resolve package-local native IDs against the trusted Reel dispatch table.
-use super::super::{source, stage};
+use super::super::{registry, source, stage};
 use aside_host::NativeContract;
 use aside_vm::bytecode::VerifiedProgram;
 use std::collections::HashMap;
@@ -242,30 +242,8 @@ fn classify(symbol: &str) -> Option<Kind> {
         | "reel::text_input::undo"
         | "reel::text_input::redo"
         | stage::text_input::filter::SYMBOL => TextInput,
-        "reel::text"
-        | "reel::text_input"
-        | "reel::text_area"
-        | "reel::slider"
-        | "reel::progress_bar"
-        | "reel::toggle"
-        | "reel::checkbox"
-        | "reel::radio"
-        | "reel::button"
-        | "reel::input"
-        | "reel::image"
-        | "reel::video"
-        | "reel::particles"
-        | "reel::row"
-        | "reel::column"
-        | "reel::grid"
-        | "reel::camera"
-        | "reel::camera_plane"
-        | "reel::scroll"
-        | "reel::popup"
-        | "reel::tooltip"
-        | "reel::stack"
-        | "reel::cursor"
-        | "reel::stage::replace" => StageConstruct,
+        "reel::stage::replace" => StageConstruct,
+        name if registry::is_node_constructor(name) => StageConstruct,
         _ => return None,
     })
 }

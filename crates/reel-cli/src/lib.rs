@@ -5,8 +5,13 @@ use reel_engine::aside::{
     source::{self, CompiledStory, ProjectSourceCompilation, SourceError},
     visual_plan::VisualPlan,
 };
+use reel_package::resource_target::ResourceDirectory;
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 mod input;
 pub use input::{InputError, read_source};
 mod artifact;
@@ -30,6 +35,7 @@ pub mod prepare_texture;
 pub mod prepare_video;
 pub mod project;
 pub mod resource_conversion;
+mod resource_files;
 
 #[derive(Debug)]
 pub struct Failure {
@@ -71,6 +77,7 @@ pub struct Checked {
     pub modules: Vec<reel_package::ModuleMetadata>,
     pub catalogs: std::sync::Arc<source::CatalogProducts>,
     pub effects: std::sync::Arc<source::EffectProducts>,
+    visual_resources: Option<ResourceDirectory>,
     visual_plan: OnceLock<Option<Arc<VisualPlan>>>,
 }
 
@@ -78,14 +85,35 @@ impl Checked {
     fn visual_plan(&self) -> Option<&Arc<VisualPlan>> {
         self.visual_plan
             .get_or_init(|| {
-                VisualPlan::compile(
-                    &self.compilation.program,
-                    reel_package::MAX_VISUAL_PLAN_BYTES,
-                )
+                let program = &self.compilation.program;
+                match &self.visual_resources {
+                    Some(resources) => directory_visual_plan(program, resources),
+                    None => VisualPlan::compile(program, reel_package::MAX_VISUAL_PLAN_BYTES),
+                }
                 .map(Arc::new)
             })
             .as_ref()
     }
+}
+
+fn directory_visual_plan(
+    program: &bc::VerifiedProgram,
+    resources: &ResourceDirectory,
+) -> Option<VisualPlan> {
+    // A path can recur at many wait sites. Probe each one without walking the
+    // directory tree, and bound the temporary cache when compiling large stories.
+    let found = RefCell::new(HashMap::<String, bool>::new());
+    VisualPlan::compile_with_filter(program, reel_package::MAX_VISUAL_PLAN_BYTES, |path| {
+        let mut found = found.borrow_mut();
+        if let Some(&exists) = found.get(path) {
+            return exists;
+        }
+        let exists = resources.resolve(path).is_ok_and(|file| file.is_file());
+        if found.len() < 4096 {
+            found.insert(path.to_owned(), exists);
+        }
+        exists
+    })
 }
 
 /// Compile and verify source, retaining the program, entry and module metadata.
@@ -143,6 +171,7 @@ pub fn check_sources_with_progress(
         modules: metadata,
         catalogs,
         effects,
+        visual_resources: None,
         visual_plan: Default::default(),
     })
 }
@@ -210,12 +239,6 @@ pub fn source_failure(failure: SourceError) -> Failure {
             failure.span,
             failure.detail,
         ),
-        SourceError::Resume(failure) => error(
-            "resume",
-            DiagnosticCode::InvalidHir,
-            TextRange::empty(0.into()),
-            failure.to_string(),
-        ),
         SourceError::Format(failure) => error(
             "bytecode",
             DiagnosticCode::InvalidHir,
@@ -272,18 +295,9 @@ pub fn source_failure(failure: SourceError) -> Failure {
 pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failure> {
     let entry = artifact::select_entry(&checked, Some(entry))?.expect("requested entry");
     let visual_plan = checked.visual_plan().cloned();
-    let resume = checked
-        .compilation
-        .program
-        .verify_resume(
-            checked.compilation.resume,
-            reel_engine::aside::source::types(),
-            Default::default(),
-        )
-        .map_err(|failure| source_failure(SourceError::Resume(failure)))?;
     Ok(CompiledStory {
         program: checked.compilation.program,
-        resume,
+        resume: checked.compilation.resume,
         initializer: checked.compilation.initializer,
         entry: bc::FunctionId(entry.function_id),
         catalogs: checked.catalogs,

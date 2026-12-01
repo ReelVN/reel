@@ -54,7 +54,7 @@ pub struct ProjectModule {
 pub struct ProjectCompilation {
     pub program: bc::VerifiedProgram,
     /// One stable continuation contract for the fully linked current project.
-    pub resume: aside_vm::resume::ResumeTable,
+    pub resume: aside_vm::resume::VerifiedResumeTable,
     pub stats: Stats,
     pub modules: Vec<ProjectModule>,
     pub initializer: bc::FunctionId,

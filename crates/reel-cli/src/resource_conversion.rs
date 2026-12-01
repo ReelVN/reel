@@ -46,7 +46,7 @@ mod qoi;
 mod raster;
 mod repack;
 mod webp;
-use crate::prepare_texture;
+use crate::{prepare_texture, resource_files};
 use globset::{GlobBuilder, GlobMatcher};
 use reel_package::resource_target::ResourceTarget;
 use serde::{Deserialize, Serialize};
@@ -529,7 +529,7 @@ fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
             .map_err(|error| invalid(format!("{}: targets.{name}: {error}", path.display())))?;
     }
     let mut selected = Vec::new();
-    for name in std::iter::once(target.as_str()).chain(target.fallback()) {
+    for name in target.overlays() {
         let inputs = config.targets.remove(name).unwrap_or_default();
         for (index, input) in inputs.into_iter().enumerate() {
             let rule = input.compile(root, target).map_err(|error| {
@@ -562,12 +562,6 @@ fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
         }
     }
     Ok(selected)
-}
-
-/// Select common and `@target` source files, then prepare this target's rules.
-/// A missing resource directory selects an empty view.
-pub fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<Prepared> {
-    prepare_project_with_limit(root, target, MEMORY_BYTES)
 }
 
 /// Prepare a directory only when the selected target has conversion rules.
@@ -611,7 +605,7 @@ fn directory_files(target: &ResourceTarget, root: &Path) -> io::Result<BTreeMap<
     if root.is_dir() {
         // The resource walk admits regular files and directories. Resolve the
         // project root once so every selected file already has an absolute path.
-        target.collect(&root.canonicalize()?)
+        resource_files::selected(&root.canonicalize()?, target)
     } else {
         Ok(BTreeMap::new())
     }

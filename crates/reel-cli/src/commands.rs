@@ -4,6 +4,7 @@ use reel_cli::{
     BuildProfile,
     distribution::{Mount, Runtime},
 };
+use reel_package::resource_target::ResourceTarget;
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -65,7 +66,7 @@ pub enum SourceCommand {
     Dev(Dev),
 }
 impl SourceCommand {
-    pub fn target(&self) -> &str {
+    pub fn target(&self) -> &ResourceTarget {
         match self {
             Self::Check(v) => &v.resource_target,
             Self::Build(v) => &v.resource_target,
@@ -99,7 +100,7 @@ impl Format {
 pub struct Check {
     /// Select the compile-time build target.
     #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     #[arg(long, value_enum, default_value = "human")]
     pub format: Format,
 }
@@ -125,7 +126,7 @@ impl BuildSettings {
 pub struct Build {
     /// Select the compile-time build target and effect program format.
     #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     #[command(flatten)]
     pub settings: BuildSettings,
     /// Destination ASB file; defaults to build/debug/game.asb (build/release with --release).
@@ -157,7 +158,7 @@ pub struct Export {
     pub text: Vec<Mount>,
     /// Select @NAME resource variants, conversion rules and the release destination.
     #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     /// Use a compiled player or runtime directory. Vita accepts a SELF or a directory with eboot.bin.
     #[arg(long, value_name = "PATH", requires = "release")]
     pub runtime: Option<PathBuf>,
@@ -197,16 +198,14 @@ pub struct Playback {
     pub assets: Option<PathBuf>,
     /// Select @NAME resource variants for preview in the current platform player.
     #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     /// Override the player's save directory.
     #[arg(long, value_name = "DIRECTORY")]
     pub save_directory: Option<PathBuf>,
 }
 
-fn resource_target(value: &str) -> Result<String, String> {
-    reel_package::resource_target::ResourceTarget::parse(value)
-        .map(|target| target.as_str().into())
-        .map_err(|error| error.to_string())
+fn resource_target(value: &str) -> Result<ResourceTarget, String> {
+    ResourceTarget::parse(value).map_err(|error| error.to_string())
 }
 #[derive(Args)]
 #[command(
@@ -273,7 +272,7 @@ pub struct PrepareTexture {
 pub struct PrepareResources {
     /// Select the resource overlay and matching resources.toml target rules.
     #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     /// Maximum image/audio conversion workspace; cached outputs need no decode.
     #[arg(long, value_name = "BYTES", default_value_t = std::num::NonZeroU64::new(reel_cli::resource_conversion::MEMORY_BYTES).unwrap())]
     pub memory_bytes: std::num::NonZeroU64,
@@ -344,6 +343,6 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(dev.playback.resource_target, std::env::consts::OS);
+        assert_eq!(dev.playback.resource_target, ResourceTarget::default());
     }
 }

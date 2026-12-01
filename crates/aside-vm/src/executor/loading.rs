@@ -254,11 +254,6 @@ impl Vm {
         let task_index = ChargedVec::new(&usage, 1)?;
         #[cfg(feature = "profiling")]
         let step_costs = step_costs::State::new(&usage, p.functions.len())?;
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
-        let residual_body = scalars::ResidualState::new(
-            &usage,
-            std::env::var_os("ASIDE_VM_RESIDUAL_BODY").is_some_and(|value| value == "1"),
-        )?;
         // Pay for accelerators only after required roots and slots are ready.
         // Snapshot restoration still needs this quota for its incoming data.
         if optional_index != 0
@@ -301,8 +296,6 @@ impl Vm {
             table_queries: collections::query_cache::Queries::default(),
             class_member_hints: member_hints::MemberHints::default(),
             method_bindings: method_bindings::MethodBindings::default(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body,
             heap,
             limits,
             control_charge,

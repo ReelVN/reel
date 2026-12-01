@@ -71,21 +71,3 @@ pub(super) fn properties(shape: Shape) -> &'static [aside_host::Property] {
         _ => &[],
     }
 }
-pub(super) fn writable(shape: Shape) -> impl Iterator<Item = u32> {
-    let fields = match shape {
-        Shape::Slider => [Some(controls::SliderField::Value.index() as u32), None],
-        Shape::Switch | Shape::Checkbox => {
-            [Some(controls::ToggleField::Value.index() as u32), None]
-        }
-        Shape::Radio => [Some(controls::RadioField::Value.index() as u32), None],
-        Shape::TextInput | Shape::TextArea => {
-            [Some(text_input::TextInputField::Value.index() as u32), None]
-        }
-        Shape::Scroll => [
-            Some(scroll::ScrollField::X.index() as u32),
-            Some(scroll::ScrollField::Y.index() as u32),
-        ],
-        _ => [None, None],
-    };
-    fields.into_iter().flatten()
-}

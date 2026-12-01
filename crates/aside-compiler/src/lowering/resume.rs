@@ -235,7 +235,7 @@ pub(crate) fn build(
     modules: &[&Metadata],
     host_types: &[bc::HostTypeSupport],
     b: &mut Budget,
-) -> Result<r::ResumeTable, Box<Error>> {
+) -> Result<r::VerifiedResumeTable, Box<Error>> {
     let mut sources: Vec<_> = modules
         .iter()
         .flat_map(|metadata| metadata.resume_source.iter())
@@ -508,19 +508,17 @@ pub(crate) fn build(
         b.release_bytes(analysis.capacity_bytes);
         b.push(&mut table.flows, flow)?;
     }
-    if !table.is_empty() {
-        program
-            .verify_resume(table.clone(), host_types, r::ResumeLimits::default())
-            .map_err(|error| {
-                if let (Some(function), Some(pc)) = (error.function, error.pc)
-                    && let Some(span) = program.source_at(function, pc)
-                {
-                    b.source = Some(span.file);
-                    b.span = TextRange::new(span.start.into(), span.end.into());
-                }
-                b.error(ErrorKind::Unsupported, error.to_string())
-            })?;
-    }
+    let verified = program
+        .verify_resume(table, host_types, r::ResumeLimits::default())
+        .map_err(|error| {
+            if let (Some(function), Some(pc)) = (error.function, error.pc)
+                && let Some(span) = program.source_at(function, pc)
+            {
+                b.source = Some(span.file);
+                b.span = TextRange::new(span.start.into(), span.end.into());
+            }
+            b.error(ErrorKind::Unsupported, error.to_string())
+        })?;
     b.source = None;
-    Ok(table)
+    Ok(verified)
 }

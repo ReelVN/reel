@@ -8,6 +8,7 @@ use reel_cli::{
 use reel_package::{
     archive::{ArchiveIndex, ReadScratch},
     distribution::LooseResources,
+    resource_target::ResourceTarget,
 };
 use std::{
     fs::{self, File},
@@ -239,7 +240,7 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
     let loaded = project::load(root).unwrap_or_else(|e| panic!("{:?}", e.failure));
     let checked = loaded.check().unwrap();
     let mut options = ExportOptions {
-        resource_target: std::env::consts::OS.into(),
+        resource_target: ResourceTarget::default(),
         output: root.join("build/export/debug"),
         overwrite: false,
         resources: vec![],

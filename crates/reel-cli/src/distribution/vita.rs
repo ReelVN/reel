@@ -1,9 +1,9 @@
 //! Package a Vita application and publish its game data alongside it.
 use super::{
-    ExportOptions, Exported, MAIN_PACKAGE, Runtime, collect, copy, export_directory,
-    publish_directory, relative_path, stage_export,
+    ExportOptions, Exported, MAIN_PACKAGE, Runtime, copy, export_directory, publish_directory,
+    relative_path, stage_export,
 };
-use crate::{BuildProfile, PreparedCode, project::Loaded};
+use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -74,7 +74,7 @@ impl Vita {
             .map(|path| path.join("sce_sys"))
             .filter(|path| path.is_dir())
         {
-            collect(&defaults, "sce_sys", &mut files)?;
+            resource_files::mount(&defaults, "sce_sys", None, &mut files)?;
         }
         if let Some(relative) = &self.assets {
             relative_path(relative)?;
@@ -86,7 +86,7 @@ impl Vita {
                 return Err(invalid("export output overlaps the Vita launch assets"));
             }
             let mut overrides = BTreeMap::new();
-            collect(&assets.join("sce_sys"), "sce_sys", &mut overrides)?;
+            resource_files::mount(&assets.join("sce_sys"), "sce_sys", None, &mut overrides)?;
             files.extend(overrides);
         }
         files.remove("sce_sys/param.sfo");
@@ -101,7 +101,7 @@ pub fn export_vita(
     options: &ExportOptions,
     explicit_output: Option<&Path>,
 ) -> io::Result<(PathBuf, Exported)> {
-    if artifact.profile != BuildProfile::Release || options.resource_target != "vita" {
+    if artifact.profile != BuildProfile::Release || options.resource_target.as_str() != "vita" {
         return Err(invalid("Vita distribution requires a Vita release export"));
     }
     let project = &loaded.project_root;

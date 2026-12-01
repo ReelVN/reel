@@ -1,5 +1,6 @@
 //! Exercise the author workflow from project directories without starting a window.
 use reel_cli::{BuildProfile, build_export, distribution, project};
+use reel_package::resource_target::ResourceTarget;
 use serde_json::Value;
 use std::{
     fs,
@@ -56,7 +57,9 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
         project::load_with_progress(&root.join("src/ui"), &mut |event| progress.push(event))
             .unwrap_or_else(|error| panic!("{:?}", error.failure));
     let checked = loaded
-        .check_with_progress(std::env::consts::OS, &mut |event| progress.push(event))
+        .check_with_progress(&ResourceTarget::default(), &mut |event| {
+            progress.push(event)
+        })
         .unwrap();
     use aside_compiler::ProgressStage::{Analyze, Discover, Lower, Parse, Verify};
     let mut stages = Vec::new();
@@ -436,7 +439,7 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
             distribution::Mount::parse(&format!(".={}", root.join("resources").display())).unwrap(),
         ],
         text: vec![],
-        resource_target: std::env::consts::OS.into(),
+        resource_target: ResourceTarget::default(),
         pack_bytes: 4096.try_into().unwrap(),
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
     };

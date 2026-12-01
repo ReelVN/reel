@@ -3621,7 +3621,6 @@ dependencies = [
  "serde",
  "serde_json",
  "unic-langid",
- "walkdir",
 ]
 
 [[package]]

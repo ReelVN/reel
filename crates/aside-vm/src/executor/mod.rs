@@ -581,8 +581,6 @@ pub struct Vm {
     table_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     method_bindings: method_bindings::MethodBindings,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
-    residual_body: scalars::ResidualState,
     heap: Heap,
     limits: VmLimits,
     control_charge: Reservation,
@@ -717,21 +715,6 @@ impl Vm {
             value_entry_transactions: self.value_entry_transactions,
             #[cfg(any(test, feature = "vm-validation-oracle"))]
             value_entry_receivers: self.value_entry_receivers,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_spans: self.residual_body.counts().0,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_instructions: self.residual_body.counts().1,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_hits: self.residual_body.hits.get(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_guard_fallbacks: self.residual_body.guard_fallbacks.get(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_budget_fallbacks: self.residual_body.budget_fallbacks.get(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_clock_fallbacks: self.residual_body.clock_fallbacks.get(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
-            residual_body_memo_hits: self.residual_body.memo_hits.get(),
-
             usage: self.last_usage,
             heap: self.heap.stats(),
             slots: self.slots.stats(),

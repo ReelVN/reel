@@ -190,7 +190,7 @@ fn slots_count_requested_packed_operands_and_null_initialization() {
         .open(&mut vm.heap, owner, RootKind::TaskFrame, 0)
         .unwrap();
     vm.slots
-        .clear_registers(&mut vm.heap, values, [0, 1, 2])
+        .clear_registers_vm(&mut vm.heap, values, [0, 1, 2])
         .unwrap();
     vm.slots.release(&mut vm.heap, values).unwrap();
     vm.slots.release(&mut vm.heap, empty).unwrap();

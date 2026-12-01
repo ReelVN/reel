@@ -202,7 +202,7 @@ The heap uses an incremental tri-color mark-and-sweep collector over generationa
 ## 17. Snapshots, restoration, and versions
 
 Aside supports two complementary persistence boundaries:
-1. **Logical cross-version resumption (`std::resume`)**: `std::resume::root`, `state`, `flow`, and `point` emit a version-1 `ResumeTable` mapping stable flow/point/state keys to current code, verified at load time so hosts can reconnect live application state across code updates without replaying prior side effects.
+1. **Logical cross-version resumption (`std::resume`)**: `std::resume::root`, `state`, `flow`, and `point` emit a version-1 `ResumeTable` mapping stable flow/point/state keys to current code. Compilation returns the verified table for that immutable program. Loading an encoded table verifies it against its program so hosts can reconnect live application state across code updates without replaying prior side effects.
 2. **Exact VM execution snapshots (format v1)**: Captures strongly reachable heap objects, frames, cells, weak references (only if target is strongly reachable), pending waits, and code versions within work/byte budgets into isolated storage, validating matching code/ABI versions and updating `SessionEpoch` on restore.
 
 Immutable string constants (`Utf8` or externalized `Text{offset, len}` bound via `VerifiedProgram::bind_text_pool`) and verified code share read-only memory across sessions while obeying per-VM capacity accounting.

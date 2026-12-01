@@ -104,10 +104,10 @@ pub struct VisualPlan {
 impl VisualPlan {
     /// Collect image-like string constants near resumable story waits and page factories.
     pub fn compile(program: &bc::VerifiedProgram, byte_limit: usize) -> Option<Self> {
-        Self::compile_with_filter(program, byte_limit, looks_like_image_path)
+        Self::compile_with_filter(program, byte_limit, |_| true)
     }
 
-    /// Compile lookahead hints using a caller-supplied path predicate.
+    /// Compile lookahead hints for image-like paths accepted by the supplied predicate.
     pub fn compile_with_filter(
         program: &bc::VerifiedProgram,
         byte_limit: usize,
@@ -311,7 +311,8 @@ impl<F: Fn(&str) -> bool> Scanner<'_, '_, F> {
             match spec.opcode {
                 Opcode::LoadConst => {
                     let id = bc::ConstId(b);
-                    if const_path(self.program, id).is_some_and(self.is_image)
+                    if const_path(self.program, id)
+                        .is_some_and(|path| looks_like_image_path(path) && (self.is_image)(path))
                         && !self.paths.contains(&id)
                         && self.paths.try_push(id).is_err()
                     {

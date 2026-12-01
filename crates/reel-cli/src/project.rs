@@ -4,6 +4,7 @@ use aside_compiler::{
     DiagnosticCode, TextRange,
     semantic::{self, ImportKind, SourceModule, canonical_module_path},
 };
+use reel_package::resource_target::ResourceTarget;
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
@@ -137,17 +138,22 @@ impl Loaded {
         self.project_root.join("resources")
     }
     pub fn check(&self) -> Result<Checked, Failure> {
-        self.check_with_progress(std::env::consts::OS, &mut |_| {})
+        self.check_with_progress(&ResourceTarget::default(), &mut |_| {})
     }
     /// Compile the loaded graph while reporting its real stage/module boundaries.
     pub fn check_with_progress(
         &self,
-        target: &str,
+        target: &ResourceTarget,
         progress: &mut dyn FnMut(aside_compiler::Progress),
     ) -> Result<Checked, Failure> {
-        let checked =
-            super::check_sources_with_progress(&self.sources, &self.aliases, target, progress)?;
+        let mut checked = super::check_sources_with_progress(
+            &self.sources,
+            &self.aliases,
+            target.as_str(),
+            progress,
+        )?;
         super::artifact::select_entry(&checked, Some(ENTRY))?;
+        checked.visual_resources = Some(target.clone().directory(self.assets()));
         Ok(checked)
     }
 }

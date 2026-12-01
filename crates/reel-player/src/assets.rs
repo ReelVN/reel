@@ -776,11 +776,6 @@ impl Assets {
     pub fn temporary_pool(&self) -> BudgetPool {
         self.0.borrow().temporary.clone()
     }
-    /// Archive index residency and mounting peak, independent of decode workspace.
-    /// Tickets remain charged until the IO worker releases their physical storage.
-    pub fn metadata_pool(&self) -> BudgetPool {
-        self.0.borrow().metadata.clone()
-    }
 }
 impl Service {
     fn cancel_load(&mut self, id: LoadId) {

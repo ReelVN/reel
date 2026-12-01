@@ -9,8 +9,6 @@ pub(super) mod precision;
 
 #[cfg(test)]
 mod probe;
-#[cfg(test)]
-mod shader_probe;
 
 const MAX_TEXEL_ERROR: u16 = 24;
 const TEXEL_P99_LIMIT: u16 = 8;

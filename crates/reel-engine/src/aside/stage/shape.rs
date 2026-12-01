@@ -89,6 +89,24 @@ impl Shape {
             Self::Stack | Self::VirtualList | Self::Cursor => 0,
         }
     }
+    pub(super) fn writable_fields(self) -> impl Iterator<Item = u32> {
+        let fields = match self {
+            Self::Slider => [Some(controls::SliderField::Value.index() as u32), None],
+            Self::Switch | Self::Checkbox => {
+                [Some(controls::ToggleField::Value.index() as u32), None]
+            }
+            Self::Radio => [Some(controls::RadioField::Value.index() as u32), None],
+            Self::TextInput | Self::TextArea => {
+                [Some(text_input::TextInputField::Value.index() as u32), None]
+            }
+            Self::Scroll => [
+                Some(scroll::ScrollField::X.index() as u32),
+                Some(scroll::ScrollField::Y.index() as u32),
+            ],
+            _ => [None, None],
+        };
+        fields.into_iter().flatten()
+    }
     pub(super) fn project(
         self,
         heap: &Heap,

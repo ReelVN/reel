@@ -240,7 +240,7 @@ fn borrowed_blocks_preserve_each_budget_clock_and_fault_boundary() {
 }
 
 #[test]
-fn lifetime_suffix_preserves_code_page_admission_and_resume() {
+fn borrowed_block_resumes_across_code_pages() {
     for encoded in [false, true] {
         for deadline in [false, true] {
             exercise_scalar(10, encoded, 512, 128, deadline);

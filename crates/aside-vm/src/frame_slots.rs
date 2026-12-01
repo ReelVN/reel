@@ -520,15 +520,7 @@ impl FrameSlots {
         Ok(self.values.as_ref().unwrap().data[i])
     }
     /// Read two operands in source order using one validated window mapping.
-    pub(crate) fn read_pair(
-        &self,
-        range: RootRangeToken,
-        first: u32,
-        second: u32,
-    ) -> Result<(Value, Value), HeapError> {
-        self.read_pair_in::<false>(range, first, second)
-    }
-    fn read_pair_in<const VM: bool>(
+    pub(crate) fn read_pair_vm(
         &self,
         range: RootRangeToken,
         first: u32,
@@ -536,7 +528,7 @@ impl FrameSlots {
     ) -> Result<(Value, Value), HeapError> {
         #[cfg(feature = "execution-counts")]
         self.execution_counts.add(SlotCounter::PairReads, 1);
-        let w = self.window_in::<VM>(range)?;
+        let w = self.window_in::<true>(range)?;
         let read = |index: u32| {
             if index >= w.len {
                 return Err(HeapError::OutOfBounds);
@@ -631,15 +623,7 @@ impl FrameSlots {
     }
     /// Clear packed instruction operands in order using one validated mapping.
     /// An invalid later index retains every preceding clear, as separate calls do.
-    pub(crate) fn clear_registers<const N: usize>(
-        &mut self,
-        heap: &mut Heap,
-        range: RootRangeToken,
-        registers: [u32; N],
-    ) -> Result<(), HeapError> {
-        self.clear_registers_in::<false, N>(heap, range, registers)
-    }
-    fn clear_registers_in<const VM: bool, const N: usize>(
+    pub(crate) fn clear_registers_vm<const N: usize>(
         &mut self,
         heap: &mut Heap,
         range: RootRangeToken,
@@ -651,8 +635,8 @@ impl FrameSlots {
             self.execution_counts
                 .add(SlotCounter::ClearValues, N as u64);
         }
-        self.check_heap_in::<VM>(heap)?;
-        let window = self.window_in::<VM>(range)?;
+        self.check_heap_in::<true>(heap)?;
+        let window = self.window_in::<true>(range)?;
         for register in registers {
             if register >= window.len {
                 return Err(HeapError::OutOfBounds);
@@ -1020,7 +1004,7 @@ mod tests {
                 slots.relocate(&mut heap, 32).unwrap();
                 heap.begin_collection().unwrap();
                 let result = if packed {
-                    slots.clear_registers(&mut heap, range, registers)
+                    slots.clear_registers_vm(&mut heap, range, registers)
                 } else {
                     registers.into_iter().try_for_each(|index| {
                         slots.clear(&mut heap, RangePosition { range, index })
@@ -1039,7 +1023,7 @@ mod tests {
                 }
                 slots.release(&mut heap, range).unwrap();
                 assert_eq!(
-                    slots.clear_registers(&mut heap, range, [0, 1]),
+                    slots.clear_registers_vm(&mut heap, range, [0, 1]),
                     Err(HeapError::InvalidRootRange)
                 );
                 (result, values)
@@ -1064,32 +1048,32 @@ mod tests {
             .open(&mut heap, RootOwner(1), RootKind::TaskFrame, 4)
             .unwrap();
         assert!(matches!(
-            slots.read_pair(range, 0, 99),
+            slots.read_pair_vm(range, 0, 99),
             Err(HeapError::UninitializedSlot)
         ));
         slots
             .write(&mut heap, RangePosition { range, index: 0 }, Value::int(17))
             .unwrap();
         assert!(matches!(
-            slots.read_pair(range, 0, 99),
+            slots.read_pair_vm(range, 0, 99),
             Err(HeapError::OutOfBounds)
         ));
         assert!(matches!(
-            slots.read_pair(range, 0, 1),
+            slots.read_pair_vm(range, 0, 1),
             Err(HeapError::UninitializedSlot)
         ));
         slots
             .write(&mut heap, RangePosition { range, index: 1 }, Value::NULL)
             .unwrap();
         slots.relocate(&mut heap, 32).unwrap();
-        let (first, second) = slots.read_pair(range, 0, 1).unwrap();
+        let (first, second) = slots.read_pair_vm(range, 0, 1).unwrap();
         assert_eq!(first.as_int(), Some(17));
         assert!(second.same_bits(Value::NULL));
-        let (first, second) = slots.read_pair(range, 0, 0).unwrap();
+        let (first, second) = slots.read_pair_vm(range, 0, 0).unwrap();
         assert!(first.same_bits(second));
         slots.release(&mut heap, range).unwrap();
         assert!(matches!(
-            slots.read_pair(range, 0, 1),
+            slots.read_pair_vm(range, 0, 1),
             Err(HeapError::InvalidRootRange)
         ));
     }

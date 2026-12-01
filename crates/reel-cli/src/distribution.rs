@@ -1,5 +1,5 @@
 //! Build a relocatable author export through the ordinary ASB/AssetIo path.
-use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion};
+use crate::{BuildProfile, PreparedCode, project::Loaded, resource_conversion, resource_files};
 use reel_package::{
     archive::{ArchiveKind, ArchiveWriter},
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
@@ -58,9 +58,7 @@ pub struct Mount {
 impl Mount {
     pub fn parse(value: &str) -> Result<Self, String> {
         let (prefix, directory) = value.split_once('=').ok_or("expected prefix=directory")?;
-        if prefix != "." {
-            relative_path(prefix).map_err(|e| e.to_string())?;
-        }
+        relative_path(prefix).map_err(|e| e.to_string())?;
         if prefix.starts_with("__reel") || directory.is_empty() {
             return Err("use a resource prefix outside __reel and a nonempty directory".into());
         }
@@ -80,20 +78,20 @@ pub enum Runtime {
 }
 impl Runtime {
     /// Resolve the implicit runtime from the installed tool bundle.
-    pub fn default_for_target(target: &str) -> io::Result<Option<Self>> {
+    pub fn default_for_target(target: &ResourceTarget) -> io::Result<Option<Self>> {
         let host = std::env::consts::OS;
-        match target {
+        match target.as_str() {
             "vita" => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Vita release requires --runtime with a compiled player; use --data-only for game data",
                 ));
             }
-            "windows" | "linux" | "macos" if target != host => {
+            name @ ("windows" | "linux" | "macos") if name != host => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "exporting for {target} from {host} requires --runtime PATH or --data-only"
+                        "exporting for {name} from {host} requires --runtime PATH or --data-only"
                     ),
                 ));
             }
@@ -119,7 +117,7 @@ pub struct ExportOptions {
     pub resources: Vec<Mount>,
     pub text: Vec<Mount>,
     /// Source-resource variants to select before writing either export profile.
-    pub resource_target: String,
+    pub resource_target: ResourceTarget,
     pub pack_bytes: NonZeroU64,
     /// Platform runtime to copy into a release export. `None` exports game data.
     pub runtime: Option<Runtime>,
@@ -165,42 +163,6 @@ fn resource_volumes(
 pub struct Exported {
     pub files: usize,
     pub bytes: u64,
-}
-
-/// Collect names only. Large media payloads never enter the compiler's memory.
-fn collect(root: &Path, prefix: &str, out: &mut BTreeMap<String, PathBuf>) -> io::Result<()> {
-    for item in walkdir::WalkDir::new(root).min_depth(1) {
-        let item = item?;
-        let ty = item.file_type();
-        if ty.is_dir() {
-            continue;
-        } else if ty.is_file() {
-            let file = item.into_path();
-            let suffix = file
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .ok_or_else(|| io::Error::other("resource path must be UTF-8"))?
-                .replace('\\', "/");
-            let name = if prefix == "." {
-                suffix
-            } else {
-                format!("{prefix}/{suffix}")
-            };
-            relative_path(&name)?;
-            if out.insert(name.clone(), file).is_some() {
-                return Err(io::Error::other(format!(
-                    "duplicate exported resource: {name}"
-                )));
-            }
-        } else {
-            return Err(io::Error::other(format!(
-                "export requires regular files: {}",
-                item.path().display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn copy(file: &Path, target: &Path) -> io::Result<u64> {
@@ -280,7 +242,7 @@ pub fn export(
 ) -> io::Result<(PathBuf, Exported)> {
     let release = if artifact.profile == BuildProfile::Release
         && options.runtime.is_some()
-        && let Some(target) = desktop::Target::resolve(&options.resource_target)
+        && let Some(target) = desktop::Target::resolve(options.resource_target.as_str())
     {
         desktop::Release::read(&loaded.project_root, target)?
     } else {
@@ -335,7 +297,7 @@ fn stage_export(
     output: &Path,
     staging: &Path,
 ) -> io::Result<Exported> {
-    let target = ResourceTarget::parse(&options.resource_target)?;
+    let target = &options.resource_target;
     let mut runtime_files = BTreeMap::new();
     if artifact.profile == BuildProfile::Release
         && let Some((runtime, _)) = runtime
@@ -353,12 +315,7 @@ fn stage_export(
                         "export output overlaps the runtime directory",
                     ));
                 }
-                collect(&root, ".", &mut runtime_files)?;
-                if target.as_str() == "vita" && !runtime_files.contains_key("eboot.bin") {
-                    return Err(io::Error::other(
-                        "Vita runtime directory requires eboot.bin at its root",
-                    ));
-                }
+                resource_files::mount(&root, ".", None, &mut runtime_files)?;
                 if runtime_files.is_empty() {
                     return Err(io::Error::other("runtime directory contains no files"));
                 }
@@ -368,8 +325,8 @@ fn stage_export(
     let mut resources = BTreeMap::new();
     let mut text = BTreeMap::new();
     for (mounts, files, variants) in [
-        (&options.resources, &mut resources, true),
-        (&options.text, &mut text, false),
+        (&options.resources, &mut resources, Some(target)),
+        (&options.text, &mut text, None),
     ] {
         for mount in mounts {
             let root = mount.directory.canonicalize()?;
@@ -378,27 +335,11 @@ fn stage_export(
                     "export output overlaps a resource directory",
                 ));
             }
-            if variants {
-                for (suffix, path) in target.collect(&root)? {
-                    let name = if mount.prefix == "." {
-                        suffix
-                    } else {
-                        format!("{}/{suffix}", mount.prefix)
-                    };
-                    relative_path(&name)?;
-                    if files.insert(name.clone(), path).is_some() {
-                        return Err(io::Error::other(format!(
-                            "duplicate exported resource: {name}"
-                        )));
-                    }
-                }
-            } else {
-                collect(&root, &mount.prefix, files)?;
-            }
+            resource_files::mount(&root, &mount.prefix, variants, files)?;
         }
     }
     let mut resources =
-        crate::resource_conversion::prepare_selected(&loaded.project_root, &target, resources)?
+        crate::resource_conversion::prepare_selected(&loaded.project_root, target, resources)?
             .files;
     crate::prepare_effects::merge(
         &mut resources,
@@ -469,7 +410,11 @@ fn stage_export(
             manifest.loose = Some(LooseResources::Directory("resources".into()));
             sources(loaded, staging)?;
         }
-        let encoded = artifact.encode(Some(&manifest)).map_err(io::Error::other)?;
+        let encoded = artifact
+            .encode_with_resources(&manifest, |path| {
+                resources.contains_key(path) || text.contains_key(path)
+            })
+            .map_err(io::Error::other)?;
         File::create_new(staging.join(MAIN_PACKAGE))?.write_all(&encoded)?;
         let runtime_bytes = if let Some((_, destination)) = runtime {
             runtime_files.iter().try_fold(0u64, |total, (name, file)| {

@@ -51,17 +51,7 @@ impl Target {
 /// Prepare immutable, typed shader resources with one compiler invocation at a
 /// time. No directory is created for a project without effect definitions.
 pub fn prepare(project: &Path, products: &EffectProducts, target: Target) -> io::Result<Prepared> {
-    prepare_with_input(project, products, target, &project.join("src/main.aside"))
-}
-
-/// Prepare products obtained from an explicit source or ASB input. Stripped
-/// packages use this path plus their retained function identity in diagnostics.
-pub fn prepare_with_input(
-    project: &Path,
-    products: &EffectProducts,
-    target: Target,
-    input: &Path,
-) -> io::Result<Prepared> {
+    let input = project.join("src/main.aside");
     let mut prepared = Prepared {
         files: BTreeMap::new(),
         report: Report::default(),
@@ -75,7 +65,7 @@ pub fn prepare_with_input(
             products,
             products.definitions().next().unwrap(),
             EffectShaderFormat::Gxp,
-            input,
+            &input,
             error,
         )
     };
@@ -133,7 +123,7 @@ pub fn prepare_with_input(
                     },
                 )
             })()
-            .map_err(|error| diagnostic(products, definition, format, input, error))?;
+            .map_err(|error| diagnostic(products, definition, format, &input, error))?;
             prepared.report.output_bytes += size as u64;
             prepared
                 .files

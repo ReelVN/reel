@@ -12,6 +12,7 @@ use reel_engine::{
     Epoch, InteractionView, Session, SessionId,
     aside::{SliceBudget, VmLimits},
 };
+use reel_package::resource_target::ResourceTarget;
 use reel_player::{
     aside_session::{AsideSessionUi, StoryState},
     assets::{AssetOptions, Assets},
@@ -137,11 +138,11 @@ fn execute_project_with_capture(
         let story = reel_player::distribution::story_from_package(distribution.package).unwrap();
         let options = |effects: &reel_engine::aside::source::EffectProducts| {
             if let Some(resources) = &distribution.loose {
-                let target = std::env::consts::OS;
+                let target = ResourceTarget::default();
                 let (root, files) = reel_cli::playback::prepare_story_assets(
                     &loaded.project_root,
                     Some(resources.clone()),
-                    target,
+                    &target,
                     effects,
                 )
                 .unwrap();
@@ -152,7 +153,7 @@ fn execute_project_with_capture(
                     },
                     asset_packages: Some(distribution.packages.clone()),
                     asset_overlay: Some(root),
-                    resource_target: target.into(),
+                    resource_target: target.as_str().to_owned(),
                     resource_files: files,
                     catalogs: distribution.catalogs.clone().into(),
                     ..Default::default()
@@ -200,7 +201,7 @@ fn execute_project_with_capture(
                     Vec::new()
                 },
                 text: Vec::new(),
-                resource_target: std::env::consts::OS.into(),
+                resource_target: ResourceTarget::default(),
                 pack_bytes: (64 << 20).try_into().unwrap(),
                 runtime: None,
             },
@@ -210,14 +211,14 @@ fn execute_project_with_capture(
         let (root, files) = reel_cli::playback::prepare_story_assets(
             &loaded.project_root,
             None,
-            &source_options.resource_target,
+            &ResourceTarget::default(),
             &checked.effects,
         )
         .unwrap();
         source_options.assets.root = root;
         source_options.resource_files = files;
         let (story, options) =
-            reel_cli::playback::load(&output.join("game.asb"), None, std::env::consts::OS.into())
+            reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
                 .unwrap();
         (source_options, story, options)
     };

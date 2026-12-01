@@ -1,6 +1,10 @@
 use super::*;
 use reel_core::texture::{TextureFormat, TextureHeader};
 
+fn prepare_project(root: &Path, target: &ResourceTarget) -> io::Result<Prepared> {
+    prepare_project_with_limit(root, target, MEMORY_BYTES)
+}
+
 #[test]
 fn custom_desktop_targets_check_copied_mp4() {
     let directory = tempfile::tempdir().unwrap();
@@ -612,17 +616,22 @@ fn desktop_overlays_and_rules_apply_below_exact_os_overrides() {
     )
     .unwrap();
     let windows = ResourceTarget::parse("windows").unwrap();
-    let windows_files = windows.collect(&resources).unwrap();
+    let windows_files = resource_files::selected(&resources, &windows).unwrap();
+    let windows_directory = windows.clone().directory(resources.clone());
     for name in ["shared.png", "exact.png"] {
         assert_eq!(
-            windows.resolve(&resources, name).unwrap(),
+            windows_directory.resolve(name).unwrap(),
             windows_files[name]
         );
     }
     let prepared = prepare(root, &tool, &windows, MEMORY_BYTES).unwrap();
     assert!(prepared.files["exact.png"].ends_with("@windows/exact.png"));
     assert_eq!(prepared.files["shared.png"].extension().unwrap(), "webp");
-    assert!(!vita.collect(&resources).unwrap().contains_key("shared.png"));
+    assert!(
+        !resource_files::selected(&resources, &vita)
+            .unwrap()
+            .contains_key("shared.png")
+    );
 }
 
 #[test]
@@ -637,8 +646,7 @@ fn development_uses_lazy_or_prepared_resources_without_publishing_an_index() {
     .unwrap();
     assert!(prepared.is_none());
     assert!(!directory.path().join("build").exists());
-    let (assets, files) =
-        crate::playback::prepare_assets(directory.path(), None, "desktop").unwrap();
+    let (assets, files) = crate::playback::prepare_assets(directory.path(), None, &target).unwrap();
     assert_eq!(assets, directory.path().join("resources"));
     assert!(files.is_none());
     let root = directory.path();
@@ -729,7 +737,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
                 directory: root.join("resources"),
             }],
             text: Vec::new(),
-            resource_target: target.as_str().into(),
+            resource_target: target.clone(),
             pack_bytes: (4 << 20).try_into().unwrap(),
             runtime: Some(crate::distribution::Runtime::Executable(player.clone())),
         };

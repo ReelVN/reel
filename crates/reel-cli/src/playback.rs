@@ -1,8 +1,11 @@
 //! Shared entry for author commands and the exported platform player.
+use reel_engine::aside::{source::CompiledStory, visual_plan::VisualPlan};
+use reel_package::resource_target::ResourceTarget;
 use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 fn project_resources(path: &Path) -> io::Result<Option<PathBuf>> {
@@ -20,12 +23,11 @@ type ResourceFiles = BTreeMap<String, PathBuf>;
 pub fn prepare_assets(
     project_root: &Path,
     explicit: Option<PathBuf>,
-    resource_target: &str,
+    target: &ResourceTarget,
 ) -> io::Result<(PathBuf, Option<ResourceFiles>)> {
-    let target = reel_package::resource_target::ResourceTarget::parse(resource_target)?;
     let root = explicit.unwrap_or_else(|| project_root.join("resources"));
     let prepared =
-        crate::resource_conversion::prepare_directory_if_configured(project_root, &root, &target)?;
+        crate::resource_conversion::prepare_directory_if_configured(project_root, &root, target)?;
     Ok((root, prepared.map(|prepared| prepared.files)))
 }
 
@@ -34,18 +36,16 @@ pub fn prepare_assets(
 pub fn prepare_story_assets(
     project_root: &Path,
     explicit: Option<PathBuf>,
-    resource_target: &str,
+    target: &ResourceTarget,
     effects: &reel_engine::aside::source::EffectProducts,
 ) -> io::Result<(PathBuf, Option<ResourceFiles>)> {
-    let (root, files) = prepare_assets(project_root, explicit, resource_target)?;
+    let (root, files) = prepare_assets(project_root, explicit, target)?;
     if effects.is_empty() {
         return Ok((root, files));
     }
     let mut files = match files {
         Some(files) => files,
-        None if root.is_dir() => {
-            reel_package::resource_target::ResourceTarget::parse(resource_target)?.collect(&root)?
-        }
+        None if root.is_dir() => crate::resource_files::selected(&root, target)?,
         None => BTreeMap::new(),
     };
     crate::prepare_effects::merge(
@@ -59,11 +59,33 @@ pub fn prepare_story_assets(
     Ok((root, Some(files)))
 }
 
+/// Refresh source preview hints for the actual selected or prepared resources.
+pub fn select_story_image_hints(
+    story: &mut CompiledStory,
+    root: &Path,
+    target: &ResourceTarget,
+    files: Option<&ResourceFiles>,
+) {
+    story.visual_plan = if let Some(files) = files {
+        VisualPlan::compile_with_filter(
+            &story.program,
+            reel_package::MAX_VISUAL_PLAN_BYTES,
+            |path| files.contains_key(path),
+        )
+    } else {
+        crate::directory_visual_plan(
+            &story.program,
+            &target.clone().directory(root.to_path_buf()),
+        )
+    }
+    .map(Arc::new);
+}
+
 pub fn run(
     path: &Path,
     assets: Option<PathBuf>,
     saves: Option<PathBuf>,
-    resource_target: String,
+    resource_target: ResourceTarget,
 ) -> Result<(), String> {
     let (story, mut options) = load(path, assets, resource_target)?;
     options.save_directory = saves;
@@ -76,7 +98,7 @@ pub fn run(
 pub fn load(
     path: &Path,
     assets: Option<PathBuf>,
-    resource_target: String,
+    resource_target: ResourceTarget,
 ) -> Result<
     (
         reel_engine::aside::source::CompiledStory,
@@ -105,7 +127,7 @@ pub fn load(
     options.asset_packages = Some(loaded.packages);
     options.asset_overlay = assets;
     options.catalogs = std::sync::Arc::new(loaded.catalogs);
-    options.resource_target = resource_target;
+    options.resource_target = resource_target.as_str().to_owned();
     options.resource_files = resource_files;
     Ok((story, options))
 }
@@ -122,7 +144,7 @@ pub fn standalone(executable: &Path, saves: Option<PathBuf>) -> Result<(), Strin
     let (story, mut options) = load(
         &root.join(reel_package::distribution::MAIN_PACKAGE),
         None,
-        std::env::consts::OS.into(),
+        ResourceTarget::default(),
     )?;
     options.save_directory = Some(saves);
     if let Some(identity) = identity {
@@ -169,7 +191,7 @@ mod tests {
         let package = root.join("build/debug/game.asb");
         fs::write(&package, artifact.encode(None).unwrap()).unwrap();
         let overlay = |path: &Path, explicit| {
-            load(path, explicit, std::env::consts::OS.into())
+            load(path, explicit, ResourceTarget::default())
                 .unwrap()
                 .1
                 .asset_overlay
@@ -186,7 +208,7 @@ mod tests {
             overwrite: false,
             resources: vec![],
             text: vec![],
-            resource_target: std::env::consts::OS.into(),
+            resource_target: ResourceTarget::default(),
             pack_bytes: 4096.try_into().unwrap(),
             runtime: None,
         };

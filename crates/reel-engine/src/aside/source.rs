@@ -317,7 +317,6 @@ pub enum SourceError {
     #[cfg(not(target_os = "vita"))]
     Lowering(Box<aside_compiler::lowering::Error>),
     Format(bc::Error),
-    Resume(aside_vm::resume::ResumeError),
     Entry,
     #[cfg(not(target_os = "vita"))]
     ProjectAnalysis(aside_compiler::semantic::ProjectAnalysis),

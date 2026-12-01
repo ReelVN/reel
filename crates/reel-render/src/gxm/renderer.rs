@@ -248,11 +248,6 @@ impl Backend {
     pub fn native_memory_usage(&self) -> Result<super::MemoryUsage, GpuError> {
         self.context.memory_usage().map_err(native_error)
     }
-    /// Completed geometry capacity, including allocation metadata, retained as
-    /// an evictable subset of `usage().transient` in the transient budget.
-    pub fn cached_geometry_bytes(&self) -> u64 {
-        self.geometry.bytes()
-    }
     /// Drain all submitted work before releasing a departed player's resources.
     /// Call only after that player and its captures have been dropped. The native
     /// device and offline programs remain owned by this backend for the next player.

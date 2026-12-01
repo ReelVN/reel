@@ -72,7 +72,7 @@ fn inferred_speech_has_a_resume_point_without_explicit_markers() {
         "inferred-speech.aside",
     )
     .unwrap();
-    let [flow] = checked.compilation.resume.flows.as_slice() else {
+    let [flow] = checked.compilation.resume.table().flows.as_slice() else {
         panic!("expected one declared flow");
     };
     assert_eq!(flow.points.len(), 1);
@@ -91,7 +91,7 @@ fn stable_stack_is_available_after_debug_release_and_external_text_reencoding() 
             Default::default(),
         )
         .unwrap();
-        assert_eq!(package.resume().table(), &checked.compilation.resume);
+        assert_eq!(package.resume().table(), checked.compilation.resume.table());
         assert_eq!(package.resume().table().flows.len(), 2);
         if profile == BuildProfile::Release {
             assert!(package.program().package().sources.is_empty());
@@ -204,7 +204,7 @@ fn state_declarations_survive_asb_without_story_flows() {
         "state-only.aside",
     )
     .unwrap();
-    let table = &checked.compilation.resume;
+    let table = checked.compilation.resume.table();
     assert!(table.flows.is_empty());
     assert_eq!(table.states.len(), 1);
     assert!(table.root.is_some());

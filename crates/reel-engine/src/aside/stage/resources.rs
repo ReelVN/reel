@@ -600,28 +600,19 @@ impl StageBinding {
         self.types.mark(heap, value, type_name)?;
         Ok((id, value))
     }
-    fn resource_shell(
+    pub(super) fn initialize_node_properties(
         &mut self,
         heap: &mut Heap,
+        value: Value,
+        fields: Value,
         shape: shape::Shape,
-    ) -> Result<Value, AdapterError> {
-        let mut values = schema::properties(shape)
-            .iter()
-            .map(|p| default_value(heap, p.parameter().default.as_ref()))
-            .collect::<Result<Vec<_>, _>>()?;
-        values.extend(defaults::layout(heap)?);
-        let fields = heap.alloc_table()?;
-        for (index, (name, value)) in names(shape).zip(values).enumerate() {
-            let key = self.property_key(heap, name)?;
-            heap.table_store(fields, index as u32, key, value)?;
-        }
-        let children = heap.alloc_array(&[])?;
-        let type_name = registry::node_type(schema::symbol(shape)).unwrap();
-        let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
-        let offset = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
+        offset: u32,
+        enabled: bool,
+    ) -> Result<(), AdapterError> {
         for (i, &name) in interaction::Field::NAMES.iter().enumerate() {
             let key = self.property_key(heap, name)?;
-            heap.table_store(fields, offset + i as u32, key, Value::bool(false))?;
+            let state = i == interaction::Field::Disabled.index() && !enabled;
+            heap.table_store(fields, offset + i as u32, key, Value::bool(state))?;
         }
         heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
         if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
@@ -652,9 +643,31 @@ impl StageBinding {
                 offset + interaction::Field::NAMES.len() as u32,
             )?;
         }
-        for field in schema::writable(shape) {
+        for field in shape.writable_fields() {
             heap.require_writable_property(PropertyId { host: value, field })?;
         }
+        Ok(())
+    }
+    fn resource_shell(
+        &mut self,
+        heap: &mut Heap,
+        shape: shape::Shape,
+    ) -> Result<Value, AdapterError> {
+        let mut values = schema::properties(shape)
+            .iter()
+            .map(|p| default_value(heap, p.parameter().default.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
+        values.extend(defaults::layout(heap)?);
+        let fields = heap.alloc_table()?;
+        for (index, (name, value)) in names(shape).zip(values).enumerate() {
+            let key = self.property_key(heap, name)?;
+            heap.table_store(fields, index as u32, key, value)?;
+        }
+        let children = heap.alloc_array(&[])?;
+        let type_name = registry::node_type(schema::symbol(shape)).unwrap();
+        let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
+        let offset = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
+        self.initialize_node_properties(heap, value, fields, shape, offset, true)?;
         self.scene.create(
             NodeKind::Stack,
             reel_ui::stage::NodeProps::default(),

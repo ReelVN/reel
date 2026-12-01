@@ -234,17 +234,9 @@ pub fn compile_story_for_target(
     let entry = compiled.metadata.functions[function_index]
         .output
         .ok_or(SourceError::Entry)?;
-    let resume = compiled
-        .program
-        .verify_resume(
-            compiled.resume,
-            crate::aside::source::types(),
-            Default::default(),
-        )
-        .map_err(SourceError::Resume)?;
     let story = CompiledStory {
         program: compiled.program,
-        resume,
+        resume: compiled.resume,
         initializer: compiled.entry,
         entry,
         catalogs,

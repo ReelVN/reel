@@ -153,7 +153,7 @@ fn single_module_root_uses_the_proven_global_initializer_function() {
         lowering::Options::default(),
     )
     .unwrap();
-    let root = compiled.resume.root.as_ref().unwrap();
+    let root = compiled.resume.table().root.as_ref().unwrap();
     let package = compiled.program.package();
     assert_eq!(
         package.symbols[package.functions[root.function.index()].name.index()],
@@ -166,10 +166,7 @@ fn single_module_root_uses_the_proven_global_initializer_function() {
             .flat_map(|m| &m.globals)
             .all(|g| g.linked_function.is_none())
     );
-    let checked = compiled
-        .program
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
-        .unwrap();
+    let checked = compiled.resume;
     assert_eq!(checked.table().states.len(), 1);
 }
 
@@ -189,10 +186,7 @@ fn value_contracts_keep_state_field_identity_across_record_reordering() {
         "#
         ))
         .unwrap();
-        let checked = compiled
-            .program
-            .verify_resume(compiled.resume, &[], ResumeLimits::default())
-            .unwrap();
+        let checked = compiled.resume;
         let state = checked
             .normalized_state_contracts(&[], ResumeLimits::default())
             .unwrap();
@@ -218,10 +212,7 @@ fn optional_record_presence_has_a_stable_state_contract() {
         "#,
     )
     .unwrap();
-    let verified = compiled
-        .program
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
-        .unwrap();
+    let verified = compiled.resume;
     let state = verified
         .normalized_state_contracts(&[], ResumeLimits::default())
         .unwrap();
@@ -241,8 +232,8 @@ fn optional_record_presence_has_a_stable_state_contract() {
 fn static_declarations_roundtrip_metadata_and_register_current_classes_without_native_stubs() {
     let compiled = compile(SOURCE).unwrap();
     assert!(compiled.program.package().natives.is_empty());
-    assert!(!compiled.resume.is_empty());
-    assert!(compiled.resume.flows.is_empty());
+    assert!(!compiled.resume.table().is_empty());
+    assert!(compiled.resume.table().flows.is_empty());
     assert!(
         !compiled
             .program
@@ -251,7 +242,7 @@ fn static_declarations_roundtrip_metadata_and_register_current_classes_without_n
             .iter()
             .any(|c| matches!(c,bc::Const::Utf8(s)if s=="profile"||s=="points"))
     );
-    let metadata = serde_json::to_vec(&compiled.resume).unwrap();
+    let metadata = serde_json::to_vec(compiled.resume.table()).unwrap();
     let table: ResumeTable = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(table.version, 1);
     let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
@@ -309,7 +300,7 @@ fn static_declarations_roundtrip_metadata_and_register_current_classes_without_n
 #[test]
 fn declaration_contracts_reject_forged_locators_and_source_errors() {
     let compiled = compile(SOURCE).unwrap();
-    let mut table = compiled.resume.clone();
+    let mut table = compiled.resume.table().clone();
     table.states[0].class.nominal = bc::TypeId(u32::MAX);
     assert!(
         compiled
@@ -369,7 +360,13 @@ fn declaration_contracts_reject_forged_locators_and_source_errors() {
             .expect_err("invalid contract");
         assert!(error.contains(expected), "expected {expected}: {error}");
     }
-    assert!(compile("fn ordinary(){1}").unwrap().resume.is_empty());
+    assert!(
+        compile("fn ordinary(){1}")
+            .unwrap()
+            .resume
+            .table()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -393,19 +390,18 @@ fn root_infers_an_imported_class_with_the_same_schema_as_explicit_state() {
         },
     ];
     let inferred = compile_modules(&inputs, 1).unwrap();
-    assert_eq!(inferred.resume.version, 1);
-    assert_eq!(inferred.resume.states.len(), 1);
-    let root = inferred.resume.root.as_ref().unwrap();
+    assert_eq!(inferred.resume.table().version, 1);
+    assert_eq!(inferred.resume.table().states.len(), 1);
+    let root = inferred.resume.table().root.as_ref().unwrap();
     assert_eq!(root.state.name, "game.state");
-    inferred
-        .program
-        .verify_resume(inferred.resume.clone(), &[], ResumeLimits::default())
-        .unwrap();
 
     inputs[1].source = format!(r#"{}state(State, "game.state");"#, inputs[1].source).into();
     let explicit = compile_modules(&inputs, 1).unwrap();
-    assert_eq!(inferred.resume.states, explicit.resume.states);
-    assert_eq!(inferred.resume.root, explicit.resume.root);
+    assert_eq!(
+        inferred.resume.table().states,
+        explicit.resume.table().states
+    );
+    assert_eq!(inferred.resume.table().root, explicit.resume.table().root);
 }
 
 #[test]
@@ -415,10 +411,7 @@ fn module_aliases_merge_inherited_contracts_and_required_fields() {
         SourceModule{canonical_path:"game".into(),source_path:None,version:"1".into(),source:r#"use data::Base as Parent;use std::resume::{state,root};class State:Parent{let value:any=null;}state(State,"state");fn main(value:State=State()){value}root(main,"game");"#.into()},
     ];
     let compiled = compile_modules(&inputs, 1).unwrap();
-    let table = compiled
-        .program
-        .verify_resume(compiled.resume, &[], ResumeLimits::default())
-        .unwrap();
+    let table = compiled.resume;
     let contracts = table
         .normalized_state_contracts(&[], ResumeLimits::default())
         .unwrap();
@@ -436,10 +429,7 @@ fn module_aliases_merge_inherited_contracts_and_required_fields() {
 #[test]
 fn automatic_registration_defers_global_reads_and_releases_cancelled_roots() {
     let compiled = compile(SOURCE).unwrap();
-    let checked = compiled
-        .program
-        .verify_resume(compiled.resume.clone(), &[], ResumeLimits::default())
-        .unwrap();
+    let checked = compiled.resume;
     let mut vm = Vm::load(
         compiled.program.clone(),
         bc::RuntimeSupport::default(),
@@ -483,15 +473,11 @@ fn normalized_baseline_ignores_source_names_layout_and_function_positions() {
         fn current(value:RenamedSecond=RenamedSecond()){value}root(current,"game");
     "#).unwrap();
     let a = a
-        .program
-        .verify_resume(a.resume, &[], ResumeLimits::default())
-        .unwrap()
+        .resume
         .normalized_state_contracts(&[], ResumeLimits::default())
         .unwrap();
     let b = b
-        .program
-        .verify_resume(b.resume, &[], ResumeLimits::default())
-        .unwrap()
+        .resume
         .normalized_state_contracts(&[], ResumeLimits::default())
         .unwrap();
     assert_eq!(a, b);

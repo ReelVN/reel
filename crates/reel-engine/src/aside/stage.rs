@@ -849,71 +849,14 @@ impl StageBinding {
             }
         }
         let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
-        for (offset, &name) in interaction::Field::NAMES.iter().enumerate() {
-            let key = self.property_key(heap, name)?;
-            let state = offset == interaction::Field::Disabled.index() && !props.enabled;
-            heap.table_store(
-                fields,
-                (field_count + offset) as u32,
-                key,
-                Value::bool(state),
-            )?;
-        }
-        heap.observe_host_properties(
+        self.initialize_node_properties(
+            heap,
             value,
+            fields,
+            shape,
             field_count as u32,
-            interaction::Field::NAMES.len() as u32,
+            props.enabled,
         )?;
-        let extra_fields = interaction::Field::NAMES.len();
-        if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
-            for (i, name) in text_input::METRICS.into_iter().enumerate() {
-                let key = self.property_key(heap, name)?;
-                heap.table_store(
-                    fields,
-                    text_input::metrics() + i as u32,
-                    key,
-                    if i < 2 {
-                        Value::int(0)
-                    } else {
-                        Value::bool(false)
-                    },
-                )?;
-            }
-            heap.observe_host_properties(
-                value,
-                text_input::metrics(),
-                text_input::METRICS.len() as u32,
-            )?;
-        }
-        if symbol == "reel::scroll" {
-            self.initialize_scroll_metrics(
-                heap,
-                value,
-                fields,
-                (field_count + extra_fields) as u32,
-            )?;
-            for field in [scroll::ScrollField::X, scroll::ScrollField::Y] {
-                heap.require_writable_property(PropertyId {
-                    host: value,
-                    field: field.index() as u32,
-                })?;
-            }
-        }
-        let control_field = match symbol {
-            "reel::slider" => Some(controls::SliderField::Value.index()),
-            "reel::toggle" | "reel::checkbox" => Some(controls::ToggleField::Value.index()),
-            "reel::radio" => Some(controls::RadioField::Value.index()),
-            "reel::text_input" | "reel::text_area" => {
-                Some(text_input::TextInputField::Value.index())
-            }
-            _ => None,
-        };
-        if let Some(field) = control_field {
-            heap.require_writable_property(PropertyId {
-                host: value,
-                field: field as u32,
-            })?;
-        }
 
         for (field, &argument) in raw_args.iter().take(field_count).enumerate() {
             if heap.is_property_ref(argument) {

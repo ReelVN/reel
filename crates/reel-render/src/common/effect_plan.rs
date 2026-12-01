@@ -1,7 +1,5 @@
 //! Shared parameter, coordinate and resource admission for prepared effects.
 pub(crate) mod implicit_mesh;
-#[cfg(all(test, feature = "profiling"))]
-pub(crate) mod raster_scale;
 #[cfg(test)]
 mod raster_tests;
 pub(crate) mod roi;
@@ -257,15 +255,6 @@ pub(crate) fn source_layout(
         });
     }
     let size = extent.map(|v| v.ceil().max(1.) as u32);
-    #[cfg(all(test, feature = "profiling"))]
-    let size = raster_scale::select(size, max_dimension);
-    #[cfg(all(test, feature = "profiling"))]
-    let size = raster_scale::testing::orientation_grid(
-        size,
-        [bounds.width().max(0.), bounds.height().max(0.)],
-        physical,
-        max_dimension,
-    );
     Ok(layout_for_size(effect, effect_to_frame, size))
 }
 

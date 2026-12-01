@@ -69,7 +69,6 @@ fn parameter_layout_bytes(program: &VerifiedProgram) -> usize {
         - program.native_function_capacity_bytes()
         - program.native_call_capacity_bytes()
         - program.compact_derived_capacity_bytes()
-        - program.scalar_suffix_capacity_bytes()
         - program.scalar_entry_capacity_bytes()
         - program.text_match_capacity_bytes()
 }

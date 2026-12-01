@@ -112,7 +112,8 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
     };
     let cache = if let SourceCommand::Dev(args) = &command {
         progress.phase("Checking development cache");
-        let cache = reel_cli::development::Cache::probe(Path::new("."), command.target()).ok();
+        let cache =
+            reel_cli::development::Cache::probe(Path::new("."), command.target().as_str()).ok();
         if let Some(cache) = &cache
             && let Some(story) = cache.read()
         {
@@ -252,7 +253,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
             let manifest = reel_cli::prepare_effects::prepare(
                 &loaded.project_root,
                 &checked.effects,
-                reel_cli::prepare_effects::Target::for_export(&args.resource_target),
+                reel_cli::prepare_effects::Target::for_export(args.resource_target.as_str()),
             )
             .and_then(|effects| reel_cli::prepare_effects::archive(&effects, &archive_directory))
             .and_then(|effects| {
@@ -309,7 +310,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
             };
             let default_output = args.output.is_none();
             let vita_vpk =
-                args.settings.release && args.resource_target == "vita" && !args.data_only;
+                args.settings.release && args.resource_target.as_str() == "vita" && !args.data_only;
             let resources = if args.resources.is_empty()
                 && args.text.is_empty()
                 && loaded.project_root.join("resources").is_dir()
@@ -326,7 +327,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                     loaded
                         .project_root
                         .join("dist")
-                        .join(&args.resource_target)
+                        .join(args.resource_target.as_str())
                         .join(profile.name())
                 }),
                 overwrite: default_output || args.settings.overwrite,
@@ -475,10 +476,9 @@ fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8>
     let mut progress = progress::Progress::new(json_format);
     progress.phase("Preparing resources");
     let result = reel_cli::project::locate(Path::new(".")).and_then(|project| {
-        let target = reel_package::resource_target::ResourceTarget::parse(&args.resource_target)?;
         reel_cli::resource_conversion::prepare_project_with_limit(
             &project.root,
-            &target,
+            &args.resource_target,
             args.memory_bytes.get(),
         )
     });
@@ -487,7 +487,7 @@ fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8>
             progress.finish("Prepared resources");
             if json_format {
                 report_json(
-                    &json!({"schema_version":1,"status":"prepared","resource_target":args.resource_target,
+                    &json!({"schema_version":1,"status":"prepared","resource_target":args.resource_target.as_str(),
                     "resources":prepared.files.len(),"index":prepared.index,"report":prepared.report}),
                 )?;
             } else {
@@ -495,7 +495,7 @@ fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8>
                     io::stdout().lock(),
                     "Prepared {} resources for {} ({} converted, {} reused, {} unchanged; {} payload bytes)",
                     prepared.files.len(),
-                    args.resource_target,
+                    args.resource_target.as_str(),
                     prepared.report.converted,
                     prepared.report.reused,
                     prepared.report.unchanged,
@@ -608,7 +608,7 @@ fn source_error(
 }
 
 fn launch_development(
-    story: reel_engine::aside::source::CompiledStory,
+    mut story: reel_engine::aside::source::CompiledStory,
     project: &Path,
     playback: &commands::Playback,
     progress: &mut progress::Progress,
@@ -628,10 +628,20 @@ fn launch_development(
             return Ok(1);
         }
     };
+    // Preparing the default resource directory preserves its author-facing
+    // keys. A different source root needs its own hints.
+    if playback.assets.is_some() {
+        reel_cli::playback::select_story_image_hints(
+            &mut story,
+            &assets,
+            &playback.resource_target,
+            resource_files.as_ref(),
+        );
+    }
     let mut options = reel_player::player::PlayerOptions::default();
     options.assets.root = assets;
     options.save_directory = playback.save_directory.clone();
-    options.resource_target = playback.resource_target.clone();
+    options.resource_target = playback.resource_target.as_str().to_owned();
     options.resource_files = resource_files;
     progress.finish(status);
     match reel_cli::playback::launch(story, options) {
