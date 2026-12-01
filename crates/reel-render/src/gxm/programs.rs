@@ -14,63 +14,81 @@ pub(super) struct Quad<'a> {
     pub scissor: Option<[u32; 4]>,
 }
 
-const NAMES: &[&str] = &[
-    "u_image",
-    "u_chroma_u",
-    "u_chroma_v",
-    "u_dimensions",
-    "u_yuv_transposed",
-    "u_output_size",
-    "u_repeat",
-    "u_appearance[0]",
-    "u_video[0]",
-    "u_video_kind",
-    "u_image_flip",
-    "u_coverage",
-    "u_source",
-    "u_source_uv",
-    "u_mask_uv",
-    "u_backdrop_uv",
-    "u_expression_uv",
-    "u_mask",
-    "u_backdrop",
-    "u_expression",
-    "u_params",
-    "u_invert",
-    "u_blend",
-    "u_has_expression",
-    "u_ops[0]",
-    "u_texels[0]",
-    "u_dimensions[0]",
-    "u_uv0",
-    "u_uv1",
-    "u_values",
-    "u_flags",
-    "u_count",
-    "u_image0",
-    "u_image1",
-    "u_image2",
-    "u_image3",
-    "u_texels",
-    "u_coordinates",
-    "u_sample_flags",
-    "u_step0",
-    "u_step1",
-    "u_step2",
-    "u_step3",
-    "u_step4",
-    "u_step5",
-    "u_step6",
-    "u_step7",
-    "u_coordinates[0]",
-    "u_fetches[0]",
-    "u_seed0",
-    "u_seed1",
-    "u_origin",
-    "u_origins[0]",
-    "u_quad_rect",
-    "u_quad_scale",
-];
+macro_rules! gxm_uniforms {
+    ($($variant:ident => $name:literal,)*) => {
+        #[repr(usize)]
+        #[derive(Clone, Copy)]
+        enum UniformSlot {
+            $($variant,)*
+        }
+        const NAMES: &[&str] = &[$($name,)*];
+        #[inline(always)]
+        fn uniform_index(name: &str) -> usize {
+            match name {
+                $($name => UniformSlot::$variant as usize,)*
+                _ => panic!("known uniform"),
+            }
+        }
+    };
+}
+
+gxm_uniforms! {
+    Image => "u_image",
+    ChromaU => "u_chroma_u",
+    ChromaV => "u_chroma_v",
+    Dimensions => "u_dimensions",
+    YuvTransposed => "u_yuv_transposed",
+    OutputSize => "u_output_size",
+    Repeat => "u_repeat",
+    Appearance => "u_appearance[0]",
+    Video => "u_video[0]",
+    VideoKind => "u_video_kind",
+    ImageFlip => "u_image_flip",
+    Coverage => "u_coverage",
+    Source => "u_source",
+    SourceUv => "u_source_uv",
+    MaskUv => "u_mask_uv",
+    BackdropUv => "u_backdrop_uv",
+    ExpressionUv => "u_expression_uv",
+    Mask => "u_mask",
+    Backdrop => "u_backdrop",
+    Expression => "u_expression",
+    Params => "u_params",
+    Invert => "u_invert",
+    Blend => "u_blend",
+    HasExpression => "u_has_expression",
+    Ops => "u_ops[0]",
+    TexelsArray => "u_texels[0]",
+    DimensionsArray => "u_dimensions[0]",
+    Uv0 => "u_uv0",
+    Uv1 => "u_uv1",
+    Values => "u_values",
+    Flags => "u_flags",
+    Count => "u_count",
+    Image0 => "u_image0",
+    Image1 => "u_image1",
+    Image2 => "u_image2",
+    Image3 => "u_image3",
+    Texels => "u_texels",
+    Coordinates => "u_coordinates",
+    SampleFlags => "u_sample_flags",
+    Step0 => "u_step0",
+    Step1 => "u_step1",
+    Step2 => "u_step2",
+    Step3 => "u_step3",
+    Step4 => "u_step4",
+    Step5 => "u_step5",
+    Step6 => "u_step6",
+    Step7 => "u_step7",
+    CoordinatesArray => "u_coordinates[0]",
+    FetchesArray => "u_fetches[0]",
+    Seed0 => "u_seed0",
+    Seed1 => "u_seed1",
+    Origin => "u_origin",
+    OriginsArray => "u_origins[0]",
+    QuadRect => "u_quad_rect",
+    QuadScale => "u_quad_scale",
+}
 pub(super) type Values<'a> = SmallVec<[UniformValue<'a>; 24]>;
 #[path = "programs/paint.rs"]
 mod paint;
@@ -129,25 +147,27 @@ impl Shader {
         let uniforms = std::array::from_fn(|index| program.uniform(NAMES[index]));
         Ok(Self { program, uniforms })
     }
+    #[inline(always)]
     fn uniform(&self, name: &str) -> Option<&Uniform> {
-        self.uniforms[NAMES
-            .iter()
-            .position(|&candidate| candidate == name)
-            .expect("known uniform")]
-        .as_ref()
+        self.uniforms[uniform_index(name)].as_ref()
     }
+    #[inline(always)]
     pub fn float<'a>(&'a self, name: &str, value: f32) -> Option<UniformValue<'a>> {
         self.uniform(name).map(|u| UniformValue::Float(u, value))
     }
+    #[inline(always)]
     pub fn int<'a>(&'a self, name: &str, value: i32) -> Option<UniformValue<'a>> {
         self.uniform(name).map(|u| UniformValue::Int(u, value))
     }
+    #[inline(always)]
     pub fn vec2<'a>(&'a self, name: &str, value: [f32; 2]) -> Option<UniformValue<'a>> {
         self.uniform(name).map(|u| UniformValue::Vec2(u, value))
     }
+    #[inline(always)]
     pub fn vec4<'a>(&'a self, name: &str, value: [f32; 4]) -> Option<UniformValue<'a>> {
         self.uniform(name).map(|u| UniformValue::Vec4(u, value))
     }
+    #[inline(always)]
     pub fn array<'a>(&'a self, name: &str, value: &'a [[f32; 4]]) -> Option<UniformValue<'a>> {
         self.uniform(name)
             .map(|u| UniformValue::Vec4Array(u, value))

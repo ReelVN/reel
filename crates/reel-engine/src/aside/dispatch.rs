@@ -1,5 +1,8 @@
 //! Native operation dispatch and source diagnostics.
 use super::*;
+use smallvec::SmallVec;
+
+type HostArgs = SmallVec<[Value; 16]>;
 
 impl SessionVm {
     pub fn dispatch(
@@ -39,7 +42,7 @@ impl SessionVm {
                         required_work: 5,
                     });
                 }
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let origin = self.stage_origin(ticket);
                 let value = self.stage.dispatch(
                     &mut self.vm,
@@ -131,7 +134,7 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             "reel::linear_gradient" => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let value = gradients::create(self.vm.heap_mut(), &args, self.read_limit)?;
                 self.stage
                     .types
@@ -141,7 +144,7 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             "reel::appearance" => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let value = stage::interaction_appearance::create(
                     self.vm.heap_mut(),
                     &args,
@@ -155,7 +158,7 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             "reel::image_skin" => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let value = stage::image_skin::create(&self.stage, self.vm.heap_mut(), &args)?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
@@ -175,7 +178,7 @@ impl SessionVm {
                 "texture sampling is evaluated inside a compiled effect",
             )),
             "reel::effect" => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let function = self.vm.unbound_function(args[0])?;
                 let definition =
                     self.stage
@@ -196,7 +199,7 @@ impl SessionVm {
                 "fragment sampling is evaluated inside a compiled effect",
             )),
             name if name.starts_with("reel::mask::") => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let value = masks::create(self.vm.heap_mut(), &name[12..], &args, self.read_limit)?;
                 self.stage
                     .types
@@ -424,7 +427,7 @@ impl SessionVm {
                 }
             }
             "reel::tween" | "reel::repeat" | "reel::delay" => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let value = match symbol {
                     "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
                     "reel::tween" => activity::action::tween(
@@ -594,7 +597,7 @@ impl SessionVm {
             | "reel::stack"
             | "reel::cursor"
             | "reel::stage::replace" => {
-                let arguments = self.vm.host_arguments(ticket)?.to_vec();
+                let arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let origin = self.stage_origin(ticket);
                 let value = self.stage.dispatch(
                     &mut self.vm,
