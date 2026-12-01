@@ -88,7 +88,7 @@ Separate ledgers govern the VM heap, CPU input/decode/output, metadata, GPU resi
 
 ## 5. Stage, layout, reactivity, and text
 
-Each stage node has at most one logical parent. Constructors return unattached nodes; `add`, `stage.replace`, `remove`, `move`, and `reparent` mutate topology transactionally after validation, preserving node identity, callbacks, focus, activities, and media. `layered_image` composes bound image layers by array slot while reusing unchanged positions.
+Each stage node has at most one logical parent. Constructors return unattached nodes. `add` attaches a child and `stage.replace` installs a new root, retiring the former tree. `remove` retires the removed subtree. `move` reorders a child under its current parent and `reparent` transfers an attached subtree while preserving node identity, callbacks, and node-owned activities and media. Input eligibility follows the new ancestry. Topology changes commit after validation and preparation. `layered_image` composes bound image layers by array slot while reusing unchanged positions.
 
 Stage projection tracks weak dependencies on node properties, shared effects, and scoped overlays via a bounded VM write log. Object retirement disconnects all dependent subscriptions in one pass. Fixed layouts use `stack`; flex and grid containers use Taffy; the logical canvas maps to the physical display via contain fitting. `camera` and `camera_plane` project world layers onto viewports while allowing HUD layers outside the camera.
 
@@ -130,11 +130,11 @@ Media streams publish soft deadlines from buffered playback duration so real-tim
 
 ### Resource prefetch contract
 
-Prefetching uses a single prioritized hint consumer in the player (`Visible > Explicit > AutoLookahead`), capped to a bounded share of the resident asset budget, with automatic suspension during fast-forward and short-lived decoded retention across scene transitions:
+The player gives visible demand priority over prefetch reads. Explicit hints fill the bounded prediction list ahead of build-time lookahead. Speculative images use a bounded share of the resident asset budget, and recently decoded images may be reused briefly across scene transitions. Fast-forward suspends the prediction list.
 
 1. **Explicit hints (`assets.prefetch` / `scope.prefetch`)**: Non-blocking, best-effort hints from author scripts, data-driven dialogue engines, dynamic asset tables, or 2D minigames. Scope-bound hints withdraw automatically on scope exit; explicit hints carry no persistent checkpoint state and never fail gameplay on load failure.
 2. **Structural UI prefetch**: Inactive `image_skin` interaction states, active `stage.transition` masks, approaching fixed-size images, and virtual list / tile viewport overscan.
-3. **Lightweight build-time literal lookahead**: A compact package lookup table recording resource-manifest-matching string literals near upcoming story wait sites and page factories—using no runtime bytecode interpretation or VM register/heap introspection.
+3. **Lightweight build-time literal lookahead**: The build records image-like string literals near story wait sites and page factories in a compact package table. The player looks up hints by function and wait location, leaving path resolution to the normal resource loader.
 
 Audio mixing and playback run through `reel-audio` and `reel-media` (`AudioOut` on Vita, CPAL on desktop). The real-time audio callback must never allocate, perform file I/O, or wait on the main thread; retired sounds and renderers drop via bounded lock-free queues on background maintenance threads. Video decoding runs through bounded decoder factories (`AvPlayer` zero-copy NV12 on Vita; software decoding on desktop) synchronized to the audio or session clock. See [reel-media](../crates/reel-media/src/lib.rs) and [reel-audio](../crates/reel-audio/src/lib.rs).
 

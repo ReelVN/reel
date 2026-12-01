@@ -8,6 +8,38 @@ pub(crate) enum Proof {
     Owned(GroupPlan),
     Shared(Arc<Cached>),
 }
+impl Proof {
+    pub(crate) fn for_stream(
+        cached: Option<Self>,
+        drawing: &FrameDrawing,
+        commands: &[FrameCommand],
+        offset: Option<usize>,
+        transitions_enabled: bool,
+        capture: bool,
+        reserve: impl FnMut(u64) -> Result<(), GpuError>,
+    ) -> Result<Self, GpuError> {
+        if let Some(proof) = cached {
+            return Ok(proof);
+        }
+        GroupPlan::new(
+            commands,
+            offset,
+            drawing
+                .transitions()
+                .iter()
+                .filter(|_| transitions_enabled)
+                .map(|transition| transition.commands.clone()),
+            drawing
+                .capture_exclusions()
+                .iter()
+                .filter(|_| capture)
+                .cloned(),
+            reserve,
+        )
+        .map(Self::Owned)
+    }
+}
+
 impl std::ops::Deref for Proof {
     type Target = GroupPlan;
     fn deref(&self) -> &GroupPlan {

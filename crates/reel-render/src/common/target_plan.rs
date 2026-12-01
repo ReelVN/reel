@@ -408,25 +408,15 @@ fn stream<'a>(
     scratch: &mut Scratch,
     reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Stream<'a>, GpuError> {
-    let groups = if let Some(groups) = schedule.groups(commands, transitions_enabled) {
-        groups
-    } else {
-        super::scopes::Proof::Owned(crate::common::scopes::GroupPlan::new(
-            commands,
-            offset,
-            drawing
-                .transitions()
-                .iter()
-                .filter(|_| transitions_enabled)
-                .map(|t| t.commands.clone()),
-            drawing
-                .capture_exclusions()
-                .iter()
-                .filter(|_| capture)
-                .cloned(),
-            &mut *reserve,
-        )?)
-    };
+    let groups = super::scopes::Proof::for_stream(
+        schedule.groups(commands, transitions_enabled),
+        drawing,
+        commands,
+        offset,
+        transitions_enabled,
+        capture,
+        &mut *reserve,
+    )?;
     scratch.acquire(size, reserve)?;
     Ok(Stream {
         source_crop: None,

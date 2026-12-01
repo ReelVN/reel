@@ -11,31 +11,20 @@ impl Context<'_> {
         transform: Affine,
         scissor: Scissor,
     ) -> Result<Stream<'a>, GpuError> {
-        let capture = self.capture;
         let mut output = self.target()?;
         if self.programs.srgb_output.get() && !cfg!(feature = "gxm-tile-destination") {
             output.set_encoding(self.gpu, native::SurfaceEncoding::Srgb)?;
             self.targets[output.slot] = output.clone();
         }
-        let groups = if let Some(groups) = self.offscreen.groups(commands, transitions_enabled) {
-            groups
-        } else {
-            crate::common::scopes::Proof::Owned(crate::common::scopes::GroupPlan::new(
-                commands,
-                offset,
-                drawing
-                    .transitions()
-                    .iter()
-                    .filter(|_| transitions_enabled)
-                    .map(|t| t.commands.clone()),
-                drawing
-                    .capture_exclusions()
-                    .iter()
-                    .filter(|_| capture)
-                    .cloned(),
-                |bytes| self.transient(bytes),
-            )?)
-        };
+        let groups = crate::common::scopes::Proof::for_stream(
+            self.offscreen.groups(commands, transitions_enabled),
+            drawing,
+            commands,
+            offset,
+            transitions_enabled,
+            self.capture,
+            |bytes| self.transient(bytes),
+        )?;
         Ok(Stream {
             feedback_checkpoint: self.feedback_provenance.checkpoint(),
             feedback_live: false,
