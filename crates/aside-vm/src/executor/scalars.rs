@@ -25,7 +25,6 @@ pub(super) enum ScalarStep {
 enum Exit {
     Done,
     General(Opcode),
-    Unavailable,
     Budget,
     Fault(FaultKind),
 }
@@ -133,18 +132,10 @@ struct Block<'a> {
     header: Header,
     types: &'a crate::type_checks::TypeChecks,
     class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
-    #[cfg(test)]
-    work_probe: &'a WorkProbe,
     #[cfg(feature = "profiling")]
     profile: &'a step_costs::State,
     #[cfg(feature = "execution-counts")]
     execution_counts: &'a execution_counts::State,
-    #[cfg(test)]
-    single: bool,
-    #[cfg(test)]
-    general_clears: bool,
-    #[cfg(test)]
-    legacy_suffixes: bool,
     #[cfg(any(test, feature = "vm-validation-oracle"))]
     residual: Option<&'a ResidualState>,
 }
@@ -166,29 +157,6 @@ impl Header {
 }
 
 impl Vm {
-    #[inline]
-    pub(super) fn body_handoff_enabled(&self) -> bool {
-        #[cfg(test)]
-        if self.legacy_body_dispatch {
-            return false;
-        }
-        #[cfg(test)]
-        if self.work_probe.single_scalar_step || self.work_probe.legacy_script_publication {
-            return false;
-        }
-        true
-    }
-    fn body_context_enabled(&self) -> bool {
-        #[cfg(test)]
-        if self.legacy_body_context {
-            return false;
-        }
-        #[cfg(test)]
-        if self.work_probe.general_class_reads || self.work_probe.checked_class_metadata {
-            return false;
-        }
-        self.body_handoff_enabled()
-    }
     #[cfg(test)]
     pub(super) fn scalar_step(&mut self, meter: &mut Meter) -> Result<ScalarStep, VmError> {
         self.scalar_step_inner(meter, None)
@@ -230,11 +198,7 @@ impl Vm {
         };
         if !matches!(frame.phase, ScriptPhase::Body) {
             let preparation = script_preparation::is_preparation(&frame.phase);
-            #[cfg(test)]
-            let preparation = preparation && !self.work_probe.general_script_preparation;
             let named = !preparation && named_reads::eligible(frame, meter);
-            #[cfg(test)]
-            let named = named && !self.work_probe.single_named_read_step;
             return step_cost!(
                 self.step_costs,
                 Scalar,
@@ -287,96 +251,47 @@ impl Vm {
         meter: &mut Meter,
         mut now: Option<&mut dyn FnMut() -> u64>,
     ) -> Result<Exit, VmError> {
-        #[cfg(test)]
-        if self.legacy_body_clock {
-            now = None;
-        }
         let frame = working.as_deref().unwrap_or_else(|| {
             let Some(Frame::Script(frame)) = self.active.frames.data.last() else {
                 unreachable!("Body execution retains its current frame")
             };
             frame
         });
-        let synchronous = self.body_context_enabled() && frame.table_work.is_none();
-        let first = if self.body_handoff_enabled() {
-            let fetched = cursor.fetch(
-                &self.program,
-                &mut self.code_window,
-                meter,
-                #[cfg(feature = "profiling")]
-                &self.step_costs,
-            )?;
-            let Some(instruction) = fetched else {
-                return Ok(Exit::Budget);
-            };
-            if !scalar_opcode(instruction.opcode)
-                && !(synchronous && synchronous_opcode(instruction.opcode))
-            {
-                return Ok(Exit::General(instruction.opcode));
-            }
-            Some(instruction)
-        } else {
-            None
+        let synchronous = frame.table_work.is_none();
+        let fetched = cursor.fetch(
+            &self.program,
+            &mut self.code_window,
+            meter,
+            #[cfg(feature = "profiling")]
+            &self.step_costs,
+        )?;
+        let Some(instruction) = fetched else {
+            return Ok(Exit::Budget);
         };
+        if !scalar_opcode(instruction.opcode)
+            && !(synchronous && synchronous_opcode(instruction.opcode))
+        {
+            return Ok(Exit::General(instruction.opcode));
+        }
         // A fetched handoff needs only the cursor. Capture root/context fields
         // after classification, when an instruction will actually use a block.
         let header = Header::capture(frame);
         let range = frame.regs;
         let environment_range = frame.env;
-        #[cfg(test)]
-        self.work_probe
-            .scalar_windows
-            .set(self.work_probe.scalar_windows.get() + 1);
-        #[cfg(test)]
-        let (registers, environment) = if self.work_probe.single_scalar_step {
-            (
-                Registers::Checked {
-                    slots: &mut self.slots,
-                    heap: &mut self.heap,
-                    range,
-                },
-                None,
-            )
-        } else if synchronous && header.closure {
-            let Ok((registers, environment)) =
-                self.slots
-                    .body_registers_vm(&mut self.heap, range, environment_range)
-            else {
-                return Ok(first.map_or(Exit::Unavailable, |instruction| {
-                    Exit::General(instruction.opcode)
-                }));
-            };
-            (Registers::Window(registers), Some(environment))
-        } else {
-            let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
-                return Ok(first.map_or(Exit::Unavailable, |instruction| {
-                    Exit::General(instruction.opcode)
-                }));
-            };
-            (
-                Registers::Window(registers),
-                synchronous.then(EnvironmentWindow::empty),
-            )
-        };
-        #[cfg(not(test))]
         let (registers, environment) = if synchronous && header.closure {
             let Ok((registers, environment)) =
                 self.slots
                     .body_registers_vm(&mut self.heap, range, environment_range)
             else {
-                return Ok(first.map_or(Exit::Unavailable, |instruction| {
-                    Exit::General(instruction.opcode)
-                }));
+                return Ok(Exit::General(instruction.opcode));
             };
-            (Registers::Window(registers), Some(environment))
+            (Registers(registers), Some(environment))
         } else {
             let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
-                return Ok(first.map_or(Exit::Unavailable, |instruction| {
-                    Exit::General(instruction.opcode)
-                }));
+                return Ok(Exit::General(instruction.opcode));
             };
             (
-                Registers::Window(registers),
+                Registers(registers),
                 synchronous.then(EnvironmentWindow::empty),
             )
         };
@@ -389,18 +304,10 @@ impl Vm {
             header,
             types: &self.type_checks,
             class_hints: &self.class_member_hints,
-            #[cfg(test)]
-            work_probe: &self.work_probe,
             #[cfg(feature = "profiling")]
             profile: &self.step_costs,
             #[cfg(feature = "execution-counts")]
             execution_counts: &self.execution_counts,
-            #[cfg(test)]
-            single: self.work_probe.single_scalar_step,
-            #[cfg(test)]
-            general_clears: self.work_probe.general_clears,
-            #[cfg(test)]
-            legacy_suffixes: self.legacy_scalar_suffixes,
             #[cfg(any(test, feature = "vm-validation-oracle"))]
             residual: Some(&self.residual_body),
         };
@@ -418,7 +325,7 @@ impl Vm {
             }
             Some(meter.deadline_reached(now))
         };
-        block.run(meter, first, &mut check_clock)
+        block.run(meter, Some(instruction), &mut check_clock)
     }
 
     fn finish_scalar(
@@ -428,18 +335,7 @@ impl Vm {
     ) -> Result<ScalarStep, VmError> {
         Ok(match result {
             Exit::Done => ScalarStep::Done,
-            Exit::Unavailable => ScalarStep::General,
-            Exit::General(opcode) => {
-                if self.body_handoff_enabled() {
-                    #[cfg(test)]
-                    self.work_probe
-                        .body_handoffs
-                        .set(self.work_probe.body_handoffs.get() + 1);
-                    ScalarStep::Body(opcode)
-                } else {
-                    ScalarStep::General
-                }
-            }
+            Exit::General(opcode) => ScalarStep::Body(opcode),
             Exit::Budget => ScalarStep::Budget,
             Exit::Fault(kind) => {
                 if let Some(working) = working {
@@ -484,8 +380,6 @@ impl Block<'_> {
         check_clock: &mut dyn FnMut(&Cursor, &mut Meter) -> Option<bool>,
     ) -> Result<Exit, VmError> {
         let limit = 32;
-        #[cfg(test)]
-        let limit = if self.single { 1 } else { limit };
         let mut step = 0;
         while step < limit {
             // The outer loop checked the first step. Keep exactly the same
@@ -561,10 +455,6 @@ impl Block<'_> {
             return self.synchronous_step(meter, decoded);
         }
         if matches!(op, Opcode::Clear | Opcode::Clear2 | Opcode::Clear3) {
-            #[cfg(test)]
-            if self.general_clears {
-                return Ok(Exit::General(op));
-            }
             let work = match op {
                 Opcode::Clear => 1,
                 Opcode::Clear2 => 2,
@@ -584,10 +474,6 @@ impl Block<'_> {
                 return Ok(Exit::Fault(heap_fault(error)));
             }
         } else if matches!(op, Opcode::Jump | Opcode::BranchBool | Opcode::BranchNull) {
-            #[cfg(test)]
-            if self.single {
-                return Ok(Exit::General(op));
-            }
             if !meter.admits(1, 1, 0) {
                 return Ok(Exit::Budget);
             }

@@ -9,7 +9,7 @@ fn load(reference: bool, encoded: bool, call: bool) -> (Vm, TaskId, Value, Value
 }
 
 fn load_reads(
-    reference: bool,
+    _reference: bool,
     encoded: bool,
     call: bool,
     reads: usize,
@@ -84,7 +84,6 @@ fn load_reads(
         SessionEpoch(121),
     )
     .unwrap();
-    vm.work_probe.single_named_read_step = reference;
     let fields = vm.heap.alloc_table().unwrap();
     let host = vm.heap.alloc_host(fields, &[], None).unwrap();
     let ty = vm.heap.host_type("test::Curve").unwrap();

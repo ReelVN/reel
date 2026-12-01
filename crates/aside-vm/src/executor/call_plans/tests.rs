@@ -3,7 +3,7 @@ use super::*;
 use crate::class::{InstanceSlot, State};
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
-fn loaded(case: u8, encoded: bool, reference: bool) -> (Vm, TaskId, Value) {
+fn loaded(case: u8, encoded: bool, _reference: bool) -> (Vm, TaskId, Value) {
     let mut p = fixtures::helper_native();
     p.signatures[0].parameters[0].ty = TypeId(0);
     p.constants.push(Const::Int(42));
@@ -61,7 +61,6 @@ fn loaded(case: u8, encoded: bool, reference: bool) -> (Vm, TaskId, Value) {
         program
     };
     let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(92)).unwrap();
-    vm.work_probe.general_callees = reference;
     let function = if case == 4 { 2 } else { 1 };
     let closure = vm
         .heap

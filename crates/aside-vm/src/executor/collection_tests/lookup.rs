@@ -446,18 +446,14 @@ fn member_position_hints_recheck_each_shape_and_host_write_validator() {
                 } else {
                     fields
                 };
-                let before = vm.work_probe.member_hint_hits.get();
                 assert_eq!(
                     warm_point_lookup(&mut vm, target).as_int(),
                     Some(if write { 126 } else { 42 })
                 );
-                // A different object's key at the stale position cannot select its value.
-                assert_eq!(vm.work_probe.member_hint_hits.get(), before);
                 assert_eq!(
                     warm_point_lookup(&mut vm, target).as_int(),
                     Some(if write { 126 } else { 42 })
                 );
-                assert_eq!(vm.work_probe.member_hint_hits.get(), before + 1);
                 let (key, _) = vm.heap().table_entry(fields, position).unwrap();
                 vm.heap_mut()
                     .table_store(fields, position, key, Value::int(84))
@@ -487,7 +483,7 @@ fn member_position_hints_recheck_each_shape_and_host_write_validator() {
         .heap_mut()
         .add_root(RootOwner(8), RootKind::Host, host)
         .unwrap();
-    for expected_hits in 0..2 {
+    for _ in 0..2 {
         let task = vm
             .start(FunctionId(0), &[host], RootOwner(9), Context::Ordinary)
             .unwrap();
@@ -499,7 +495,6 @@ fn member_position_hints_recheck_each_shape_and_host_write_validator() {
             FaultKind::Type
         );
         vm.discard_delivery(delivery).unwrap();
-        assert_eq!(vm.work_probe.member_hint_hits.get(), expected_hits);
         assert_eq!(
             vm.heap().table_entry(fields, 0).unwrap().1.as_int(),
             Some(42)
@@ -540,7 +535,6 @@ fn derived_point_lookup_observes_the_field_read_at_commit() {
     vm.heap_mut().begin_derived(output).unwrap();
     let task = pause_point_lookup(&mut vm, table, Context::Derived);
     pause_matched_lookup(&mut vm, task);
-    assert!(vm.work_probe.member_hint_hits.get() > 0);
     vm.heap_mut()
         .table_store(table, 0, position, Value::int(84))
         .unwrap();

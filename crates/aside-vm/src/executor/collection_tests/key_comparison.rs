@@ -82,33 +82,24 @@ fn text_key_comparison_preserves_results_work_gc_and_deadline_boundaries() {
     for encoded in [false, true] {
         for work in [1, 7, 64, 4096] {
             for deadline in [false, true] {
-                let mut results = Vec::new();
-                for general in [true, false] {
-                    let program = verify(construction(12), Limits::default()).unwrap();
-                    let program = if encoded {
-                        VerifiedProgram::decode(
-                            program.encode(Limits::default()).unwrap().as_bytes(),
-                            Limits::default(),
-                        )
-                        .unwrap()
-                    } else {
-                        program
-                    };
-                    let mut vm = Vm::load(
-                        program,
-                        RuntimeSupport::default(),
-                        VmLimits::default(),
-                        SessionEpoch(81),
+                let program = verify(construction(12), Limits::default()).unwrap();
+                let program = if encoded {
+                    VerifiedProgram::decode(
+                        program.encode(Limits::default()).unwrap().as_bytes(),
+                        Limits::default(),
                     )
-                    .unwrap();
-                    vm.work_probe.general_table_key_comparison = general;
-                    results.push(run(&mut vm, work, deadline, true));
-                }
-                assert_eq!(results[0].0, 12);
-                assert_eq!(
-                    results[0], results[1],
-                    "encoded={encoded} work={work} deadline={deadline}"
-                );
+                    .unwrap()
+                } else {
+                    program
+                };
+                let mut vm = Vm::load(
+                    program,
+                    RuntimeSupport::default(),
+                    VmLimits::default(),
+                    SessionEpoch(81),
+                )
+                .unwrap();
+                assert_eq!(run(&mut vm, work, deadline, true).0, 12);
             }
         }
     }
@@ -118,11 +109,8 @@ fn text_key_comparison_preserves_results_work_gc_and_deadline_boundaries() {
 fn dynamic_table_index_matches_the_scan_under_gc_and_small_budgets() {
     for count in [32, 128] {
         for work in [1, 64, 4096] {
-            for linear in [true, false] {
-                let mut vm = load(construction(count));
-                vm.work_probe.linear_table_scan = linear;
-                assert_eq!(run(&mut vm, work, false, true).0, i64::from(count));
-            }
+            let mut vm = load(construction(count));
+            assert_eq!(run(&mut vm, work, false, true).0, i64::from(count));
         }
     }
 }

@@ -327,30 +327,10 @@ impl Vm {
             execution_counts: execution_counts::State::default(),
             #[cfg(feature = "profiling")]
             step_costs,
-            #[cfg(test)]
-            work_probe: WorkProbe::default(),
-            #[cfg(test)]
-            legacy_scalar_suffixes: false,
-            #[cfg(test)]
-            legacy_scalar_entry: false,
-            #[cfg(test)]
-            value_entries: true,
-            #[cfg(test)]
-            legacy_named_read_completion: false,
             #[cfg(any(test, feature = "vm-validation-oracle"))]
             value_entry_transactions: 0,
             #[cfg(any(test, feature = "vm-validation-oracle"))]
             value_entry_receivers: 0,
-            #[cfg(test)]
-            legacy_body_dispatch: false,
-            #[cfg(test)]
-            legacy_body_context: false,
-            #[cfg(test)]
-            legacy_body_clock: false,
-            #[cfg(test)]
-            legacy_script_execution: false,
-            #[cfg(test)]
-            legacy_native_leaf_calls: false,
         })
     }
 }

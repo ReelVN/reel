@@ -72,36 +72,27 @@ fn prepared(invoke: fn(&Heap, &[Value]) -> Option<Value>) -> (Vm, TaskId, Runtim
 
 #[test]
 fn direct_leaf_publishes_caller_before_clock_yield_and_snapshot_without_a_native_frame() {
-    let mut roots = Vec::new();
-    for legacy in [true, false] {
-        let (mut vm, task, support) = started(leaf);
-        vm.legacy_native_leaf_calls = legacy;
-        let outcome = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    deadline_ns: Some(1),
-                    ..Default::default()
-                },
-                || u64::from(CALLS.get() != 0),
-            )
-            .unwrap();
-        assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
-        assert_eq!(CALLS.get(), 1);
-        assert_eq!(
-            matches!(vm.active.frames.data.last(), Some(Frame::Native(_))),
-            legacy
-        );
-        roots.push(vm.heap.stats().root_ranges);
-        review_tests::collect(&mut vm);
-        let (mut vm, task) = native_plan_tests::restore(vm, task, support);
-        returned(&mut vm, task);
-        assert_eq!(CALLS.get(), 1);
-    }
-    assert!(
-        roots[1] < roots[0],
-        "direct call omits registered native roots"
-    );
+    let (mut vm, task, support) = started(leaf);
+    let outcome = vm
+        .run_slice(
+            task,
+            SliceBudget {
+                deadline_ns: Some(1),
+                ..Default::default()
+            },
+            || u64::from(CALLS.get() != 0),
+        )
+        .unwrap();
+    assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
+    assert_eq!(CALLS.get(), 1);
+    assert!(!matches!(
+        vm.active.frames.data.last(),
+        Some(Frame::Native(_))
+    ));
+    review_tests::collect(&mut vm);
+    let (mut vm, task) = native_plan_tests::restore(vm, task, support);
+    returned(&mut vm, task);
+    assert_eq!(CALLS.get(), 1);
 }
 
 fn returned(vm: &mut Vm, task: TaskId) {

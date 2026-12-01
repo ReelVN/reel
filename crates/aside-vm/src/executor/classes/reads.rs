@@ -4,9 +4,6 @@ use crate::heap::ObjectRead;
 mod context;
 pub(in crate::executor) use context::ClassReadContext;
 
-#[cfg(test)]
-mod oracle;
-
 /// Logical owners for one admission only; no borrowed storage crosses a yield.
 pub(in crate::executor) struct ClassRead {
     receiver: Value,
@@ -39,8 +36,6 @@ impl Vm {
             class_member_hints: &self.class_member_hints,
             #[cfg(feature = "profiling")]
             profile: &self.step_costs,
-            #[cfg(test)]
-            member_hint_hits: &self.work_probe.member_hint_hits,
         }
     }
 
@@ -56,11 +51,6 @@ impl Vm {
         object: Value,
         name: SymbolId,
     ) -> Result<(Value, Value), FaultKind> {
-        #[cfg(test)]
-        if self.work_probe.checked_class_metadata {
-            let (receiver, member, _) = self.checked_member_read_target(object, name, None)?;
-            return Ok((receiver, member));
-        }
         let object_read = self.heap.read_object(object).map_err(heap_fault)?;
         let context = self.class_read_context();
         let target = context.read_member_target(object, object_read, name, None)?;
@@ -92,10 +82,6 @@ impl Vm {
         name: SymbolId,
         site: Option<(FunctionId, Pc)>,
     ) -> Result<(ClassRead, Option<crate::PropertyId>), FaultKind> {
-        #[cfg(test)]
-        if self.work_probe.checked_class_metadata {
-            return self.checked_class_read_plan(object, name, site);
-        }
         self.class_read_context().class_read_from(
             object,
             read,

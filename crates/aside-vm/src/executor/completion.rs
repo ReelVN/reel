@@ -160,10 +160,7 @@ impl Vm {
             };
             return Ok(());
         }
-        let meter = Some(meter);
-        #[cfg(test)]
-        let meter = meter.filter(|_| !self.work_probe.single_equality_step);
-        if let Some(result) = self.equality_compare(meter)? {
+        if let Some(result) = self.equality_compare(Some(meter))? {
             s.phase = ScriptPhase::EqualityCleanup {
                 dest,
                 negated,
@@ -292,10 +289,6 @@ impl Vm {
         reason: ExitReason,
         skip: Option<RegionId>,
     ) -> Result<Option<HandlerTarget>, VmError> {
-        #[cfg(test)]
-        self.work_probe
-            .exit_handler_queries
-            .set(self.work_probe.exit_handler_queries.get() + 1);
         Ok(match reason {
             ExitReason::Throw(_) => {
                 self.program

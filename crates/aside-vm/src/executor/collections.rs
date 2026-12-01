@@ -749,10 +749,6 @@ impl Vm {
                 let lookup = s.table_work.as_mut().unwrap();
                 lookup.entry = entry;
                 lookup.matched = entry < len;
-                #[cfg(test)]
-                self.work_probe
-                    .member_hint_hits
-                    .set(self.work_probe.member_hint_hits.get() + 1);
                 // The following ordinary lookup step still checks its version,
                 // resolves reactive reads and admits the original commit work.
                 return Ok(true);

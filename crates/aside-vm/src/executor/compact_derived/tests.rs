@@ -3,8 +3,6 @@ use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
 
 #[path = "commit_tests.rs"]
 mod commit_tests;
-#[path = "direct_read_tests.rs"]
-mod direct_read_tests;
 #[path = "tuples.rs"]
 mod tuples;
 

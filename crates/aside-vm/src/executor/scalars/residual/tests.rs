@@ -135,7 +135,6 @@ fn fixture_case(enabled: bool, encoded: bool, reactive: bool, backedge: bool) ->
     )
     .unwrap();
     vm.residual_body = State::new(&vm.heap.budget_usage(), enabled).unwrap();
-    vm.legacy_scalar_suffixes = true;
     let class = vm
         .heap
         .alloc_record(ObjectKind::Class, &[Value::NULL; 9])

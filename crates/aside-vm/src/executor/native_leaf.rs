@@ -21,10 +21,6 @@ impl Vm {
         fallback_cost: (u64, u64),
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(test)]
-        if self.legacy_native_leaf_calls {
-            return Ok(false);
-        }
         if self.active.frames.data.len() == self.limits.max_frames as usize {
             return Ok(false);
         }

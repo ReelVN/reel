@@ -1,6 +1,5 @@
 //! Execution regressions for bounded collections, spread/rest and their GC roots.
 use super::*;
-mod clears;
 mod equality;
 mod key_comparison;
 mod operand_cost;
@@ -1124,7 +1123,6 @@ fn check_point_lookup_value_and_structure_changes(restore: bool) {
                 let mut task = pause_point_lookup(&mut vm, table, Context::Ordinary);
                 if !indexed {
                     pause_matched_lookup(&mut vm, task);
-                    assert!(vm.work_probe.member_hint_hits.get() > 0);
                 }
                 if restore {
                     let registry = SnapshotRegistry::default();

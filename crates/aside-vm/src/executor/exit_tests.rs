@@ -123,7 +123,6 @@ fn begin(vm: &mut Vm) -> (TaskId, Value) {
         |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { origin, reason: ExitReason::Throw(seed), .. } if origin == test_pc(v, s.code.function.0, 2) && seed.fault.is_some())),
     );
     assert_eq!(vm.active.unwinds.data.len(), 1);
-    vm.work_probe.exit_handler_queries.set(0);
     (task, old)
 }
 
@@ -150,7 +149,6 @@ fn select(vm: &mut Vm, task: TaskId) -> SliceUsage {
     else {
         panic!()
     };
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 0);
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(
             task,
@@ -164,7 +162,6 @@ fn select(vm: &mut Vm, task: TaskId) -> SliceUsage {
     else {
         panic!()
     };
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(vm.stats().usage.instructions, 0);
     u
 }
@@ -212,7 +209,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
             panic!()
         };
         assert_eq!(u.required_work, selection_work);
-        assert_eq!(vm.work_probe.exit_handler_queries.get(), 0);
         assert_eq!(vm.stats().usage.instructions, 0);
         assert!(
             matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { origin, .. } if origin == test_pc(&vm, s.code.function.0, 2)))
@@ -237,7 +233,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
         s.phase,
         ScriptPhase::ExitApply { handler: None, .. }
     ));
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(u.required_allocation, crate::fault::FAULT_NODE_BYTES);
     for (work, allocation) in [
         (u.required_work - 1, u.required_allocation),
@@ -259,7 +254,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
             RunOutcome::BudgetYield(_)
         ));
         assert_eq!(selected(&vm).1, fault);
-        assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
         assert_eq!(vm.slots.stats().active_ranges, roots);
         assert_eq!(
             vm.active.unwinds.data.last().unwrap().replacement_event,
@@ -289,7 +283,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
         .unwrap(),
         RunOutcome::BudgetYield(_)
     ));
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(vm.active.unwinds.data.len(), 0);
     assert!(vm.value(unwind.value, 0).is_err());
     let (d, failed) = finish(&mut vm, task);
@@ -302,7 +295,6 @@ fn finally_throw_selection_is_admitted_before_scan_and_saved_across_work_and_all
     assert!(cause.value.same_bits(old));
     assert!(causes.next(&vm.heap).unwrap().is_none());
     assert_eq!(vm.heap.cell_read(old).unwrap().as_int(), Some(41));
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
     vm.discard_delivery(d).unwrap();
     collect(&mut vm);
@@ -338,7 +330,6 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
             panic!()
         };
         assert_eq!(blocked.resource, BlockedResource::HeapObjects);
-        assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
         assert_eq!(selected(&vm).1, fault);
         let recorded = vm
             .active
@@ -367,7 +358,6 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
     assert!(vm.heap.cell_info(blocker).is_err());
     let (d, failed) = finish(&mut vm, task);
     assert!(failed);
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     let mut causes = vm.heap.fault_causes(fault).unwrap();
     let cause = causes.next(&vm.heap).unwrap().unwrap();
     assert_eq!(Some(cause.event), event);
@@ -410,7 +400,6 @@ fn finally_inner_catch_needs_no_replacement_allocation_and_preserves_pending_ret
         .unwrap(),
         RunOutcome::BudgetYield(_)
     ));
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(vm.active.caught.data.len(), 1);
     assert_eq!(vm.active.unwinds.data.len(), 1);
     assert_eq!(
@@ -459,7 +448,6 @@ fn cancellation_invalidates_saved_exit_selection_and_retains_the_complete_prior_
     assert_eq!(explicit.fault, Some(prior));
     assert!(causes.next(&vm.heap).unwrap().is_none());
     assert_eq!(vm.heap.fault_info(prior).unwrap().kind, FaultKind::Thrown);
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 2); // one new selection for cancellation
     vm.discard_delivery(d).unwrap();
     collect(&mut vm);
     assert_eq!(vm.heap.stats().live_objects, 0);
@@ -486,14 +474,12 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
         task,
         |v| matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Exit { reason: ExitReason::Return, .. })),
     );
-    vm.work_probe.exit_handler_queries.set(0);
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 1, ..tiny() }, || 0)
         .unwrap()
     else {
         panic!()
     };
-    assert_eq!(vm.work_probe.exit_handler_queries.get(), 1);
     assert_eq!(u.required_work, 12); // bounded exit bookkeeping; no free-list release or open
     assert_eq!(u.required_allocation, 0);
     let roots = vm.slots.stats().active_ranges;

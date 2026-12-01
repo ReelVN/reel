@@ -559,8 +559,6 @@ impl TaskState {
 /// Task selection swaps bounded state owners; all registered windows remain in
 /// the single FrameSlots provider. Field order deallocates before budget refunds.
 pub struct Vm {
-    #[cfg(test)]
-    legacy_native_leaf_calls: bool,
     program: Rc<CodeLease>,
     code_window: crate::bytecode::CodeWindow,
     slots: FrameSlots,
@@ -609,71 +607,15 @@ pub struct Vm {
     execution_counts: execution_counts::State,
     #[cfg(feature = "profiling")]
     step_costs: step_costs::State,
-    #[cfg(test)]
-    work_probe: WorkProbe,
-    #[cfg(test)]
-    legacy_body_dispatch: bool,
-    #[cfg(test)]
-    legacy_body_context: bool,
-    #[cfg(test)]
-    legacy_body_clock: bool,
-    #[cfg(test)]
-    legacy_script_execution: bool,
-    #[cfg(test)]
-    legacy_scalar_suffixes: bool,
-    #[cfg(test)]
-    legacy_scalar_entry: bool,
-    #[cfg(test)]
-    value_entries: bool,
-    #[cfg(test)]
-    legacy_named_read_completion: bool,
     #[cfg(any(test, feature = "vm-validation-oracle"))]
     value_entry_transactions: u64,
     #[cfg(any(test, feature = "vm-validation-oracle"))]
     value_entry_receivers: u64,
 }
-#[cfg(test)]
-#[derive(Default)]
-struct WorkProbe {
-    linear_table_scan: bool,
-    scalar_suffix_groups: std::cell::Cell<u64>,
-    scalar_entries: std::cell::Cell<u64>,
-    scalar_suffix_steps: std::cell::Cell<u64>,
-    script_execution_entries: std::cell::Cell<u64>,
-    script_execution_steps: std::cell::Cell<[u64; 6]>,
-    driver_phase_entries: std::cell::Cell<[u64; 7]>,
-    scalar_windows: std::cell::Cell<u64>,
-    body_handoffs: std::cell::Cell<u64>,
-    body_bindings: std::cell::Cell<u64>,
-    body_captures: std::cell::Cell<u64>,
-    body_equalities: std::cell::Cell<u64>,
-    body_fields: std::cell::Cell<u64>,
-    legacy_script_publication: bool,
-    script_working_captures: std::cell::Cell<u64>,
-    script_call_cursor_publications: std::cell::Cell<u64>,
-    script_body_cursor_publications: std::cell::Cell<u64>,
-    single_named_read_step: bool,
-    general_callees: bool,
-    general_script_preparation: bool,
-    general_clears: bool,
-    single_install_step: bool,
-    single_equality_step: bool,
-    general_table_key_comparison: bool,
-    single_scalar_step: bool,
-    general_class_reads: bool,
-    checked_class_metadata: bool,
-    release_catch_checks: std::cell::Cell<u64>,
-    native_layout_queries: std::cell::Cell<u64>,
-    exit_handler_queries: std::cell::Cell<u64>,
-    member_hint_hits: std::cell::Cell<u64>,
-    direct_named_reads: std::cell::Cell<u64>,
-}
 mod body_operations;
 mod call_plans;
 mod completion;
 use call_plans::InstructionPlan;
-#[cfg(test)]
-mod installation_tests;
 mod instructions;
 mod loading;
 mod meter;
@@ -1192,10 +1134,7 @@ impl Vm {
                 });
                 continue;
             }
-            #[cfg(test)]
-            self.count_script_driver_phase();
-            if self.script_execution_enabled()
-                && matches!(self.active.frames.data.last(), Some(Frame::Script(frame)) if !matches!(frame.phase, ScriptPhase::Body))
+            if matches!(self.active.frames.data.last(), Some(Frame::Script(frame)) if !matches!(frame.phase, ScriptPhase::Body))
             {
                 if !self.script_execution_block(m, now)? {
                     return Ok(RunOutcome::BudgetYield(m.usage));
@@ -1206,23 +1145,10 @@ impl Vm {
             match scalar {
                 scalars::ScalarStep::Done => continue,
                 scalars::ScalarStep::Budget => return Ok(RunOutcome::BudgetYield(m.usage)),
-                scalars::ScalarStep::Preparation => {
-                    #[cfg(feature = "execution-counts")]
-                    if let Some(Frame::Script(s)) = self.active.frames.data.last() {
-                        self.execution_counts.step(&s.phase);
-                    }
-                    if !step_cost!(self, Script, self.preparation_step(m))? {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    continue;
-                }
-                scalars::ScalarStep::NamedRead => {
-                    if !self.named_read_step(m)? {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    continue;
-                }
                 scalars::ScalarStep::General | scalars::ScalarStep::Body(_) => {}
+                scalars::ScalarStep::Preparation | scalars::ScalarStep::NamedRead => {
+                    unreachable!("non-Body Script phases execute in script_execution_block")
+                }
             }
             #[cfg(feature = "profiling")]
             self.step_costs.begin_fallback();

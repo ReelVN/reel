@@ -66,10 +66,6 @@ impl Block<'_> {
                 if !self.admit_general(meter, opcode, work, 0) {
                     return Ok(Exit::Budget);
                 }
-                #[cfg(test)]
-                self.work_probe
-                    .body_bindings
-                    .set(self.work_probe.body_bindings.get() + 1);
                 body_operations::bind(
                     &mut Borrowed {
                         registers: &mut self.registers,
@@ -87,10 +83,6 @@ impl Block<'_> {
                 if !self.admit_general(meter, opcode, 1, 0) {
                     return Ok(Exit::Budget);
                 }
-                #[cfg(test)]
-                self.work_probe
-                    .body_captures
-                    .set(self.work_probe.body_captures.get() + 1);
                 body_operations::capture(
                     &mut Borrowed {
                         registers: &mut self.registers,
@@ -117,10 +109,6 @@ impl Block<'_> {
                     return Ok(Exit::Budget);
                 }
                 self.registers.count_peek_pair();
-                #[cfg(test)]
-                self.work_probe
-                    .body_equalities
-                    .set(self.work_probe.body_equalities.get() + 1);
                 binary(opcode, left, right)
                     .and_then(|value| self.registers.write(a, value).map_err(heap_fault))
             }
@@ -164,8 +152,6 @@ impl Block<'_> {
                 class_member_hints: self.class_hints,
                 #[cfg(feature = "profiling")]
                 profile: self.profile,
-                #[cfg(test)]
-                member_hint_hits: &self.work_probe.member_hint_hits,
             };
             let Ok((target, property)) = context.class_read_from(
                 object,
@@ -195,10 +181,6 @@ impl Block<'_> {
         if !self.admit_general(meter, opcode, work, Values::allocation_bytes(3)) {
             return Ok(Exit::Budget);
         }
-        #[cfg(test)]
-        self.work_probe
-            .body_fields
-            .set(self.work_probe.body_fields.get() + 1);
         let result = part_cost!(
             self.profile,
             ClassFieldValue,

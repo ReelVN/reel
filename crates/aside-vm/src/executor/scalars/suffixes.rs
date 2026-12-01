@@ -10,14 +10,6 @@ impl Block<'_> {
         remaining: u8,
         step: &mut u8,
     ) -> Option<Exit> {
-        #[cfg(test)]
-        if self.legacy_suffixes {
-            return None;
-        }
-        #[cfg(test)]
-        if self.single || self.general_clears {
-            return None;
-        }
         let plan = self
             .program
             .scalar_suffix(self.cursor.function, self.cursor.pc)?;
@@ -67,15 +59,6 @@ impl Block<'_> {
             instruction_admitted!(self, Opcode::Clear);
         }
         execution_count!(self, BytecodeExecutions, u64::from(plan.instructions()));
-        #[cfg(test)]
-        {
-            self.work_probe
-                .scalar_suffix_groups
-                .set(self.work_probe.scalar_suffix_groups.get() + 1);
-            self.work_probe
-                .scalar_suffix_steps
-                .set(self.work_probe.scalar_suffix_steps.get() + u64::from(extra));
-        }
         self.cursor.instruction_pc = plan.last_pc;
         self.cursor.instruction_end = plan.end;
         self.cursor.advance(plan.end);

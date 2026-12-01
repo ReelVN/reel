@@ -111,10 +111,6 @@ impl State {
         if block.environment.is_none() {
             return;
         }
-        #[cfg(test)]
-        if block.single || block.general_clears {
-            return;
-        }
         let f = &block.program.package().functions[function.index()];
         if !block.header.context.derived
             || f.kind != FunctionKind::Plain

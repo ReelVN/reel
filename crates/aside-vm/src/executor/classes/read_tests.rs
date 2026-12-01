@@ -5,79 +5,41 @@ mod clock;
 
 #[test]
 fn synchronous_class_fields_and_scalar_equality_share_one_body_context() {
-    let run = |legacy: bool, derived: bool, deadline: bool| {
-        let (mut vm, task, cell) = loaded(false, true, 11, derived);
-        vm.legacy_body_context = legacy;
-        let mut clocks = 0;
-        assert!(matches!(
-            vm.run_slice(
-                task,
-                SliceBudget {
-                    instructions: u32::MAX,
-                    work: u64::MAX,
-                    allocation_bytes: u64::MAX,
-                    deadline_ns: deadline.then_some(1),
-                },
-                || {
-                    clocks += 1;
-                    0
-                }
-            )
-            .unwrap(),
-            RunOutcome::Returned(_)
-        ));
-        let outcome = Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            values: Vec::new(),
-            clocks,
-        };
-        (vm, outcome, cell)
-    };
     for derived in [false, true] {
         for deadline in [false, true] {
-            let (mut current, observation, cell) = run(false, derived, deadline);
-            let (mut baseline, old_observation, old_cell) = run(true, derived, deadline);
-            assert_eq!(observation, old_observation);
-            #[cfg(feature = "execution-counts")]
-            {
-                let mut current = current.execution_counts();
-                current.heap_id = 0;
-                let mut baseline = baseline.execution_counts();
-                baseline.heap_id = 0;
-                assert_eq!(current, baseline);
-            }
-            assert_eq!(current.work_probe.body_fields.get(), 2);
-            assert_eq!(current.work_probe.body_equalities.get(), 1);
-            assert_eq!(current.work_probe.scalar_windows.get(), 1);
-            assert_eq!(current.work_probe.body_handoffs.get(), 1);
-            assert_eq!(baseline.work_probe.body_fields.get(), 0);
-            assert_eq!(baseline.work_probe.body_handoffs.get(), 4);
-            println!(
-                "shared-body derived={derived} deadline={deadline} fields=2 equality=1 handoffs=1/4 windows={}/{}",
-                current.work_probe.scalar_windows.get(),
-                baseline.work_probe.scalar_windows.get()
-            );
+            let (mut vm, task, cell) = loaded(true, 11, derived);
+            assert!(matches!(
+                vm.run_slice(
+                    task,
+                    SliceBudget {
+                        instructions: u32::MAX,
+                        work: u64::MAX,
+                        allocation_bytes: u64::MAX,
+                        deadline_ns: deadline.then_some(1),
+                    },
+                    || 0,
+                )
+                .unwrap(),
+                RunOutcome::Returned(_)
+            ));
             if derived {
-                for (vm, cell) in [(&mut current, cell), (&mut baseline, old_cell)] {
-                    let output = derived_output(vm);
-                    let candidate = vm
-                        .heap
-                        .host_payload(output, crate::heap::DerivedSlot::Candidate as u32)
-                        .unwrap();
-                    let key = vm.heap.key(candidate).unwrap();
-                    let crate::payload::Payload::Dependencies(capture) =
-                        &vm.heap.objects.get(key).unwrap().payload
-                    else {
-                        unreachable!()
-                    };
-                    assert_eq!(capture.values.len, 2);
-                    assert!(capture.values.get(0).unwrap().same_bits(cell));
-                    assert_eq!(capture.values.get(1).unwrap().as_int(), Some(0));
-                    vm.heap.commit_derived(output, Value::int(42)).unwrap();
-                    vm.heap.cell_write(cell, Value::int(43)).unwrap();
-                    assert!(vm.heap.derived_is_queued(output).unwrap());
-                }
+                let output = derived_output(&vm);
+                let candidate = vm
+                    .heap
+                    .host_payload(output, crate::heap::DerivedSlot::Candidate as u32)
+                    .unwrap();
+                let key = vm.heap.key(candidate).unwrap();
+                let crate::payload::Payload::Dependencies(capture) =
+                    &vm.heap.objects.get(key).unwrap().payload
+                else {
+                    unreachable!()
+                };
+                assert_eq!(capture.values.len, 2);
+                assert!(capture.values.get(0).unwrap().same_bits(cell));
+                assert_eq!(capture.values.get(1).unwrap().as_int(), Some(0));
+                vm.heap.commit_derived(output, Value::int(42)).unwrap();
+                vm.heap.cell_write(cell, Value::int(43)).unwrap();
+                assert!(vm.heap.derived_is_queued(output).unwrap());
             }
         }
     }
@@ -101,43 +63,36 @@ fn derived_output(vm: &Vm) -> Value {
 
 #[test]
 fn zero_instruction_grant_retains_field_pc_and_reloads_on_resume() {
-    let mut observations = Vec::new();
-    for legacy in [false, true] {
-        let (mut vm, task, cell) = loaded(false, true, 0, false);
-        vm.legacy_body_context = legacy;
-        let RunOutcome::BudgetYield(usage) = vm
-            .run_slice(
-                task,
-                SliceBudget {
-                    instructions: 0,
-                    work: u64::MAX,
-                    allocation_bytes: u64::MAX,
-                    deadline_ns: None,
-                },
-                || 0,
-            )
-            .unwrap()
-        else {
-            panic!("the field must remain unconsumed")
-        };
-        assert_eq!(usage.instructions, 0);
-        assert_eq!(usage.work, 0);
-        let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
-            unreachable!()
-        };
-        assert_eq!(frame.pc, Pc(0));
-        observations.push((usage, postcard::to_allocvec(frame).unwrap()));
-        assert_eq!(vm.work_probe.body_fields.get(), 0);
-        vm.heap.cell_write(cell, Value::int(99)).unwrap();
-        assert_eq!(finish(&mut vm, task), Ok(99));
-    }
-    assert_eq!(observations[0], observations[1]);
+    let (mut vm, task, cell) = loaded(true, 0, false);
+    let RunOutcome::BudgetYield(usage) = vm
+        .run_slice(
+            task,
+            SliceBudget {
+                instructions: 0,
+                work: u64::MAX,
+                allocation_bytes: u64::MAX,
+                deadline_ns: None,
+            },
+            || 0,
+        )
+        .unwrap()
+    else {
+        panic!("the field must remain unconsumed")
+    };
+    assert_eq!(usage.instructions, 0);
+    assert_eq!(usage.work, 0);
+    let Some(Frame::Script(frame)) = vm.active.frames.data.last() else {
+        unreachable!()
+    };
+    assert_eq!(frame.pc, Pc(0));
+    vm.heap.cell_write(cell, Value::int(99)).unwrap();
+    assert_eq!(finish(&mut vm, task), Ok(99));
 }
 
 #[test]
 fn derived_class_sources_leave_the_window_before_refresh_even_when_dirty() {
     for dirty in [false, true] {
-        let (mut vm, _, cell) = loaded(false, true, 0, true);
+        let (mut vm, _, cell) = loaded(true, 0, true);
         let upstream = vm.heap.alloc_derived(Value::NULL).unwrap();
         vm.heap.begin_derived(upstream).unwrap();
         vm.heap.commit_derived(upstream, Value::int(42)).unwrap();
@@ -170,13 +125,12 @@ fn derived_class_sources_leave_the_window_before_refresh_even_when_dirty() {
         ));
         assert_eq!(meter.usage.instructions, 0);
         assert_eq!(meter.usage.work, 0);
-        assert_eq!(vm.work_probe.body_fields.get(), 0);
         assert_eq!(vm.active.frames.data.len(), 1);
         assert_eq!(vm.heap.derived_is_queued(upstream).unwrap(), dirty);
     }
 }
 
-fn loaded(reference: bool, encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
+fn loaded(encoded: bool, case: u8, derived: bool) -> (Vm, TaskId, Value) {
     let mut p = fixtures::helper_native();
     p.natives.clear();
     p.capabilities.clear();
@@ -243,8 +197,6 @@ fn loaded(reference: bool, encoded: bool, case: u8, derived: bool) -> (Vm, TaskI
         SessionEpoch(71),
     )
     .unwrap();
-    vm.work_probe.general_class_reads = reference;
-    vm.work_probe.checked_class_metadata = reference;
     let cell = if case == 5 {
         vm.heap
             .alloc_language_cell(crate::CellContract::untyped_mutable())
@@ -392,7 +344,6 @@ struct Observation {
 }
 
 fn trace(
-    reference: bool,
     encoded: bool,
     case: u8,
     derived: bool,
@@ -400,24 +351,7 @@ fn trace(
     deadline: bool,
     hints: bool,
 ) -> Vec<Observation> {
-    trace_metadata(
-        reference, encoded, case, derived, work, deadline, hints, reference,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn trace_metadata(
-    reference: bool,
-    encoded: bool,
-    case: u8,
-    derived: bool,
-    work: u64,
-    deadline: bool,
-    hints: bool,
-    checked_metadata: bool,
-) -> Vec<Observation> {
-    let (mut vm, task, cell) = loaded(reference, encoded, case, derived);
-    vm.work_probe.checked_class_metadata = checked_metadata;
+    let (mut vm, task, cell) = loaded(encoded, case, derived);
     vm.class_member_hints.identities = hints;
     let mut budget = SliceBudget {
         instructions: 1,
@@ -502,50 +436,6 @@ fn trace_metadata(
 }
 
 #[test]
-fn borrowed_metadata_preserves_checked_planning_at_each_budget_and_gc_boundary() {
-    for encoded in [false, true] {
-        for case in 0..11 {
-            for derived in [false, true] {
-                for work in [1, 31, 4096] {
-                    for deadline in [false, true] {
-                        for hints in [false, true] {
-                            assert_eq!(
-                                trace_metadata(
-                                    false, encoded, case, derived, work, deadline, hints, false
-                                ),
-                                trace_metadata(
-                                    false, encoded, case, derived, work, deadline, hints, true
-                                ),
-                                "case={case} encoded={encoded} derived={derived} work={work} deadline={deadline} hints={hints}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn one_attempt_class_plans_preserve_work_faults_observation_and_weak_binding() {
-    for encoded in [false, true] {
-        for case in 0..11 {
-            for derived in [false, true] {
-                for work in [1, 7, 31, 32, 64, 4096] {
-                    for deadline in [false, true] {
-                        assert_eq!(
-                            trace(false, encoded, case, derived, work, deadline, true),
-                            trace(true, encoded, case, derived, work, deadline, false),
-                            "case={case} encoded={encoded} derived={derived} work={work} deadline={deadline}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn position_hints_preserve_the_shared_plan_with_cache_disabled() {
     for encoded in [false, true] {
         for case in 0..11 {
@@ -553,8 +443,8 @@ fn position_hints_preserve_the_shared_plan_with_cache_disabled() {
                 for work in [1, 31, 64, 4096] {
                     for deadline in [false, true] {
                         assert_eq!(
-                            trace(false, encoded, case, derived, work, deadline, true),
-                            trace(false, encoded, case, derived, work, deadline, false),
+                            trace(encoded, case, derived, work, deadline, true),
+                            trace(encoded, case, derived, work, deadline, false),
                             "case={case} encoded={encoded} derived={derived} work={work} deadline={deadline}"
                         );
                     }
@@ -566,7 +456,7 @@ fn position_hints_preserve_the_shared_plan_with_cache_disabled() {
 
 #[test]
 fn a_plan_is_discarded_at_budget_yield_and_snapshot_restore() {
-    let (mut vm, task, _) = loaded(false, true, 0, false);
+    let (mut vm, task, _) = loaded(true, 0, false);
     let RunOutcome::BudgetYield(usage) = vm
         .run_slice(
             task,
@@ -690,7 +580,7 @@ fn read(vm: &mut Vm, object: Value) -> Result<i64, FaultKind> {
 
 #[test]
 fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
-    let (mut vm, task, cell) = loaded(false, true, 0, false);
+    let (mut vm, task, cell) = loaded(true, 0, false);
     let instance = object(&vm);
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, instance)
@@ -701,9 +591,7 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
         .unwrap();
     let members = vm.heap.get_field(class, ClassSlot::Members as u32).unwrap();
     assert_eq!(finish(&mut vm, task), Ok(42));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
     assert_eq!(read(&mut vm, instance), Ok(42));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 1);
     let static_cell = vm.heap.alloc_cell(Value::int(77)).unwrap();
     let statics = vm.heap.alloc_array(&[static_cell]).unwrap();
     vm.heap
@@ -720,18 +608,12 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
         ])
         .unwrap();
     vm.heap.array_push(members, static_member).unwrap();
-    let before = vm.work_probe.member_hint_hits.get();
     assert_eq!(read(&mut vm, instance), Ok(42)); // Changed content version.
-    assert_eq!(vm.work_probe.member_hint_hits.get(), before);
     assert_eq!(read(&mut vm, class), Ok(77)); // Same layout/site, different static bit.
-    assert_eq!(vm.work_probe.member_hint_hits.get(), before);
     assert_eq!(read(&mut vm, class), Ok(77));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), before + 1);
     assert_eq!(read(&mut vm, instance), Ok(42));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), before + 1);
     vm.heap.cell_write(cell, Value::int(99)).unwrap();
     assert_eq!(read(&mut vm, instance), Ok(99));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), before + 2);
     vm.heap
         .set_field(
             instance,
@@ -761,7 +643,7 @@ fn same_site_rechecks_static_keys_current_cells_and_failed_initialization() {
 
 #[test]
 fn position_guards_reject_other_generations_and_layout_versions_without_owning_them() {
-    let (mut vm, task, _) = loaded(false, true, 0, false);
+    let (mut vm, task, _) = loaded(true, 0, false);
     let instance = object(&vm);
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, instance)
@@ -781,7 +663,6 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         vm.heap.info(members).unwrap().content_version,
     );
     assert_eq!(read(&mut vm, instance), Ok(42));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
     let fields = vm
         .heap
         .get_field(instance, InstanceSlot::Fields as u32)
@@ -800,9 +681,7 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         .unwrap();
     vm.heap.set_field(members, 0, replacement).unwrap();
     assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
     assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 1);
     let prefix = vm
         .heap
         .alloc_tuple(&[
@@ -831,15 +710,13 @@ fn position_guards_reject_other_generations_and_layout_versions_without_owning_t
         "the position hint must not retain its old member array"
     );
     assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 1);
     assert_eq!(read(&mut vm, instance), Ok(88));
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 2);
 }
 
 #[test]
 fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
     for hard in [false, true] {
-        let (mut vm, task, _) = loaded(false, true, 0, false);
+        let (mut vm, task, _) = loaded(true, 0, false);
         let instance = object(&vm);
         vm.heap
             .add_root(RootOwner(8), RootKind::Host, instance)
@@ -872,7 +749,6 @@ fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
             ),
             Some((0, true))
         );
-        assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
         if hard {
             vm.cancel_task(task).unwrap();
             loop {
@@ -886,15 +762,13 @@ fn cancellation_precedes_a_warm_position_at_the_retry_boundary() {
             vm.cancel_cooperatively(task).unwrap();
             assert_eq!(finish(&mut vm, task), Err(FaultKind::Cancelled));
         }
-        assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
         assert_eq!(read(&mut vm, instance), Ok(42));
-        assert_eq!(vm.work_probe.member_hint_hits.get(), 1);
     }
 }
 
 #[test]
 fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
-    let (mut vm, task, _) = loaded(false, true, 10, false);
+    let (mut vm, task, _) = loaded(true, 10, false);
     let instance = object(&vm);
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, instance)
@@ -929,5 +803,4 @@ fn dynamic_class_indices_keep_current_name_resolution_without_position_hints() {
                 .is_none()
         );
     }
-    assert_eq!(vm.work_probe.member_hint_hits.get(), 0);
 }

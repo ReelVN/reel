@@ -11,10 +11,6 @@ impl Vm {
         right: Value,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(test)]
-        if self.work_probe.general_table_key_comparison {
-            return Ok(false);
-        }
         if left.tag() != ValueTag::Object || right.tag() != ValueTag::Object {
             return Ok(false);
         }

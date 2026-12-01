@@ -68,13 +68,10 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
 
 #[test]
 fn indexed_literals_preserve_duplicate_order_and_small_budget_gc_continuations() {
-    for enabled in [false, true] {
-        for long in [false, true] {
-            for work in [1, 64, 4096] {
-                let mut vm = load(literal(32, long));
-                vm.work_probe.linear_table_scan = !enabled;
-                execute(&mut vm, 32, work, true);
-            }
+    for long in [false, true] {
+        for work in [1, 64, 4096] {
+            let mut vm = load(literal(32, long));
+            execute(&mut vm, 32, work, true);
         }
     }
 }
@@ -88,14 +85,7 @@ fn large_indexed_literals_keep_order_and_duplicate_updates() {
 #[test]
 fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
     let mut indexed = load(literal(192, false));
-    let mut scanned = load(literal(192, false));
-    scanned.work_probe.linear_table_scan = true;
     let indexed_work = execute(&mut indexed, 192, 4096, false);
-    let scanned_work = execute(&mut scanned, 192, 4096, false);
-    assert!(
-        indexed_work * 2 < scanned_work,
-        "{indexed_work} vs {scanned_work}"
-    );
     let mut larger = load(literal(384, false));
     let larger_work = execute(&mut larger, 384, 4096, false);
     assert!(

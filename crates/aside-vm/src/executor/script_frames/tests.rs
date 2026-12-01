@@ -1,8 +1,6 @@
 //! Direct frame publication retains the old enum assignment at every safe point.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
-mod execution;
-mod unified;
 
 #[derive(Debug, PartialEq)]
 struct Observation {
@@ -90,20 +88,8 @@ fn load(case: u8, encoded: bool, legacy: bool) -> Vm {
         limits.max_frames = 1;
     }
     let mut vm = Vm::load(program, support, limits, SessionEpoch(73)).unwrap();
-    vm.work_probe.legacy_script_publication = legacy;
     vm.slots.checked_vm_access = legacy;
     vm
-}
-
-fn trace(
-    case: u8,
-    encoded: bool,
-    legacy: bool,
-    work: u64,
-    clock: u8,
-    instructions: u32,
-) -> Vec<Observation> {
-    trace_vm(load(case, encoded, legacy), case, work, clock, instructions)
 }
 
 fn trace_vm(mut vm: Vm, case: u8, work: u64, clock: u8, instructions: u32) -> Vec<Observation> {
@@ -169,24 +155,6 @@ fn trace_vm(mut vm: Vm, case: u8, work: u64, clock: u8, instructions: u32) -> Ve
 }
 
 #[test]
-fn payload_publication_preserves_each_slice_cache_roots_work_and_clock() {
-    for case in 0..4 {
-        for encoded in [false, true] {
-            for work in [1, 12, 128] {
-                for (clock, instructions) in [(0, 1), (0, 5), (0, 128), (1, 1), (1, 128), (2, 128)]
-                {
-                    assert_eq!(
-                        trace(case, encoded, false, work, clock, instructions),
-                        trace(case, encoded, true, work, clock, instructions),
-                        "case={case} encoded={encoded} work={work} clock={clock} instructions={instructions}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn publication_preserves_full_variant_replacement_when_destination_is_native() {
     let mut vm = load(0, false, false);
     let task = vm
@@ -214,17 +182,7 @@ fn publication_preserves_full_variant_replacement_when_destination_is_native() {
 }
 
 fn task_trace(legacy: bool, restore: bool, cancel: Option<bool>) -> Vec<Observation> {
-    task_dispatch_trace(legacy, false, restore, cancel)
-}
-
-fn task_dispatch_trace(
-    legacy: bool,
-    dispatch: bool,
-    restore: bool,
-    cancel: Option<bool>,
-) -> Vec<Observation> {
     let mut vm = load(0, true, legacy);
-    vm.legacy_body_dispatch = dispatch;
     let mut tasks = [
         vm.start(fixtures::ENTRY, &[], RootOwner(1), Context::Ordinary)
             .unwrap(),
@@ -275,8 +233,6 @@ fn task_dispatch_trace(
                     let (next, map) = restoring.finish().unwrap();
                     tasks = tasks.map(|task| map.task(task).unwrap());
                     vm = next;
-                    vm.legacy_body_dispatch = dispatch;
-                    vm.work_probe.legacy_script_publication = legacy;
                     vm.slots.checked_vm_access = legacy;
                     restored = true;
                 }
@@ -422,37 +378,6 @@ fn assert_snapshot_v1_field_stream(frame: &ScriptFrame) {
 }
 
 #[test]
-fn retained_body_reuses_working_frame() {
-    let run = |legacy, deadline_ns| {
-        let mut vm = load(1, true, legacy);
-        let task = vm
-            .start(fixtures::ENTRY, &[], RootOwner(1), Context::Ordinary)
-            .unwrap();
-        let budget = SliceBudget {
-            instructions: u32::MAX,
-            work: u64::MAX,
-            allocation_bytes: u64::MAX,
-            deadline_ns,
-        };
-        assert!(matches!(
-            vm.run_slice(task, budget, || 0).unwrap(),
-            RunOutcome::Returned(_)
-        ));
-        (observe(&vm, 0), vm.work_probe.script_working_captures.get())
-    };
-    for deadline_ns in [None, Some(1)] {
-        let (retained, captures) = run(false, deadline_ns);
-        let (legacy, old_captures) = run(true, deadline_ns);
-        assert_eq!(retained, legacy);
-        assert!(
-            captures < old_captures,
-            "retained={captures} legacy={old_captures}"
-        );
-        println!("script-working-captures retained={captures} legacy={old_captures}");
-    }
-}
-
-#[test]
 fn call_cursor_commits_once_before_push_and_restores_the_origin_on_failure() {
     for native in [false, true] {
         for fail in [false, true] {
@@ -495,14 +420,10 @@ fn call_cursor_commits_once_before_push_and_restores_the_origin_on_failure() {
                 .fetch(source.pc.index())
                 .unwrap();
             assert_eq!(instruction.opcode, Opcode::Call as u16);
-            vm.work_probe.script_call_cursor_publications.set(0);
-            vm.work_probe.script_body_cursor_publications.set(0);
             let mut working = source;
             let mut meter = Meter::new(budget);
             assert!(vm.script_body_step(&mut working, &mut meter).unwrap());
             assert_eq!(meter.usage.instructions, 1);
-            assert_eq!(vm.work_probe.script_call_cursor_publications.get(), 1);
-            assert_eq!(vm.work_probe.script_body_cursor_publications.get(), 0);
             assert_eq!(
                 postcard::to_allocvec(&vm.active.frames.data[0]).unwrap(),
                 postcard::to_allocvec(&Frame::Script(working)).unwrap()

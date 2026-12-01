@@ -141,10 +141,6 @@ impl Vm {
                     .step(&ScriptPhase::Install { binding: 0 });
             }
         }
-        #[cfg(test)]
-        self.work_probe
-            .scalar_entries
-            .set(self.work_probe.scalar_entries.get() + 1);
         s.phase = PreparationPhase::Body;
         true
     }

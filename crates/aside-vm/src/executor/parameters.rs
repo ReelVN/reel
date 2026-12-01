@@ -24,10 +24,6 @@ impl Vm {
     }
     // Call only after the current stage's layout query work has been admitted.
     fn native_storage(&self, native: NativeId, parameter: u32) -> Result<BindingStorage, VmError> {
-        #[cfg(test)]
-        self.work_probe
-            .native_layout_queries
-            .set(self.work_probe.native_layout_queries.get() + 1);
         Ok(self.program.native_parameter_storage(native, parameter)?)
     }
     pub(super) fn parameter_value(

@@ -1,8 +1,6 @@
 //! Compare bounded borrowed execution with checked one-instruction execution.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
-#[path = "suffix_cost.rs"]
-mod suffix_cost;
 
 fn op(opcode: Opcode, a: u32, b: u32, c: u32) -> Instruction {
     Instruction::new(opcode, a, b, c)
@@ -148,7 +146,7 @@ fn package(case: u8) -> BytecodePackage {
     p
 }
 
-fn load(case: u8, encoded: bool, reference: bool) -> Vm {
+fn load(case: u8, encoded: bool, _reference: bool) -> Vm {
     let program = verify(package(case), Limits::default()).unwrap();
     let program = if encoded {
         VerifiedProgram::decode(
@@ -159,15 +157,13 @@ fn load(case: u8, encoded: bool, reference: bool) -> Vm {
     } else {
         program
     };
-    let mut vm = Vm::load(
+    Vm::load(
         program,
         RuntimeSupport::default(),
         VmLimits::default(),
         SessionEpoch(56),
     )
-    .unwrap();
-    vm.work_probe.single_scalar_step = reference;
-    vm
+    .unwrap()
 }
 
 #[derive(Debug, PartialEq)]

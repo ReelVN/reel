@@ -7,11 +7,6 @@ impl Vm {
     // constructing a temporary enum. Keep replacement behavior for other kinds.
     #[inline]
     pub(super) fn publish_script_frame(&mut self, index: usize, source: &ScriptFrame) {
-        #[cfg(test)]
-        if self.work_probe.legacy_script_publication {
-            self.active.frames.data[index] = Frame::Script(*source);
-            return;
-        }
         match &mut self.active.frames.data[index] {
             Frame::Script(stored) => *stored = *source,
             stored => *stored = Frame::Script(*source),

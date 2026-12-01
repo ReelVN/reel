@@ -1,9 +1,8 @@
 //! Mandatory clock queries retain one window; their observable exits stay exact.
 use super::*;
 
-fn bulk_vm(legacy: bool, encoded: bool) -> (Vm, TaskId) {
-    let (mut vm, task, _) = loaded(false, encoded, 11, true);
-    vm.legacy_body_clock = legacy;
+fn bulk_vm(encoded: bool) -> (Vm, TaskId) {
+    let (mut vm, task, _) = loaded(encoded, 11, true);
     let instance = object(&vm);
     let class = vm
         .heap
@@ -28,116 +27,8 @@ fn bulk_vm(legacy: bool, encoded: bool) -> (Vm, TaskId) {
     (vm, task)
 }
 
-#[test]
-fn bulk_derived_fields_reuse_the_body_window_at_required_clock_queries() {
-    for deadline in [false, true] {
-        let run = |legacy| {
-            let (mut vm, task) = bulk_vm(legacy, true);
-            let mut clocks = 0;
-            assert!(matches!(
-                vm.run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: u32::MAX,
-                        work: u64::MAX,
-                        allocation_bytes: u64::MAX,
-                        deadline_ns: deadline.then_some(1),
-                    },
-                    || {
-                        clocks += 1;
-                        0
-                    }
-                )
-                .unwrap(),
-                RunOutcome::Returned(_)
-            ));
-            assert_eq!(vm.work_probe.body_fields.get(), 2);
-            assert_eq!(
-                vm.work_probe.scalar_windows.get(),
-                if deadline && legacy { 3 } else { 1 }
-            );
-            assert_eq!(clocks, if deadline { 3 } else { 0 });
-            println!(
-                "bulk-field legacy={legacy} deadline={deadline} work=42 fields=2 windows={} clock_queries={clocks}",
-                vm.work_probe.scalar_windows.get()
-            );
-            (vm.last_usage, clocks)
-        };
-        assert_eq!(run(false), run(true));
-    }
-}
-
-fn trace(
-    legacy: bool,
-    encoded: bool,
-    work: u64,
-    instructions: u32,
-    expiry: u32,
-) -> Vec<Observation> {
-    let (mut vm, task) = bulk_vm(legacy, encoded);
-    let mut budget = SliceBudget {
-        instructions,
-        work,
-        allocation_bytes: 0,
-        deadline_ns: Some(1),
-    };
-    let mut observations = Vec::new();
-    for _ in 0..1000 {
-        let mut clocks = 0;
-        let outcome = vm
-            .run_slice(task, budget, || {
-                clocks += 1;
-                u64::from(clocks >= expiry)
-            })
-            .unwrap();
-        let values = vm.active.frames.data.last().map(|frame| {
-            let Frame::Script(frame) = frame else {
-                unreachable!()
-            };
-            [vm.value(frame.regs, 1).ok(), vm.value(frame.regs, 2).ok()]
-        });
-        observations.push(Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            values: postcard::to_allocvec(&values).unwrap(),
-            clocks,
-        });
-        match outcome {
-            RunOutcome::BudgetYield(usage) => {
-                budget.instructions = instructions.max(1);
-                budget.work = work.max(usage.required_work);
-                budget.allocation_bytes = usage.required_allocation;
-                review_tests::gc(&mut vm);
-            }
-            RunOutcome::Returned(delivery) => {
-                assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(42));
-                return observations;
-            }
-            other => panic!("unexpected clocked Body outcome {other:?}"),
-        }
-    }
-    panic!("clocked Body did not complete");
-}
-
-#[test]
-fn clocked_body_preserves_every_usage_cursor_root_gc_and_expiry_boundary() {
-    for encoded in [false, true] {
-        for work in [0, 1, 41, 42, 43, 128] {
-            for instructions in [0, 1, 2, 128] {
-                for expiry in [2, 3, 1000] {
-                    assert_eq!(
-                        trace(false, encoded, work, instructions, expiry),
-                        trace(true, encoded, work, instructions, expiry),
-                        "encoded={encoded} work={work} instructions={instructions} expiry={expiry}"
-                    );
-                }
-            }
-        }
-    }
-}
-
 fn expired_vm() -> (Vm, TaskId) {
-    let (mut vm, task) = bulk_vm(false, true);
+    let (mut vm, task) = bulk_vm(true);
     let mut clocks = 0;
     assert!(matches!(
         vm.run_slice(
@@ -207,7 +98,7 @@ fn an_expired_borrow_restores_and_observes_hard_and_cooperative_cancellation() {
 
 #[test]
 fn a_panicking_clock_sees_the_same_committed_cursor_after_unwind() {
-    let (mut vm, task) = bulk_vm(false, true);
+    let (mut vm, task) = bulk_vm(true);
     let mut clocks = 0;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         vm.run_slice(

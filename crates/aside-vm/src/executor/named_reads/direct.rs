@@ -11,10 +11,6 @@ impl Vm {
         symbol: SymbolId,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
-        #[cfg(test)]
-        if self.legacy_named_read_completion {
-            return Ok(false);
-        }
         if plan.len == 0
             || !meter.admits_short_steps(3)
             || meter.budget.work - meter.usage.work < 4
@@ -79,15 +75,6 @@ impl Vm {
         execution_count!(self, NamedTableStarts, 1);
         execution_count!(self, NamedTableSteps, 3);
         execution_count!(self, NamedTableHintTrusted, 1);
-        #[cfg(test)]
-        {
-            self.work_probe
-                .direct_named_reads
-                .set(self.work_probe.direct_named_reads.get() + 1);
-            self.work_probe
-                .member_hint_hits
-                .set(self.work_probe.member_hint_hits.get() + 1);
-        }
         self.member_hints.remember(
             frame.code.function,
             frame.pc,

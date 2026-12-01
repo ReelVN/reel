@@ -26,10 +26,6 @@ impl Vm {
         closure: Value,
         read: native_calls::CalleeRead<'_>,
     ) -> Option<PreparedCallee> {
-        #[cfg(test)]
-        if self.work_probe.general_callees {
-            return None;
-        }
         let function = read.function;
         let f = &self.program.package().functions[function.index()];
         // Initializer lookup, admission and mutation keep their original path.

@@ -10,10 +10,6 @@ impl Vm {
         len: u32,
         meter: &mut Meter,
     ) -> Result<Option<u32>, VmError> {
-        #[cfg(test)]
-        if self.work_probe.linear_table_scan {
-            return Ok(None);
-        }
         if len < MIN_INDEX_LEN {
             return Ok(None);
         }

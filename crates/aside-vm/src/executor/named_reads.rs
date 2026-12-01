@@ -93,10 +93,6 @@ pub(super) fn eligible(frame: &ScriptFrame, meter: &Meter) -> bool {
 
 impl Vm {
     pub(super) fn prepare_named_read(&self, object: Value, info: ObjectInfo) -> Option<NamedRead> {
-        #[cfg(test)]
-        if self.work_probe.single_named_read_step {
-            return None;
-        }
         let (table, info, host) = match info.kind {
             ObjectKind::Table => (object, info, false),
             ObjectKind::Host => {
@@ -139,50 +135,6 @@ impl Vm {
         };
         self.start_table_at_version(frame, plan.table, key, action, plan.version)?;
         Ok(false)
-    }
-
-    /// The existing scalar/preparation classifier routes only eligible cursors
-    /// here. Publish completed logical steps before another fallible operation.
-    pub(super) fn named_read_step(&mut self, meter: &mut Meter) -> Result<bool, VmError> {
-        #[cfg(feature = "profiling")]
-        let driver = self.step_costs.start_driver(step_costs::Phase::Script);
-        let result = self.named_read_block(meter);
-        #[cfg(feature = "profiling")]
-        self.step_costs.finish_driver(driver);
-        result
-    }
-
-    fn named_read_block(&mut self, meter: &mut Meter) -> Result<bool, VmError> {
-        let index = self.active.frames.data.len() - 1;
-        let depth = self.active.frames.data.len();
-        let Frame::Script(mut frame) = self.active.frames.data[index] else {
-            unreachable!()
-        };
-        for step in 0..32 {
-            if Phase::capture(&frame.phase).is_none() {
-                break;
-            }
-            if !frame
-                .table_work
-                .as_ref()
-                .is_some_and(|work| work.named_read(frame.member_symbol))
-            {
-                break;
-            }
-            // The first step consumed its clock boundary in the outer driver.
-            if step != 0 && !meter.next_short_step() {
-                break;
-            }
-            if !self.named_read_working_step(&mut frame, meter)? {
-                return Ok(false);
-            }
-            // A reactive refresh publishes this canonical caller before pushing
-            // its ordinary frame. Stop before that callback or any possible GC.
-            if self.active.frames.data.len() != depth {
-                break;
-            }
-        }
-        Ok(true)
     }
 
     pub(super) fn named_read_working_step(

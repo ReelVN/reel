@@ -1,33 +1,6 @@
 //! One bounded active Script execution segment across synchronous phase changes.
 use super::*;
 
-#[cfg(test)]
-fn phase_kind(frame: &ScriptFrame) -> usize {
-    if script_preparation::is_preparation(&frame.phase) {
-        1
-    } else if matches!(frame.phase, ScriptPhase::Body) {
-        0
-    } else if frame
-        .table_work
-        .as_ref()
-        .is_some_and(|w| w.named_read(frame.member_symbol))
-    {
-        2
-    } else if matches!(
-        frame.phase,
-        ScriptPhase::Exit { .. } | ScriptPhase::ExitApply { .. } | ScriptPhase::Release { .. }
-    ) {
-        3
-    } else if matches!(
-        frame.phase,
-        ScriptPhase::Equality { .. } | ScriptPhase::EqualityCleanup { .. }
-    ) {
-        4
-    } else {
-        5
-    }
-}
-
 fn retained(phase: &ScriptPhase) -> bool {
     script_preparation::is_preparation(phase)
         || matches!(
@@ -46,36 +19,6 @@ fn retained(phase: &ScriptPhase) -> bool {
 }
 
 impl Vm {
-    #[cfg(test)]
-    pub(super) fn count_script_driver_phase(&self) {
-        let Some(frame) = self.active.frames.data.last() else {
-            return;
-        };
-        let kind = match frame {
-            Frame::Script(frame) => phase_kind(frame),
-            Frame::Native(_) => 6,
-        };
-        let mut counts = self.work_probe.driver_phase_entries.get();
-        counts[kind] += 1;
-        self.work_probe.driver_phase_entries.set(counts);
-    }
-    #[inline]
-    pub(super) fn script_execution_enabled(&self) -> bool {
-        #[cfg(test)]
-        if self.legacy_script_execution {
-            return false;
-        }
-        #[cfg(test)]
-        if self.work_probe.single_scalar_step
-            || self.work_probe.legacy_script_publication
-            || self.work_probe.general_script_preparation
-            || self.work_probe.single_named_read_step
-        {
-            return false;
-        }
-        true
-    }
-
     pub(super) fn script_execution_block(
         &mut self,
         meter: &mut Meter,
@@ -107,10 +50,6 @@ impl Vm {
                 && self.active.fault_build.is_none()
         );
         let mut preparation = None;
-        #[cfg(test)]
-        self.work_probe
-            .script_execution_entries
-            .set(self.work_probe.script_execution_entries.get() + 1);
         for step in usize::from(!first_checked)..32 {
             if step != 0 || !first_checked {
                 // A changed activation, a fault/control transition or terminal
@@ -128,13 +67,6 @@ impl Vm {
             let preparing = script_preparation::is_preparation(&working.phase);
             if !preparing {
                 preparation = None;
-            }
-            #[cfg(test)]
-            {
-                let kind = phase_kind(working);
-                let mut counts = self.work_probe.script_execution_steps.get();
-                counts[kind] += 1;
-                self.work_probe.script_execution_steps.set(counts);
             }
             let progressed = if preparing {
                 #[cfg(feature = "execution-counts")]

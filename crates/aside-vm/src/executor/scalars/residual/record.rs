@@ -208,8 +208,6 @@ fn readonly_field(block: &Block<'_>, source: u32, name: SymbolId) -> Option<(Gua
         class_member_hints: block.class_hints,
         #[cfg(feature = "profiling")]
         profile: block.profile,
-        #[cfg(test)]
-        member_hint_hits: &block.work_probe.member_hint_hits,
     };
     let (target, property) = context
         .class_read_from(

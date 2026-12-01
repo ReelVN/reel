@@ -382,13 +382,7 @@ impl Vm {
                 if !m.take(0, caught + next, growth.1) {
                     return Ok(false);
                 }
-                let index = self.active.caught.data.iter().position(|c| {
-                    #[cfg(test)]
-                    self.work_probe
-                        .release_catch_checks
-                        .set(self.work_probe.release_catch_checks.get() + 1);
-                    c.frame == s.id
-                });
+                let index = self.active.caught.data.iter().position(|c| c.frame == s.id);
                 if let Some(index) = index {
                     let record = self.active.caught.data.remove(index);
                     self.clear(s.env, 4 + record.region.0 * 2)?;
@@ -667,10 +661,7 @@ impl Vm {
                     kind,
                     ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super
                 ) {
-                    let prepare = op == Opcode::MemberGet;
-                    #[cfg(test)]
-                    let prepare = prepare && !self.work_probe.general_class_reads;
-                    if prepare
+                    if op == Opcode::MemberGet
                         && let Ok((target, property)) = self.class_read_from(
                             object,
                             object_read,

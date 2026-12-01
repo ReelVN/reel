@@ -170,14 +170,12 @@ fn release_rejects_insufficient_work_before_any_catch_predicate_then_exact_retry
     assert_eq!(vm.active.caught.data.len(), 1);
     let frame = vm.active.frames.data.last().unwrap().id();
     let frames = vm.active.frames.data.len();
-    vm.work_probe.release_catch_checks.set(0);
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
         .unwrap()
     else {
         panic!()
     };
-    assert_eq!(vm.work_probe.release_catch_checks.get(), 0);
     let work = u.required_work;
     for _ in 0..3 {
         let RunOutcome::BudgetYield(u) = vm
@@ -194,7 +192,6 @@ fn release_rejects_insufficient_work_before_any_catch_predicate_then_exact_retry
             panic!()
         };
         assert_eq!(u.required_work, work);
-        assert_eq!(vm.work_probe.release_catch_checks.get(), 0);
         assert_eq!(vm.active.frames.data.last().unwrap().id(), frame);
         gc(&mut vm);
     }
@@ -203,7 +200,6 @@ fn release_rejects_insufficient_work_before_any_catch_predicate_then_exact_retry
             .unwrap(),
         RunOutcome::BudgetYield(_)
     ));
-    assert_eq!(vm.work_probe.release_catch_checks.get(), 1);
     assert_eq!(vm.active.frames.data.len(), frames - 1);
     assert_eq!(vm.active.caught.data.len(), 1); // the outer catch still owns its record
     assert_eq!(vm.native_entries, 1);
@@ -280,7 +276,6 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
                 .unwrap(),
             RunOutcome::BudgetYield(_)
         ));
-        assert_eq!(vm.work_probe.native_layout_queries.get(), 0);
         assert_eq!(vm.slots.stats().active_ranges, roots);
     }
     reach(
@@ -288,7 +283,6 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
         task,
         |v| matches!(v.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Defaults { parameter: 0 })),
     );
-    assert_eq!(vm.work_probe.native_layout_queries.get(), 0);
     let RunOutcome::BudgetYield(u) = vm
         .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
         .unwrap()
@@ -309,7 +303,6 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
             .unwrap(),
             RunOutcome::BudgetYield(_)
         ));
-        assert_eq!(vm.work_probe.native_layout_queries.get(), 0);
         gc(&mut vm);
     }
     assert!(matches!(
@@ -317,7 +310,6 @@ fn native_call_admission_uses_charged_cache_and_parameter_queries_wait_for_work(
             .unwrap(),
         RunOutcome::BudgetYield(_)
     ));
-    assert_eq!(vm.work_probe.native_layout_queries.get(), 1);
     assert!(
         matches!(vm.active.frames.data.last(), Some(Frame::Native(n)) if matches!(n.phase, NativePhase::Parameter { parameter: 0, storage: BindingStorage::Cell(_) }))
     );

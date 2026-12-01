@@ -327,14 +327,7 @@ impl Vm {
                 }
             }
             PreparationPhase::Install { mut binding } => {
-                let batch = 8;
-                #[cfg(test)]
-                let batch = if self.work_probe.single_install_step {
-                    1
-                } else {
-                    batch
-                };
-                for step in 0..batch {
+                for step in 0..8 {
                     // The outer loop checked the first logical step. Subsequent
                     // steps stop before the next required clock observation.
                     if step != 0 && !m.next_short_step() {

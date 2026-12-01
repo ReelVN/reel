@@ -27,7 +27,7 @@ struct Observation {
 
 fn trace(
     p: &BytecodePackage,
-    single: bool,
+    _single: bool,
     encoded: bool,
     work: u64,
     deadline: bool,
@@ -50,7 +50,6 @@ fn trace(
         SessionEpoch(81),
     )
     .unwrap();
-    vm.work_probe.single_equality_step = single;
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();

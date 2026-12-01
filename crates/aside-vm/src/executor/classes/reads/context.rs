@@ -7,8 +7,6 @@ pub(in crate::executor) struct ClassReadContext<'a> {
         &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     #[cfg(feature = "profiling")]
     pub(in crate::executor) profile: &'a step_costs::State,
-    #[cfg(test)]
-    pub(in crate::executor) member_hint_hits: &'a std::cell::Cell<u64>,
 }
 
 impl ClassReadContext<'_> {
@@ -109,8 +107,6 @@ impl ClassReadContext<'_> {
                 .then_some((member, read))
         });
         let (member, member_read) = if let Some(member) = cached {
-            #[cfg(test)]
-            self.member_hint_hits.set(self.member_hint_hits.get() + 1);
             member
         } else {
             let (member, entry) = self

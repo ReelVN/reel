@@ -9,14 +9,6 @@ impl Vm {
         s: &mut PreparationFrame,
         meter: &mut Meter,
     ) -> bool {
-        #[cfg(test)]
-        if self.legacy_scalar_entry {
-            return false;
-        }
-        #[cfg(test)]
-        if self.work_probe.general_script_preparation || self.work_probe.single_install_step {
-            return false;
-        }
         let PreparationPhase::Copy {
             source: ArgSource::Caller { frame, descriptor },
             index: 0,
@@ -31,10 +23,6 @@ impl Vm {
             return false;
         };
         if !entry.primitive {
-            #[cfg(test)]
-            if !self.value_entries {
-                return false;
-            }
             let entry = *entry;
             return self.value_entry_step(s, meter, entry, frame, descriptor);
         }
@@ -138,10 +126,6 @@ impl Vm {
                     .step(&ScriptPhase::Install { binding: 0 });
             }
         }
-        #[cfg(test)]
-        self.work_probe
-            .scalar_entries
-            .set(self.work_probe.scalar_entries.get() + 1);
         s.phase = PreparationPhase::Body;
         true
     }
