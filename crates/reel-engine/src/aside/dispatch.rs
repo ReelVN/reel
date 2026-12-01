@@ -107,6 +107,10 @@ impl SessionVm {
                 self.dispatch_asset_read(ticket)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
+            "reel::assets::prefetch" => {
+                self.dispatch_asset_prefetch(ticket)?;
+                Ok(NativeDispatch::Ready { work: 1 })
+            }
             "reel::saves::can_capture" => self.dispatch_save_availability(ticket, budget),
             "reel::saves::can_jump" | "reel::saves::jump" | "reel::saves::track_history" => {
                 self.dispatch_history_save(session, ticket, symbol)
@@ -370,6 +374,10 @@ impl SessionVm {
             }
             "reel::scope::offset" => {
                 self.dispatch_scope_offset(ticket)?;
+                Ok(NativeDispatch::Ready { work: 1 })
+            }
+            "reel::scope::prefetch" => {
+                self.dispatch_scope_prefetch(ticket)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             "reel::override::remove" => {

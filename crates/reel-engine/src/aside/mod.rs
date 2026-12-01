@@ -53,7 +53,6 @@ mod tests;
 mod text;
 mod views;
 pub mod visual_plan;
-mod visual_prediction;
 pub mod window;
 
 use crate::{
@@ -257,9 +256,11 @@ pub enum SessionStep {
 #[derive(Default)]
 struct ImagePrediction {
     revision: u64,
+    prefetch_revision: u64,
     dialogue: Option<WaitId>,
     newest_activity: Option<WaitId>,
     page: Option<aside_vm::bytecode::FunctionId>,
+    skipping: bool,
     sources: Box<[Box<str>]>,
 }
 
@@ -1051,51 +1052,76 @@ impl SessionVm {
         Ok(())
     }
 
-    /// Images for the current navigation target or the next known story image.
-    pub fn predicted_images(&mut self) -> &[Box<str>] {
-        let Some(plan) = self.visual_plan.as_ref() else {
-            return &[];
-        };
-        let dialogue = self
-            .pending
-            .as_ref()
-            .filter(|pending| {
-                matches!(
-                    pending.kind,
-                    PendingInteractionKind::Reveal | PendingInteractionKind::Advance
-                ) && pending.keys.is_none()
-                    && self.vm.wait_is_pending(pending.wait)
-            })
-            .map(|pending| pending.wait);
+    /// Images for the current explicit hints, navigation target, or next story image.
+    /// Fast-forward suspends prefetch while the player loads visible art.
+    pub fn predicted_images(&mut self, session: &Session) -> &[Box<str>] {
+        let skipping = session.reading().skipping();
+        let dialogue = (!skipping).then_some(()).and_then(|_| {
+            self.pending
+                .as_ref()
+                .filter(|pending| {
+                    matches!(
+                        pending.kind,
+                        PendingInteractionKind::Reveal | PendingInteractionKind::Advance
+                    ) && pending.keys.is_none()
+                        && self.vm.wait_is_pending(pending.wait)
+                })
+                .map(|pending| pending.wait)
+        });
         let revision = self.vm.wait_revision();
-        let page = self.focused_page_factory();
-        let (newest_activity, completions) = self.activities.recent_completion_waits();
+        let prefetch_revision = self.asset_reads.prefetch.revision;
+        let page = (!skipping).then(|| self.focused_page_factory()).flatten();
+        let (newest_activity, mut completions) = self.activities.recent_completion_waits();
+        let newest_activity = newest_activity.filter(|_| !skipping);
         if self.predicted_images.as_ref().is_none_or(|last| {
             last.revision != revision
+                || last.prefetch_revision != prefetch_revision
                 || last.dialogue != dialogue
                 || last.newest_activity != newest_activity
                 || last.page != page
+                || last.skipping != skipping
         }) {
-            let program = self.vm.program();
-            let sources =
-                page.and_then(|factory| plan.page_images(program, factory))
-                    .or_else(|| {
-                        dialogue.into_iter().chain(completions).find_map(|wait| {
-                            plan.next_images(program, self.vm.wait_call_sites(wait))
-                        })
-                    });
+            fn push_unique<'a>(merged: &mut Vec<&'a str>, path: &'a str) {
+                if merged.len() < visual_plan::RESUME_LOOKUP_LIMIT && !merged.contains(&path) {
+                    merged.push(path);
+                }
+            }
+            let mut merged: Vec<&str> = Vec::new();
+            if !skipping {
+                for (_, paths) in self.asset_reads.prefetch.scopes.iter().rev() {
+                    for path in paths.iter() {
+                        push_unique(&mut merged, path.as_ref());
+                    }
+                }
+                for path in self.asset_reads.prefetch.global.iter() {
+                    push_unique(&mut merged, path.as_ref());
+                }
+                if let Some(plan) = self.visual_plan.as_ref() {
+                    let program = self.vm.program();
+                    if let Some(paths) = page.and_then(|factory| plan.page_images(program, factory))
+                    {
+                        for path in paths {
+                            push_unique(&mut merged, path);
+                        }
+                    } else if let Some(paths) = dialogue.into_iter().chain(&mut completions).find_map(
+                        |wait| plan.next_images(program, self.vm.wait_call_sites(wait)),
+                    ) {
+                        for path in paths {
+                            push_unique(&mut merged, path);
+                        }
+                    }
+                }
+            }
+            let next: Box<[Box<str>]> = merged.into_iter().map(Box::from).collect();
             let prediction = self.predicted_images.get_or_insert_with(Default::default);
             prediction.revision = revision;
+            prediction.prefetch_revision = prefetch_revision;
             prediction.dialogue = dialogue;
             prediction.newest_activity = newest_activity;
             prediction.page = page;
-            if !prediction
-                .sources
-                .iter()
-                .map(Box::as_ref)
-                .eq(sources.iter().flatten().copied())
-            {
-                prediction.sources = sources.into_iter().flatten().map(Box::from).collect();
+            prediction.skipping = skipping;
+            if prediction.sources != next {
+                prediction.sources = next;
             }
         }
         &self.predicted_images.as_ref().unwrap().sources

@@ -6,6 +6,8 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Add `assets.prefetch` and `scope.prefetch` so creators, data-driven engines, and 2D minigames can supply explicit image prefetch hints, automatically cleared on scope exit and suspended during fast-forward.
+- Simplify automatic story and page-factory image lookahead to a compact 12-byte literal scan and retain decoded predictions across transitions.
 - Keep dialogue portraits and all simultaneous voice paths in bounded history. Replay voice tracks through the active Reading.
 - Append voiced speech and attach custom replay data to the existing history line with `Speech.note_history`.
 

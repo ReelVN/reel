@@ -44,6 +44,17 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             named("reel::types::Override"),
             vec![("node", node)],
         ),
+        (
+            "prefetch",
+            TypeHint::Null,
+            vec![(
+                "sources",
+                nullable(TypeHint::Union(vec![
+                    TypeHint::String,
+                    TypeHint::Array,
+                ])),
+            )],
+        ),
         ("cancel", TypeHint::Bool, Vec::new()),
         ("wait", TypeHint::Null, Vec::new()),
         ("finish", TypeHint::Bool, vec![("value", TypeHint::Any)]),
@@ -62,7 +73,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         "reel::types::Scope",
         "A callback lifetime that owns tasks, activities, nodes and property overrides.",
         [
-            "spawn", "add", "override", "offset", "cancel", "finish", "wait",
+            "spawn", "add", "override", "offset", "prefetch", "cancel", "finish", "wait",
         ]
         .into_iter()
         .map(|method| {
@@ -162,6 +173,9 @@ aside_host::native_documentation! {
         /// Add a temporary x/y offset to a node while retaining its base position.
         /// Return an override token controlled by the scope.
         "reel::scope::offset";
+        /// Hint image asset paths scoped to this scope's lifetime.
+        /// Retiring, finishing, or cancelling the scope clears its hints automatically.
+        "reel::scope::prefetch";
     }
 }
 use aside_vm::executor::{Continuation, FaultRetention, FrameId};
@@ -263,6 +277,10 @@ impl SessionVm {
     }
 
     fn close_scope(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
+        let scope_entry = &self.scopes.live[index];
+        self.asset_reads
+            .prefetch
+            .remove_scope((scope_entry.task, scope_entry.frame));
         self.end_reading(session, self.scopes.live[index].frame)?;
         let root = self.scopes.live[index].root;
         let heap = self.vm.heap_mut();
@@ -627,6 +645,30 @@ impl SessionVm {
             return Err(error);
         }
         self.vm.respond(ticket, HostResponse::Ready(node))?;
+        self.issued = None;
+        Ok(())
+    }
+
+    pub(super) fn dispatch_scope_prefetch(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let [object, sources] = [args[0], args[1]];
+        match self.vm.heap().host_fields(object) {
+            Ok(_) if !is_scope(self.vm.heap(), object) => {
+                return Err(AdapterError::Input("scope.prefetch requires a scope"));
+            }
+            Ok(_) | Err(aside_vm::HeapError::RetiredHost) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let paths = super::assets::read_prefetch_sources(self.vm.heap(), sources, self.read_limit)?;
+        for scope in &self.scopes.live {
+            if self.vm.heap().root_value(scope.root)?.same_bits(object) {
+                self.asset_reads
+                    .prefetch
+                    .set_scope((scope.task, scope.frame), paths);
+                break;
+            }
+        }
+        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
         self.issued = None;
         Ok(())
     }

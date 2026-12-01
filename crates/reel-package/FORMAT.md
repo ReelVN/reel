@@ -76,9 +76,7 @@ selects a zero-based entry in its flow's shared `layouts` array. Points are JSON
 arrays `[key, prepare, call, after_call, result, layout]` and returns are arrays
 `[key, callee, call, after_call, result, layout]`. A return's `callee` is the
 current function id of a declared flow. Saved frames use that flow's stable key.
-State and Root
-declarations identify current classes and the bootstrap function through stable
-keys. The VM verifies each site's layout against the decoded current program
+State and Root declarations identify current classes and the bootstrap function through stable keys. The VM verifies each site's layout against the decoded current program
 before admitting the package. The package retains that verified table; binding
 an external text pool preserves the verification and shares the bound pool with
 the execution program. JSON and resume verification use the package metadata and
@@ -93,13 +91,13 @@ store stable keys and data independently of this numeric layout.
 The package treats section 6 as opaque bytes and limits the payload to 1 MiB
 and the configured metadata byte limit. Writers omit an empty plan.
 
-The payload starts with `record_count:u32`, followed by that many 16-byte
-records and a tail array of `u32` string constant identifiers. Records are
-sorted by `(function_id, word_pc)`. Each record stores `function_id:u32,
-word_pc:u32, first_id_index:u32, id_count:u32`, where the index is relative to
-the tail array. A zero count describes an ordinary return and allows the
-query to continue at the caller. The engine verifies references against the
-verified program after binding its external text pool.
+The payload starts with `record_count:u32`, followed by that many sorted
+12-byte records `(function_id:u32, word_pc:u32, group:u32)` and a tail array of
+`u32` string constant identifiers. `group` packs the 4-bit count (`0..=8`) in
+bits `0..4` and the zero-based tail start index in bits `4..32`. A zero count
+describes an ordinary return and allows the query to continue at the caller.
+The engine verifies references against the verified program after binding its
+external text pool.
 
 ## Resource and text archives v1
 

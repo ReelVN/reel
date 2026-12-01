@@ -34,7 +34,7 @@ fn explicit_selection_predicts_a_capturing_factory_until_it_settles() {
             _ => None,
         })
         .unwrap();
-    assert!(vm.predicted_images().is_empty());
+    assert!(vm.predicted_images(&session).is_empty());
     assert!(vm.click(&mut session, button).unwrap());
     for _ in 0..16 {
         let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
@@ -42,16 +42,19 @@ fn explicit_selection_predicts_a_capturing_factory_until_it_settles() {
         };
         vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
-        if !vm.predicted_images().is_empty() {
+        if !vm.predicted_images(&session).is_empty() {
             break;
         }
     }
-    assert_eq!(vm.predicted_images(), &[Box::<str>::from("requested.png")]);
+    assert_eq!(
+        vm.predicted_images(&session),
+        &[Box::<str>::from("requested.png")]
+    );
     assert!(vm.stage().nodes().all(|node| !matches!(
         &node.kind, NodeKind::Text(label) if label.as_ref() == "Selected page"
     )));
     drive(&mut vm, &mut session, true);
-    assert!(vm.predicted_images().is_empty());
+    assert!(vm.predicted_images(&session).is_empty());
     assert!(vm.stage().nodes().any(|node| matches!(
         &node.kind, NodeKind::Text(label) if label.as_ref() == "Selected page"
     )));

@@ -793,6 +793,17 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
         required_capabilities: vec!["reel.assets".into()],
     });
+    contracts.push(NativeContract {
+        standard_derived_commit: false,
+        read_only_leaf: None,
+        rest: None,
+        symbol: "reel::assets::prefetch".into(),
+        abi_version: 1,
+        parameters: vec![parameter("sources", None)],
+        result: BuiltinType::Null,
+        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
+        required_capabilities: vec!["reel.assets".into()],
+    });
     for (name, parameters) in [
         (
             "save",
@@ -1214,6 +1225,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 parameter("x", Some(bc::Const::Int(0))),
                 parameter("y", Some(bc::Const::Int(0))),
             ],
+            false,
+        ),
+        (
+            "scope::prefetch",
+            vec![parameter("scope", None), parameter("sources", None)],
             false,
         ),
         ("delay", vec![parameter("seconds", None)], false),

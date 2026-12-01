@@ -673,7 +673,8 @@ impl AsideSessionUi {
         }
         // Start resource preparation while a navigation factory is still
         // constructing its page. Its stage changes keep the usual commit gate.
-        self.ui.set_image_prediction(self.vm.predicted_images());
+        self.ui
+            .set_image_prediction(self.vm.predicted_images(self.ui.session()));
         if self.vm.activities_pending() {
             return Ok(());
         }

@@ -28,6 +28,7 @@ struct Pending {
 struct PrefetchSources {
     stage: BTreeSet<String>,
     predicted: Box<[Box<str>]>,
+    previous_prediction: Box<[Box<str>]>,
 }
 
 impl PrefetchSources {
@@ -37,6 +38,14 @@ impl PrefetchSources {
 
     fn predicted(&self, source: &str) -> bool {
         self.predicted.iter().any(|path| path.as_ref() == source)
+    }
+
+    fn retains_decoded(&self, source: &str) -> bool {
+        self.contains(source)
+            || self
+                .previous_prediction
+                .iter()
+                .any(|path| path.as_ref() == source)
     }
 
     fn candidates(&self, include_stage: bool) -> impl Iterator<Item = &str> {
@@ -237,7 +246,12 @@ impl Images {
     }
     pub(crate) fn set_image_prediction(&mut self, sources: &[Box<str>]) {
         if self.prefetch.predicted.as_ref() != sources {
-            self.prefetch.predicted = sources.into();
+            self.prefetch.previous_prediction = if sources.is_empty() {
+                std::mem::take(&mut self.prefetch.predicted)
+            } else {
+                self.prefetch.predicted = sources.into();
+                Box::default()
+            };
             // Apply alongside the next visible demand so it can take over
             // an in-flight read when the next view makes its predicted image visible.
             self.prediction_changed = true;
@@ -262,6 +276,7 @@ impl Images {
         self.prefetch = PrefetchSources {
             stage: prefetch,
             predicted: Box::default(),
+            previous_prediction: Box::default(),
         };
         self.approaching.clear();
         self.reconcile_requests();
@@ -281,6 +296,9 @@ impl Images {
         }
         self.update_metadata_ready();
         let foreground_ready = self.metadata_ready;
+        if !foreground_ready {
+            self.prefetch.previous_prediction = Box::default();
+        }
         // The intrinsic-size request omits fixed images until viewport layout.
         // Keep work already started for those visible nodes through the handoff.
         let provisional = self
@@ -328,7 +346,7 @@ impl Images {
                 || self.tiles.contains_key(source)
                 || awaits_viewport(source)
                 || (foreground_ready
-                    && (self.mounted.contains(source) || self.prefetch.contains(source))))
+                    && (self.mounted.contains(source) || self.prefetch.retains_decoded(source))))
         }) {
             self.assets.remember_stage_image(source, lease);
         }
@@ -537,7 +555,7 @@ impl Images {
         self.loaded
             .iter()
             .filter_map(|(source, lease)| {
-                if !self.prefetch.contains(source)
+                if !self.prefetch.retains_decoded(source)
                     || self.wanted.contains_key(source)
                     || self.displayed.contains(source)
                 {
@@ -560,17 +578,21 @@ impl Images {
             .sum()
     }
     fn trim_hidden_prefetch(&mut self) {
-        if (self.prefetch.predicted.is_empty() && self.prefetch.stage.is_empty())
+        if (self.prefetch.predicted.is_empty()
+            && self.prefetch.previous_prediction.is_empty()
+            && self.prefetch.stage.is_empty())
             || self.hidden_prefetch_bytes() <= self.assets.prefetch_available(0)
         {
             return;
         }
         for (key, _) in self.loaded.extract_if(.., |key, _| {
-            self.prefetch.contains(key)
+            self.prefetch.retains_decoded(key)
                 && !self.wanted.contains_key(key)
                 && !self.displayed.contains(key)
         }) {
-            self.skipped.insert(key);
+            if self.prefetch.contains(&key) {
+                self.skipped.insert(key);
+            }
         }
     }
     fn free_slots(&self) -> usize {
@@ -689,7 +711,7 @@ impl Images {
             self.wanted.contains_key(source)
                 || self.displayed.contains(source)
                 || self.tiles.contains_key(source)
-                || (self.metadata_ready && self.prefetch.contains(source))
+                || (self.metadata_ready && self.prefetch.retains_decoded(source))
         });
     }
     fn poll_tiles(&mut self) -> bool {
@@ -762,7 +784,7 @@ impl Images {
         let retiring_prefetch = self
             .displayed
             .iter()
-            .any(|key| !self.wanted.contains_key(key) && self.prefetch.contains(key));
+            .any(|key| !self.wanted.contains_key(key) && self.prefetch.retains_decoded(key));
         self.displayed = self.wanted.keys().cloned().collect();
         self.displayed.extend(
             self.tiles
@@ -775,7 +797,7 @@ impl Images {
         }
         for (source, lease) in self.loaded.extract_if(.., |source, _| {
             !self.mounted.contains(source)
-                && !self.prefetch.contains(source)
+                && !self.prefetch.retains_decoded(source)
                 && !self.tiles.contains_key(source)
         }) {
             self.assets.remember_stage_image(source, lease);

@@ -109,14 +109,14 @@ fn focused_tab_predicts_the_lazy_page_without_building_it() {
         })]
     };
     vm.interactions(&mut session, &feedback(true)).unwrap();
-    assert_eq!(&*vm.predicted_images()[0], "second.png");
+    assert_eq!(&*vm.predicted_images(&session)[0], "second.png");
     assert!(vm.stage().nodes().all(|node| !matches!(
         &node.kind,
         NodeKind::Text(label) if label.as_ref() == "Second page"
     )));
 
     vm.interactions(&mut session, &feedback(false)).unwrap();
-    assert!(vm.predicted_images().is_empty());
+    assert!(vm.predicted_images(&session).is_empty());
     vm.change(
         &mut session,
         &NodeChange {

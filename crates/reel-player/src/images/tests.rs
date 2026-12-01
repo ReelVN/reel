@@ -180,6 +180,31 @@ fn dialogue_prediction_yields_to_a_visible_request_in_the_same_update() {
 }
 
 #[test]
+fn decoded_dialogue_prediction_survives_until_the_transition_uses_it() {
+    let (mut images, wake) = configured(5 * 160 * 90 * 4, 256 << 20);
+    let source = "assets/panels.png";
+    images.set_image_prediction(&[source.into()]);
+    assert!(images.poll().unwrap());
+    while !images.loaded.contains_key(source) {
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(images.poll().unwrap());
+    }
+    let handle = images.loaded[source].handle();
+    let loads = images.loads;
+
+    images.set_image_prediction(&[]);
+    assert!(images.poll().unwrap());
+    images.commit();
+    assert!(images.pending.is_empty());
+    assert_eq!(images.loaded[source].handle(), handle);
+
+    images.request(BTreeMap::from([(source.into(), None)]));
+    assert!(images.poll().unwrap());
+    assert_eq!(images.loaded[source].handle(), handle);
+    assert_eq!(images.loads, loads);
+}
+
+#[test]
 fn predicted_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
     use crate::stage_widget::StageView;
     use reel_ui::stage::{NodeKind, NodeProps, Stage};
