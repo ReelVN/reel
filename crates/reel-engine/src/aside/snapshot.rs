@@ -80,6 +80,7 @@ pub(super) enum Part {
     AssetRead,
     HistoryVoice,
     AudioDuck,
+    HistoryMedia,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Record {
@@ -243,9 +244,9 @@ impl SessionVm {
                                     .map(|reading| (reading.id, &reading.data.history)),
                             )
                             .flat_map(|(reading, history)| {
-                                history.voice_paths().map(move |path| (reading, path))
+                                history.media_entries().map(move |entry| (reading, entry))
                             })
-                            .map(|entry| Record::new(Part::HistoryVoice, &entry)),
+                            .map(|entry| Record::new(Part::HistoryMedia, &entry)),
                     ),
             ),
             self.activities.snapshot_records(),
@@ -721,6 +722,25 @@ impl SessionRestore<'_> {
                             })?
                         {
                             return Err(AdapterError::Input("missing snapshot voice history line"));
+                        }
+                    }
+                    Part::HistoryMedia => {
+                        let (reading, (group, line, media)): (
+                            _,
+                            (u64, usize, crate::reading::HistoryMedia),
+                        ) = record.read()?;
+                        if !self
+                            .session
+                            .as_mut()
+                            .unwrap()
+                            .with_reading(reading, |session| {
+                                session
+                                    .reading_data
+                                    .history
+                                    .restore_media(group, line, media)
+                            })?
+                        {
+                            return Err(AdapterError::Input("missing snapshot media history line"));
                         }
                     }
                     Part::Activities | Part::ActivityEvent | Part::ActivityWait => {

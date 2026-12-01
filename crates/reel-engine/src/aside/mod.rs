@@ -859,7 +859,16 @@ impl SessionVm {
             }
         };
         let arguments = self.vm.host_arguments(ticket)?;
-        let [text, history, reveal_skippable, wait, voice, voice_volume] = arguments else {
+        let [
+            text,
+            history,
+            reveal_skippable,
+            wait,
+            voice,
+            voice_volume,
+            portrait,
+        ] = arguments
+        else {
             return Err(AdapterError::Input("narrator arity"));
         };
         let reveal_skippable = reveal_skippable
@@ -871,6 +880,7 @@ impl SessionVm {
         let text = rich_text::read(self.vm.heap(), *text, self.read_limit)?;
         let history = dialogue::HistoryText::read(self.vm.heap(), *history, self.read_limit)?;
         let voice = dialogue::voice_input(self.vm.heap(), *voice, *voice_volume, self.read_limit)?;
+        let portrait = *portrait;
         let interaction = self.publish_say(
             session,
             ticket,
@@ -886,6 +896,7 @@ impl SessionVm {
                 reveal_skippable,
                 wait,
                 voice,
+                portrait,
             },
         )?;
         Ok(NativeDispatch::Published { interaction, work })
@@ -904,12 +915,13 @@ impl SessionVm {
         let dialogue::SayOptions {
             reveal_skippable,
             wait,
-            voice,
+            mut voice,
+            portrait,
         } = options;
         self.check_story_wait(session, ticket)?;
         let selected_locale = self.locale();
         let locale = selected_locale.as_deref().unwrap_or(locale);
-        let voice_owner = if voice.is_some() {
+        let voice_owner = if !voice.is_empty() {
             let owner = self.default_activity_owner(ticket.task)?;
             scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
             owner
@@ -923,9 +935,12 @@ impl SessionVm {
                 s.prepare_open_say(self.owner, lines, locale, reveal_skippable)
             }
         })?;
-        if let Some(request) = &voice {
-            publication.attach_voice(&request.source);
-        }
+        publication.attach_media(dialogue::history_media::read(
+            self.vm.heap(),
+            portrait,
+            &voice,
+            self.read_limit,
+        )?);
         let interaction = publication.id();
         if wait {
             self.accept_wait(session, ticket, publication, None)?;
@@ -936,7 +951,10 @@ impl SessionVm {
             self.vm.respond(ticket, HostResponse::Ready(handle))?;
             self.issued = None;
         }
-        self.set_dialogue_voice(session, ticket.task, voice_owner, voice)?;
+        if session.skipping_effects().is_some() {
+            voice.clear();
+        }
+        self.set_dialogue_voices(ticket.task, voice_owner, voice)?;
         Ok(interaction)
     }
 
@@ -993,7 +1011,7 @@ impl SessionVm {
                 entries: keys,
             }),
         )?;
-        self.set_dialogue_voice(session, ticket.task, Value::NULL, None)?;
+        self.set_dialogue_voices(ticket.task, Value::NULL, Default::default())?;
         Ok(interaction)
     }
 

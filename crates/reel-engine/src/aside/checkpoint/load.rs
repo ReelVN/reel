@@ -226,9 +226,9 @@ impl CheckpointLoad {
                         candidate
                             .prepare_reading_resume(reading, self.record.continuation().clone())?;
                     }
-                    let voice = self.restored.as_ref().unwrap().voice;
-                    if !voice.same_bits(aside_vm::Value::NULL) {
-                        candidate.publish_dialogue_voice(voice)?;
+                    let voices = &self.restored.as_ref().unwrap().voices;
+                    if !voices.is_empty() {
+                        candidate.publish_dialogue_voices(voices)?;
                     }
                     self.phase = Phase::Reading;
                 }

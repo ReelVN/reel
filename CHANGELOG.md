@@ -6,6 +6,9 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Keep dialogue portraits and all simultaneous voice paths in bounded history. Replay voice tracks through the active Reading.
+- Append voiced speech and attach custom replay data to the existing history line with `Speech.note_history`.
+
 ## 0.4.11 — 2026-12-01
 
 - Reduce packaged game startup work by sharing instruction checks and reusing call targets during save restoration validation.

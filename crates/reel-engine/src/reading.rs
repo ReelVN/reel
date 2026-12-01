@@ -4,8 +4,10 @@ use std::{collections::HashSet, time::Duration};
 pub(crate) mod checkpoint;
 mod context;
 mod history;
+mod history_media;
 pub(crate) use context::{ParkedReading, ReadingId};
 pub use history::HistoryLog;
+pub(crate) use history_media::{HistoryMedia, PortraitValue};
 
 /// Live history retention for every reading context in a session. Zero lines
 /// disables history retention. The displayed dialogue remains independent.

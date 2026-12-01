@@ -493,10 +493,14 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             "reel::character::speak" => self.character_speak(session, ticket, locale, budget),
-            "reel::speech::append" | "reel::speech::wait" | "reel::speech::revealed" => {
+            "reel::speech::append"
+            | "reel::speech::wait"
+            | "reel::speech::revealed"
+            | "reel::speech::note_history" => {
                 let command = match symbol {
                     "reel::speech::append" => dialogue::SpeechCommand::Append,
                     "reel::speech::wait" => dialogue::SpeechCommand::Wait,
+                    "reel::speech::note_history" => dialogue::SpeechCommand::NoteHistory,
                     _ => dialogue::SpeechCommand::Revealed,
                 };
                 self.dispatch_speech(session, ticket, command, budget)
@@ -510,6 +514,7 @@ impl SessionVm {
             }
             "reel::say" => self.dispatch_say(session, ticket, locale, budget),
             "reel::game::record" => self.record_history(session, ticket, locale, budget),
+            "reel::game::replay_voice" => self.replay_dialogue_voice(ticket),
             "reel::narrator" => self.dispatch_narrator(session, ticket, locale, budget),
             stage::add::SYMBOL
             | stage::remove::SYMBOL

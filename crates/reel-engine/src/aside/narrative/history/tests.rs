@@ -157,7 +157,10 @@ fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
                 line.speaker_name = format!("speaker {index}");
                 line.content.id = format!("content:{index}");
                 line.content.fallback = format!("line {index}").into();
-                line.voice = Some(std::sync::Arc::from(format!("voice/{index}.opus")));
+                line.media = Some(std::sync::Arc::new(crate::reading::HistoryMedia {
+                    voices: vec![format!("voice/{index}.opus")],
+                    ..Default::default()
+                }));
                 group.lines.push(line);
             }
         });

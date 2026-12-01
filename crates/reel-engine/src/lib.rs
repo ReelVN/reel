@@ -388,13 +388,18 @@ pub struct HistoryLine {
     speaker_name: String,
     content: TextContent,
     #[serde(skip)]
-    voice: Option<std::sync::Arc<str>>,
+    media: Option<std::sync::Arc<reading::HistoryMedia>>,
 }
 
 impl HistoryLine {
     /// Original voice asset, even when fast-forward omitted its playback.
     pub fn voice(&self) -> Option<&str> {
-        self.voice.as_deref()
+        self.voices().first().map(String::as_str)
+    }
+
+    /// Voice assets in playback order, including tracks omitted by fast-forward.
+    pub fn voices(&self) -> &[String] {
+        self.media.as_ref().map_or(&[], |media| &media.voices)
     }
 
     pub fn id(&self) -> DialogueLineId {
@@ -1023,7 +1028,7 @@ impl Session {
                         speaker_id: copy_optional_text(line.speaker_id)?,
                         speaker_name: copy_text(line.speaker_name)?,
                         content,
-                        voice: None,
+                        media: None,
                     });
                 }
             }
@@ -1080,6 +1085,15 @@ impl Session {
         lines: &[DialogueLineInput<'_>],
         locale: &str,
     ) -> Result<(), SessionError> {
+        self.record_history_with_media(lines, locale, None)
+    }
+
+    fn record_history_with_media(
+        &mut self,
+        lines: &[DialogueLineInput<'_>],
+        locale: &str,
+        mut media: Option<std::sync::Arc<reading::HistoryMedia>>,
+    ) -> Result<(), SessionError> {
         self.ensure_running()?;
         if locale.is_empty() {
             return Err(SessionError::EmptyLocale);
@@ -1120,7 +1134,7 @@ impl Session {
                 speaker_id: copy_optional_text(line.speaker_id)?,
                 speaker_name: copy_text(line.speaker_name)?,
                 content: copy_content(&DialogueLineInput { text, ..*line })?,
-                voice: None,
+                media: media.take(),
             });
         }
         let group = HistoryGroup {

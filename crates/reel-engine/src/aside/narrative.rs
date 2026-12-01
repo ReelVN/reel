@@ -11,8 +11,9 @@ aside_host::native_documentation! {
         /// or replacement text. With `wait: false`, return a speech handle immediately;
         /// call its `append` and `wait` methods to stage the line in segments.
         /// Reveal input completes visible text before advancing an armed wait.
-        /// `voice` supplies the asset for this line, with a `voice_volume` default of 1.
-        /// Fast-forward omits transport for a skippable line; history keeps its voice path.
+        /// `voice` accepts a path, a {source, volume} track or up to eight simultaneous tracks.
+        /// `voice_volume` defaults to 1. Fast-forward keeps paths without playing a skippable line.
+        /// `portrait` copies plain data to this history line.
         /// Playback uses the story task's current owner.
         "reel::narrator" | "reel::character::speak";
         /// Create a speaker with a display name and an optional stable id.
@@ -31,9 +32,15 @@ aside_host::native_documentation! {
         /// Keep its already revealed prefix and history entry. `history` selects the
         /// appended history text. Wait for advance by default; `wait: false` returns
         /// immediately for sounds or choreography before the next advance point.
+        /// `voice` and `voice_volume` have the same meaning as in narrator. Omitting
+        /// voice keeps current automatic playback. A retained append adds its paths.
         /// Return the same Speech in either case so further operations can be chained.
         /// A newer dialogue or choice retires the handle.
         "reel::speech::append";
+        /// Copy one plain-data note to the last retained line of this open Speech.
+        /// Notes are exposed in order by the history line. The method returns this Speech.
+        /// When the line has no retained history, no note is copied.
+        "reel::speech::note_history";
         /// Arm and wait for advance on the current speech handle. May be called again
         /// after an append. The handle belongs to the main story task and survives saves.
         /// Return the same Speech after the advancement checkpoint.
@@ -81,7 +88,8 @@ aside_host::native_documentation! {
         "reel::choice::select";
         /// Return the active reading context's observable dialogue history collection.
         /// Entries retain their speaker, text and content identity independently of layout.
-        /// Each line also exposes its original `voice` asset path or null for manual replay.
+        /// Each line exposes `voices` in track order, the first path as `voice`, its `portrait`,
+        /// and any `notes` submitted with Speech.note_history.
         /// Each reading defaults to 200 recent lines and 1 MiB of logical history
         /// storage, releasing older rows in batches. The newest line remains readable
         /// when its own payload exceeds that allowance. Retained row IDs stay fixed.
@@ -90,7 +98,11 @@ aside_host::native_documentation! {
         "reel::game::history";
         /// Append plain or rich text to history without presenting dialogue.
         /// Pass a Character as `speaker` to record its display name and stable id.
+        /// `voice` records paths for replay and `portrait` copies plain data.
         "reel::game::record";
+        /// Replace this Reading's dialogue voice with a path, track, or array of tracks.
+        /// Explicit replay works during fast-forward. The optional owner controls its lifetime.
+        "reel::game::replay_voice";
         /// Return the active reading context's observable controls: auto, paused,
         /// delay, skipping and auto_ready. Direct getters inside derive follow
         /// context switches; captured objects retain their original context.
@@ -139,7 +151,13 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         &[
             ("text", text.clone()),
             ("speaker", nullable(named("reel::types::Character"))),
+            ("voice", super::dialogue::voice_type()),
         ],
+    );
+    api.refine(
+        "reel::game::replay_voice",
+        TypeHint::Null,
+        &[("voice", super::dialogue::voice_type())],
     );
     api.refine(
         "reel::reading::clear_history",
@@ -234,7 +252,12 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         (
             "voice",
             nullable(named("reel::types::Playback")),
-            "Playback handle for the current dialogue's voice. Unvoiced or skipped dialogue yields null.",
+            "First voice playback handle. Unvoiced or skipped dialogue yields null.",
+        ),
+        (
+            "voices",
+            TypeHint::Array,
+            "Read-only voice playback handles in track order.",
         ),
     ] {
         dialogue.push(Member::field(
@@ -361,6 +384,7 @@ enum DialogueField {
     Ready,
     AdvanceRequested,
     Voice,
+    Voices,
 }
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -533,6 +557,7 @@ impl Narrative {
         let options = array(heap)?;
         let active = heap.alloc_array(&[])?;
         let empty = heap.alloc_string("")?;
+        let voices = super::observable::array(heap)?;
         let dialogue = record(
             heap,
             &[
@@ -548,6 +573,7 @@ impl Narrative {
                 ("ready", Value::bool(false)),
                 ("advance_requested", Value::bool(false)),
                 ("voice", Value::NULL),
+                ("voices", voices),
             ],
             &[active],
         )?;
@@ -1021,19 +1047,39 @@ impl SessionVm {
         }
         Ok(())
     }
-    pub(in crate::aside) fn dialogue_voice(&self) -> Result<Value, AdapterError> {
+    pub(super) fn sync_history_media(
+        &mut self,
+        session: &Session,
+        id: InteractionId,
+    ) -> Result<(), AdapterError> {
+        self.sync_narrative(session)?;
+        if let Some(history) = self
+            .narrative
+            .as_mut()
+            .and_then(|model| model.history.as_mut())
+        {
+            history.sync_line_media(
+                self.vm.heap_mut(),
+                session.view().history,
+                id.generation(),
+                self.read_limit,
+            )?;
+        }
+        Ok(())
+    }
+    pub(in crate::aside) fn dialogue_voices(&self) -> Result<Value, AdapterError> {
         let Some(model) = &self.narrative else {
             return Ok(Value::NULL);
         };
         Ok(self.vm.heap().host_property(PropertyId {
             host: model.dialogue,
-            field: DialogueField::Voice as u32,
+            field: DialogueField::Voices as u32,
         })?)
     }
 
-    pub(in crate::aside) fn publish_dialogue_voice(
+    pub(in crate::aside) fn publish_dialogue_voices(
         &mut self,
-        value: Value,
+        handles: &[Value],
     ) -> Result<(), AdapterError> {
         if self.narrative.is_none() {
             self.narrative = Some(Narrative::new(
@@ -1042,12 +1088,17 @@ impl SessionVm {
                 &self.stage.types,
             )?);
         }
+        let heap = self.vm.heap_mut();
+        let voices = heap.alloc_array(handles)?;
+        heap.observe_readonly_collection(voices)?;
+        let dialogue = self.narrative.as_ref().unwrap().dialogue;
         publish(
-            self.vm.heap_mut(),
-            self.narrative.as_ref().unwrap().dialogue,
+            heap,
+            dialogue,
             DialogueField::Voice as u32,
-            value,
-        )
+            handles.first().copied().unwrap_or(Value::NULL),
+        )?;
+        publish(heap, dialogue, DialogueField::Voices as u32, voices)
     }
     pub(super) fn dispatch_narrative(
         &mut self,

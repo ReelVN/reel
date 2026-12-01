@@ -44,13 +44,13 @@ impl Publication {
     pub fn id(&self) -> InteractionId {
         self.interaction.id()
     }
-    pub fn attach_voice(&mut self, path: &str) {
+    pub fn attach_media(&mut self, media: Option<std::sync::Arc<crate::reading::HistoryMedia>>) {
         if let Some(line) = self
             .history
             .as_mut()
             .and_then(|group| group.lines.first_mut())
         {
-            line.voice = Some(std::sync::Arc::from(path));
+            line.media = media;
         }
     }
     pub fn commit(self, session: &mut Session) {

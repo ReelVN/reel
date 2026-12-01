@@ -114,7 +114,7 @@ pub struct CheckpointCapture {
     failed: bool,
     required_work: u32,
     media: Option<MediaCapture>,
-    voice: Value,
+    voices: Value,
     context: Option<ContextSlots>,
     member: Option<MemberBinding>,
 }
@@ -169,7 +169,7 @@ impl SessionVm {
             .budget_usage()
             .reserve(metadata_bytes(&descriptor, &keys) + root.0.capacity() as u64)?;
         let media = self.media.capture_logical(self.vm.heap())?;
-        let voice = self.dialogue_voice()?;
+        let voices = self.dialogue_voices()?;
         let array = self.vm.heap_mut().alloc_array(&[state])?;
         let wrapper = self
             .vm
@@ -195,7 +195,7 @@ impl SessionVm {
             failed: false,
             required_work: 1,
             media: Some(media),
-            voice,
+            voices,
             context: Some(context),
             member: None,
         })
@@ -355,8 +355,8 @@ impl CheckpointCapture {
                     self.context = None;
                     let heap = source.vm.heap_mut();
                     let array = heap.root_value(self.wrapper.unwrap())?;
-                    if !self.voice.same_bits(Value::NULL) {
-                        heap.array_push(array, self.voice)?;
+                    if !self.voices.same_bits(Value::NULL) && heap.sequence_len(self.voices)? != 0 {
+                        heap.array_push(array, self.voices)?;
                     }
                     self.graph = Some(TypedCapture::new(heap, self.owner, array)?);
                 }

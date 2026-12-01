@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub struct RestoredCheckpoint {
     record: Arc<CheckpointRecord>,
     root: RootToken,
-    pub(super) voice: Value,
+    pub(super) voices: Vec<Value>,
     _charge: HeapReservation,
 }
 impl RestoredCheckpoint {
@@ -204,20 +204,34 @@ impl CheckpointDataRestore {
                     "checkpoint root array differs from its binding contract",
                 ));
             }
-            let voice = if info.len as usize == count + 1 {
+            let mut voices = Vec::new();
+            if info.len as usize == count + 1 {
                 let value = heap.sequence_get(array, count as u32)?;
-                if !crate::aside::media::is_media(heap, value) {
-                    return Err(CheckpointError::Contract("invalid restored dialogue voice"));
+                if crate::aside::media::is_media(heap, value) {
+                    voices.push(value);
+                } else {
+                    let len = heap.sequence_len(value)?;
+                    if len > 8 {
+                        return Err(CheckpointError::Contract(
+                            "too many restored dialogue tracks",
+                        ));
+                    }
+                    for index in 0..len {
+                        let track = heap.sequence_get(value, index)?;
+                        if !crate::aside::media::is_media(heap, track) {
+                            return Err(CheckpointError::Contract(
+                                "invalid restored dialogue voice",
+                            ));
+                        }
+                        voices.push(track);
+                    }
                 }
-                value
-            } else {
-                Value::NULL
-            };
+            }
             self.charge.resize(self.record.retained_bytes())?;
             Ok(RestoredCheckpoint {
                 record: self.record,
                 root,
-                voice,
+                voices,
                 _charge: self.charge,
             })
         })();

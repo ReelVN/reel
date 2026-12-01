@@ -599,6 +599,88 @@ fn video_target_and_transport_position_restore_in_the_same_graph() {
 }
 
 #[test]
+fn history_owns_the_portrait_and_all_voice_tracks_through_restore_and_replay() {
+    let program = code(
+        r#"
+        let face = {source: "face.png", parts: [{source: "eye.png"}]};
+        game.record("Earlier", voice: ["extra.ogg"], portrait: face);
+        face.parts[0].source = "changed.png";
+        point("line");
+        narrator("Current", voice: ["a.ogg", {source: "b.ogg", volume: 0.3}], portrait: face);
+        let history = game.history();
+        if history[0].lines[0].portrait.parts[0].source != "eye.png" { throw "portrait alias"; }
+        let current = history[1].lines[0];
+        if current.portrait.parts[0].source != "changed.png" { throw "portrait restore"; }
+        if current.voice != "a.ogg" || current.voices[1] != "b.ogg" { throw "history tracks"; }
+        if game.dialogue().voices.len() != 2 { throw "live tracks"; }
+        game.replay_voice(current.voices);
+        if game.dialogue().voices.len() != 2 { throw "replay tracks"; }
+        game.reading().clear_history();
+        if history.len() != 0 { throw "media retained in history"; }
+        42
+    "#,
+    );
+    let old = Backend::default();
+    let (session, mut vm) = start(&program, true, old.clone());
+    assert_eq!(old.0.borrow().entries.len(), 2);
+    assert_eq!(session.view().history[0].lines()[0].voices(), ["extra.ogg"]);
+    old.position_to(2.5);
+    let record = capture(&mut vm, &session);
+    let backend = Backend::default();
+    let (mut session, mut vm) = restore(&program, true, record, backend.clone());
+    {
+        let state = backend.0.borrow();
+        let [MediaPlayback::Audio(a), MediaPlayback::Audio(b)] = state.entries.as_slice() else {
+            panic!("both saved tracks must reconnect");
+        };
+        assert_eq!((&*a.request.source, &*b.request.source), ("a.ogg", "b.ogg"));
+        assert_eq!(b.request.start_position, Duration::from_secs_f64(2.5));
+        assert_eq!(b.request.volume, 0.3);
+    }
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("history inspection and replay did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
+    assert!(session.view().history.is_empty());
+    assert_eq!(backend.0.borrow().entries.len(), 4);
+}
+
+#[test]
+fn voiced_append_and_custom_notes_update_a_retained_row_before_and_after_save() {
+    let program = code(
+        r#"
+        let speech = narrator("Base", wait: false);
+        let history = game.history();
+        let note = {source: "custom.ogg", volume: 0.3, channel: 21};
+        speech.note_history(note);
+        note.source = "changed.ogg";
+        speech.append(" suffix", wait: false, voice: "tail.ogg");
+        speech.note_history({source: "second.ogg"});
+        if history[0].lines[0].notes.len() != 2 { throw "notes at submission"; }
+        if history[0].lines[0].voice != "tail.ogg" { throw "voice at append"; }
+        point("line");
+        speech.wait();
+        let row = game.history()[0].lines[0];
+        if row.notes[0].source != "custom.ogg" || row.notes[0].channel != 21
+            || row.notes[1].source != "second.ogg" { throw "saved notes"; }
+        if row.voices[0] != "tail.ogg" || game.dialogue().voice == null { throw "saved append voice"; }
+        42
+    "#,
+    );
+    let old = Backend::default();
+    let (session, mut vm) = start(&program, true, old.clone());
+    assert_eq!(old.0.borrow().entries.len(), 1);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&program, true, record, Backend::default());
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("saved append did not finish");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
+}
+
+#[test]
 fn cue_wait_reconnects_its_source_and_preserves_the_previous_page_source_asb() {
     let a = code(
         r#"state.track=audio.play("old.ogg");state.cue=state.track.at(5);point("line");narrator("A");point("cue");await state.cue"#,

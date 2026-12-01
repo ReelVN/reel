@@ -8,6 +8,9 @@ enum HistoryLineField {
     Id = 0,
     SpeakerName = 2,
     Text = 4,
+    Voice = 5,
+    Voices = 6,
+    Notes = 8,
 }
 
 #[repr(u32)]
@@ -54,6 +57,8 @@ pub(super) struct History {
     first_line: Option<usize>,
     #[serde(skip)]
     keys: super::super::observable::SchemaKeys,
+    #[serde(skip)]
+    empty_media: Option<HeapHandle>,
 }
 
 pub(super) fn line_id(heap: &mut Heap, id: crate::DialogueLineId) -> Result<Value, AdapterError> {
@@ -172,7 +177,63 @@ impl History {
             first_group: None,
             first_line: None,
             keys: Default::default(),
+            empty_media: None,
         })
+    }
+
+    fn empty_media(&mut self, heap: &mut Heap) -> Result<Value, AdapterError> {
+        if let Some(value) = self
+            .empty_media
+            .and_then(|handle| heap.import_handle(handle).ok())
+        {
+            return Ok(value);
+        }
+        let value = array(heap)?;
+        self.empty_media = Some(heap.handle(value)?);
+        Ok(value)
+    }
+
+    pub(super) fn sync_line_media(
+        &mut self,
+        heap: &mut Heap,
+        history: &crate::reading::HistoryLog,
+        generation: u64,
+        chunk: usize,
+    ) -> Result<(), AdapterError> {
+        let Some(index) = history.find_interaction(generation) else {
+            return Ok(());
+        };
+        let group = &history[index];
+        let Some(media) = group.lines().last().and_then(|line| line.media.as_deref()) else {
+            return Ok(());
+        };
+        let group_row = heap.sequence_get(self.value, index as u32)?;
+        let lines = heap.host_property(PropertyId {
+            host: group_row,
+            field: HistoryGroupField::Lines as u32,
+        })?;
+        let row = heap.sequence_get(lines, group.lines().len() as u32 - 1)?;
+        let voices = extend_media(
+            heap,
+            row,
+            HistoryLineField::Voices,
+            media.voices.len(),
+            |heap, i| text::alloc_string(heap, &media.voices[i], chunk),
+        )?;
+        if !media.voices.is_empty() {
+            let first = heap.sequence_get(voices, 0)?;
+            publish(heap, row, HistoryLineField::Voice as u32, first)?;
+        }
+        extend_media(
+            heap,
+            row,
+            HistoryLineField::Notes,
+            media.notes.len(),
+            |heap, i| {
+                super::super::dialogue::history_media::project_data(heap, &media.notes[i], chunk)
+            },
+        )?;
+        Ok(())
     }
 
     fn project_line(
@@ -218,9 +279,33 @@ impl History {
                 text::alloc_string(heap, line.content().id(), chunk)?,
             )
         };
-        let voice = line.voice().map_or(Ok(Value::NULL), |path| {
-            text::alloc_string(heap, path, chunk)
-        })?;
+        let voices = if line.voices().is_empty() {
+            self.empty_media(heap)?
+        } else {
+            array(heap)?
+        };
+        let mut voice = Value::NULL;
+        for path in line.voices() {
+            let value = text::alloc_string(heap, path, chunk)?;
+            if voice.tag() == ValueTag::Null {
+                voice = value;
+            }
+            heap.array_push(voices, value)?;
+        }
+        let portrait =
+            super::super::dialogue::history_media::portrait(heap, line.media.as_deref(), chunk)?;
+        let notes = match line.media.as_ref().map(|media| media.notes.as_slice()) {
+            Some(notes) if !notes.is_empty() => {
+                let values = array(heap)?;
+                for note in notes {
+                    let note =
+                        super::super::dialogue::history_media::project_data(heap, note, chunk)?;
+                    heap.array_push(values, note)?;
+                }
+                values
+            }
+            _ => self.empty_media(heap)?,
+        };
         self.keys.record(
             heap,
             &[
@@ -230,6 +315,9 @@ impl History {
                 ("content_id", content),
                 ("text", text),
                 ("voice", voice),
+                ("voices", voices),
+                ("portrait", portrait),
+                ("notes", notes),
             ],
             &[],
         )
@@ -380,4 +468,28 @@ impl History {
         }
         Ok(())
     }
+}
+
+fn extend_media(
+    heap: &mut Heap,
+    row: Value,
+    field: HistoryLineField,
+    new_count: usize,
+    mut item: impl FnMut(&mut Heap, usize) -> Result<Value, AdapterError>,
+) -> Result<Value, AdapterError> {
+    let field = field as u32;
+    let mut values = heap.host_property(PropertyId { host: row, field })?;
+    let count = heap.sequence_len(values)? as usize;
+    if count >= new_count {
+        return Ok(values);
+    }
+    if count == 0 {
+        values = array(heap)?;
+    }
+    for index in count..new_count {
+        let value = item(heap, index)?;
+        heap.array_push(values, value)?;
+    }
+    publish(heap, row, field, values)?;
+    Ok(values)
 }

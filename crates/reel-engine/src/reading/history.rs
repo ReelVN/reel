@@ -1,5 +1,5 @@
 //! The active transcript shares completed pages with detached checkpoints.
-use crate::{HistoryGroup, HistoryLimits, HistoryLine};
+use crate::{HistoryGroup, HistoryLimits, HistoryLine, reading::HistoryMedia};
 use serde::de::{SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -111,28 +111,55 @@ impl HistoryLog {
         self.pages.iter().flat_map(|page| page.rows.iter())
     }
 
-    pub(crate) fn voice_paths(&self) -> impl Iterator<Item = (u64, usize, &str)> {
+    pub(crate) fn media_entries(&self) -> impl Iterator<Item = (u64, usize, &HistoryMedia)> {
         self.iter().flat_map(|group| {
             group.lines().iter().filter_map(|line| {
                 let id = line.id();
-                Some((id.interaction_id().generation(), id.index(), line.voice()?))
+                Some((
+                    id.interaction_id().generation(),
+                    id.index(),
+                    line.media.as_deref()?,
+                ))
             })
         })
     }
 
     pub(crate) fn restore_voice(&mut self, group: u64, index: usize, path: &str) -> bool {
+        self.restore_media(
+            group,
+            index,
+            HistoryMedia {
+                voices: vec![path.to_owned()],
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn restore_media(&mut self, group: u64, index: usize, media: HistoryMedia) -> bool {
         let Some(row) = self.find_interaction(group) else {
             return false;
         };
         let Some(line) = self[row]
             .lines()
             .iter()
-            .position(|line| line.id().index() == index && line.voice().is_none())
+            .position(|line| line.id().index() == index && line.media.is_none())
         else {
             return false;
         };
-        self.edit(row, |group| group.lines[line].voice = Some(Arc::from(path)));
+        self.edit(row, |group| group.lines[line].media = Some(Arc::new(media)));
         true
+    }
+
+    pub(crate) fn edit_last_line_media(
+        &mut self,
+        index: usize,
+        edit: impl FnOnce(&mut HistoryMedia),
+    ) {
+        self.edit(index, |group| {
+            let line = group.lines.last_mut().expect("retained group has a line");
+            let media = line.media.get_or_insert_with(Default::default);
+            edit(Arc::make_mut(media));
+        });
     }
 
     /// Read one group by its zero-based position.
@@ -314,10 +341,7 @@ fn line_bytes(line: &HistoryLine) -> usize {
         + line.speaker_name.capacity()
         + line.content.id.capacity()
         + line.content.fallback.storage_bytes()
-        + line
-            .voice
-            .as_ref()
-            .map_or(0, |path| path.len() + 2 * size_of::<usize>())
+        + line.media.as_deref().map_or(0, HistoryMedia::bytes)
 }
 
 fn page_bytes(page: &Page) -> usize {
@@ -384,7 +408,10 @@ mod tests {
                 id: format!("{}:{index}", group.interaction_id.generation),
                 fallback: text.into(),
             },
-            voice: Some(Arc::from("voice/retained.opus")),
+            media: Some(Arc::new(HistoryMedia {
+                voices: vec!["voice/retained.opus".into()],
+                ..Default::default()
+            })),
         }
     }
 
@@ -452,8 +479,8 @@ mod tests {
         assert_eq!(captured.last().unwrap().interaction_id.generation, 180);
         let encoded = postcard::to_allocvec(&live).unwrap();
         let mut restored: HistoryLog = postcard::from_bytes(&encoded).unwrap();
-        for (group, index, path) in live.voice_paths() {
-            assert!(restored.restore_voice(group, index, path));
+        for (group, index, media) in live.media_entries() {
+            assert!(restored.restore_voice(group, index, &media.voices[0]));
         }
         assert_eq!(
             restored.iter().collect::<Vec<_>>(),
@@ -463,7 +490,7 @@ mod tests {
             .map(|generation| {
                 let mut row = group(generation);
                 row.lines.push(line(&row, 0, "original archive"));
-                row.lines[0].voice = None;
+                row.lines[0].media = None;
                 row
             })
             .collect();

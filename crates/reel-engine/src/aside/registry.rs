@@ -87,7 +87,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: format!("reel::{name}"),
-        abi_version: if name == "narrator" { 2 } else { 1 },
+        abi_version: if name == "narrator" { 3 } else { 1 },
         parameters: {
             let mut parameters = vec![NativeParameter {
                 name: parameter.into(),
@@ -119,6 +119,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                     name: "voice_volume".into(),
                     ty: BuiltinType::Any,
                     default: Some(bc::Const::Int(1)),
+                });
+                parameters.push(NativeParameter {
+                    name: "portrait".into(),
+                    ty: BuiltinType::Any,
+                    default: Some(bc::Const::Null),
                 });
             }
             parameters
@@ -230,6 +235,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
                 ("voice", BuiltinType::Any, Some(bc::Const::Null)),
                 ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
+                ("portrait", BuiltinType::Any, Some(bc::Const::Null)),
             ],
             Effects::ALL.0,
         ),
@@ -253,8 +259,18 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 ("text", BuiltinType::Any, None),
                 ("history", BuiltinType::Any, Some(bc::Const::Bool(true))),
                 ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
+                ("voice", BuiltinType::Any, Some(bc::Const::Null)),
+                ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
             ],
             Effects::ALL.0,
+        ),
+        (
+            "speech::note_history",
+            vec![
+                ("speech", BuiltinType::Any, None),
+                ("data", BuiltinType::Any, None),
+            ],
+            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
         ),
         (
             "speech::wait",
@@ -272,7 +288,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             read_only_leaf: None,
             rest: None,
             symbol: format!("reel::{symbol}"),
-            abi_version: if symbol == "character::speak" { 2 } else { 1 },
+            abi_version: match symbol {
+                "character::speak" => 3,
+                "speech::append" => 2,
+                _ => 1,
+            },
             parameters: parameters
                 .into_iter()
                 .map(|(name, ty, default)| NativeParameter {
@@ -506,7 +526,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: "reel::game::record".into(),
-        abi_version: 1,
+        abi_version: 2,
         parameters: vec![
             NativeParameter {
                 name: "text".into(),
@@ -515,6 +535,38 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             },
             NativeParameter {
                 name: "speaker".into(),
+                ty: BuiltinType::Any,
+                default: Some(bc::Const::Null),
+            },
+            NativeParameter {
+                name: "voice".into(),
+                ty: BuiltinType::Any,
+                default: Some(bc::Const::Null),
+            },
+            NativeParameter {
+                name: "portrait".into(),
+                ty: BuiltinType::Any,
+                default: Some(bc::Const::Null),
+            },
+        ],
+        result: BuiltinType::Null,
+        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
+        required_capabilities: capabilities(),
+    });
+    contracts.push(NativeContract {
+        standard_derived_commit: false,
+        read_only_leaf: None,
+        rest: None,
+        symbol: "reel::game::replay_voice".into(),
+        abi_version: 1,
+        parameters: vec![
+            NativeParameter {
+                name: "voice".into(),
+                ty: BuiltinType::Any,
+                default: None,
+            },
+            NativeParameter {
+                name: "owner".into(),
                 ty: BuiltinType::Any,
                 default: Some(bc::Const::Null),
             },

@@ -188,7 +188,7 @@ impl CheckpointRecord {
         if !tail.is_empty() {
             let history = &mut reading
                 .as_mut()
-                .ok_or("voice history without reading")?
+                .ok_or("line media without reading")?
                 .data
                 .history;
             voices::read(history, tail)?;
