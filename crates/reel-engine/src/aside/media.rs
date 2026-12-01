@@ -17,9 +17,9 @@ mod startup;
 pub(super) use api::{describe, documentation};
 pub(in crate::aside) use protocol::MediaCapture;
 
-const TAG: i64 = -1003;
-const CUE_TAG: i64 = -1009;
-const START_CUE_TAG: i64 = -1010;
+const TAG: i64 = super::host_tag::HostTag::Media as i64;
+const CUE_TAG: i64 = super::host_tag::HostTag::MediaCue as i64;
+const START_CUE_TAG: i64 = super::host_tag::HostTag::MediaStartCue as i64;
 // Cues share the result/error slots with their producer. Id retains the source,
 // and Position stores the requested threshold until settlement.
 #[repr(u32)]

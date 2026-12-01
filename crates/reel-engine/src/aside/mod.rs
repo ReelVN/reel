@@ -16,6 +16,7 @@ pub use budget::{NativeBudget, SessionBudget};
 pub mod capture;
 pub mod checkpoint;
 mod game;
+mod host_tag;
 mod input_hints;
 pub use game::GameSettings;
 mod choice;

@@ -4,7 +4,7 @@ use super::{AdapterError, NodeProperty, overrides, text};
 use aside_host::PropertySchema;
 use aside_vm::{Heap, HeapError, ObjectKind, Value, ValueTag};
 
-const TAG: i64 = -1112;
+const TAG: i64 = crate::aside::host_tag::HostTag::InteractionAppearance as i64;
 const PROPERTIES: &[&str] = &[
     "opacity",
     "invert",

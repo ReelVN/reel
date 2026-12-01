@@ -1,6 +1,6 @@
 //! Per-occurrence progress. Structure is rebuilt by the ordinary action builder.
 use super::*;
-const TAG: i64 = -1003;
+const TAG: i64 = crate::aside::host_tag::HostTag::Progress as i64;
 const ACTION_SLOT: u32 = 1;
 const PHASE: u32 = 2;
 const ELAPSED: u32 = 3;

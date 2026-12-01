@@ -182,7 +182,7 @@ use aside_vm::executor::{Continuation, FaultRetention, FrameId};
 use aside_vm::{Heap, HeapReservation, ValueTag};
 use std::collections::VecDeque;
 
-const TAG: i64 = -1108;
+const TAG: i64 = super::host_tag::HostTag::Scope as i64;
 pub(super) fn is_scope(heap: &Heap, value: Value) -> bool {
     heap.host_payload(value, 0)
         .is_ok_and(|tag| tag.as_int() == Some(TAG))

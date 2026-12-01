@@ -3,7 +3,7 @@ use super::{AdapterError, stage, text};
 use aside_vm::{Heap, HeapError, ObjectKind, Value, ValueTag};
 use reel_ui::core::{TextGradient, TextGradientSpace};
 
-const TAG: i64 = -1110;
+const TAG: i64 = super::host_tag::HostTag::Gradient as i64;
 
 aside_host::native_documentation! {
     pub(super) fn documentation {

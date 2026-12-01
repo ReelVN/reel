@@ -59,7 +59,7 @@ aside_host::native_documentation! {
 }
 use aside_vm::{Heap, ObjectKind, Value};
 use reel_core::text::Text;
-const TAG: i64 = -1100;
+const TAG: i64 = super::host_tag::HostTag::RichText as i64;
 pub(in crate::aside) const RESOURCE_KIND: &str = "reel.rich_text";
 pub(super) fn source(heap: &Heap, value: Value) -> Result<(Value, bool), AdapterError> {
     if heap.info(value)?.kind == ObjectKind::String {

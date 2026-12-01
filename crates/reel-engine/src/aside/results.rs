@@ -173,15 +173,41 @@ pub(super) mod geometry;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub(super) enum Kind {
-    Completion = -1101,
-    Task = -1102,
-    Presentation = -1103,
-    Particle = -1104,
-    Operation = -1105,
-    Capture = -1106,
-    Window = -1107,
-    Condition = -1108,
-    AssetRead = -1109,
+    Completion = super::host_tag::HostTag::ResultCompletion as i64,
+    Task = super::host_tag::HostTag::ResultTask as i64,
+    Presentation = super::host_tag::HostTag::ResultPresentation as i64,
+    Particle = super::host_tag::HostTag::ResultParticle as i64,
+    Operation = super::host_tag::HostTag::ResultOperation as i64,
+    Capture = super::host_tag::HostTag::ResultCapture as i64,
+    Window = super::host_tag::HostTag::ResultWindow as i64,
+    Condition = super::host_tag::HostTag::ResultCondition as i64,
+    AssetRead = super::host_tag::HostTag::ResultAssetRead as i64,
+}
+
+impl Kind {
+    const fn from_tag(tag: i64) -> Option<Self> {
+        const COMPLETION: i64 = Kind::Completion as i64;
+        const TASK: i64 = Kind::Task as i64;
+        const PRESENTATION: i64 = Kind::Presentation as i64;
+        const PARTICLE: i64 = Kind::Particle as i64;
+        const OPERATION: i64 = Kind::Operation as i64;
+        const CAPTURE: i64 = Kind::Capture as i64;
+        const WINDOW: i64 = Kind::Window as i64;
+        const CONDITION: i64 = Kind::Condition as i64;
+        const ASSET_READ: i64 = Kind::AssetRead as i64;
+        match tag {
+            COMPLETION => Some(Self::Completion),
+            TASK => Some(Self::Task),
+            PRESENTATION => Some(Self::Presentation),
+            PARTICLE => Some(Self::Particle),
+            OPERATION => Some(Self::Operation),
+            CAPTURE => Some(Self::Capture),
+            WINDOW => Some(Self::Window),
+            CONDITION => Some(Self::Condition),
+            ASSET_READ => Some(Self::AssetRead),
+            _ => None,
+        }
+    }
 }
 
 #[repr(u32)]
@@ -357,8 +383,8 @@ pub(super) fn readonly(
     // producer publishes it; methods remain immutable ordinary fields.
     if field == 0
         && matches!(
-            heap.host_payload(object, 0)?.as_int(),
-            Some(-1101 | -1102 | -1108)
+            heap.host_payload(object, 0)?.as_int().and_then(Kind::from_tag),
+            Some(Kind::Completion | Kind::Task | Kind::Condition)
         )
         && value.as_bool().is_some()
     {
@@ -395,18 +421,10 @@ fn settle(heap: &mut Heap, object: Value, state: State, value: Value) -> Result<
     Ok(())
 }
 pub(super) fn kind(heap: &Heap, object: Value) -> Result<Kind, AdapterError> {
-    match heap.host_payload(object, Slot::Tag as u32)?.as_int() {
-        Some(-1101) => Ok(Kind::Completion),
-        Some(-1102) => Ok(Kind::Task),
-        Some(-1103) => Ok(Kind::Presentation),
-        Some(-1104) => Ok(Kind::Particle),
-        Some(-1105) => Ok(Kind::Operation),
-        Some(-1106) => Ok(Kind::Capture),
-        Some(-1107) => Ok(Kind::Window),
-        Some(-1108) => Ok(Kind::Condition),
-        Some(-1109) => Ok(Kind::AssetRead),
-        _ => Err(AdapterError::Input("expected completion or task")),
-    }
+    heap.host_payload(object, Slot::Tag as u32)?
+        .as_int()
+        .and_then(Kind::from_tag)
+        .ok_or(AdapterError::Input("expected completion or task"))
 }
 fn state(heap: &mut Heap, object: Value) -> Result<State, AdapterError> {
     let kind = kind(heap, object)?;

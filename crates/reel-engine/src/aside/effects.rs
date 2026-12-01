@@ -8,8 +8,8 @@ use aside_vm::{
 use reel_ui::stage::effect::{EffectInstance, EffectType, EffectValue};
 use std::sync::{Arc, Weak};
 
-const TAG: i64 = -1111;
-const TEXTURE_TAG: i64 = -1112;
+const TAG: i64 = super::host_tag::HostTag::Effect as i64;
+const TEXTURE_TAG: i64 = super::host_tag::HostTag::EffectTexture as i64;
 
 aside_host::native_documentation! {
     pub(super) fn documentation {

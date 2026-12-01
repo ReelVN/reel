@@ -206,8 +206,8 @@ use aside_vm::executor::{Completion, HostResponse, TaskId, Vm, WaitId};
 use aside_vm::{Heap, HeapError, PropertyId, RootKind, RootOwner, RootToken, Value, ValueTag};
 use std::collections::BTreeMap;
 
-const ACTION: i64 = -1001;
-const ACTIVITY: i64 = -1002;
+const ACTION: i64 = super::host_tag::HostTag::Action as i64;
+const ACTIVITY: i64 = super::host_tag::HostTag::Activity as i64;
 // Immutable description and stage-node schemas.
 const TARGET: u32 = 1;
 const DURATION: u32 = 2;

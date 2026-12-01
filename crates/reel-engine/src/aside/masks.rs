@@ -61,7 +61,7 @@ use aside_vm::{Heap, HeapError, HeapHandle, ObjectKind, Value};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};
 use std::{collections::HashMap, sync::Arc};
 
-const TAG: i64 = -1109;
+const TAG: i64 = super::host_tag::HostTag::Mask as i64;
 
 fn scalar(value: Value) -> Result<f32, AdapterError> {
     let number = stage::number(value)? as f32;

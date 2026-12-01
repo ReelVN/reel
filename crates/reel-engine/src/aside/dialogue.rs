@@ -151,8 +151,8 @@ pub(super) enum SpeechCommand {
     NoteHistory,
 }
 
-const SPEECH_TAG: i64 = -1103;
-const CHARACTER_TAG: i64 = -1104;
+const SPEECH_TAG: i64 = super::host_tag::HostTag::Speech as i64;
+const CHARACTER_TAG: i64 = super::host_tag::HostTag::Character as i64;
 
 pub(in crate::aside) fn speech_resource_header(
     heap: &Heap,

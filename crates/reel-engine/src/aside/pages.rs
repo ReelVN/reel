@@ -48,8 +48,8 @@ pub(super) enum TabField {
 fn validate_tab_selection(heap: &Heap, value: Value) -> Result<(), HeapError> {
     stage::validate_button_property(heap, 1, value)
 }
-const PAGE: i64 = -1501;
-const TAB: i64 = -1502;
+const PAGE: i64 = super::host_tag::HostTag::Page as i64;
+const TAB: i64 = super::host_tag::HostTag::Tab as i64;
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum S {

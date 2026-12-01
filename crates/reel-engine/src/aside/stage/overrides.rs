@@ -2,7 +2,7 @@
 use super::*;
 use aside_vm::HeapReservation;
 
-const TAG: i64 = -1109;
+const TAG: i64 = crate::aside::host_tag::HostTag::Override as i64;
 pub(super) const NODE_SLOT: u32 = 5;
 const TARGET: u32 = 1;
 const INDICES: u32 = 2;

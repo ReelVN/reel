@@ -2,7 +2,7 @@
 use super::interaction::{Field, VisualState};
 use super::*;
 
-const TAG: i64 = -1113;
+const TAG: i64 = crate::aside::host_tag::HostTag::ImageSkin as i64;
 const TYPE: &str = "reel::types::ImageSkin";
 const VARIANT_START: usize = 3;
 
