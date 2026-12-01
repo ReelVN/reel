@@ -24,7 +24,7 @@ pub struct CodeCacheStats {
     pub peak_resident_capacity_bytes: usize,
     /// Page ownership limit, including page objects and Arc allocations.
     pub hot_limit_bytes: usize,
-    /// One validation page and the bounded inflater's stack workspace.
+    /// One validation page used while unpacking compressed pages.
     pub construction_scratch_bytes: usize,
     /// Cold storage, the full hot limit and bounded inflate workspace.
     pub capacity_ceiling_bytes: usize,
@@ -54,11 +54,20 @@ struct Residency {
     peak: AtomicUsize,
 }
 
-#[derive(Debug)]
 struct PageCache {
     pages: Vec<Option<Arc<CodePage>>>,
     slots: Box<[u32]>,
     cursor: usize,
+    inflater: Option<Box<miniz_oxide::inflate::core::DecompressorOxide>>,
+}
+impl std::fmt::Debug for PageCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageCache")
+            .field("pages", &self.pages)
+            .field("slots", &self.slots)
+            .field("cursor", &self.cursor)
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -108,10 +117,16 @@ impl CodeStore {
         block_count: usize,
     ) -> Result<usize, Error> {
         let hot = HOT_PAGES.min(block_count);
+        let inflater = if words == 0 {
+            0
+        } else {
+            size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+        };
         let fixed = size_of::<Self>()
             + 2 * size_of::<usize>()
             + size_of::<Residency>()
-            + 2 * size_of::<usize>();
+            + 2 * size_of::<usize>()
+            + inflater;
         fixed
             .checked_add(packed_len)
             .and_then(|value| {
@@ -126,7 +141,7 @@ impl CodeStore {
             .ok_or_else(|| Error::new(ErrorKind::Limit, "execution code allocation size"))
     }
     pub(crate) fn construction_scratch_bytes() -> usize {
-        PAGE_BYTES + size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+        PAGE_BYTES
     }
     /// Admits independently compressed pages, retaining the same cold bytes as
     /// the wire representation. Validation uses one page-sized scratch buffer.
@@ -144,6 +159,7 @@ impl CodeStore {
             .map_err(|_| allocation())?;
         boundaries.resize((words as usize).div_ceil(32), 0u32);
         let mut scratch = bytes(if words == 0 { 0 } else { PAGE_BYTES })?;
+        let mut inflater = None;
         let mut offset = 0usize;
         let mut next = 0usize;
         for (page, block) in blocks.iter().enumerate() {
@@ -160,7 +176,7 @@ impl CodeStore {
             let page_len = (words as usize - start).min(PAGE_WORDS);
             let end = start + page_len;
             let size = page_len * 4;
-            inflate(source, &mut scratch[..size])?;
+            inflate_with(&mut inflater, source, &mut scratch[..size])?;
             let page_words = scratch[..size].as_chunks::<4>().0;
             while next < end {
                 boundaries[next / 32] |= 1 << (next % 32);
@@ -191,6 +207,7 @@ impl CodeStore {
                 pages,
                 slots: slots.into_boxed_slice(),
                 cursor: 0,
+                inflater,
             }),
             residency: Arc::new(Residency::default()),
         }))
@@ -223,6 +240,11 @@ impl CodeStore {
     }
     pub fn cache_stats(&self) -> CodeCacheStats {
         let pages = HOT_PAGES.min(self.blocks.len());
+        let inflater = if self.words == 0 {
+            0
+        } else {
+            size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+        };
         let cold = size_of::<Self>()
             + 2 * size_of::<usize>()
             + self.packed.len()
@@ -230,7 +252,8 @@ impl CodeStore {
             + self.boundaries.len() * 4
             + pages * size_of::<Option<Arc<CodePage>>>()
             + size_of::<Residency>()
-            + 2 * size_of::<usize>();
+            + 2 * size_of::<usize>()
+            + inflater;
         let hot = pages * (PAGE_BYTES + size_of::<CodePage>() + 2 * size_of::<usize>());
         let scratch = if self.words == 0 {
             0
@@ -334,7 +357,14 @@ impl CodeStore {
         }
         cache.cursor = (slot + 1) % limit;
         let mut output = bytes(length)?;
-        inflate(
+        let PageCache {
+            pages,
+            slots,
+            cursor,
+            inflater,
+        } = &mut *cache;
+        inflate_with(
+            inflater,
             &self.packed[block.offset as usize..block.offset as usize + block.len as usize],
             &mut output,
         )?;
@@ -350,21 +380,38 @@ impl CodeStore {
             + page.capacity_bytes();
         self.residency.peak.fetch_max(current, Ordering::Relaxed);
         let page = Arc::new(page);
-        cache.slots[index] = slot as u32;
-        cache.pages[slot] = Some(page.clone());
+        slots[index] = slot as u32;
+        pages[slot] = Some(page.clone());
+        let _ = cursor;
         Ok(Some(page))
     }
 }
 
-fn inflate(source: &[u8], output: &mut [u8]) -> Result<(), Error> {
+#[cold]
+#[inline(never)]
+fn allocate_inflater() -> Box<miniz_oxide::inflate::core::DecompressorOxide> {
+    Box::new(miniz_oxide::inflate::core::DecompressorOxide::new())
+}
+
+fn inflate_with(
+    inflater: &mut Option<Box<miniz_oxide::inflate::core::DecompressorOxide>>,
+    source: &[u8],
+    output: &mut [u8],
+) -> Result<(), Error> {
     use miniz_oxide::inflate::{
         TINFLStatus,
-        core::{DecompressorOxide, decompress, inflate_flags},
+        core::{decompress, inflate_flags},
+    };
+    let state = match inflater {
+        Some(existing) => {
+            existing.init();
+            existing.as_mut()
+        }
+        None => inflater.insert(allocate_inflater()).as_mut(),
     };
     let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
         | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, consumed, written) =
-        decompress(&mut DecompressorOxide::new(), source, output, 0, flags);
+    let (status, consumed, written) = decompress(state, source, output, 0, flags);
     if status != TINFLStatus::Done || consumed != source.len() || written != output.len() {
         return Err(encoding("invalid compressed execution code"));
     }

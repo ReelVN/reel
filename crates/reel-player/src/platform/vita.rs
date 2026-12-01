@@ -321,7 +321,9 @@ fn run_story_on(
         .map_or(0, |plan| plan.as_bytes().len() as u64);
     let code_bytes = story.program.execution_capacity_bytes() as u64;
     let mut limits = VmLimits::default();
-    limits.heap.max_bytes = ((80 << 20) - visual_plan_bytes).max(code_bytes + (24 << 20));
+    limits.heap.max_bytes = (80u64 << 20)
+        .saturating_sub(visual_plan_bytes)
+        .max(code_bytes.saturating_add(24 << 20));
     limits.slots.initial_capacity = 4096;
     limits.slots.max_capacity = 65_536;
     limits.max_tasks = 256;

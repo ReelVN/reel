@@ -375,7 +375,9 @@ fn declared_counts_overflow_and_bad_indices_do_not_allocate_payloads() {
         });
         assert!(
             allocation.bytes_total
-                < (super::code_residency::CodeStore::construction_scratch_bytes() + 2048) as u64,
+                < (super::code_residency::CodeStore::construction_scratch_bytes()
+                    + size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+                    + 2048) as u64,
             "bad index allocated package payloads"
         );
     }

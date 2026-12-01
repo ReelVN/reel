@@ -4,8 +4,6 @@ use crate::common::scissor::Scissor;
 use reel_ui::{frame::FrameGroup, resources::EffectSourceFootprint};
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) mod tiles;
 #[cfg(all(test, feature = "wgpu"))]
 pub(crate) mod testing {
     use super::*;
