@@ -58,31 +58,6 @@ cargo test --locked -p aside-host --test extension
 
 ## State, values and errors
 
-### Variadic native declarations
-
-`NativeContract::rest` is an optional parameter name. The compiler and runtime declare it as the ordinary
-array rest parameter. `#[aside(rest)] values: Value` must be the last script
-parameter and cannot have a default. The native wrapper receives the VM's fresh
-outer rest array, including an empty array when no remaining arguments are given.
-Positional spread, function values and bound receivers use the VM binder and
-NativeFrame. The rest name is reserved for the collected positional arguments;
-supplying it as a named argument reports an error. Packing arguments uses the VM's
-execution and heap budgets.
-
-```rust
-use aside_host::{native, aside_vm::Value};
-
-#[native(symbol = "sample::collect")]
-fn collect(#[aside(rest)] items: Value) -> Value {
-    items
-}
-```
-
-Rust receives an array value through `FromValue`; use `Value` or an owned
-conversion that accepts an array. Read it through `Heap::sequence_len/get` when
-the operation needs its elements. The `#[aside(context)]` parameter does not
-count toward the script parameter order and may follow the rest parameter.
-
 Functions are synchronous, safe, monomorphic free functions. Parameters must have identifier patterns. `#[aside(name = "script_name")]` changes the script parameter name. Defaults are literal integers, floats, booleans, strings or `null`, stored in the bytecode constant pool. The `abi` option defaults to 1.
 
 An optional `#[aside(context)] context: &mut CallContext<'_, Host>` parameter supplies mutable host state, the VM and the current ticket. It is omitted from the script signature. For example:
@@ -110,6 +85,31 @@ Declare the function's effects and required capabilities explicitly when it touc
 Built-in conversions cover `i64`, `f64`, `bool`, `String`, `Value` and `Option<T>`; `()` returns `null`, and `&str` can be returned as a string. Numbers retain their declared integer/float type. `Option<T>` exposes `T | null` in generated source declarations; its runtime ABI accepts `Any`, maps `null` to `None` and validates non-null values through `T`. Implement `FromValue` and `IntoValue` for additional owned Rust types.
 
 `String` copies UTF-8 into owned Rust memory in linear time; this memory belongs to the host. String results allocate in the VM's accounted heap. `Value` copies only a VM identity; keeping it after the native call requires an explicit VM root. The context is borrowed for one call. Native code must root any new temporary values it retains across a manually requested collection. Large or asynchronous operations use handwritten resumable natives with the same `NativeContract`, `HostTicket` and NativeFrame protocol, so scheduling and cancellation remain explicit.
+
+### Variadic native declarations
+
+`NativeContract::rest` is an optional parameter name. The compiler and runtime declare it as the ordinary
+array rest parameter. `#[aside(rest)] values: Value` must be the last script
+parameter and cannot have a default. The native wrapper receives the VM's fresh
+outer rest array, including an empty array when no remaining arguments are given.
+Positional spread, function values and bound receivers use the VM binder and
+NativeFrame. The rest name is reserved for the collected positional arguments;
+supplying it as a named argument reports an error. Packing arguments uses the VM's
+execution and heap budgets.
+
+```rust
+use aside_host::{native, aside_vm::Value};
+
+#[native(symbol = "sample::collect")]
+fn collect(#[aside(rest)] items: Value) -> Value {
+    items
+}
+```
+
+Rust receives an array value through `FromValue`; use `Value` or an owned
+conversion that accepts an array. Read it through `Heap::sequence_len/get` when
+the operation needs its elements. The `#[aside(context)]` parameter does not
+count toward the script parameter order and may follow the rest parameter.
 
 ## Bind a receiver
 

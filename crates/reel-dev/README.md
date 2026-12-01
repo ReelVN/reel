@@ -31,6 +31,8 @@ The compiler probe command currently resolves Unix executable paths. For UI
 measurements, select ignored cases with `--ignored` or `--include-ignored`.
 Logs and measurements are written under `target/reel-artifacts/`.
 
+## Package and save inspection
+
 `save-inspect` uses `DirectorySaves::list/read` and the production checkpoint
 reader. It prints JSON to stdout and never creates a directory, writes a slot,
 loads thumbnails, starts a VM, or reconstructs native resources. `--slot` selects
@@ -136,6 +138,8 @@ to inspect swapchain acquisition alongside intent and observed completion.
 `frame-cost` and `perf report` include reason counts, timer-lateness percentiles,
 completion counts and the number of evicted events under `desktop_pacing`.
 
+## Performance capture
+
 Performance collection belongs to the distribution player's `performance`
 feature. Each run uses a fresh directory containing the request, exported game,
 logs and reports. `prepare` builds the current exporter and exports its shaders
@@ -156,7 +160,7 @@ without a request, follows its ordinary playback path.
 segments, even after their detailed frame samples expire. Segment rates include
 idle time. The interval samples provide frame-time percentiles.
 
-### Verify a release
+## Verify a release
 
 After `perf prepare` and `perf run`, evaluate that run against a project policy.
 Use distinct scene titles for the sections named in the policy.
@@ -254,7 +258,7 @@ Rust examples in compile and lint commands. Compiler execution fixtures are
 documented [beside their inputs](../aside-compiler/tests/fixtures/quirrel/README.md).
 Video tests require `cargo test --locked -p reel-media --features video`.
 
-### Inspect a development session
+## Inspect a development session
 
 ```sh
 reel-dev debug path/to/project path/to/capture

@@ -36,9 +36,11 @@ Use pinned ordinary dependencies by default. Maintain required borrowed implemen
 
 ## Documentation
 
-Maintain the English `CHANGELOG.md` for user-visible changes under `Unreleased`. When preparing a version baseline or release, move those entries into its dated version section.
+Maintain the English `CHANGELOG.md` for genuinely user-visible changes under `Unreleased` (and `CHANGELOG.zh.md` when keeping bilingual notes); never record internal micro-optimizations or private refactors there. When preparing a version baseline or release, move those entries into its dated version section.
 
 Public interfaces carry English source documentation beside their declarations. Native macros and property schemas expose the same documentation to editor tooling; executable Aside examples in these comments are checked against the registered interfaces. Update these declarations with API, default and behavior changes.
+
+`docs/engine-architecture.md` and `docs/aside-language.md` record only cross-module contracts, boundaries, and architectural invariants. Do not append PR micro-optimization logs, internal allocator/encoder heuristics, or author-facing API parameter lists to `docs/` (parameter names and defaults live beside Rust `///` declarations). Keep English and Chinese headings, structure, and relative links in sync across `docs/` and crate `README`/`FORMAT` files.
 
 The project lead maintains engine and language contracts in `docs/` and publishes game development tutorials at [reelvn.com](https://reelvn.com). Keep equivalent tutorial snippets identical in both editions. Preserve behavior assertions in Rust tests when moving examples out of Markdown. Verification logs and maintenance reports belong under ignored artifacts. Record completed work in its PR.
 

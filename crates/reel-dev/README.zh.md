@@ -17,6 +17,7 @@
 | `perf prepare/run/collect/report/verify/runtime --help` | 通过发行播放器构建、测量和验证普通游戏 |
 | `frame-cost vita/emulator/host INPUT OUTPUT [LIMITS_JSON]` | 从性能日志计算分段提交间隔和各级阶段耗时的百分位数 |
 | `render-cost vita/emulator/host INPUT OUTPUT` | 分析固定帧重绘、渲染通道和目标事件、完成观测及追踪完整性 |
+| `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | 静态统计字节码占用，可选计入已导出归档的索引 |
 | `save-inspect --saves DIRECTORY [--slot ID]` | 只读检查已提交存档，不运行剧情 |
 
 先构建编译器探针。例如运行以下命令。
@@ -29,6 +30,8 @@ cargo run --locked -p reel-dev -- compiler-probe lowering
 编译器探针命令目前按 Unix 路径查找可执行文件。测量 UI 时，用
 `--ignored` 或 `--include-ignored` 选择标记为忽略的用例。日志和测量结果
 写入 `target/reel-artifacts/`。
+
+## 包体与存档检查
 
 `save-inspect` 复用生产 `DirectorySaves::list/read` 和 checkpoint reader，
 将 JSON 输出到标准输出；不创建目录、不写存档、不读取缩略图，也不启动
@@ -51,6 +54,53 @@ VM 或恢复原生资源。`--slot` 指定一个逻辑槽 ID；`--max-snapshot-b
 （每个资源最多 32 条）。其余对象内容和不透明 payload 仍不输出。
 浮点数按生产图已保存的位模式转换。这不会创建或启动描述中的活动。
 
+`package-size` 复用普通发行加载器，报告 ASB 文件实际大小、保留字节码容量、
+有界执行页缓存及模块代码计数。它不启动会话，也不解码视觉或媒体资产。计数
+按宿主指针宽度计算，不包含 VM 堆、恢复/效果元数据、加载器临时存储和
+已解码/GPU 资源，不代表 Vita 实机内存或帧率测量。各模块代码大小为未压缩值，
+总和不等于 ASB 文件大小。请使用独立的 JSON 输出路径；命令拒绝将输出写向
+输入 ASB 或其声明的任何归档文件。
+
+传入 `--resources DATA_ROOT` 时，输入 ASB 必须直接位于该实际导出的数据目录内。
+工具读取其生产发行清单，按顺序挂载声明的文本归档与资源卷，不加载散装覆盖
+目录。它使用 `ArchiveIndex::read_with_admission` 和 `PackIo::open`，不另行
+解析替代 RPK 格式、不解码美术素材、不启动剧情也不渲染帧。索引记账分支不读取
+归档载荷；ASB 发行加载本身仍按原样绑定原文文本池。目录缺失、无效或归档损坏
+都会报错。不传该选项的已有调用保持原有输出。
+
+可选的 `resource_indexes` 报告区分 `host_native`（生产挂载实测的元数据预留，
+包含解析峰值）与 `vita32_projection`。后者采用由当前 Vita Release ELF 校准的
+ARM32 布局：每条索引记录 72 字节、固定挂载分配 40 字节、文件槽 24 字节、
+卷槽 48 字节、压缩工作区所有者 168 字节。校准结果带有对应的 ELF 摘要；
+宿主容量与解析器的准入调用必须与校准形态一致，否则报告不可用而非静默使用
+过期布局。这是逻辑目标容量推算，并非原生分配器或设备 RAM 实测。宿主测量
+账本上限为 128 MiB，独立于待评估的 32 MiB 策略，避免因宿主结构更大而拒绝
+本可在 Vita32 上通过的完整推算。
+
+Vita 的元数据上限为 32 MiB（含挂载/解析峰值）。元数据与已解码资产输出共享
+96 MiB 分组：所配置的 64 MiB 常驻量并不是独立的固定图片池。报告记录保留与
+峰值索引字节、元数据余量，以及在计入其他资产元数据或解码内容之前的
+`96 MiB - 保留元数据`。压缩挂载额外在独立临时池中预留一份 128 KiB 范围读
+暂存区。所有卷共用一份不可变索引集，而非为每个前台/工作线程消费者各持一份。
+场景资源、字体/图片、VM/代码、线程栈及原生 MAIN/CDRAM 分配均未计入。有效
+报告仍可能显示宿主或推算元数据准入被拒，请检查对应字段，切勿将 JSON 生成
+成功误判为设备准入通过。
+
+如需对实际导出进行显式指定的聚焦检查，标记为忽略的 `published_resources`
+集成探针复用同一清单与索引读取器。设置 `REEL_EXPORTED_ASB` 和
+`REEL_EXPORT_INSPECTION_DIR`，然后运行
+`cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`。
+可选 `REEL_INSPECT_NAMES` 为待列出基本文件名的 JSON 数组；`REEL_INSPECT_EXTRACT`
+将选定逻辑路径映射为普通输出文件名；`REEL_INSPECT_EXPECTED_FILES` 可将这些
+路径映射到本地原始文件以校验字节相等。只读取选中的载荷，单个上限 32 MiB。
+该探针不含特定游戏路径或解锁策略，也不新增公开 CLI。
+
+另一个忽略探针 `inspect_published_font_coverage` 需要设置
+`REEL_INSPECT_FONT`、`REEL_FONT_REQUIRED_TEXT` 和 `REEL_EXPORT_INSPECTION_DIR`。
+它通过 `REEL_PYTHON`（默认 `python`）调用已安装的 fontTools 解析器，记录
+解析器版本、缺失码位及可选 `REEL_FONT_PROBE_CHARACTERS` 字符。这些探针默认
+忽略；显式运行但缺少必需输入时会失败，不会把跳过当作成功，也不启动剧情或设备。
+
 `frame-cost` 读取最新的完整版本 1 帧报告。如果有更新但未写完的报告，
 命令会报错。可选的 JSON 阈值表使用微秒作为单位，例如
 `{"session_us":6000,"vm_slice_us":3000}`。开头的不完整区间和包含多次提交
@@ -65,6 +115,8 @@ GPU 实际执行时间和显示节奏需要单独测量。嵌套阶段的百分�
 图像的时机、原先计划和观测到的完成情况。`frame-cost` 和 `perf report`
 在 `desktop_pacing` 下汇总各唤醒原因的次数、定时器迟到百分位数、完成事件
 数量和被挤出缓冲区的事件数量。
+
+## 性能采集
 
 性能采集由发行播放器的 `performance` 功能提供。每次运行使用一个新目录，
 包含请求、导出的游戏、日志和报告。`prepare` 构建当前导出器，并导出游戏的
@@ -83,7 +135,7 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/host-run
 `summary.json` 保留各播放段的总用时和提交次数，即使该段的逐帧样本已被淘汰。
 分段速率计入空闲时间。用区间样本查看帧耗时百分位数。
 
-### 验证发行版本
+## 验证发行版本
 
 执行 `perf prepare` 和 `perf run` 后，按项目配置的标准评估测量结果。
 检查策略中列出的片段需要使用不同的场景标题。
@@ -172,7 +224,7 @@ cargo run --locked -p reel-dev -- perf run target/reel-artifacts/vita-run --runt
 `cargo test --locked -p reel-media --features video`。编译器执行用例的说明
 放在[测试输入旁](../aside-compiler/tests/fixtures/quirrel/README.md)。
 
-### 检查开发会话
+## 检查开发会话
 
 ```sh
 reel-dev debug path/to/project path/to/capture

@@ -58,21 +58,6 @@ cargo test --locked -p aside-host --test extension
 
 ## 状态、值与错误
 
-### 原生函数的可变参数
-
-`NativeContract::rest` 是可选的参数名称。编译器和运行时都使用普通数组 rest 参数。`#[aside(rest)] values: Value` 必须是最后一个脚本参数，并且没有默认值。原生包装函数接收 VM 为本次调用创建的外层数组，没有剩余实参时收到一个空数组。位置实参展开、函数值和绑定接收者共用 VM 绑定器和 NativeFrame。rest 名称为收集到的位置实参保留，用作具名实参时会报错。打包实参计入 VM 执行和堆预算。
-
-```rust
-use aside_host::{native, aside_vm::Value};
-
-#[native(symbol = "sample::collect")]
-fn collect(#[aside(rest)] items: Value) -> Value {
-    items
-}
-```
-
-Rust 通过 `FromValue` 接收数组值，可用 `Value` 或接受数组的拥有型转换。需要读取元素时使用 `Heap::sequence_len/get`。`#[aside(context)]` 参数不计入脚本参数顺序，可以放在 rest 参数之后。
-
 函数必须是同步、安全、无泛型的自由函数，参数模式必须是标识符。`#[aside(name = "script_name")]` 修改脚本侧参数名。默认值是字面整数、浮点数、布尔值、字符串或 `null`，存于字节码常量池。`abi` 默认为 1。
 
 可选的 `#[aside(context)] context: &mut CallContext<'_, Host>` 提供可变宿主状态、VM 和当前调用凭证。这个参数只出现在 Rust 签名中。
@@ -100,6 +85,21 @@ fn decorate(
 内置转换支持 `i64`、`f64`、`bool`、`String`、`Value` 和 `Option<T>`。`()` 返回 `null`，`&str` 可作为字符串返回。数值保留声明的整数或浮点类型。`Option<T>` 在生成的源码声明中表示为 `T | null`，运行时 ABI 接受 `Any`，将 `null` 映射到 `None`，其余值通过 `T` 验证。其他拥有型 Rust 类型可实现 `FromValue` 和 `IntoValue`。
 
 `String` 将 UTF-8 线性复制到 Rust 拥有的内存，宿主负责该内存。字符串返回值分配在 VM 计费的堆内。`Value` 只复制 VM 身份，跨原生调用保留值时需要显式 VM 根。上下文只在本次调用中借用。原生代码手动触发 GC 时，仍需保留的新增临时值须有根。大型或异步操作使用手写的可恢复原生函数，沿用 `NativeContract`、`HostTicket` 和 NativeFrame 协议，显式管理调度和取消。
+
+### 原生函数的可变参数
+
+`NativeContract::rest` 是可选的参数名称。编译器和运行时都使用普通数组 rest 参数。`#[aside(rest)] values: Value` 必须是最后一个脚本参数，并且没有默认值。原生包装函数接收 VM 为本次调用创建的外层数组，没有剩余实参时收到一个空数组。位置实参展开、函数值和绑定接收者共用 VM 绑定器和 NativeFrame。rest 名称为收集到的位置实参保留，用作具名实参时会报错。打包实参计入 VM 执行和堆预算。
+
+```rust
+use aside_host::{native, aside_vm::Value};
+
+#[native(symbol = "sample::collect")]
+fn collect(#[aside(rest)] items: Value) -> Value {
+    items
+}
+```
+
+Rust 通过 `FromValue` 接收数组值，可用 `Value` 或接受数组的拥有型转换。需要读取元素时使用 `Heap::sequence_len/get`。`#[aside(context)]` 参数不计入脚本参数顺序，可以放在 rest 参数之后。
 
 ## 绑定接收者
 
