@@ -6,6 +6,8 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+## 0.4.12 — 2026-12-02
+
 - Add `assets.prefetch` and `scope.prefetch` so creators, data-driven engines, and 2D minigames can supply explicit image prefetch hints, automatically cleared on scope exit and suspended during fast-forward.
 - Use compact image hints near story waits and page factories. Check hints against the project's target resources and retain decoded predictions across transitions.
 - Keep dialogue portraits and all simultaneous voice paths in bounded history. Replay voice tracks through the active Reading.
