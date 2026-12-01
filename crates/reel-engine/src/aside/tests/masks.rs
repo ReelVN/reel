@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use std::sync::Arc;
 
 fn advance(vm: &mut SessionVm, session: &mut Session) {
@@ -12,7 +11,7 @@ fn advance(vm: &mut SessionVm, session: &mut Session) {
     models::drive(vm, session, false);
 }
 #[test]
-fn composed_mask_source_asb_snapshot_and_parameter_identity() {
+fn composed_mask_source_asb_and_parameter_identity() {
     let code = r#"fn opening() {
         let a = mask.alpha("first.png", x: mask.param("x"), repeat: "x");
         let b = mask.alpha("second.png", y: 1, scale_y: -1);
@@ -71,29 +70,7 @@ fn composed_mask_source_asb_snapshot_and_parameter_identity() {
             reel_ui::stage::effect::EffectValue::Float(1_f32.to_bits())
         );
         assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            vm.vm.program().clone(),
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap()
-        .with_effect_products(vm.effect_products())
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        let restored_root = restored.stage().root().unwrap();
-        let props = &restored.stage().node(restored_root).unwrap().props;
+        let props = &vm.stage().node(root).unwrap().props;
         assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
         assert_eq!(props.mask.as_ref().unwrap().as_ref(), original.as_ref());
         assert!(Arc::ptr_eq(
@@ -101,20 +78,10 @@ fn composed_mask_source_asb_snapshot_and_parameter_identity() {
             props.mask_effect.as_ref().unwrap().program()
         ));
         let weak = Arc::downgrade(props.mask.as_ref().unwrap());
-        advance(&mut restored, &mut restored_session);
-        assert!(
-            restored
-                .stage()
-                .node(restored_root)
-                .unwrap()
-                .props
-                .mask
-                .is_none()
-        );
-        assert!(weak.upgrade().is_none());
+        drop(original);
         advance(&mut vm, &mut session);
         assert!(vm.stage().node(root).unwrap().props.mask.is_none());
-        drop(original);
+        assert!(weak.upgrade().is_none());
         collect(&mut vm);
     }
 }

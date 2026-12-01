@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 
 fn one_step(vm: &mut SessionVm, session: &mut Session) {
     match vm
@@ -42,7 +41,7 @@ fn position(vm: &SessionVm) -> f64 {
 }
 
 #[test]
-fn continuous_clock_settles_sliced_derivations_and_restores_a_pending_batch() {
+fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches() {
     let source = r#"fn sample(timer) {
         let before = timer.elapsed;
         let mut i = 0;
@@ -67,7 +66,7 @@ fn continuous_clock_settles_sliced_derivations_and_restores_a_pending_batch() {
         models::drive(&mut vm, &mut session, false);
         assert_eq!(position(&vm), 0.);
         assert!(vm.continuous_time_pending());
-        let mut restored = false;
+        let mut saw_pending_batch = false;
         let mut publications = 0;
         let mut last = 0.;
         for tick in 1..=4000 {
@@ -87,39 +86,13 @@ fn continuous_clock_settles_sliced_derivations_and_restores_a_pending_batch() {
                 publications += 1;
                 last = current;
             }
-            if !restored && vm.derived_task.is_some() && tick > 50 {
+            if !saw_pending_batch && vm.derived_task.is_some() && tick > 50 {
                 let sampled = vm.activities.time();
                 assert!(sampled < time);
-                let program = vm.vm.program().clone();
-                let mut capture = vm.snapshot_begin(&session).unwrap();
-                while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                let mut image =
-                    snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                        .unwrap();
-                let mut restore = SessionVm::restore_begin(
-                    &mut image,
-                    program,
-                    VmLimits::default(),
-                    SessionIdentity {
-                        session_id: SessionId(41),
-                        epoch: Epoch(20),
-                    },
-                    crate::ReadProgress::default(),
-                    None,
-                    None,
-                )
-                .unwrap();
-                while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                (session, vm) = restore.finish().unwrap();
-                assert_eq!(vm.activities.time(), sampled);
-                assert!(
-                    vm.continuous_time_pending(),
-                    "restore rebuilds clock sampling state"
-                );
-                restored = true;
+                saw_pending_batch = true;
             }
         }
-        assert!(restored);
+        assert!(saw_pending_batch);
         assert!(
             publications >= 2,
             "continuous time must publish completed batches"

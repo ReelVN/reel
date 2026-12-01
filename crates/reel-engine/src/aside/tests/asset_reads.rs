@@ -1,6 +1,5 @@
 use super::*;
 use crate::assets::{AssetData, AssetLoader};
-use aside_vm::snapshot::SnapshotBudget;
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
     identity::ContentVersion,
@@ -123,29 +122,6 @@ fn settle(vm: &mut SessionVm, session: &mut Session) {
     panic!("asset copy did not settle");
 }
 
-fn restore(vm: SessionVm, session: Session) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        crate::SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(10),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
 fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode() {
     let code = r#"use std::core;
@@ -162,8 +138,8 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
         try {bytes[0]=4;} catch e {if core.error_info().code!="ReadOnly" {throw "byte mutability code";} errors+=1;}
         if errors!=4 || bytes[0]!=0 {throw "byte boundary";}
         stage.replace(text("retained"));narrator("save");
-        if (await request).len()!=8193 {throw "completed snapshot";}
-        narrator("restored");
+        if (await request).len()!=8193 {throw "completed request lost its bytes";}
+        narrator("done");
     }"#;
     for encoded in [false, true] {
         let mut data = vec![0; 8193];
@@ -178,7 +154,6 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
         assert!(
             matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="save")
         );
-        (session, vm) = restore(vm, session);
         let id = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session
@@ -188,15 +163,15 @@ fn asset_bytes_share_terminal_storage_and_validate_chunk_indices_source_bytecode
         models::drive(&mut vm, &mut session, false);
         assert!(!vm.asset_reads_pending());
         assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="restored")
+            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
         );
     }
 }
 
 #[test]
-fn asset_pending_and_partial_copy_snapshots_restart_pinned_source() {
+fn asset_pending_io_and_partial_copy_share_one_read() {
     let code = r#"fn opening(){let request=assets.read("sample");let bytes=await request;
-        if bytes.len()!=32769 || bytes[32768]!=231 {throw "restored bytes";} narrator("restored");}"#;
+        if bytes.len()!=32769 || bytes[32768]!=231 {throw "copied bytes";} narrator("done");}"#;
     for partial in [false, true] {
         let mut data = vec![0; 32769];
         data[32768] = 231;
@@ -215,16 +190,11 @@ fn asset_pending_and_partial_copy_snapshots_restart_pinned_source() {
             assert!(vm.asset_reads_need_work());
             assert!(vm.asset_reads_pending());
         }
-        (session, vm) = restore(vm, session);
-        let resumed = Loader::new(loader.bytes.as_slice().to_vec(), true);
-        vm.set_asset_loader(Box::new(resumed.clone())).unwrap();
+        loader.state.borrow_mut().ready = true;
         settle(&mut vm, &mut session);
-        assert_eq!(
-            resumed.state.borrow().reads[0].1,
-            if partial { Some(loader.version) } else { None }
-        );
+        assert_eq!(loader.state.borrow().reads.len(), 1);
         assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="restored")
+            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.lines()[0].content().fallback.plain().as_ref()=="done")
         );
     }
 }

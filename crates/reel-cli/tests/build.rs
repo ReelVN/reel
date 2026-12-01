@@ -385,13 +385,12 @@ fn concurrent_explicit_outputs_publish_exactly_one_complete_artifact() {
 }
 
 mod build_profiles {
-    //! Real ASB execution and snapshot round trips without a window or GPU.
-    use aside_vm::snapshot::{SnapshotBudget, SnapshotError};
+    //! Real ASB execution without a window or GPU.
     use reel_cli::{BuildProfile, build_with_profile, check};
     use reel_engine::aside::{
-        AdapterError, NativeDispatch, RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits,
+        NativeDispatch, RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits,
     };
-    use reel_engine::{Epoch, InputAction, InteractionId, Session, SessionId, SessionIdentity};
+    use reel_engine::{Epoch, InputAction, InteractionId, Session, SessionId};
     use reel_player::distribution::decode_story;
 
     #[test]
@@ -522,7 +521,7 @@ mod build_profiles {
     }
 
     #[test]
-    fn both_profiles_restore_the_same_artifact_without_replaying_initialization() {
+    fn both_profiles_continue_the_story_after_dialogue() {
         let source = r#"
         let mut entries = 0;
         class Counter {
@@ -541,7 +540,7 @@ mod build_profiles {
         let checked = check(source, "main.aside").unwrap();
         let artifacts = [BuildProfile::Debug, BuildProfile::Release]
             .map(|profile| build_with_profile(&checked, Some("main::main"), profile).unwrap());
-        for (index, artifact) in artifacts.iter().enumerate() {
+        for artifact in &artifacts {
             let story = decode_story(&artifact.bytes).unwrap();
             let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
             let mut vm =
@@ -565,47 +564,8 @@ mod build_profiles {
                 }
             }
             vm.start(&session, story.entry).unwrap();
-            let original_interaction = until_dialogue(&mut vm, &mut session);
-            let mut capture = vm.snapshot_begin(&session).unwrap();
-            while !capture.step(SnapshotBudget { units: 16 }).unwrap().complete {}
-            let bytes = capture.finish().unwrap().encode().unwrap();
-            let identity = SessionIdentity {
-                session_id: SessionId(2),
-                epoch: Epoch(2),
-            };
-            let mut wrong_image =
-                reel_engine::aside::snapshot::SessionSnapshot::decode(&bytes).unwrap();
-            let wrong_program = decode_story(&artifacts[1 - index].bytes).unwrap().program;
-            let wrong = SessionVm::restore_begin(
-                &mut wrong_image,
-                wrong_program,
-                VmLimits::default(),
-                identity,
-                Default::default(),
-                None,
-                None,
-            );
-            assert!(matches!(
-                wrong,
-                Err(AdapterError::Snapshot(SnapshotError::CodeMismatch))
-            ));
-
-            let mut image = reel_engine::aside::snapshot::SessionSnapshot::decode(&bytes).unwrap();
-            let mut restore = SessionVm::restore_begin(
-                &mut image,
-                story.program,
-                VmLimits::default(),
-                identity,
-                Default::default(),
-                None,
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 16 }).unwrap().complete {}
-            let (mut session, mut vm) = restore.finish().unwrap();
+            let interaction = until_dialogue(&mut vm, &mut session);
             let owner = session.root_owner();
-            let interaction = session.view().interaction.unwrap().id();
-            assert_ne!(interaction, original_interaction);
             session
                 .handle_local_input(owner, InputAction::Advance(interaction))
                 .unwrap();

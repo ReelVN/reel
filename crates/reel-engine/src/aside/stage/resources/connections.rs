@@ -14,7 +14,7 @@ const BINDINGS: u32 = 1;
 pub(super) fn binding_count(
     heap: &Heap,
     value: Value,
-    shape: snapshot::Shape,
+    shape: shape::Shape,
 ) -> Result<u32, TypedDataError> {
     let mut count = 0;
     for (field, _) in names(shape).enumerate() {
@@ -34,7 +34,7 @@ pub(super) fn binding_count(
 pub(super) fn capture_binding(
     heap: &Heap,
     value: Value,
-    shape: snapshot::Shape,
+    shape: shape::Shape,
     mut index: u32,
 ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
     for (field, name) in names(shape).enumerate() {
@@ -96,7 +96,7 @@ pub(super) fn finish_step(
         let writable = schema::properties(shape)
             .get(field as usize)
             .is_none_or(|property| property.writable);
-        if writable && !(shape == snapshot::Shape::Video && field == 0) {
+        if writable && !(shape == shape::Shape::Video && field == 0) {
             let property = PropertyId { host: value, field };
             heap.validate_property_write(property, heap.host_property(property)?)
                 .map_err(|error| TypedDataError::Field {

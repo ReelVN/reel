@@ -168,14 +168,6 @@ pub(super) fn visit_dependencies(
     }
     Ok(())
 }
-pub(super) fn offset_count(heap: &Heap, node: Value) -> Result<usize, HeapError> {
-    let state = heap.host_payload(node, NODE_SLOT)?;
-    if state.tag() == ValueTag::Null {
-        Ok(0)
-    } else {
-        Ok(heap.sequence_len(heap.sequence_get(state, OFFSETS)?)? as usize)
-    }
-}
 pub(super) fn apply_offsets(
     heap: &Heap,
     node: Value,

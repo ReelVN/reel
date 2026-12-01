@@ -157,7 +157,7 @@ fn latest_page_selection_commits_after_shared_construction() {
 }
 
 #[test]
-fn pages_retain_binding_identity_and_inactive_eviction_through_restore() {
+fn pages_retain_binding_identity_and_inactive_eviction() {
     let code = r#"fn opening() {
         let data=model({key:"one",shown:true,count:0});
         let pages=page_stack(value:bind(data.key),items:[
@@ -190,7 +190,6 @@ fn pages_retain_binding_identity_and_inactive_eviction_through_restore() {
         assert_eq!(text_id(&vm, "two"), second);
         click(&mut vm, &mut session, "hide");
         assert!(!vm.stage().node(first).unwrap().props.visible);
-        (session, vm) = scopes::restored(&mut vm, &session);
         drive(&mut vm, &mut session, true);
         click(&mut vm, &mut session, "evict");
         assert!(vm.stage().node(second).is_none());
@@ -302,7 +301,6 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
                 .opacity,
             0.25
         );
-        (s, vm) = scopes::restored(&mut vm, &s);
         drive(&mut vm, &mut s, true);
         assert_eq!(
             vm.stage()
@@ -490,11 +488,11 @@ fn task_admission_failure_leaves_ensure_retryable() {
 }
 
 #[test]
-fn page_factory_continuation_survives_snapshot_and_gc() {
+fn page_factory_continuation_survives_gc() {
     let code = r#"fn opening() {
         stage.replace(page_stack(value:"page",items:[{key:"page",build:|| {
             let mut total=0;for i in 0..256 {total+=i;}
-            text(f"restored {total}")
+            text(f"computed {total}")
         }}]));
     }"#;
     let (mut s, mut vm) = prepared(code, true);
@@ -524,13 +522,12 @@ fn page_factory_continuation_survives_snapshot_and_gc() {
         "the selected page is still being constructed"
     );
     collect(&mut vm);
-    (s, vm) = scopes::restored(&mut vm, &s);
     drive(&mut vm, &mut s, true);
     assert!(vm.stage_ready());
     assert!(
         vm.stage()
             .nodes()
-            .any(|n| n.kind == NodeKind::Text("restored 32640".into()))
+            .any(|n| n.kind == NodeKind::Text("computed 32640".into()))
     );
 }
 
@@ -570,7 +567,7 @@ fn copied_specs_reject_structural_mutation_between_native_slices() {
 }
 
 #[test]
-fn common_page_properties_override_restore_and_interaction_use_the_declared_prefix() {
+fn common_page_properties_overrides_and_interaction_use_the_declared_prefix() {
     use reel_ui::stage::{InteractionState, NodeInteraction};
     let code = r#"fn opening() {
         let look=appearance(hover:{opacity:0.45});
@@ -610,7 +607,6 @@ fn common_page_properties_override_restore_and_interaction_use_the_declared_pref
         );
         assert!(!vm.stage().node(page).unwrap().props.visible);
         assert!(!vm.stage().node(tab).unwrap().props.visible);
-        (s, vm) = scopes::restored(&mut vm, &s);
         drive(&mut vm, &mut s, true);
         let interaction = s.view().interaction.unwrap().id();
         for _ in 0..2 {
@@ -651,7 +647,7 @@ fn common_page_properties_override_restore_and_interaction_use_the_declared_pref
 }
 
 #[test]
-fn object_page_keys_keep_lookup_ensure_and_selection_after_restore() {
+fn object_page_keys_support_lookup_ensure_and_selection() {
     let code = r#"fn opening() {
         let first={id:"first"};let second={id:"second"};let third={id:"third"};
         let pages=page_stack(value:first,items:[
@@ -677,7 +673,6 @@ fn object_page_keys_keep_lookup_ensure_and_selection_after_restore() {
             text_id(&vm, "second"),
             text_id(&vm, "third"),
         ];
-        (s, vm) = scopes::restored(&mut vm, &s);
         drive(&mut vm, &mut s, true);
         click(&mut vm, &mut s, "verify");
         assert_eq!(
@@ -693,7 +688,7 @@ fn object_page_keys_keep_lookup_ensure_and_selection_after_restore() {
 }
 
 #[test]
-fn tab_content_uses_the_same_native_control_for_feedback_appearance_gc_and_restore() {
+fn tab_content_uses_the_same_native_control_for_feedback_appearance_and_gc() {
     use reel_ui::stage::{InteractionState, NodeInteraction};
     let code = r#"fn opening() {
         let saved={item:null,control:null,builds:0};
@@ -722,36 +717,28 @@ fn tab_content_uses_the_same_native_control_for_feedback_appearance_gc_and_resto
             .id;
         let marker = text_id(&vm, "marker 0");
         assert!(!vm.stage().node(marker).unwrap().props.visible);
-        for restored in [false, true] {
-            if restored {
-                collect(&mut vm);
-                (s, vm) = scopes::restored(&mut vm, &s);
-                drive(&mut vm, &mut s, true);
-                assert!(
-                    !vm.stage().node(marker).unwrap().props.visible,
-                    "restoration resets transient focus feedback"
-                );
-            }
-            vm.stage
-                .interaction(
-                    vm.vm.heap_mut(),
-                    &NodeInteraction {
-                        node: control,
-                        state: InteractionState {
-                            hover: true,
-                            focused: true,
-                            focus_visible: true,
-                            ..Default::default()
-                        },
+        collect(&mut vm);
+        drive(&mut vm, &mut s, true);
+        assert!(!vm.stage().node(marker).unwrap().props.visible);
+        vm.stage
+            .interaction(
+                vm.vm.heap_mut(),
+                &NodeInteraction {
+                    node: control,
+                    state: InteractionState {
+                        hover: true,
+                        focused: true,
+                        focus_visible: true,
+                        ..Default::default()
                     },
-                )
-                .unwrap();
-            drive(&mut vm, &mut s, true);
-            assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.6);
-            assert!(vm.stage().node(marker).unwrap().props.visible);
-            assert_eq!(vm.stage().node(marker).unwrap().props.opacity, 1.);
-            click(&mut vm, &mut s, "identity");
-        }
+                },
+            )
+            .unwrap();
+        drive(&mut vm, &mut s, true);
+        assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.6);
+        assert!(vm.stage().node(marker).unwrap().props.visible);
+        assert_eq!(vm.stage().node(marker).unwrap().props.opacity, 1.);
+        click(&mut vm, &mut s, "identity");
     }
 }
 

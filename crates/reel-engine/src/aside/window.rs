@@ -53,12 +53,6 @@ pub(super) struct Window {
     serial: u64,
     pending: Option<Pending>,
 }
-impl Window {
-    pub fn active(&self) -> bool {
-        self.pending.is_some()
-    }
-}
-
 fn table(heap: &mut Heap, fields: &[(&str, Value)]) -> Result<Value, AdapterError> {
     let value = heap.alloc_table()?;
     for (index, (key, field)) in fields.iter().enumerate() {
@@ -458,9 +452,8 @@ aside_host::native_documentation! {
         "reel::window::configure";
         /// Return the last accepted stage-space pointer position as {x, y}, or null when
         /// the host has no pointer position. Inside derive, tracks actual position changes,
-        /// including transitions to or from null; ordinary calls return independent snapshots.
-        /// Updates run when the host publishes a changed position. Restored bindings read
-        /// null until the host publishes current input; returned snapshots save normally.
+        /// including transitions to or from null. Ordinary calls return independent values.
+        /// Updates run when the host publishes a changed position.
         "reel::stage::pointer";
         /// Request a host pointer move to finite stage-space x/y coordinates.
         /// `owner` is a required node and must still be permitted to receive input when the

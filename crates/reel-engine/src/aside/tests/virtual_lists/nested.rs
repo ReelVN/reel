@@ -144,40 +144,6 @@ fn scroll_to_and_anchor_use_owner_to_list_scale() {
     }
 }
 
-#[test]
-fn restored_scaled_target_waits_for_new_geometry_before_rearming() {
-    let (mut session, mut vm) = scroll_to::setup(100, true);
-    for _ in 0..3 {
-        scaled_feedback(&mut vm, &mut session, 2.);
-    }
-    click(&mut vm, &mut session, "near");
-    for _ in 0..8 {
-        scaled_feedback(&mut vm, &mut session, 2.);
-    }
-    let old = vm.presentation_request();
-    assert!(old > 0);
-    let (mut session, mut vm) = scroll_to::restore(&mut vm, &session);
-    let (list, owner) = ids(&vm);
-    assert_eq!(
-        vm.stage.virtual_scrolls.get(owner).unwrap().as_ref(),
-        &[list]
-    );
-    assert!(vm.stage.virtual_scrolls.geometry(list).is_none());
-    let offset = match vm.stage().node(owner).unwrap().kind {
-        NodeKind::Scroll { offset, .. } => offset,
-        _ => panic!(),
-    };
-    vm.accept_presentation(&session, old).unwrap();
-    drive(&mut vm, &mut session);
-    assert!(vm.stage.virtual_scrolls.geometry(list).is_none());
-    assert!(matches!(vm.stage().node(owner).unwrap().kind,
-        NodeKind::Scroll { offset: restored, .. } if restored == offset));
-    for _ in 0..8 {
-        scaled_feedback(&mut vm, &mut session, 2.);
-    }
-    assert!(vm.presentation_request() > old);
-}
-
 fn owner_feedback(vm: &mut SessionVm, session: &mut Session) {
     let lists: Vec<_> = vm
         .stage()

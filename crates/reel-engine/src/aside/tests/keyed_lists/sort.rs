@@ -1,8 +1,8 @@
 use super::*;
-use aside_vm::{ValueTag, snapshot::SnapshotBudget};
+use aside_vm::ValueTag;
 
 #[test]
-fn object_key_sort_merge_restores_without_replaying_completed_callbacks() {
+fn object_key_sort_resumes_merge_without_replaying_completed_callbacks() {
     for virtualized in [false, true] {
         let code = format!(
             r#"
@@ -20,30 +20,26 @@ fn object_key_sort_merge_restores_without_replaying_completed_callbacks() {
         );
         let (mut session, mut vm) = models::prepared(&code, true);
         let ticket = at_sort(&mut vm, &mut session, virtualized, Checkpoint::Merge);
-        let entries = vm.vm.host_continuation(ticket).unwrap()[3];
-        let keys: Vec<_> = (0..vm.vm.heap().sequence_len(entries).unwrap())
-            .map(|i| {
-                let entry = vm.vm.heap().sequence_get(entries, i).unwrap();
-                vm.vm.heap().sequence_get(entry, 0).unwrap()
-            })
-            .collect();
-        super::object_restore::reverse_key_roots(&mut vm, &keys);
         vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
             .unwrap();
         collect(&mut vm);
-        let (mut session, mut vm) = super::object_restore::restore(&mut vm, &session);
         drive(&mut vm, &mut session, true);
-        let index =
-            super::object_restore::index(&vm, super::object_restore::list(&vm, virtualized));
-        let keys: Vec<_> = (0..vm.vm.heap().sequence_len(index).unwrap())
+        let heap = vm.vm.heap();
+        let list = vm.stage().root().unwrap();
+        let host = vm.stage.value(heap, list).unwrap();
+        let state = heap
+            .derived_state(heap.host_payload(host, 3).unwrap())
+            .unwrap();
+        let index = heap.sequence_get(state, 1).unwrap();
+        let keys: Vec<_> = (0..heap.sequence_len(index).unwrap())
             .map(|i| {
-                let entry = vm.vm.heap().sequence_get(index, i).unwrap();
-                vm.vm.heap().sequence_get(entry, 0).unwrap()
+                let entry = heap.sequence_get(index, i).unwrap();
+                heap.sequence_get(entry, 0).unwrap()
             })
             .collect();
         assert_eq!(keys.len(), 5);
         assert!(keys.windows(2).all(|pair| {
-            crate::aside::keys::compare(vm.vm.heap(), pair[0], pair[1], 256)
+            crate::aside::keys::compare(heap, pair[0], pair[1], 256)
                 .unwrap()
                 .is_lt()
         }));
@@ -155,7 +151,7 @@ fn at_sort(
     panic!("did not reach partial list key comparison");
 }
 #[test]
-fn list_sort_prefix_gc_and_snapshot_resume_without_key_callback_replay() {
+fn list_sort_resumes_after_partial_work_and_gc_without_key_callback_replay() {
     for virtualized in [false, true] {
         for (encoded, checkpoint) in [
             (false, Checkpoint::Setup),
@@ -187,25 +183,6 @@ fn list_sort_prefix_gc_and_snapshot_resume_without_key_callback_replay() {
                 has_text(&vm, "kept"),
                 "private index must not replace mounted stage"
             );
-            let mut capture = vm.snapshot_begin(&session).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let bytes = capture.finish().unwrap().encode().unwrap();
-            let mut saved = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-            let mut restore = SessionVm::restore_begin(
-                &mut saved,
-                vm.vm.program().clone(),
-                VmLimits::default(),
-                SessionIdentity {
-                    session_id: SessionId(123),
-                    epoch: Epoch(2),
-                },
-                Default::default(),
-                None,
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let (mut session, mut vm) = restore.finish().unwrap();
             drive(&mut vm, &mut session, true);
             assert!(!has_text(&vm, "kept"));
             assert!(has_text(&vm, "row 0"));

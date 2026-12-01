@@ -82,7 +82,7 @@ fn slots(vm: &SessionVm, bar: reel_ui::stage::NodeId) -> [aside_vm::Value; 2] {
     [0, 1].map(|index| vm.vm.heap().table_entry(fields, offset + index).unwrap().1)
 }
 #[test]
-fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc_and_restore() {
+fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
     let code = r##"fn opening(){
         let position=model({y:0.0});
         let viewport=scroll(width:100,height:100,scroll_y:bind(position.y)){text("content")};
@@ -112,7 +112,6 @@ fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc_and_restore(
         assert_eq!(value(&vm, scroll), 325.);
         let parts = slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap());
         collect(&mut vm);
-        (s, vm) = scopes::restored(&mut vm, &s);
         drive(&mut vm, &mut s, true);
         assert_eq!(
             slots(&vm, bar).map(|v| vm.stage.id(vm.vm.heap(), v).unwrap()),

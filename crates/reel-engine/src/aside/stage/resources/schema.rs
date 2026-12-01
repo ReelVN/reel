@@ -1,6 +1,6 @@
 //! Logical identities reuse the ordinary constructors' public property schemas.
 use super::*;
-use snapshot::Shape;
+use shape::Shape;
 
 const SHAPES: &[(Shape, &str, &str)] = &[
     (Shape::Text, "reel.text", "reel::text"),

@@ -16,8 +16,7 @@ aside_host::native_documentation! {
         /// item model because remounting creates fresh row nodes. The returned
         /// VirtualListNode exposes scroll_to(key, align: "nearest"). Key indexing
         /// and duplicate validation use bounded native continuations, including
-        /// long string comparisons. Source changes invalidate the private index;
-        /// snapshots resume its cursors without repeating completed key callbacks.
+        /// long string comparisons. Source changes invalidate the private index.
         "reel::list";
         /// Locate a keyed virtual row, scroll it into view, then return its mounted node
         /// after presentation. Align accepts nearest, start, center or end. Removing the

@@ -21,7 +21,6 @@ pub(in crate::aside::stage) struct History {
     pub(super) entries: Vec<Delta>,
     pub(super) merging: bool,
     pub(in crate::aside::stage) state: HistoryState,
-    pub(super) restoring: Option<super::saved::RestoreState>,
     pub(in crate::aside::stage) queue: Option<Box<super::queue::Queue>>,
     storage: usize,
     charge: HeapReservation,
@@ -164,7 +163,6 @@ impl History {
             entries: Vec::new(),
             merging: false,
             state: HistoryState::Active,
-            restoring: None,
             queue: None,
             storage: 0,
             charge,
@@ -177,7 +175,6 @@ impl History {
         self.initial_len = length;
         self.entries = Vec::new();
         self.merging = false;
-        self.restoring = None;
         self.queue = None;
         self.storage = 0;
         self.state = HistoryState::ResetPublished;
@@ -375,40 +372,6 @@ impl History {
         self.state = HistoryState::Active;
         self.revision = self.revision.wrapping_add(1);
         self.merging = false;
-    }
-
-    pub(super) fn charge_restored(&mut self) -> Result<(), AdapterError> {
-        self.charge.resize(self.bytes())?;
-        Ok(())
-    }
-
-    pub(super) fn reserve_restore(
-        &mut self,
-        entries: usize,
-        removed: usize,
-        inserted: usize,
-    ) -> Result<(), AdapterError> {
-        self.charge
-            .resize(self.bytes() + (entries * size_of::<Delta>() + removed + inserted) as u64)?;
-        self.entries
-            .try_reserve_exact(entries)
-            .map_err(|_| AdapterError::Allocation)?;
-        if let Some(delta) = self.entries.last_mut() {
-            let old = delta.removed.capacity() + delta.inserted.capacity();
-            let result = (|| {
-                delta
-                    .removed
-                    .try_reserve_exact(removed)
-                    .map_err(|_| AdapterError::Allocation)?;
-                delta
-                    .inserted
-                    .try_reserve_exact(inserted)
-                    .map_err(|_| AdapterError::Allocation)
-            })();
-            self.storage += delta.removed.capacity() + delta.inserted.capacity() - old;
-            result?;
-        }
-        self.charge_restored()
     }
 }
 

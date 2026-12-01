@@ -54,17 +54,14 @@ use crate::reading::ReadingId;
 use aside_vm::executor::{Continuation, FaultRetention, FrameId};
 use aside_vm::{HeapReservation, ValueTag};
 use reel_ui::{
-    frame::{RetainedScene, SavedRetainedScene},
+    frame::RetainedScene,
     stage::{MaskProgram, NodeId, NodeKind},
 };
-use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
 
 const OWNER: u32 = 0;
-const TARGET: u32 = 1;
 const CHANGE: u32 = 2;
 const RETURNED: u32 = 3;
-const MASK: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransitionId {
@@ -72,7 +69,7 @@ pub struct TransitionId {
     pub serial: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionPhase {
     OldPending,
     Changing,
@@ -103,8 +100,7 @@ pub struct TransitionView {
     pub mask_y: f64,
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedTransition {
+struct TransitionState {
     serial: u64,
     task: TaskId,
     frame: FrameId,
@@ -125,10 +121,9 @@ struct SavedTransition {
 }
 
 struct Transition {
-    state: SavedTransition,
+    state: TransitionState,
     target: Option<NodeId>,
     previous: Option<Arc<RetainedScene>>,
-    saved: Option<Arc<SavedRetainedScene>>,
     mask: Option<Arc<MaskProgram>>,
     claimed: bool,
 }
@@ -165,14 +160,6 @@ impl Transitions {
     }
     fn time_pending(&self, time: f64) -> bool {
         self.round.is_some() || (self.needs_time() && time > self.time)
-    }
-    pub fn snapshot_ready(&self) -> bool {
-        self.finish.is_none()
-            && self.live.iter().all(|t| {
-                t.state.finished
-                    || (t.state.phase != TransitionPhase::OldPending
-                        && (t.saved.is_none() || t.previous.is_some()))
-            })
     }
     fn advance(&mut self, time: f64, work: u32) -> ActivityProgress {
         if !self.time_pending(time) {
@@ -403,7 +390,6 @@ impl SessionVm {
         state.duration = 0.;
         state.elapsed = 0.;
         entry.previous = None;
-        entry.saved = None;
         entry.mask = None;
         state.phase = match state.phase {
             TransitionPhase::OldPending => {
@@ -492,7 +478,7 @@ impl SessionVm {
     pub fn complete_transition_request(
         &mut self,
         id: TransitionId,
-        result: Result<(Arc<RetainedScene>, Arc<SavedRetainedScene>), String>,
+        result: Result<Arc<RetainedScene>, String>,
     ) -> Result<bool, AdapterError> {
         if !self.transition_request_pending(id)? {
             return Ok(false);
@@ -500,9 +486,8 @@ impl SessionVm {
         let index = self.transition_index(id).unwrap();
         let wait = self.transitions.live[index].state.wait.unwrap();
         let completion = match result {
-            Ok((previous, saved)) => {
+            Ok(previous) => {
                 self.transitions.live[index].previous = Some(previous);
-                self.transitions.live[index].saved = Some(saved);
                 VmCompletion::Ready(Value::NULL)
             }
             Err(message) => VmCompletion::Error(aside_vm::NewFault {
@@ -553,42 +538,6 @@ impl SessionVm {
             }
             _ => return Ok(false),
         }
-        self.transitions.changed();
-        Ok(true)
-    }
-
-    pub fn pending_transition_pictures(
-        &self,
-    ) -> impl Iterator<Item = (TransitionId, Arc<SavedRetainedScene>)> + '_ {
-        self.transitions.live.iter().filter_map(|entry| {
-            if entry.state.finished || entry.previous.is_some() {
-                return None;
-            }
-            entry.saved.as_ref().map(|saved| {
-                (
-                    TransitionId {
-                        session: self.identity,
-                        serial: entry.state.serial,
-                    },
-                    saved.clone(),
-                )
-            })
-        })
-    }
-
-    pub fn install_transition_picture(
-        &mut self,
-        id: TransitionId,
-        picture: Arc<RetainedScene>,
-    ) -> Result<bool, AdapterError> {
-        let Some(index) = self.transition_index(id) else {
-            return Ok(false);
-        };
-        let transition = &mut self.transitions.live[index];
-        if transition.previous.is_some() || transition.saved.is_none() {
-            return Ok(false);
-        }
-        transition.previous = Some(picture);
         self.transitions.changed();
         Ok(true)
     }
@@ -726,7 +675,7 @@ impl SessionVm {
             self.transitions.serial = serial;
             self.transitions.checked_lifetimes = None;
             self.transitions.live.push_back(Transition {
-                state: SavedTransition {
+                state: TransitionState {
                     serial,
                     task: ticket.task,
                     frame: ticket.frame,
@@ -751,7 +700,6 @@ impl SessionVm {
                 },
                 target,
                 previous: None,
-                saved: None,
                 mask,
                 claimed: false,
             });
@@ -856,114 +804,6 @@ impl SessionVm {
         {
             self.close_transition(index)?;
         }
-        Ok(())
-    }
-
-    pub(super) fn transition_snapshot_records(&self) -> snapshot::RecordStream<'_> {
-        use snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| {
-                Record::new(
-                    Part::Transitions,
-                    &(self.transitions.serial, self.transitions.revision),
-                )
-            })
-            .chain(
-                self.transitions
-                    .live
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| {
-                        Record::new(
-                            Part::Transition,
-                            &(
-                                &entry.state,
-                                (!entry.state.finished && entry.saved.is_some()).then_some(index),
-                            ),
-                        )
-                    }),
-            ),
-        )
-    }
-
-    pub(super) fn transition_pictures(&self) -> Vec<Option<Arc<SavedRetainedScene>>> {
-        self.transitions
-            .live
-            .iter()
-            .map(|entry| {
-                if entry.state.finished {
-                    None
-                } else {
-                    entry.saved.clone()
-                }
-            })
-            .collect()
-    }
-
-    pub(super) fn transition_picture_sizes(&self) -> impl Iterator<Item = u64> + '_ {
-        std::iter::once(
-            (self.transitions.live.len() * size_of::<Option<Arc<SavedRetainedScene>>>()) as u64,
-        )
-        .chain(self.transitions.live.iter().flat_map(|entry| {
-            std::iter::once(0).chain(
-                entry
-                    .saved
-                    .iter()
-                    .filter(|_| !entry.state.finished)
-                    .flat_map(|picture| picture.retained_size_steps()),
-            )
-        }))
-    }
-
-    pub(super) fn restore_transition_record(
-        &mut self,
-        record: &snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        pictures: &[Option<Arc<SavedRetainedScene>>],
-    ) -> Result<(), AdapterError> {
-        use snapshot::Part;
-        if matches!(record.part, Part::Transitions) {
-            (self.transitions.serial, self.transitions.revision) = record.read()?;
-            return Ok(());
-        }
-        let (mut state, picture): (SavedTransition, Option<usize>) = record.read()?;
-        state.task = map.task(state.task)?;
-        state.wait = state.wait.map(|wait| map.wait(wait)).transpose()?;
-        state.root = map.root(state.root)?;
-        let heap = self.vm.heap();
-        let value = heap.root_value(state.root)?;
-        let target_value = heap.sequence_get(value, TARGET)?;
-        let target = if state.finished || target_value.tag() == ValueTag::Null {
-            None
-        } else {
-            Some(self.stage.id(heap, target_value)?)
-        };
-        let mask_value = heap.sequence_get(value, MASK)?;
-        let mask = (!state.finished && state.duration > 0. && mask_value.tag() != ValueTag::Null)
-            .then(|| masks::project(heap, mask_value, self.read_limit))
-            .transpose()?;
-        let saved = picture
-            .map(|index| {
-                pictures
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .ok_or(AdapterError::Input("transition picture is missing"))
-            })
-            .transpose()?;
-        results::reserve_queue(
-            heap,
-            &mut self.transitions.live,
-            &mut self.transitions.charge,
-        )?;
-        self.transitions.live.push_back(Transition {
-            state,
-            target,
-            previous: None,
-            saved,
-            mask,
-            claimed: false,
-        });
         Ok(())
     }
 }

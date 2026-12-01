@@ -92,14 +92,13 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
             },
         );
         check(&vm, "base.png", 40.);
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
+        state(&mut vm, &session, id, InteractionState::default());
         check(&vm, "base.png", 0.);
     }
 }
 
 #[test]
-fn image_quad_binding_is_projected_and_restored() {
+fn image_quad_binding_updates_the_projected_corners() {
     let code = r#"fn opening() {
         let pose = model({points: ((0, 0), (40, 0), (40, 40), (0, 40))});
         stage.replace(image("card.png", fit: "stretch", corners: bind(pose.points),
@@ -130,13 +129,12 @@ fn image_quad_binding_is_projected_and_restored() {
     check(&vm, (0., 0.));
     advance(&mut vm, &mut session);
     check(&vm, (4., 3.));
-    (session, vm) = scopes::restored(&mut vm, &session);
     vm.sync_stage(&session).unwrap();
     check(&vm, (4., 3.));
 }
 
 #[test]
-fn appearance_selects_paint_preserves_base_bindings_and_resets_input_on_restore() {
+fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
     let code = r##"fn opening() {
         let data = model({background: "#102030"});
         let hover = {background: "#ffffff", color: "#000000"};
@@ -198,8 +196,7 @@ fn appearance_selects_paint_preserves_base_bindings_and_resets_input_on_restore(
         );
         let props = &vm.stage().node(id).unwrap().props;
         assert_eq!((props.opacity, props.background), (0.25, None));
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
+        state(&mut vm, &session, id, InteractionState::default());
         let props = &vm.stage().node(id).unwrap().props;
         assert_eq!(props.background, Some([0x40, 0x50, 0x60, 255]));
         assert_eq!((props.opacity, props.border_width), (1., 1.));

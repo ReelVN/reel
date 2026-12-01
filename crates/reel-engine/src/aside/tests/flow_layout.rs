@@ -2,7 +2,7 @@ use super::*;
 use reel_ui::stage::{GridOptions, NodeKind};
 
 #[test]
-fn flow_layout_binding_configuration_and_restore_share_registered_schemas() {
+fn flow_layout_binding_and_configuration_share_registered_schemas() {
     let code = r#"fn dynamic(value) { value }
     fn opening() {
         let state=model({columns:4,weight:1,gap:8});
@@ -36,7 +36,6 @@ fn flow_layout_binding_configuration_and_restore_share_registered_schemas() {
             .unwrap()
             .id;
         assert_eq!(vm.stage().node(grid).unwrap().children.len(), 12);
-        (session, vm) = scopes::restored(&mut vm, &session);
         let id = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session

@@ -1,13 +1,12 @@
 use super::*;
 mod queue;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::{
     stage::{NodeId, NodeKind, NodeText},
     widgets::TextInputEvent,
 };
 
 #[test]
-fn editing_policy_uses_shared_schema_bindings_and_restores_source_and_asb() {
+fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
     let code = r##"fn opening() {
         let data = model({body: "", locked: false, hint: "A hint", hidden: false});
         let status = text("status");
@@ -92,29 +91,6 @@ fn editing_policy_uses_shared_schema_bindings_and_restores_source_and_asb() {
             assert_eq!(node_y(vm, "status"), 1.);
         };
         assert_config(&vm);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
-        drive(&mut vm, &mut session);
-        assert_config(&vm);
         vm.click(&mut session, button(&vm, "unlock")).unwrap();
         drive(&mut vm, &mut session);
         assert!(
@@ -132,7 +108,7 @@ fn editing_policy_uses_shared_schema_bindings_and_restores_source_and_asb() {
 }
 
 #[test]
-fn input_history_coalesces_typed_edits_and_restores_typed_methods_and_selection() {
+fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
     use reel_ui::widgets::{TextEdit, TextEditKind, TextSelection};
     let code = r#"fn opening() {
         let data = model({body: ""});
@@ -213,28 +189,6 @@ fn input_history_coalesces_typed_edits_and_restores_typed_methods_and_selection(
             Some(2)
         );
 
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(48),
-                epoch: Epoch(21),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
-        drive(&mut vm, &mut session);
         let NodeKind::TextInput { options, .. } = &vm.stage().node(editor).unwrap().kind else {
             unreachable!()
         };

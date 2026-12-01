@@ -55,8 +55,6 @@ pub(super) struct Media {
     wait_charge: Option<aside_vm::HeapReservation>,
     cursor: usize,
     last_time: f64,
-    posters: Vec<Poster>,
-    poster_cursor: usize,
     position_cursor: usize,
     cues: VecDeque<RootToken>,
     cue_charge: Option<aside_vm::HeapReservation>,
@@ -67,24 +65,6 @@ pub(super) struct Media {
     duck_charge: Option<aside_vm::HeapReservation>,
 }
 
-struct Poster {
-    saved: SavedPoster,
-    pending: Option<MediaId>,
-}
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedPoster {
-    target: NodeId,
-    playback: crate::video::VideoPlaybackState,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedMedia {
-    root: RootToken,
-    pending_start: Option<TaskId>,
-    target: Option<NodeId>,
-    playback: Option<MediaPlayback>,
-    result: Option<MediaCompletion>,
-}
 impl Media {
     fn retire_unowned(
         &mut self,
@@ -154,188 +134,6 @@ impl Media {
                 self.pending_terminals += 1;
             }
         }
-    }
-    pub(super) fn snapshot_records(
-        &self,
-    ) -> Result<super::snapshot::RecordStream<'_>, AdapterError> {
-        use super::snapshot::{Part, Record};
-        // Sample transport state before the incremental VM capture. Native audio
-        // continues playing while the remaining immutable session is serialized.
-        let captured = self
-            .live
-            .iter()
-            .map(|entry| {
-                let playback = if entry.result.is_some() {
-                    None
-                } else {
-                    Some(
-                        self.backend
-                            .as_ref()
-                            .ok_or(AdapterError::Input("media backend missing"))?
-                            .snapshot(entry.id)
-                            .map_err(aside_vm::snapshot::SnapshotError::Invalid)?,
-                    )
-                };
-                Ok(SavedMedia {
-                    root: entry.root,
-                    pending_start: entry.pending_start,
-                    target: entry.target,
-                    playback,
-                    result: entry.result.clone(),
-                })
-            })
-            .collect::<Result<Vec<_>, AdapterError>>()?;
-        Ok(Box::new(
-            captured
-                .into_iter()
-                .map(|entry| Record::new(Part::Media, &entry))
-                .chain(
-                    self.cues
-                        .iter()
-                        .map(|root| Record::new(Part::MediaCue, root)),
-                )
-                .chain(self.live.iter().filter_map(|live| {
-                    let completion = live.result.as_ref()?;
-                    let target = live.target?;
-                    let request = live.video.as_ref()?;
-                    (live.has_frame
-                        && matches!(
-                            completion.result,
-                            MediaResult::Completed | MediaResult::Stopped
-                        ))
-                    .then(|| {
-                        Record::new(
-                            Part::VideoPoster,
-                            &SavedPoster {
-                                target,
-                                playback: crate::video::VideoPlaybackState {
-                                    request: request.clone(),
-                                    position: completion.position,
-                                    paused: true,
-                                    result: Some(completion.result.clone()),
-                                },
-                            },
-                        )
-                    })
-                }))
-                .chain(
-                    self.posters
-                        .iter()
-                        .filter(|p| !self.live.iter().any(|l| l.target == Some(p.saved.target)))
-                        .map(|p| Record::new(Part::VideoPoster, &p.saved)),
-                )
-                .chain(
-                    self.waits
-                        .iter()
-                        .map(|wait| Record::new(Part::MediaWait, wait)),
-                )
-                .chain(self.ducks.iter().map(ducking::Duck::snapshot_record)),
-        ))
-    }
-    pub(super) fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &mut Heap,
-    ) -> Result<(), AdapterError> {
-        if matches!(record.part, super::snapshot::Part::AudioDuck) {
-            let voice = heap.root_value(map.root(record.read()?)?)?;
-            return self.restore_duck(heap, voice);
-        }
-        if matches!(record.part, super::snapshot::Part::MediaCue) {
-            super::results::reserve_queue(heap, &mut self.cues, &mut self.cue_charge)?;
-            self.cues.push_back(map.root(record.read()?)?);
-            self.cue_remaining = self.cues.len();
-            return Ok(());
-        }
-        if matches!(record.part, super::snapshot::Part::MediaWait) {
-            let (wait, value): (WaitId, Value) = record.read()?;
-            super::results::reserve_queue(heap, &mut self.waits, &mut self.wait_charge)?;
-            self.waits.push_back((map.wait(wait)?, map.value(value)?));
-            return Ok(());
-        }
-        if matches!(record.part, super::snapshot::Part::VideoPoster) {
-            let saved: SavedPoster = record.read()?;
-            let id = self
-                .backend
-                .as_mut()
-                .ok_or(AdapterError::Input("restoring video requires a backend"))?
-                .restore_video(saved.playback.clone())
-                .map_err(aside_vm::snapshot::SnapshotError::Invalid)?;
-            self.posters.push(Poster {
-                saved,
-                pending: Some(id),
-            });
-            return Ok(());
-        }
-        let mut saved: SavedMedia = record.read()?;
-        let root = map.root(saved.root)?;
-        let pending_start = saved.pending_start.map(|task| map.task(task)).transpose()?;
-        let mut id = MediaId(0);
-        let mut video = None;
-        if let Some(playback) = saved.playback {
-            match playback {
-                MediaPlayback::Audio(mut playback) => {
-                    saved.result = playback.result.map(|result| MediaCompletion {
-                        result,
-                        position: playback.request.start_position,
-                    });
-                    if saved.result.is_none() {
-                        playback.request.fade_in = std::time::Duration::ZERO;
-                        let backend = self
-                            .backend
-                            .as_mut()
-                            .ok_or(AdapterError::Input("restoring media requires a backend"))?;
-                        id = backend
-                            .play_audio(playback.request, playback.paused)
-                            .map_err(aside_vm::snapshot::SnapshotError::Invalid)?;
-                        for item in playback.queue {
-                            backend
-                                .queue_audio(id, item)
-                                .map_err(aside_vm::snapshot::SnapshotError::Invalid)?;
-                        }
-                        if pending_start.is_none() {
-                            backend.commit_audio(id);
-                        }
-                    }
-                }
-                MediaPlayback::Video(playback) => {
-                    video = Some(playback.request.clone());
-                    id = self
-                        .backend
-                        .as_mut()
-                        .ok_or(AdapterError::Input("restoring media requires a backend"))?
-                        .restore_video(playback)
-                        .map_err(aside_vm::snapshot::SnapshotError::Invalid)?;
-                }
-            }
-        }
-        heap.set_host_payload(
-            heap.root_value(root)?,
-            Slot::Id as u32,
-            Value::int(id.0 as i64),
-        )?;
-        let latest_position = match &saved.result {
-            Some(completion) => completion.position,
-            None => self
-                .backend
-                .as_ref()
-                .unwrap()
-                .position(id)
-                .ok_or(AdapterError::Input("restored media transport missing"))?,
-        };
-        self.pending_terminals += usize::from(saved.result.is_some());
-        self.live.push(Live {
-            id,
-            root,
-            target: saved.target,
-            result: saved.result,
-            video,
-            has_frame: false,
-            pending_start,
-            latest_position,
-        });
-        Ok(())
     }
 }
 impl Drop for Media {
@@ -582,33 +380,6 @@ impl SessionVm {
             self.media.cursor += 1;
         }
         self.media.retire_ducks(self.vm.heap_mut())?;
-        for _ in 0..self.media.posters.len().min(64) {
-            if self.media.poster_cursor >= self.media.posters.len() {
-                self.media.poster_cursor = 0;
-            }
-            let poster = &mut self.media.posters[self.media.poster_cursor];
-            if self.stage.scene.node(poster.saved.target).is_none() {
-                if let Some(id) = poster.pending {
-                    self.media.backend.as_mut().unwrap().cancel(id);
-                }
-                self.media.posters.swap_remove(self.media.poster_cursor);
-                continue;
-            }
-            if let Some(id) = poster.pending {
-                let backend = self.media.backend.as_mut().unwrap();
-                if let Some(frame) = backend.take_video_frame(id) {
-                    self.stage.set_video_frame(poster.saved.target, frame)?;
-                    changed = true;
-                }
-                if let Some(completion) = backend.take_result(id) {
-                    poster.pending = None;
-                    if let MediaResult::Failed(error) = completion.result {
-                        return Err(aside_vm::snapshot::SnapshotError::Invalid(error).into());
-                    }
-                }
-            }
-            self.media.poster_cursor += 1;
-        }
         // Terminal delivery happens at the reactive sampling boundary. Request
         // that turn even for sounds with no waiter; an immediate poll alone
         // would keep waking the host without advancing the pending result.
@@ -645,36 +416,6 @@ impl SessionVm {
             let value = self.vm.heap().root_value(live.root)?;
             publish_position(self.vm.heap_mut(), value, live.latest_position)?;
             if let Some(completion) = &live.result {
-                if live.has_frame
-                    && matches!(
-                        completion.result,
-                        MediaResult::Completed | MediaResult::Stopped
-                    )
-                    && let (Some(target), Some(request)) = (live.target, live.video.as_ref())
-                {
-                    let saved = SavedPoster {
-                        target,
-                        playback: crate::video::VideoPlaybackState {
-                            request: request.clone(),
-                            position: completion.position,
-                            paused: true,
-                            result: Some(completion.result.clone()),
-                        },
-                    };
-                    if let Some(poster) = self
-                        .media
-                        .posters
-                        .iter_mut()
-                        .find(|p| p.saved.target == target)
-                    {
-                        poster.saved = saved;
-                    } else {
-                        self.media.posters.push(Poster {
-                            saved,
-                            pending: None,
-                        });
-                    }
-                }
                 let (message, code) = match &completion.result {
                     MediaResult::Completed => ("Completed", 0),
                     MediaResult::Stopped => ("Stopped", 0),
@@ -1257,13 +998,6 @@ impl SessionVm {
             .ok_or_else(|| "media output is not installed".to_string())
             .and_then(|backend| {
                 if let Some(target) = target {
-                    for poster in &mut self.media.posters {
-                        if poster.saved.target == target
-                            && let Some(id) = poster.pending.take()
-                        {
-                            backend.cancel(id);
-                        }
-                    }
                     for live in &mut self.media.live {
                         if live.target == Some(target) && live.result.is_none() {
                             backend.command(live.id, MediaCommand::Stop)?;
@@ -1316,14 +1050,13 @@ impl SessionVm {
 }
 impl Media {
     pub fn active(&self) -> bool {
-        !self.live.is_empty() || self.posters.iter().any(|poster| poster.pending.is_some())
+        !self.live.is_empty()
     }
     pub fn cleanup_pending(&self) -> bool {
         self.backend.as_ref().is_some_and(|b| b.cleanup_pending())
     }
     pub fn close(&mut self) {
         self.logical = protocol::Restoring::default();
-        self.posters.clear();
         self.waits = VecDeque::new();
         self.wait_charge = None;
         self.live.clear(); // Session owner scan releases the retained heap roots.

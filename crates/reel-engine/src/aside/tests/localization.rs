@@ -334,34 +334,6 @@ fn has_caption(vm: &SessionVm, caption: &str) -> bool {
         .nodes()
         .any(|node| matches!(&node.kind, NodeKind::Text(text) if &**text == caption))
 }
-fn restore_catalogs(
-    vm: &mut SessionVm,
-    session: &Session,
-    loader: Box<dyn CatalogLoader>,
-) -> (Session, SessionVm) {
-    use aside_vm::snapshot::SnapshotBudget;
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(20),
-        },
-        crate::ReadProgress::default(),
-        None,
-        Some(loader),
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
 fn indexed_selection_commits_exact_and_base_together_and_releases_only_automatic_catalogs() {
     let code = r#"fn opening() {
@@ -543,7 +515,7 @@ fn source_only_selection_needs_no_loader_or_requests() {
 }
 
 #[test]
-fn snapshot_restores_catalog_ownership_and_one_atomic_pending_selection() {
+fn catalog_selection_stays_atomic_while_catalogs_are_pending() {
     let code = r#"fn opening() {
         localization.load("de");
         localization.set_locale("en");
@@ -554,7 +526,7 @@ fn snapshot_restores_catalog_ownership_and_one_atomic_pending_selection() {
                 localization.set_locale("en");
                 if tr("source",locale:"de") != "Hallo"
                     || tr("source",locale:"fr-FR") != "source" {
-                    throw "restored catalog ownership";
+                    throw "catalog ownership";
                 }
             });
         });
@@ -569,22 +541,14 @@ fn snapshot_restores_catalog_ownership_and_one_atomic_pending_selection() {
         requests.borrow_mut().release("france.ftl");
         models::drive(&mut vm, &mut session, true);
         assert_eq!(vm.locale().as_deref(), Some("en"));
-        let (loader, restored_requests) = indexed_loader(&["france.ftl", "fr.ftl"]);
-        let (mut session, mut vm) = restore_catalogs(&mut vm, &session, loader);
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        assert!(has_caption(&vm, "Hello"));
-        restored_requests.borrow_mut().release("france.ftl");
-        models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.locale().as_deref(), Some("en"));
-        restored_requests.borrow_mut().release("fr.ftl");
+        requests.borrow_mut().release("fr.ftl");
         models::drive(&mut vm, &mut session, true);
         assert_eq!(vm.locale().as_deref(), Some("fr-FR"));
         assert!(has_caption(&vm, "Salut"));
         click(&mut vm, &mut session, "English");
         assert_eq!(vm.locale().as_deref(), Some("en"));
-        assert_eq!(restored_requests.borrow().loads("en"), 2);
-        assert_eq!(restored_requests.borrow().loads("de"), 1);
+        assert_eq!(requests.borrow().loads("en"), 2);
+        assert_eq!(requests.borrow().loads("de"), 1);
     }
 }
 
@@ -609,80 +573,66 @@ fn concurrent_preload_keeps_its_reused_base_until_success_failure_or_cancellatio
         narrator("ready");
     }"#;
     for encoded in [false, true] {
-        for restored in [false, true] {
-            for outcome in ["success", "failure", "cancel"] {
-                let (mut session, mut vm) = models::prepared(code, encoded);
-                let (loader, mut requests) = indexed_loader(&["us.ftl"]);
-                vm.set_catalog_loader(loader).unwrap();
-                models::drive(&mut vm, &mut session, true);
-                click(&mut vm, &mut session, "Warm");
-                assert!(vm.localization_pending());
-                click(&mut vm, &mut session, "French");
-                assert_eq!(vm.locale().as_deref(), Some("fr"));
-                assert!(
-                    has_caption(&vm, "Base"),
-                    "reused base was evicted before preload settled"
-                );
-                assert_eq!(
-                    requests.borrow().loads("en"),
-                    1,
-                    "preload reread its resident base"
-                );
-                if restored {
-                    let (loader, restored_requests) = indexed_loader(&["us.ftl"]);
-                    (session, vm) = restore_catalogs(&mut vm, &session, loader);
-                    requests = restored_requests;
+        for outcome in ["success", "failure", "cancel"] {
+            let (mut session, mut vm) = models::prepared(code, encoded);
+            let (loader, requests) = indexed_loader(&["us.ftl"]);
+            vm.set_catalog_loader(loader).unwrap();
+            models::drive(&mut vm, &mut session, true);
+            click(&mut vm, &mut session, "Warm");
+            assert!(vm.localization_pending());
+            click(&mut vm, &mut session, "French");
+            assert_eq!(vm.locale().as_deref(), Some("fr"));
+            assert!(
+                has_caption(&vm, "Base"),
+                "reused base was evicted before preload settled"
+            );
+            assert_eq!(
+                requests.borrow().loads("en"),
+                1,
+                "preload reread its resident base"
+            );
+            match outcome {
+                "success" => {
+                    requests.borrow_mut().release("us.ftl");
                     models::drive(&mut vm, &mut session, true);
-                    assert_eq!(vm.locale().as_deref(), Some("fr"));
+                    assert!(has_caption(&vm, "done"));
+                    assert!(has_caption(&vm, "Base"));
+                    click(&mut vm, &mut session, "Japanese");
                     assert!(
                         has_caption(&vm, "Base"),
-                        "restored pending retention was lost"
+                        "successful preload did not pin its reused base"
                     );
-                    assert_eq!(requests.borrow().loads("en"), 1);
                 }
-                match outcome {
-                    "success" => {
-                        requests.borrow_mut().release("us.ftl");
-                        models::drive(&mut vm, &mut session, true);
-                        assert!(has_caption(&vm, "done"));
-                        assert!(has_caption(&vm, "Base"));
-                        click(&mut vm, &mut session, "Japanese");
-                        assert!(
-                            has_caption(&vm, "Base"),
-                            "successful preload did not pin its reused base"
-                        );
-                    }
-                    "failure" => {
-                        requests
-                            .borrow_mut()
-                            .text
-                            .insert("us.ftl".into(), "hello = {\n".into());
-                        requests.borrow_mut().release("us.ftl");
-                        models::drive(&mut vm, &mut session, true);
-                        assert!(has_caption(&vm, "failed"));
-                        assert!(
-                            has_caption(&vm, "base source"),
-                            "failed preload retained its old base"
-                        );
-                    }
-                    "cancel" => {
-                        click(&mut vm, &mut session, "Retire");
-                        requests.borrow_mut().release("us.ftl");
-                        models::drive(&mut vm, &mut session, true);
-                        assert!(
-                            has_caption(&vm, "base source"),
-                            "cancelled preload retained its old base"
-                        );
-                    }
-                    _ => unreachable!(),
+                "failure" => {
+                    requests
+                        .borrow_mut()
+                        .text
+                        .insert("us.ftl".into(), "hello = {\n".into());
+                    requests.borrow_mut().release("us.ftl");
+                    models::drive(&mut vm, &mut session, true);
+                    assert!(has_caption(&vm, "failed"));
+                    assert!(
+                        has_caption(&vm, "base source"),
+                        "failed preload retained its old base"
+                    );
                 }
-                assert!(!vm.localization_pending());
-                assert_eq!(
-                    requests.borrow().loads("en"),
-                    1,
-                    "reused base was read twice"
-                );
+                "cancel" => {
+                    click(&mut vm, &mut session, "Retire");
+                    requests.borrow_mut().release("us.ftl");
+                    models::drive(&mut vm, &mut session, true);
+                    assert!(
+                        has_caption(&vm, "base source"),
+                        "cancelled preload retained its old base"
+                    );
+                }
+                _ => unreachable!(),
             }
+            assert!(!vm.localization_pending());
+            assert_eq!(
+                requests.borrow().loads("en"),
+                1,
+                "reused base was read twice"
+            );
         }
     }
 }

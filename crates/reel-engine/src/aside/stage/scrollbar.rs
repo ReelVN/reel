@@ -198,7 +198,7 @@ impl StageBinding {
             return Err(HeapError::TypeMismatch.into());
         }
         let id = self.id(h, bar)?;
-        if self.handles[&id].shape != snapshot::Shape::ScrollBar {
+        if self.handles[&id].shape != shape::Shape::ScrollBar {
             return Err(AdapterError::Input("expected ScrollBarNode"));
         }
         let fields = h.host_fields(bar)?;

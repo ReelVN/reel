@@ -17,7 +17,6 @@ pub mod media;
 mod owners;
 mod reading;
 mod reveal;
-mod snapshot;
 pub mod video;
 pub use reading::{HistoryLimits, ReadProgress, ReadingState};
 

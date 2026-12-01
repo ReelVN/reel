@@ -92,7 +92,7 @@ pub(in crate::aside) enum ImageField {
     /// Components and endpoints must be finite float32 drawing values, with positive dimensions.
     /// Out-of-texture coordinates use edge padding. Fit, slice and repeat use this window.
     /// Sampling stays inside the window without shrinking its pixel mapping.
-    /// Image and video share this property, bindings and execution snapshots.
+    /// Image and video share this property and support bindings.
     /// Prepared image tiles retain their sampling gutters at window boundaries.
     ///
     /// ```aside
@@ -105,7 +105,7 @@ pub(in crate::aside) enum ImageField {
     /// Alpha storage: native preserves resource alpha; top_bottom uses upper-half color
     /// and the lower half's encoded red channel as coverage, before transfer decoding.
     /// The visible height is half the encoded height; source_rect, slice and repeat
-    /// use visible color pixels. Image and video share bindings and execution snapshots.
+    /// use visible color pixels. Image and video support bindings.
     /// Whole images, prepared textures and decoded video frames support top_bottom.
     #[aside(name="alpha_layout",ty=String,default="native")]
     AlphaLayout,

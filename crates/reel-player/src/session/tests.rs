@@ -175,7 +175,7 @@ fn initial_record_waits_for_preparation_then_uses_explicit_root() {
     let props = &authored.node(authored.root().unwrap()).unwrap().props;
     assert_eq!((props.width, props.height), (Some(40.), Some(30.)));
 }
-pub(super) fn mouse(kind: &str, point: (f64, f64)) -> PointerEvent {
+pub(crate) fn mouse(kind: &str, point: (f64, f64)) -> PointerEvent {
     let pointer = PointerInfo {
         pointer_id: Some(PointerId::PRIMARY),
         persistent_device_id: None,

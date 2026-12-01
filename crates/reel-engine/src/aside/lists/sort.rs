@@ -1,4 +1,4 @@
-//! Bounded, snapshot-owned merge index. No Rust allocation outlives a dispatch.
+//! Bounded merge index with resumable state in the VM heap.
 use super::*;
 
 const MAX_WORK: u32 = 256;
@@ -264,7 +264,7 @@ fn key_step(
 /// Every dispatch consumes at most min(the native work grant, 256) units.
 /// Exact insufficient grants retain the original native ticket; RetryMinimum
 /// admits only the first indivisible step. Both buffers and all cursors are VM
-/// values, so GC, cancellation and snapshots use the existing native roots.
+/// values kept alive by the existing native roots.
 pub(in crate::aside) fn advance(
     heap: &mut Heap,
     entries: Value,

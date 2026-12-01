@@ -53,7 +53,6 @@ fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
             (10., 10.),
         ] {
             assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-            (session, vm) = restored(&mut vm, &session);
             assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
             advance(&mut vm, &mut session);
         }
@@ -82,7 +81,6 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
         super::super::activities::advance_clock(&mut vm, &session, 2., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (34., -3.));
-        (session, vm) = restored(&mut vm, &session);
         super::super::activities::advance_clock(&mut vm, &session, 5., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (70., -3.));
@@ -157,7 +155,6 @@ fn scope_offset_fault_cancel_and_target_retirement_share_layer_cleanup() {
         let (mut session, mut vm) = prepared(source, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        (session, vm) = restored(&mut vm, &session);
         advance(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 6.);
         assert!(vm.scopes.live.is_empty());

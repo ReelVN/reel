@@ -148,7 +148,7 @@ pub(super) mod popup;
 pub(super) mod resources;
 pub(super) mod scroll;
 pub(super) mod scrollbar;
-pub(super) mod snapshot;
+pub(super) mod shape;
 pub(super) mod source;
 pub(super) mod text_input;
 
@@ -446,7 +446,7 @@ pub(super) struct StageBinding {
     pub(super) editing_limits: reel_ui::widgets::TextInputEditingLimits,
 }
 struct NodeBinding {
-    shape: snapshot::Shape,
+    shape: shape::Shape,
     handle: HeapHandle,
     interaction_offset: u32,
     interaction_listening: bool,
@@ -486,7 +486,7 @@ impl StageBinding {
         host: Value,
     ) -> Result<(), AdapterError> {
         let id = self.id(heap, host)?;
-        self.handles.get_mut(&id).unwrap().shape = snapshot::Shape::VirtualList;
+        self.handles.get_mut(&id).unwrap().shape = shape::Shape::VirtualList;
         self.publish_virtual(heap, host)
     }
 
@@ -602,10 +602,10 @@ impl StageBinding {
             if !heap.host_payload(child, 2)?.same_bits(container) {
                 let id = self.id(heap, child)?;
                 match self.handles[&id].shape {
-                    snapshot::Shape::Radio => {
+                    shape::Shape::Radio => {
                         self.handles.get_mut(&id).unwrap().projection_dirty = true;
                     }
-                    snapshot::Shape::Tooltip => tooltip_added = true,
+                    shape::Shape::Tooltip => tooltip_added = true,
                     _ => {}
                 }
                 heap.set_host_payload(child, 2, container)?;
@@ -762,9 +762,9 @@ impl StageBinding {
             }
             heap.alloc_ordered_table(&entries)?
         };
-        let shape = snapshot::Shape::from_symbol(symbol);
+        let shape = shape::Shape::from_symbol(symbol);
         let appearance_origin = origin.as_deref().map(Arc::from);
-        let (mut kind, input_declaration) = if shape == snapshot::Shape::Input {
+        let (mut kind, input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
             (kind, Some(declaration))
         } else {
@@ -865,10 +865,7 @@ impl StageBinding {
             interaction::Field::NAMES.len() as u32,
         )?;
         let extra_fields = interaction::Field::NAMES.len();
-        if matches!(
-            shape,
-            snapshot::Shape::TextInput | snapshot::Shape::TextArea
-        ) {
+        if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
             for (i, name) in text_input::METRICS.into_iter().enumerate() {
                 let key = self.property_key(heap, name)?;
                 heap.table_store(
@@ -937,7 +934,7 @@ impl StageBinding {
         controls::project_group(heap, value, &mut kind)?;
         text_input::project(heap, value, &mut kind)?;
         self.scene.create(kind, props, children)?;
-        if shape == snapshot::Shape::PageStack {
+        if shape == shape::Shape::PageStack {
             self.page_stacks.insert(id);
         }
         // Keeping any part of a component keeps its ancestors and siblings
@@ -988,7 +985,7 @@ impl StageBinding {
 
     pub(super) fn video_id(&self, heap: &Heap, value: Value) -> Result<NodeId, AdapterError> {
         let id = self.id(heap, value)?;
-        if self.handles[&id].shape != snapshot::Shape::Video {
+        if self.handles[&id].shape != shape::Shape::Video {
             return Err(AdapterError::Input("expected video node"));
         }
         Ok(id)

@@ -73,15 +73,14 @@ fn when_cancel_and_owner_retirement_cancel_once() {
 }
 
 #[test]
-fn when_restores_pending_dependency_and_keeps_predicate_fault_value() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn when_refreshes_pending_dependency_and_keeps_predicate_fault_value() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(
             r#"fn opening(){
             let state=model({ready:false});
             stage.replace(button("ready",on_click:||{state.ready=true;}));
             let result=when(||state.ready);
-            if !await result {throw "restored result";}
+            if !await result {throw "pending result";}
             let mut caught=false;
             let failure=when(||{throw "predicate origin";});
             try {await failure;} catch error {
@@ -89,34 +88,14 @@ fn when_restores_pending_dependency_and_keeps_predicate_fault_value() {
                 caught=true;
             }
             if !caught {throw "missing predicate fault";}
-            stage.replace(text("restored"));
+            stage.replace(text("done"));
         }"#,
             encoded,
         );
         models::drive(&mut vm, &mut session, false);
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            vm.vm.program().clone(),
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(100),
-            },
-            Default::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored, mut resumed) = restore.finish().unwrap();
-        click(&mut resumed, &mut restored, "ready");
-        assert!(has_text(&resumed, "restored"));
-        assert!(!has_text(&vm, "restored"));
+        assert!(!has_text(&vm, "done"));
+        click(&mut vm, &mut session, "ready");
+        assert!(has_text(&vm, "done"));
     }
 }
 

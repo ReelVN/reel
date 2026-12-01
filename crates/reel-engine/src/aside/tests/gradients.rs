@@ -2,7 +2,7 @@ use super::*;
 use reel_ui::core::{TextGradient, TextGradientSpace};
 
 #[test]
-fn text_gradient_source_asb_binding_validation_and_snapshot() {
+fn text_gradient_source_asb_binding_validation() {
     let code = r##"fn opening() {
         let paint = linear_gradient("#ffffff", "#99999980", space: "glyph");
         let state = model({paint: paint});
@@ -25,16 +25,6 @@ fn text_gradient_source_asb_binding_validation_and_snapshot() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         box_style::drive(&mut vm, &mut session);
-        assert_eq!(
-            vm.stage()
-                .node(vm.stage().root().unwrap())
-                .unwrap()
-                .props
-                .text_gradient,
-            expected
-        );
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
         assert_eq!(
             vm.stage()
                 .node(vm.stage().root().unwrap())

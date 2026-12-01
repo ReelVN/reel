@@ -1,10 +1,9 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_core::window::{WindowCapabilities, WindowInfo, WindowPlatform};
 use std::sync::Arc;
 
 #[test]
-fn input_hints_are_typed_observable_and_refresh_after_restore() {
+fn input_hints_are_typed_observable_and_refresh_after_host_reset() {
     use reel_ui::input::{GamepadLayout, InputHints, InputSource};
     let code = r#"use reel::types::InputInfo;
         fn opening() {
@@ -53,7 +52,7 @@ fn input_hints_are_typed_observable_and_refresh_after_restore() {
         assert_eq!(shown(&vm), "gamepad:playstation:Cross/Circle/L1");
         assert!(!vm.set_input_hints(hints).unwrap());
         assert!(!vm.has_runnable_tasks());
-        (session, vm) = restore_session(&session, &vm);
+        assert!(vm.set_input_hints(InputHints::default()).unwrap());
         models::drive(&mut vm, &mut session, false);
         assert_eq!(shown(&vm), "unknown:generic:South/East/LeftShoulder");
         vm.set_input_hints(hints).unwrap();
@@ -76,11 +75,11 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
         if before.refresh_rate != 144 { throw "host refresh rate"; }
         let applied = await window.configure(fullscreen: false);
         if applied.platform != "windows" || applied.fullscreen { throw "configure state"; }
-        narrator("save");
-        if before.platform != "windows" || !before.fullscreen { throw "saved value"; }
-        if window.info().platform != "linux" || window.info().fullscreen { throw "restored host"; }
-        if stage.pointer() != null || pointer_before.x != 12 { throw "pointer restoration"; }
-        narrator("restored");
+        narrator("switch host");
+        if before.platform != "windows" || !before.fullscreen { throw "window snapshot changed"; }
+        if window.info().platform != "linux" || window.info().fullscreen { throw "current host"; }
+        if stage.pointer() != null || pointer_before.x != 12 { throw "pointer snapshot changed"; }
+        narrator("switched");
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
@@ -120,10 +119,9 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
         .unwrap();
         models::drive(&mut vm, &mut session, false);
         assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "save")
+            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switch host")
         );
-        let (mut session, mut vm) = restore_session(&session, &vm);
-        assert_eq!(vm.window_info().platform, WindowPlatform::Unknown);
+        assert!(vm.set_pointer_position(None).unwrap());
         vm.set_window_info(Arc::new(WindowInfo {
             platform: WindowPlatform::Linux,
             ..Default::default()
@@ -131,7 +129,7 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
         advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         assert!(
-            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "restored")
+            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switched")
         );
     }
 }
@@ -206,31 +204,8 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
     }
 }
 
-fn restore_session(session: &Session, vm: &SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(20),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
-fn pointer_derives_track_changes_restore_null_and_release_retired_consumers() {
+fn pointer_derives_track_changes_clear_and_release_retired_consumers() {
     let code = r#"fn opening() {
         narrator("attach");
         let snapshot = stage.pointer();
@@ -264,15 +239,6 @@ fn pointer_derives_track_changes_restore_null_and_release_retired_consumers() {
         assert!(!vm.set_pointer_position(Some([40., 50.])).unwrap());
         assert!(!vm.has_runnable_tasks());
         assert!(vm.set_pointer_position(None).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(coordinates(&vm), [-1., -1.]);
-        assert!(vm.set_pointer_position(Some([60., 70.])).unwrap());
-        models::drive(&mut vm, &mut session, false);
-        let (mut session, mut vm) = restore_session(&session, &vm);
-        assert!(
-            vm.has_runnable_tasks(),
-            "restore must refresh the ephemeral dependency"
-        );
         models::drive(&mut vm, &mut session, false);
         assert_eq!(coordinates(&vm), [-1., -1.]);
         assert!(vm.set_pointer_position(Some([90., 100.])).unwrap());

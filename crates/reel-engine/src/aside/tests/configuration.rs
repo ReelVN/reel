@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn frame_rate_configuration_is_atomic_inherited_and_restored_for_source_and_asb() {
+fn frame_rate_configuration_is_atomic_and_inherited_for_source_and_asb() {
     let code = r#"fn opening() {
         game.configure(frame_rate:144);
         narrator("configured");
@@ -22,8 +22,6 @@ fn frame_rate_configuration_is_atomic_inherited_and_restored_for_source_and_asb(
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
-        assert_eq!(vm.game_settings().frame_rate_millihertz, Some(144_000));
-        (session, vm) = scopes::restored(&mut vm, &session);
         assert_eq!(vm.game_settings().frame_rate_millihertz, Some(144_000));
         let (_, mut next) = models::prepared("fn opening(){ narrator(\"fresh\"); }", encoded);
         next.inherit_game_settings(vm.game_settings().clone());

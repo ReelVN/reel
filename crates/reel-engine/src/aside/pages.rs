@@ -180,8 +180,8 @@ pub(super) fn tab_kind(h: &Heap, fields: Value, limit: usize) -> Result<NodeKind
         )),
     }
 }
-pub(super) fn semantics(shape: stage::snapshot::Shape, kind: &NodeKind, props: &mut NodeProps) {
-    props.semantics = if shape == stage::snapshot::Shape::TabBar {
+pub(super) fn semantics(shape: stage::shape::Shape, kind: &NodeKind, props: &mut NodeProps) {
+    props.semantics = if shape == stage::shape::Shape::TabBar {
         NodeSemantics::TabList
     } else if matches!(kind, NodeKind::Radio { tabs: Some(_), .. }) {
         NodeSemantics::Tab

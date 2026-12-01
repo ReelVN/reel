@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::NodeKind;
 
 #[test]
@@ -72,7 +71,7 @@ fn text_spacing_updates_from_source_and_asb() {
 }
 
 #[test]
-fn text_spacing_validates_bindings_and_restores_source_asb() {
+fn text_spacing_validates_bindings_from_source_and_asb() {
     let code = r#"
     use std::math::{sqrt, exp};
     fn opening() {
@@ -128,43 +127,16 @@ fn text_spacing_validates_bindings_and_restores_source_asb() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
         assert_spacing(&vm, (-2., 6.));
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        for (session, vm) in [
-            (&mut session, &mut vm),
-            (&mut restored_session, &mut restored),
-        ] {
-            models::drive(vm, session, true);
-            assert_spacing(vm, (-2., 6.));
-            let button = vm
-                .stage()
-                .nodes()
-                .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
-                .unwrap()
-                .id;
-            for expected in [(3.25, -4.5), (-2., 6.)] {
-                assert!(vm.click(session, button).unwrap());
-                models::drive(vm, session, true);
-                assert_spacing(vm, expected);
-            }
+        let button = vm
+            .stage()
+            .nodes()
+            .find(|node| matches!(&node.kind, NodeKind::Button { .. }))
+            .unwrap()
+            .id;
+        for expected in [(3.25, -4.5), (-2., 6.)] {
+            assert!(vm.click(&mut session, button).unwrap());
+            models::drive(&mut vm, &mut session, true);
+            assert_spacing(&vm, expected);
         }
     }
 }

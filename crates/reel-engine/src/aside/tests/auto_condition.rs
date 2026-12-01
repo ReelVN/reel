@@ -1,9 +1,8 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::NodeKind;
 
 #[test]
-fn auto_condition_binding_replacement_and_snapshot_preserve_reading_policy() {
+fn auto_condition_binding_replacement_preserves_reading_policy() {
     let code = r#"
         let state = model({playing: true});
         let reading = game.reading();
@@ -28,33 +27,6 @@ fn auto_condition_binding_replacement_and_snapshot_preserve_reading_policy() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         assert!(session.reading().automatic());
-        assert!(!session.reading().auto_ready());
-        let bytecode = bc::encode(vm.vm.program().package(), bc::Limits::default()).unwrap();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let program = bc::verify(
-            bc::decode(&bytecode, bc::Limits::default()).unwrap(),
-            bc::Limits::default(),
-        )
-        .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(10),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        (session, vm) = restore.finish().unwrap();
-        models::drive(&mut vm, &mut session, false);
         assert!(!session.reading().auto_ready());
         let revision = session.reading().revision();
         let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {

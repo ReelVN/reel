@@ -1,29 +1,5 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::NodeKind;
-
-fn restore(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
     let id = vm
@@ -90,7 +66,7 @@ fn scalar_curves_interpolation_discontinuities_copy_and_invalid_inputs_source_as
 }
 
 #[test]
-fn scalar_curves_conditional_sampling_and_dynamic_construction_survive_restore() {
+fn scalar_curves_sample_dynamically_after_conditional_subscription_changes() {
     let source = r#"use std::math::curve;
     fn opening() {
         let state=model({visible:false,time:0,keys:[{time:0,value:0},{time:2,value:20}]});
@@ -114,13 +90,11 @@ fn scalar_curves_conditional_sampling_and_dynamic_construction_survive_restore()
         assert_eq!(x(&vm), -1.);
         click(&mut vm, &mut session, "seek");
         assert_eq!(x(&vm), -1.);
-        (session, vm) = restore(&session, &mut vm);
         click(&mut vm, &mut session, "show");
         assert_eq!(x(&vm), 10.);
         click(&mut vm, &mut session, "hide");
         click(&mut vm, &mut session, "rewind");
         assert_eq!(x(&vm), -1.);
-        (session, vm) = restore(&session, &mut vm);
         click(&mut vm, &mut session, "show");
         assert_eq!(x(&vm), 105.);
         click(&mut vm, &mut session, "edit");
@@ -129,7 +103,7 @@ fn scalar_curves_conditional_sampling_and_dynamic_construction_survive_restore()
 }
 
 #[test]
-fn scalar_curves_budgeted_construction_restores_and_detects_source_change() {
+fn scalar_curves_budgeted_construction_detects_source_change() {
     for (encoded, change) in [(false, false), (true, false), (false, true), (true, true)] {
         let source = r#"use std::math::curve;
         fn opening() {
@@ -168,12 +142,8 @@ fn scalar_curves_budgeted_construction_restores_and_detects_source_change() {
                 };
                 vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                     .unwrap();
-                if curve && (calls == 3 || !change && calls == 131) {
-                    if change {
-                        vm.vm.heap_mut().array_pop(source.unwrap()).unwrap();
-                    } else {
-                        (session, vm) = restore(&session, &mut vm);
-                    }
+                if curve && change && calls == 3 {
+                    vm.vm.heap_mut().array_pop(source.unwrap()).unwrap();
                 }
                 if curve {
                     collect(&mut vm);

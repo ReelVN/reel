@@ -178,12 +178,6 @@ impl HistoryLog {
         self.get(0)
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut HistoryGroup> {
-        self.pages
-            .iter_mut()
-            .flat_map(|page| Arc::make_mut(page).rows.iter_mut())
-    }
-
     fn locate(&self, index: usize) -> Option<(usize, usize)> {
         if index >= self.len {
             return None;

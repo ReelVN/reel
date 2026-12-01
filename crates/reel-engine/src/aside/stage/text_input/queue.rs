@@ -17,7 +17,6 @@ pub(in crate::aside) struct Queue {
     pub next_sequence: u64,
     pub entries: VecDeque<Arc<TextInputReplay>>,
     pub limits: TextInputEditingLimits,
-    pub restore_expected: usize,
     text_bytes: usize,
     pub(super) pool: BudgetPool,
     charge: HeapReservation,
@@ -37,7 +36,6 @@ impl Queue {
             next_sequence: 1,
             entries: VecDeque::new(),
             limits,
-            restore_expected: 0,
             text_bytes: 0,
             pool: Self::pool(limits),
             charge,
@@ -226,16 +224,6 @@ pub(in crate::aside::stage) fn project(history: Option<&History>, kind: &mut Nod
 }
 
 impl StageBinding {
-    pub(super) fn project_restored_text_queue(
-        &mut self,
-        node: reel_ui::stage::NodeId,
-    ) -> Result<(), AdapterError> {
-        let item = self.scene.node(node).unwrap();
-        let mut kind = item.kind.clone();
-        project(self.handles[&node].text_history.as_deref(), &mut kind);
-        self.scene.update(node, kind, item.props.clone())?;
-        Ok(())
-    }
     pub(in crate::aside) fn mark_text_projection(&mut self, node: reel_ui::stage::NodeId) {
         if let Some(binding) = self.handles.get_mut(&node) {
             binding.projection_dirty = true;

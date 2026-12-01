@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::{
     stage::{NodeId, NodeKind, NodePopupDismiss},
     widgets::{PopupDismiss, PopupPlacement},
@@ -102,7 +101,7 @@ fn unhandled_popup_dismissal_allocates_no_callback_state() {
 }
 
 #[test]
-fn popup_scope_overlays_base_modals_and_restores_its_parent_and_callback() {
+fn popup_scope_overlays_base_modals_and_keeps_its_parent_and_callback() {
     let code = r#"fn opening() {
         let result = text("result");
         let menu = popup(on_dismiss: |event| {
@@ -134,26 +133,6 @@ fn popup_scope_overlays_base_modals_and_restores_its_parent_and_callback() {
         assert!(!vm.click(&mut session, button(&vm, "base")).unwrap());
         assert!(vm.click(&mut session, button(&vm, "choose")).unwrap());
         pump(&mut vm, &mut session);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         assert_eq!(vm.stage().node(id).unwrap().parent, parent);
         assert!(vm.stage().has_popups());
         assert!(

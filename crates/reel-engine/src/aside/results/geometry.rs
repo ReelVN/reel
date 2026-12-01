@@ -326,13 +326,3 @@ impl SessionVm {
         Ok(())
     }
 }
-
-pub(super) fn restore(heap: &mut Heap, result: Value) -> Result<(), AdapterError> {
-    if attachment(heap, result)?.tag() != ValueTag::Null {
-        let barrier = heap.host_payload(result, Slot::Target as u32)?;
-        if barrier.tag() != ValueTag::Null {
-            heap.set_field(barrier, 1, Value::NULL)?;
-        }
-    }
-    Ok(())
-}

@@ -228,7 +228,6 @@ enum State {
     Cancelling,
     Faulted,
 }
-#[derive(serde::Serialize, serde::Deserialize)]
 struct Methods {
     settle: [FunctionId; 3],
     cancel_task: FunctionId,
@@ -265,36 +264,27 @@ pub(super) fn reserve_queue<T>(
     *charge = Some(next_charge);
     Ok(())
 }
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub(super) struct Results {
-    #[serde(skip)]
     type_ids: [Option<aside_vm::HostTypeId>; 9],
-    #[serde(skip)]
     geometry_keys: super::observable::SchemaKeys,
     methods: Option<Methods>,
-    #[serde(skip)]
     waits: VecDeque<(WaitId, Value)>,
-    #[serde(skip)]
     charge: Option<HeapReservation>,
     remaining: usize,
     dirty: bool,
     stage_revision: u64,
     requested: u64,
     presented: u64,
-    #[serde(skip)]
     presentations: VecDeque<RootToken>,
-    #[serde(skip)]
     presentation_charge: Option<HeapReservation>,
     presentation_remaining: usize,
-    #[serde(skip)]
     owned: VecDeque<RootToken>,
-    #[serde(skip)]
     owned_charge: Option<HeapReservation>,
     owned_remaining: usize,
     owned_dirty: bool,
     owner_revision: u64,
     #[cfg(test)]
-    #[serde(skip)]
     pub(super) owned_inspections: usize,
 }
 impl Results {
@@ -314,61 +304,6 @@ impl Results {
     pub(super) fn presentation_roots(&self) -> impl Iterator<Item = RootToken> + '_ {
         self.presentations.iter().copied()
     }
-    pub(super) fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| Record::new(Part::Results, self))
-                .chain(
-                    self.waits
-                        .iter()
-                        .map(|wait| Record::new(Part::ResultWait, wait)),
-                )
-                .chain(
-                    self.presentations
-                        .iter()
-                        .map(|root| Record::new(Part::Presentation, root)),
-                )
-                .chain(
-                    self.owned
-                        .iter()
-                        .map(|root| Record::new(Part::OwnedResult, root)),
-                ),
-        )
-    }
-    pub(super) fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &mut Heap,
-    ) -> Result<(), AdapterError> {
-        use super::snapshot::Part;
-        match record.part {
-            Part::Results => {
-                *self = record.read()?;
-                self.presented = 0;
-                self.dirty = true;
-                self.owned_dirty = true;
-            }
-            Part::ResultWait => {
-                let (wait, value): (WaitId, Value) = record.read()?;
-                reserve_queue(heap, &mut self.waits, &mut self.charge)?;
-                self.waits.push_back((map.wait(wait)?, map.value(value)?));
-            }
-            Part::Presentation => {
-                let root = map.root(record.read()?)?;
-                geometry::restore(heap, heap.root_value(root)?)?;
-                reserve_queue(heap, &mut self.presentations, &mut self.presentation_charge)?;
-                self.presentations.push_back(root);
-            }
-            Part::OwnedResult => {
-                let root = map.root(record.read()?)?;
-                reserve_queue(heap, &mut self.owned, &mut self.owned_charge)?;
-                self.owned.push_back(root);
-            }
-            _ => unreachable!(),
-        }
-        Ok(())
-    }
 }
 pub(super) static READONLY: aside_vm::HostPropertyValidator =
     aside_vm::HostPropertyValidator::new("reel.result", 1, readonly);
@@ -383,7 +318,9 @@ pub(super) fn readonly(
     // producer publishes it; methods remain immutable ordinary fields.
     if field == 0
         && matches!(
-            heap.host_payload(object, 0)?.as_int().and_then(Kind::from_tag),
+            heap.host_payload(object, 0)?
+                .as_int()
+                .and_then(Kind::from_tag),
             Some(Kind::Completion | Kind::Task | Kind::Condition)
         )
         && value.as_bool().is_some()

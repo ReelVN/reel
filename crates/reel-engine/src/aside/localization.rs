@@ -168,23 +168,14 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 struct Candidate {
     id: u64,
     locale: String,
-    source: String,
     result: Option<crate::localization::Catalog>,
 }
-#[derive(serde::Serialize, serde::Deserialize)]
 enum Operation {
     Select { locale: String, generation: u64 },
     Load { locales: Vec<String> },
-    Restore { pinned: bool },
 }
-type SavedCatalogs = (
-    Option<WaitId>,
-    Operation,
-    Vec<(String, String)>,
-    Vec<String>,
-);
 struct Pending {
-    wait: Option<WaitId>,
+    wait: WaitId,
     operation: Operation,
     catalogs: Vec<Candidate>,
     retained: Vec<String>,
@@ -220,72 +211,6 @@ pub(super) struct Translations {
     generation: u64,
 }
 impl Translations {
-    pub(super) fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| {
-                Record::new(
-                    Part::Translations,
-                    &SavedTranslations {
-                        locale: self.service.locale().to_string(),
-                        revision: self.revision,
-                        selected: self.selected,
-                        generation: self.generation,
-                    },
-                )
-            })
-            .chain(self.service.sources().map(|(locale, source, pinned)| {
-                Record::new(
-                    Part::Catalog,
-                    &(
-                        None::<WaitId>,
-                        Operation::Restore { pinned },
-                        vec![(locale, source)],
-                        Vec::<String>::new(),
-                    ),
-                )
-            }))
-            .chain(self.pending.iter().map(|p| {
-                let sources: Vec<_> = p
-                    .catalogs
-                    .iter()
-                    .map(|candidate| (&candidate.locale, &candidate.source))
-                    .collect();
-                Record::new(Part::Catalog, &(p.wait, &p.operation, sources, &p.retained))
-            })),
-        )
-    }
-    pub(super) fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-    ) -> Result<(), AdapterError> {
-        if matches!(record.part, super::snapshot::Part::Translations) {
-            let saved: SavedTranslations = record.read()?;
-            self.revision = saved.revision.map(|r| map.root(r)).transpose()?;
-            self.selected = saved.selected;
-            self.generation = saved.generation;
-            self.service.set_locale(
-                language_id(&saved.locale).map_err(aside_vm::snapshot::SnapshotError::Invalid)?,
-            );
-        } else {
-            let (wait, operation, sources, retained): SavedCatalogs = record.read()?;
-            let wait = wait.map(|w| map.wait(w)).transpose()?;
-            let catalogs = self
-                .start_catalogs(sources)
-                .map_err(aside_vm::snapshot::SnapshotError::Invalid)?;
-            // Installed records are restored first. Keep this ownership even while
-            // their asynchronous loads are still waiting to publish the old catalogs.
-            self.service.retain_for_load(&retained);
-            self.pending.push(Pending {
-                wait,
-                operation,
-                catalogs,
-                retained,
-            });
-        }
-        Ok(())
-    }
     pub(super) fn close(&mut self) {
         if let Some(loader) = &mut self.loader {
             for pending in self.pending.drain(..) {
@@ -308,7 +233,6 @@ impl Translations {
                 Ok(id) => catalogs.push(Candidate {
                     id,
                     locale,
-                    source,
                     result: None,
                 }),
                 Err(error) => {
@@ -335,13 +259,6 @@ impl Translations {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct SavedTranslations {
-    locale: String,
-    revision: Option<RootToken>,
-    selected: bool,
-    generation: u64,
-}
 impl Drop for Translations {
     fn drop(&mut self) {
         self.close();
@@ -432,7 +349,7 @@ impl SessionVm {
         while index < self.translations.pending.len() {
             let wait = self.translations.pending[index].wait;
             let loader = self.translations.loader.as_mut().unwrap();
-            if wait.is_some_and(|wait| !self.vm.wait_is_pending(wait)) {
+            if !self.vm.wait_is_pending(wait) {
                 self.translations.pending[index].cancel(loader.as_mut());
                 let pending = self.translations.pending.swap_remove(index);
                 if self.translations.service.release_load(&pending.retained) {
@@ -443,21 +360,12 @@ impl SessionVm {
             }
             match self.translations.pending[index].poll(loader.as_mut()) {
                 Ok(false) => {
-                    if wait.is_none() {
-                        break; // Restore installed catalogs before pending replacements.
-                    }
                     index += 1;
                     continue;
                 }
                 Err(message) => {
-                    if wait.is_none() {
-                        return Err(aside_vm::snapshot::SnapshotError::Invalid(format!(
-                            "restoring translation catalog: {message}"
-                        ))
-                        .into());
-                    }
                     let fault = self.translation_fault(message)?;
-                    self.vm.complete(wait.unwrap(), Completion::Error(fault))?;
+                    self.vm.complete(wait, Completion::Error(fault))?;
                     let pending = self.translations.pending.swap_remove(index);
                     pending.cancel(self.translations.loader.as_mut().unwrap().as_mut());
                     if self.translations.service.release_load(&pending.retained) {
@@ -472,9 +380,7 @@ impl SessionVm {
                     if changed {
                         self.translation_changed()?;
                     }
-                    if let Some(wait) = wait {
-                        self.vm.complete(wait, Completion::Ready(Value::NULL))?;
-                    }
+                    self.vm.complete(wait, Completion::Ready(Value::NULL))?;
                     let pending = self.translations.pending.remove(index);
                     self.commit_translation(pending.operation, pending.catalogs);
                     self.translations.service.release_load(&pending.retained);
@@ -505,7 +411,6 @@ impl SessionVm {
         let pinned = match &operation {
             Operation::Select { .. } => false,
             Operation::Load { .. } => true,
-            Operation::Restore { pinned } => *pinned,
         };
         for candidate in catalogs {
             self.translations.service.install_owned(
@@ -527,7 +432,6 @@ impl SessionVm {
                         .pin(&language_id(&locale).unwrap());
                 }
             }
-            Operation::Restore { .. } => {}
         }
     }
     fn supersede_locale_selection(&mut self) -> Result<u64, AdapterError> {
@@ -545,9 +449,8 @@ impl SessionVm {
                 index += 1;
                 continue;
             }
-            if let Some(wait) = self.translations.pending[index].wait
-                && self.vm.wait_is_pending(wait)
-            {
+            let wait = self.translations.pending[index].wait;
+            if self.vm.wait_is_pending(wait) {
                 // A superseded UI callback finishes normally without publishing its selection.
                 self.vm.complete(wait, Completion::Ready(Value::NULL))?;
             }
@@ -611,7 +514,7 @@ impl SessionVm {
             }
             self.translations.service.retain_for_load(&retained);
             self.translations.pending.push(Pending {
-                wait: Some(wait),
+                wait,
                 operation,
                 catalogs,
                 retained,

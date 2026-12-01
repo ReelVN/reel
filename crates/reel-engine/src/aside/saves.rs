@@ -149,14 +149,10 @@ pub enum SaveResult {
     Value(Value),
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedRequest {
+struct Pending {
     serial: u64,
     root: RootToken,
     fallback: Option<RootToken>,
-}
-struct Pending {
-    saved: SavedRequest,
     operation: Option<SaveOperation>,
     _charge: Option<HeapReservation>,
 }
@@ -184,16 +180,6 @@ impl Saves {
         self.restores.clear();
         self.restores.shrink_to_fit();
         self.restore_charge = None;
-    }
-    pub fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| Record::new(Part::Saves, &self.serial)).chain(
-                self.pending
-                    .iter()
-                    .map(|p| Record::new(Part::SaveRequest, &p.saved)),
-            ),
-        )
     }
 }
 
@@ -500,11 +486,9 @@ impl SessionVm {
             .transpose()?;
         self.saves.serial = serial;
         self.saves.pending.push_back(Pending {
-            saved: SavedRequest {
-                serial,
-                root,
-                fallback,
-            },
+            serial,
+            root,
+            fallback,
             operation: Some(operation),
             _charge: charge,
         });
@@ -526,7 +510,7 @@ impl SessionVm {
         Some(SaveRequest {
             id: SaveRequestId {
                 session: self.identity,
-                serial: pending.saved.serial,
+                serial: pending.serial,
             },
             operation: pending.operation.take().unwrap(),
         })
@@ -545,7 +529,7 @@ impl SessionVm {
             .saves
             .pending
             .iter()
-            .position(|p| p.saved.serial == id.serial)
+            .position(|p| p.serial == id.serial)
         else {
             return Ok(false);
         };
@@ -568,10 +552,10 @@ impl SessionVm {
         };
         complete(
             &mut self.vm,
-            self.saves.pending[index].saved.root,
+            self.saves.pending[index].root,
             result,
             self.read_limit,
-            self.saves.pending[index].saved.fallback,
+            self.saves.pending[index].fallback,
         )?;
         self.saves.pending.remove(index);
         self.results.changed();
@@ -614,28 +598,6 @@ impl SessionVm {
                     }
                 }
             }
-        }
-        Ok(())
-    }
-
-    pub(super) fn restore_save_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-    ) -> Result<(), AdapterError> {
-        if matches!(record.part, super::snapshot::Part::Saves) {
-            self.saves.serial = record.read()?;
-        } else {
-            let saved: SavedRequest = record.read()?;
-            let result = SaveResult::Failed("OperationInterrupted".into());
-            complete(
-                &mut self.vm,
-                map.root(saved.root)?,
-                result,
-                self.read_limit,
-                saved.fallback.map(|root| map.root(root)).transpose()?,
-            )?;
-            self.results.changed();
         }
         Ok(())
     }

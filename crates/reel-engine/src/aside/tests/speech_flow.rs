@@ -140,47 +140,44 @@ fn speech_reveal_wait_observes_manual_reveal_without_advancing_or_marking_read_s
 }
 
 #[test]
-fn speech_reveal_and_advance_waits_restore_without_replaying_append_source_asb() {
+fn speech_reveal_and_advance_waits_do_not_replay_append_source_asb() {
     let code = r#"fn opening() {
         let history=game.history();
         let line=narrator(rich("A[pause=0.5]"),wait:false,reveal_skippable:false);
         let same=line.revealed().wait().append("B");
         if same!=line || history.len()!=1 || history[0].text.plain!="AB" {
-            throw "restored chain replayed a segment";
+            throw "speech chain replayed a segment";
         }
-        stage.replace(text("restored"));
+        stage.replace(text("speech complete"));
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
         let generation = session.view().interaction.unwrap().id().generation();
-        (session, vm) = scopes::restored(&mut vm, &session);
         reveal(&mut session, 1.);
         models::drive(&mut vm, &mut session, true);
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id().generation()==generation && d.text()=="A"
                 && d.awaiting_advance()));
-        (session, vm) = scopes::restored(&mut vm, &session);
         assert_eq!(advance(&mut session), InputOutcome::Completed);
         models::drive(&mut vm, &mut session, true);
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.id().generation()==generation && d.text()=="AB"
                 && d.awaiting_advance()));
-        (session, vm) = scopes::restored(&mut vm, &session);
         reveal(&mut session, 0.2);
         assert_eq!(advance(&mut session), InputOutcome::Completed);
         models::drive(&mut vm, &mut session, true);
-        assert!(has_text(&vm, "restored"));
+        assert!(has_text(&vm, "speech complete"));
         vm.finish(&mut session).unwrap();
     }
 }
 
 #[test]
-fn speech_entry_continuations_save_before_reveal_or_advance_is_armed_source_asb() {
+fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed_source_asb() {
     let code = r#"fn opening() {
         let line=narrator(rich("A[pause=0.5]"),wait:false,reveal_skippable:false);
         if line.revealed().append("B")!=line {throw "saved receiver";}
-        stage.replace(text("boundary restored"));
+        stage.replace(text("speech boundary complete"));
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
@@ -188,7 +185,6 @@ fn speech_entry_continuations_save_before_reveal_or_advance_is_armed_source_asb(
         assert!(vm.pending.is_none());
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance()));
-        (session, vm) = scopes::restored(&mut vm, &session);
         models::drive(&mut vm, &mut session, true);
         assert!(matches!(
             vm.pending.as_ref().unwrap().kind,
@@ -200,14 +196,13 @@ fn speech_entry_continuations_save_before_reveal_or_advance_is_armed_source_asb(
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && !d.awaiting_advance()));
         assert!(session.read_progress().ids().next().is_none());
-        (session, vm) = scopes::restored(&mut vm, &session);
         models::drive(&mut vm, &mut session, true);
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && d.awaiting_advance()));
         reveal(&mut session, 0.2);
         assert_eq!(advance(&mut session), InputOutcome::Completed);
         models::drive(&mut vm, &mut session, true);
-        assert!(has_text(&vm, "boundary restored"));
+        assert!(has_text(&vm, "speech boundary complete"));
         assert_eq!(session.view().history[0].lines()[0].resolved_text(), "AB");
         assert_eq!(session.read_progress().ids().count(), 2);
         vm.finish(&mut session).unwrap();
@@ -215,7 +210,7 @@ fn speech_entry_continuations_save_before_reveal_or_advance_is_armed_source_asb(
 }
 
 #[test]
-fn speech_reveal_scope_cancellation_releases_the_wait_after_restore_source_asb() {
+fn speech_reveal_scope_cancellation_releases_the_wait_source_asb() {
     let code = r#"fn opening() {
         let owner=stack();
         stage.replace(column {owner;button("cancel",on_click:||owner.remove());});
@@ -231,31 +226,26 @@ fn speech_reveal_scope_cancellation_releases_the_wait_after_restore_source_asb()
         stage.replace(text("cancelled"));
     }"#;
     for encoded in [false, true] {
-        for restore in [false, true] {
-            let (mut session, mut vm) = models::prepared(code, encoded);
-            models::drive(&mut vm, &mut session, true);
-            if restore {
-                (session, vm) = scopes::restored(&mut vm, &session);
-            }
-            let wait = vm.pending.as_ref().unwrap().wait;
-            let cancel = vm
-                .stage()
-                .nodes()
-                .find_map(|node| match &node.kind {
-                    NodeKind::Button {
-                        label: Some(label), ..
-                    } if label == "cancel" => Some(node.id),
-                    _ => None,
-                })
-                .unwrap();
-            assert!(vm.click(&mut session, cancel).unwrap());
-            models::drive(&mut vm, &mut session, true);
-            assert!(!vm.vm.wait_is_pending(wait));
-            assert!(vm.pending.is_none());
-            assert!(has_text(&vm, "cancelled"));
-            assert!(session.read_progress().ids().next().is_none());
-            vm.finish(&mut session).unwrap();
-        }
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, true);
+        let wait = vm.pending.as_ref().unwrap().wait;
+        let cancel = vm
+            .stage()
+            .nodes()
+            .find_map(|node| match &node.kind {
+                NodeKind::Button {
+                    label: Some(label), ..
+                } if label == "cancel" => Some(node.id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(vm.click(&mut session, cancel).unwrap());
+        models::drive(&mut vm, &mut session, true);
+        assert!(!vm.vm.wait_is_pending(wait));
+        assert!(vm.pending.is_none());
+        assert!(has_text(&vm, "cancelled"));
+        assert!(session.read_progress().ids().next().is_none());
+        vm.finish(&mut session).unwrap();
     }
 }
 
@@ -299,7 +289,6 @@ fn speech_component_composes_playback_and_visual_activity_waits_source_asb() {
         activities::advance_clock(&mut vm, &session, 1., 32);
         models::drive(&mut vm, &mut session, true);
         assert!(has_text(&vm, "playing"));
-        (session, vm) = scopes::restored(&mut vm, &session);
         activities::advance_clock(&mut vm, &session, 2., 32);
         models::drive(&mut vm, &mut session, true);
         assert!(has_text(&vm, "visual complete"));

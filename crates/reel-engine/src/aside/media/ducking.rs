@@ -1,7 +1,6 @@
 use super::{
     AdapterError, Heap, Live, Media, MediaId, Slot, Value, ValueTag, duration, is_media, volume,
 };
-use crate::aside::snapshot::{Part, Record};
 use aside_vm::{HeapError, ObjectKind, RootToken};
 use std::time::Duration;
 
@@ -12,12 +11,6 @@ pub(super) struct Duck {
     target: MediaId,
     gain: f64,
     release: Duration,
-}
-
-impl Duck {
-    pub(super) fn snapshot_record(&self) -> Result<Record, AdapterError> {
-        Record::new(Part::AudioDuck, &self.root)
-    }
 }
 
 fn active_audio(

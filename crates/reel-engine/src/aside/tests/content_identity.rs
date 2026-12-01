@@ -222,31 +222,8 @@ fn exact_identity_budget_is_admitted_before_any_publication_or_frame_scan() {
     }
 }
 
-fn restored(vm: &mut SessionVm, session: &Session) -> (Session, SessionVm) {
-    use snapshot::{SessionSnapshot, SnapshotBudget};
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image = SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: session.identity().session_id,
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        session.read_progress().clone(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
-fn native_callback_and_nested_wait_restore_preserves_paths_without_republishing() {
+fn native_callback_and_nested_wait_preserve_distinct_paths() {
     let code = r#"
         fn inner(value) {narrator(value);}
         fn outer(value) {scope(body:||inner(value));}
@@ -256,9 +233,6 @@ fn native_callback_and_nested_wait_restore_preserves_paths_without_republishing(
     for mode in [0, 2] {
         let (mut session, mut vm) = prepared(code, mode);
         for (index, expected) in expected.iter().enumerate() {
-            models::drive(&mut vm, &mut session, true);
-            assert_eq!(&observe(&session), expected);
-            (session, vm) = restored(&mut vm, &session);
             models::drive(&mut vm, &mut session, true);
             assert_eq!(&observe(&session), expected);
             assert_eq!(session.view().history.len(), index + 1);

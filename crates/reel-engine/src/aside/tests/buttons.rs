@@ -273,100 +273,6 @@ fn named_action_handler_replacement_cancels_old_generation_and_freezes_nested_da
     }
 }
 
-#[test]
-fn named_actions_restore_the_installed_snapshot_with_neutral_holds() {
-    use aside_vm::snapshot::SnapshotBudget;
-    use reel_ui::{input::ActionPhase, stage::NodeAction};
-    let code = r#"fn opening() {
-        let result = text("result");
-        let record = {bindings: ["KeyD"], on_release: || { result.x += 1; }};
-        let replacement = {bindings: ["KeyD"], on_release: || { result.x += 1; }};
-        let pad = input(actions: {hold: record});
-        stage.replace(stack { pad; result;
-            button("replace", on_click: || {pad.actions = {hold: replacement};});
-            button("mutate", on_click: || {
-                replacement.bindings[0] = "KeyJ";
-                replacement.on_release = || {throw "snapshot reread nested edits";};
-                pad.x += 1;
-            });
-            button("neutral", on_click: || {
-                if pad.value("hold") != 0 { throw "restored physical hold"; }
-            });
-        });
-        record.bindings[0] = "KeyJ";
-        record.on_release = || { throw "snapshot reread nested edits"; };
-        narrator("waiting");
-    }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Input { .. }))
-            .unwrap();
-        let NodeKind::Input { bindings, .. } = &node.kind else {
-            unreachable!()
-        };
-        let original_controls = bindings.iter().next().unwrap().bindings.clone();
-        let mut event = NodeAction {
-            node: node.id,
-            action: "hold".into(),
-            value: 1.,
-            phase: ActionPhase::Pressed,
-            bindings: bindings.clone(),
-        };
-        assert!(!vm.input_action(&mut session, &event).unwrap());
-        assert!(vm.click(&mut session, button(&vm, "replace")).unwrap());
-        pump(&mut vm, &mut session);
-        assert!(vm.click(&mut session, button(&vm, "mutate")).unwrap());
-        pump(&mut vm, &mut session);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
-        pump(&mut vm, &mut session);
-        let NodeKind::Input { bindings, .. } = &vm.stage().node(event.node).unwrap().kind else {
-            unreachable!()
-        };
-        assert_eq!(bindings.iter().next().unwrap().bindings, original_controls);
-        let bindings = bindings.clone();
-        event.phase = ActionPhase::Cancelled;
-        event.value = 0.;
-        assert!(
-            !vm.input_action(&mut session, &event).unwrap(),
-            "restore drops old-generation cancellation state"
-        );
-        event.bindings = bindings;
-        assert!(vm.click(&mut session, button(&vm, "neutral")).unwrap());
-        pump(&mut vm, &mut session);
-        event.phase = ActionPhase::Pressed;
-        event.value = 1.;
-        assert!(!vm.input_action(&mut session, &event).unwrap());
-        event.phase = ActionPhase::Released;
-        event.value = 0.;
-        assert!(vm.input_action(&mut session, &event).unwrap());
-        pump(&mut vm, &mut session);
-        assert_eq!(text_x(&vm, "result"), 1.);
-    }
-}
-
 fn pump(vm: &mut SessionVm, session: &mut Session) {
     drive(vm, session, true);
 }
@@ -506,8 +412,7 @@ fn text_input_commits_bindings_rejects_stale_edits_and_retires_callbacks() {
 }
 
 #[test]
-fn text_area_restores_multiline_binding_and_owned_submit() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn text_area_multiline_binding_and_owned_submit() {
     use reel_ui::{stage::NodeText, widgets::TextInputEvent};
     let code = r#"fn opening() {
         let data = model({body: "first\nsecond"});
@@ -525,27 +430,6 @@ fn text_area_restores_multiline_binding_and_owned_submit() {
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, true);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         models::drive(&mut vm, &mut session, true);
         let editor = vm
             .stage()
@@ -1101,8 +985,7 @@ fn pending_pointer_moves_coalesce_across_gc_with_and_without_event_arguments() {
 }
 
 #[test]
-fn wheel_callbacks_source_asb_restore_scope_and_owner_retirement() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn wheel_callbacks_source_asb_obey_modal_scope_and_owner_retirement() {
     use reel_ui::{
         kurbo::{Point, Vec2},
         stage::NodeWheel,
@@ -1128,27 +1011,6 @@ fn wheel_callbacks_source_asb_restore_scope_and_owner_retirement() {
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         pump(&mut vm, &mut session);
         let node = vm
             .stage()

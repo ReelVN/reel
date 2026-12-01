@@ -385,116 +385,38 @@ pub(super) struct Launch {
 }
 
 type EventKey = (u64, u64, u32);
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub(super) struct Activities {
-    #[serde(skip)]
     logical: resources::Restoring,
-    #[serde(skip)]
     skipping: Option<ReadingId>,
-    #[serde(skip)]
     skip_pending: Option<ReadingId>,
     head: Option<RootToken>,
     jobs: Option<RootToken>,
     job_tail: Option<Value>,
     // Every indexed leaf is also traced through the active root's graph.
-    #[serde(skip)]
     events: BTreeMap<EventKey, Value>,
     sampling: usize,
-    #[serde(skip)]
     clock_events: usize,
-    #[serde(skip)]
     deadline_cache: std::cell::Cell<Option<(u64, Option<f64>)>>,
-    #[serde(skip)]
     native: Option<NativeWork>,
-    #[serde(skip)]
     cleanup: Option<Cleanup>,
-    #[serde(skip)]
     control: Option<Control>,
-    #[serde(skip)]
     round: Option<Round>,
-    #[serde(skip)]
     reconciled_hosts: Option<(u64, u64, Option<ReadingId>)>,
     clock_round: bool,
     time: f64,
     observed_time: f64,
     target_time: f64,
     serial: u64,
-    #[serde(skip)]
     waits: Vec<(WaitId, Value, Option<i64>)>,
-    #[serde(skip)]
     waits_dirty: bool,
-    #[serde(skip)]
     checked_wait_revision: u64,
     #[cfg(test)]
-    #[serde(skip)]
     pub wait_checks: u64,
 }
 
 impl Activities {
     pub(super) fn time(&self) -> f64 {
         self.time
-    }
-    pub(super) fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| Record::new(Part::Activities, self))
-                .chain(
-                    self.events
-                        .iter()
-                        .map(|event| Record::new(Part::ActivityEvent, &event)),
-                )
-                .chain(
-                    self.waits
-                        .iter()
-                        .map(|wait| Record::new(Part::ActivityWait, wait)),
-                ),
-        )
-    }
-    pub(super) fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &Heap,
-    ) -> Result<(), AdapterError> {
-        use super::snapshot::Part;
-        match record.part {
-            Part::Activities => {
-                *self = record.read()?;
-                self.restore(map)?;
-            }
-            Part::ActivityEvent => {
-                self.deadline_cache.set(None);
-                let (key, value): (EventKey, Value) = record.read()?;
-                let value = map.value(value)?;
-                self.clock_events += usize::from(graph::kind(heap, value)? == action::Kind::Clock);
-                if let Some(previous) = self.events.insert(key, value) {
-                    self.clock_events -=
-                        usize::from(graph::kind(heap, previous)? == action::Kind::Clock);
-                }
-            }
-            Part::ActivityWait => {
-                self.deadline_cache.set(None);
-                let (wait, value, tick): (WaitId, Value, Option<i64>) = record.read()?;
-                self.waits.push((map.wait(wait)?, map.value(value)?, tick));
-                self.waits_dirty = true;
-            }
-            _ => unreachable!(),
-        }
-        Ok(())
-    }
-    pub(super) fn snapshot_ready(&self) -> bool {
-        self.native.is_none()
-            && self.cleanup.is_none()
-            && self.control.is_none()
-            && self.round.is_none()
-    }
-    pub(super) fn restore(
-        &mut self,
-        map: &aside_vm::snapshot::SnapshotMap,
-    ) -> Result<(), aside_vm::snapshot::SnapshotError> {
-        self.head = self.head.map(|r| map.root(r)).transpose()?;
-        self.jobs = self.jobs.map(|r| map.root(r)).transpose()?;
-        self.job_tail = self.job_tail.map(|v| map.value(v)).transpose()?;
-        Ok(())
     }
 }

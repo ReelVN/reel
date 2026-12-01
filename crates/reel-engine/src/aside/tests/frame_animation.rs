@@ -164,8 +164,7 @@ fn frame_animation_coalesces_missed_frames_and_reuses_the_image_node() {
 }
 
 #[test]
-fn frame_animation_waits_for_presentation_and_preserves_pause_restore_and_retirement() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
     let code = r#"fn opening() {
         let frames=["frame-a.png","frame-b.png"];
         let owner=stack(width:64,height:64);
@@ -205,27 +204,6 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_restore_and_retire
         );
         advance_dialogue(&mut vm, &mut session);
         assert!(!vm.activities_need_time());
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(42),
-                epoch: Epoch(21),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        (session, vm) = restore.finish().unwrap();
         activities::advance_clock(&mut vm, &session, 50., 1);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(shown(&vm), "frame-b.png");

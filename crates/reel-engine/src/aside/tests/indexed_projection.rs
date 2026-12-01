@@ -132,33 +132,6 @@ fn detached_roots_are_checked_at_the_collection_cutoff() {
     }
     vm.sync_stage(&session).unwrap();
     assert_eq!(vm.stage.detached_root_checks - checks, 128);
-
-    let snapshot_budget = aside_vm::snapshot::SnapshotBudget { units: 32 };
-    let program = vm.vm.program().clone();
-    let previous_heap = vm.vm.heap().id();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(snapshot_budget).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(10),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(snapshot_budget).unwrap().complete {}
-    let (restored_session, mut restored) = restore.finish().unwrap();
-    assert_ne!(restored.vm.heap().id(), previous_heap);
-    assert_eq!(restored.stage().detached_roots().len(), 127);
-    restored.sync_stage(&restored_session).unwrap();
-    assert_eq!(restored.stage.detached_root_checks, 127);
 }
 
 #[test]

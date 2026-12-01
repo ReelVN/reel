@@ -9,7 +9,7 @@ aside_host::native_documentation! {
     /// The result exposes cancel() and observable pending. Owner retirement
     /// cancels it; cancelling a consumer removes only that consumer's wait.
     /// Non-observable captures are evaluated once. Predicate faults preserve
-    /// their original script location, and pending conditions survive snapshots.
+    /// their original script location.
     ///
     /// ```aside
     /// fn main() {

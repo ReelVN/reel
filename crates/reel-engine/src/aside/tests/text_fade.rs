@@ -1,27 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
-fn restore(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(21),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
 fn props(vm: &mut SessionVm, session: &Session) -> (Option<f64>, usize, f64) {
     vm.sync_stage(session).unwrap();
     let p = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
@@ -37,7 +14,7 @@ fn advance(vm: &mut SessionVm, session: &mut Session) {
     models::drive(vm, session, false);
 }
 #[test]
-fn text_fade_scalar_source_asb_binding_tween_cancel_and_snapshot() {
+fn text_fade_scalar_source_asb_binding_and_tween_cancel() {
     let code = r##"fn dynamic(value) {value} fn opening() {
         let state=model({step:0.25});
         let node=text("雪AB",reveal_fade:0,reveal_fade_from:3,reveal_fade_step:bind(state.step),
@@ -61,8 +38,6 @@ fn text_fade_scalar_source_asb_binding_tween_cancel_and_snapshot() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         activities::advance_clock(&mut vm, &session, 1., 64);
-        assert_eq!(props(&mut vm, &session), (Some(0.5), 3, 0.375));
-        (session, vm) = restore(&session, &mut vm);
         assert_eq!(props(&mut vm, &session), (Some(0.5), 3, 0.375));
         let p = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
         assert_eq!(
@@ -91,7 +66,7 @@ fn text_fade_origin_is_not_an_animation_target() {
 }
 
 #[test]
-fn text_fade_ranges_source_asb_validation_activity_and_snapshot() {
+fn text_fade_ranges_source_asb_validation_and_activity() {
     let code = r##"fn opening() {
         let driver=stack(width:0,height:0);
         let state=model({enabled:true});
@@ -135,10 +110,6 @@ fn text_fade_ranges_source_asb_validation_activity_and_snapshot() {
         assert_eq!(initial.len(), 2);
         assert_eq!((initial[0].progress, initial[1].progress), (0.25, 0.5));
         assert_eq!(vm.stage().node(root).unwrap().props.reveal, Some(3));
-        (session, vm) = restore(&session, &mut vm);
-        vm.sync_stage(&session).unwrap();
-        let root = vm.stage().root().unwrap();
-        assert_eq!(vm.stage().node(root).unwrap().props.reveal_fades, initial);
         advance(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 1.0, 64);
         models::drive(&mut vm, &mut session, false);
@@ -344,7 +315,7 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
 }
 
 #[test]
-fn manual_advance_request_source_asb_append_playback_and_snapshot() {
+fn manual_advance_request_source_asb_append_and_playback() {
     let code = r#"fn opening() {
         let d=game.dialogue();
         let speech=narrator("Initial text",wait:false);
@@ -372,9 +343,7 @@ fn manual_advance_request_source_asb_append_playback_and_snapshot() {
         assert!(
             matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.advance_requested())
         );
-        (session, vm) = restore(&session, &mut vm);
         models::drive(&mut vm, &mut session, false);
-        let id = session.view().interaction.unwrap().id();
         assert!(
             matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if !d.advance_requested())
         );

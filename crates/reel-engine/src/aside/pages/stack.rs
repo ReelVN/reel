@@ -1,4 +1,4 @@
-//! Page tasks share the ordinary result, cancellation and snapshot machinery.
+//! Page tasks share the ordinary result and cancellation machinery.
 use super::*;
 
 impl SessionVm {

@@ -131,7 +131,7 @@ impl Index {
             let binding = &handles[&id];
             let host = heap.import_handle(binding.handle)?;
             self.watch(heap, heap.host_fields(host)?, id)?;
-            if binding.shape == snapshot::Shape::ScrollBar {
+            if binding.shape == shape::Shape::ScrollBar {
                 let target = scrollbar::target(heap, heap.host_fields(host)?)?;
                 if let Ok(fields) = heap.host_fields(target) {
                     self.watch(heap, target, id)?;

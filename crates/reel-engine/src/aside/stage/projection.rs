@@ -82,11 +82,11 @@ impl StageBinding {
             }
             let mut projected_image = None;
             let (mut kind, offset) = match &node.kind {
-                _ if binding.shape == snapshot::Shape::PageStack => (
+                _ if binding.shape == shape::Shape::PageStack => (
                     NodeKind::Stack,
                     super::super::pages::PageField::PROPERTIES.len(),
                 ),
-                _ if binding.shape == snapshot::Shape::TabBar => (
+                _ if binding.shape == shape::Shape::TabBar => (
                     super::super::pages::tab_kind(heap, fields, read_limit)?,
                     super::super::pages::TabField::PROPERTIES.len(),
                 ),
@@ -253,7 +253,7 @@ impl StageBinding {
                     let table = heap.table_read(fields)?;
                     let raw_source = table.value(0)?;
                     let raw_rect = table.value(11)?;
-                    let skin = binding.shape == snapshot::Shape::Image
+                    let skin = binding.shape == shape::Shape::Image
                         && image_skin::is_skin(heap, raw_source);
                     let (asset, rect) = if let Some(selection) = selected_skin {
                         selection
@@ -265,7 +265,7 @@ impl StageBinding {
                     let asset_handle = heap.handle(asset)?;
                     let skin_handle = skin.then(|| heap.handle(raw_source)).transpose()?;
                     projected_image = Some((asset_handle, skin_handle));
-                    let mut selected_source = if binding.shape == snapshot::Shape::Video
+                    let mut selected_source = if binding.shape == shape::Shape::Video
                         || binding.text_source == Some(asset_handle)
                     {
                         source.clone()

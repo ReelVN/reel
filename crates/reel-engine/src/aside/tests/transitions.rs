@@ -3,14 +3,10 @@ use super::{
     *,
 };
 use crate::aside::transitions::TransitionPhase;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::NodeKind;
 use std::sync::Arc;
 
-fn retained_picture() -> (
-    Arc<reel_ui::frame::RetainedScene>,
-    Arc<reel_ui::frame::SavedRetainedScene>,
-) {
+fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
     use reel_core::{
         budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{FrameId, SurfaceEpoch},
@@ -82,9 +78,7 @@ fn retained_picture() -> (
     let frame = build.finish().unwrap();
     let mut retain = RetainBuild::new(&frame, None, limits, &pool).unwrap();
     while !retain.step(budget).unwrap().complete {}
-    let picture = retain.finish().unwrap();
-    let saved = picture.snapshot(|_| None).unwrap();
-    (Arc::new(picture), Arc::new(saved))
+    Arc::new(retain.finish().unwrap())
 }
 
 fn accept_final(vm: &mut SessionVm) {
@@ -114,7 +108,7 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
         if result != 41 || state.calls != 1 { throw "transition result"; }
         stage.replace(text("done"));
     }"#;
-    let (picture, saved) = retained_picture();
+    let picture = retained_picture();
     for encoded in [false, true] {
         for skip_at in [
             None,
@@ -134,11 +128,8 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
                 if phase != TransitionPhase::OldPending {
                     let request = request.unwrap();
                     assert!(
-                        vm.complete_transition_request(
-                            request.id,
-                            Ok((picture.clone(), saved.clone()))
-                        )
-                        .unwrap()
+                        vm.complete_transition_request(request.id, Ok(picture.clone()))
+                            .unwrap()
                     );
                     drive(&mut vm, &mut session, false);
                     if phase != TransitionPhase::Changing {
@@ -171,11 +162,8 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
             session.set_skip_reading(false, false, false);
             if let Some(request) = request {
                 assert!(
-                    !vm.complete_transition_request(
-                        request.id,
-                        Ok((picture.clone(), saved.clone()))
-                    )
-                    .unwrap()
+                    !vm.complete_transition_request(request.id, Ok(picture.clone()))
+                        .unwrap()
                 );
             }
             drive(&mut vm, &mut session, false);
@@ -268,30 +256,8 @@ fn transition_leaf_nodes_keep_identity_and_wait_for_both_presentations() {
     }
 }
 
-fn restored(vm: &SessionVm, session: &Session) -> (Session, SessionVm) {
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
-fn transition_zero_duration_waits_for_accepted_frame_returns_identity_and_restores() {
+fn transition_zero_duration_waits_for_accepted_frame_returns_identity() {
     for encoded in [false, true] {
         let code = r#"fn opening() {
             let state={calls:0, result:{value:42}};
@@ -317,12 +283,6 @@ fn transition_zero_duration_waits_for_accepted_frame_returns_identity_and_restor
         assert!(
             !vm.accept_transition(view.id, view.phase, 0.99, vm.logical_time())
                 .unwrap()
-        );
-        let (mut session, mut vm) = restored(&vm, &session);
-        assert!(
-            !vm.accept_transition(view.id, view.phase, 1., vm.logical_time())
-                .unwrap(),
-            "old session receipt"
         );
         accept_final(&mut vm);
         drive(&mut vm, &mut session, true);
@@ -375,7 +335,7 @@ fn elastic_transition_limits_coverage_without_finishing_at_an_overshoot() {
 }
 
 #[test]
-fn transition_change_awaits_on_original_main_task_and_restores_inside_callback() {
+fn transition_change_awaits_on_original_main_task() {
     for encoded in [false, true] {
         let code = r#"fn opening() {
             stage.replace(stack());
@@ -395,7 +355,6 @@ fn transition_change_awaits_on_original_main_task_and_restores_inside_callback()
             vm.transition_views().next().unwrap().phase,
             TransitionPhase::Changing
         );
-        let (mut session, mut vm) = restored(&vm, &session);
         let interaction = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session
@@ -588,9 +547,7 @@ fn transition_callback_fault_identity_and_task_cancel_release_state() {
 }
 
 #[test]
-fn transition_retains_before_change_starts_after_zero_frame_and_restores_playback() {
-    use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
-    use reel_ui::frame::{BuildLimits, StepBudget};
+fn transition_retains_before_change_starts_after_zero_frame_and_runs_playback() {
     let code = r#"fn opening() {
         let state={calls:0};
         stage.replace(stack());
@@ -605,10 +562,6 @@ fn transition_retains_before_change_starts_after_zero_frame_and_restores_playbac
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        assert!(
-            vm.snapshot_begin(&session).is_err(),
-            "unfinished retention is a save barrier"
-        );
         let request = vm.take_transition_request().unwrap().unwrap();
         assert!(request.presentation_request > 0);
         assert!(vm.take_transition_request().unwrap().is_none());
@@ -617,11 +570,11 @@ fn transition_retains_before_change_starts_after_zero_frame_and_restores_playbac
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("new side".into()))
         );
-        let (picture, saved) = retained_picture();
+        let picture = retained_picture();
         vm.accept_presentation(&session, request.presentation_request)
             .unwrap();
         assert!(
-            vm.complete_transition_request(request.id, Ok((picture.clone(), saved)))
+            vm.complete_transition_request(request.id, Ok(picture.clone()))
                 .unwrap()
         );
         assert!(
@@ -648,38 +601,6 @@ fn transition_retains_before_change_starts_after_zero_frame_and_restores_playbac
                 .unwrap()
         );
         vm.advance_time(&session, 4.5, 64).unwrap();
-        assert_eq!(vm.transition_views().next().unwrap().progress, 0.25);
-        let (mut session, mut vm) = restored(&vm, &session);
-        let (id, saved) = vm.pending_transition_pictures().next().unwrap();
-        let pool = BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: 64,
-                max_bytes: 64 << 20,
-            },
-        );
-        let mut restore = saved
-            .restore_begin(
-                BuildLimits {
-                    max_bytes: 16 << 20,
-                },
-                &pool,
-            )
-            .unwrap();
-        let budget = StepBudget {
-            max_commands: 64,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        };
-        loop {
-            let progress = restore.step(budget).unwrap();
-            assert!(progress.missing_asset.is_none());
-            if progress.build.complete {
-                break;
-            }
-        }
-        vm.install_transition_picture(id, Arc::new(restore.finish().unwrap()))
-            .unwrap();
         assert_eq!(vm.transition_views().next().unwrap().progress, 0.25);
         vm.advance_time(&session, 5., 64).unwrap();
         drive(&mut vm, &mut session, false);
@@ -831,10 +752,10 @@ fn transition_parallel_clock_maintenance_respects_work_and_publication_barriers(
     }"#;
     let (mut session, mut vm) = prepared(code, true);
     drive(&mut vm, &mut session, false);
-    let (picture, saved) = retained_picture();
+    let picture = retained_picture();
     let mut count = 0;
     while let Some(request) = vm.take_transition_request().unwrap() {
-        vm.complete_transition_request(request.id, Ok((picture.clone(), saved.clone())))
+        vm.complete_transition_request(request.id, Ok(picture.clone()))
             .unwrap();
         count += 1;
     }
@@ -852,7 +773,6 @@ fn transition_parallel_clock_maintenance_respects_work_and_publication_barriers(
     assert!(progress.work <= 1);
     assert!(progress.pending);
     assert!(!vm.stage_ready());
-    assert!(vm.snapshot_begin(&session).is_err());
     let mut work = progress.work;
     for _ in 0..200 {
         let progress = vm.advance_time(&session, 0.5, 1).unwrap();
@@ -904,7 +824,7 @@ fn transition_rejects_tiled_mask_before_change_or_retention() {
 }
 
 #[test]
-fn transition_finished_continuation_restores_after_its_target_is_retired() {
+fn transition_finished_continuation_returns_after_its_target_is_retired() {
     let code = r#"fn opening() {
         let root=column(); let target=root.add(stack()); stage.replace(root);
         let state={changes:0,result:{value:42}};
@@ -918,8 +838,8 @@ fn transition_finished_continuation_restores_after_its_target_is_retired() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         let request = vm.take_transition_request().unwrap().unwrap();
-        let (picture, saved) = retained_picture();
-        vm.complete_transition_request(request.id, Ok((picture, saved)))
+        let picture = retained_picture();
+        vm.complete_transition_request(request.id, Ok(picture))
             .unwrap();
         drive(&mut vm, &mut session, false);
         let view = vm.transition_views().next().unwrap();
@@ -932,8 +852,6 @@ fn transition_finished_continuation_restores_after_its_target_is_retired() {
         let target = vm.stage.value(vm.vm.heap(), view.target.unwrap()).unwrap();
         vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
         assert!(vm.transition_views().next().is_none());
-        let (mut session, mut vm) = restored(&vm, &session);
-        assert_eq!(vm.pending_transition_pictures().count(), 0);
         drive(&mut vm, &mut session, true);
         assert!(
             vm.stage()
@@ -944,7 +862,7 @@ fn transition_finished_continuation_restores_after_its_target_is_retired() {
 }
 
 #[test]
-fn transition_retired_target_drains_cancellation_before_snapshot() {
+fn transition_retired_target_drains_cancellation() {
     let code = r#"fn opening() {
         let root=column(); let target=root.add(stack()); stage.replace(root);
         let state={changes:0,caught:false};
@@ -955,7 +873,7 @@ fn transition_retired_target_drains_cancellation_before_snapshot() {
             state.caught=true;
         }
         if state.changes!=1 || !state.caught { throw "lost target cancellation"; }
-        root.add(text("cancelled before snapshot"));
+        root.add(text("target cancelled"));
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
@@ -964,51 +882,15 @@ fn transition_retired_target_drains_cancellation_before_snapshot() {
         assert_eq!(view.phase, TransitionPhase::Changing);
         let target = vm.stage.value(vm.vm.heap(), view.target.unwrap()).unwrap();
         vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
-        assert!(vm.snapshot_begin(&session).is_err());
         drive(&mut vm, &mut session, true);
-        let (mut session, mut vm) = restored(&vm, &session);
         drive(&mut vm, &mut session, true);
         assert!(vm.transition_views().next().is_none());
         assert!(
             vm.stage()
                 .nodes()
-                .any(|node| node.kind == NodeKind::Text("cancelled before snapshot".into()))
+                .any(|node| node.kind == NodeKind::Text("target cancelled".into()))
         );
     }
-}
-
-#[test]
-fn transition_snapshot_accounts_retained_picture_before_vm_capture_with_one_unit_steps() {
-    let code = r#"fn opening() {
-        stage.replace(stack());
-        stage.transition(duration:1,change:|| { await completion(); });
-    }"#;
-    let (mut session, mut vm) = prepared(code, true);
-    drive(&mut vm, &mut session, false);
-    let request = vm.take_transition_request().unwrap().unwrap();
-    let (picture, saved) = retained_picture();
-    let retained_bytes: u64 = saved.retained_size_steps().sum();
-    let size_steps = saved.retained_size_steps().count() + 2;
-    assert!(retained_bytes >= picture.accounted_bytes());
-    vm.complete_transition_request(request.id, Ok((picture, saved)))
-        .unwrap();
-    drive(&mut vm, &mut session, false);
-
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    assert_eq!(capture.step(SnapshotBudget { units: 0 }).unwrap().bytes, 0);
-    let mut measured = 0;
-    for _ in 0..size_steps {
-        let progress = capture.step(SnapshotBudget { units: 1 }).unwrap();
-        assert_eq!(progress.units, 1);
-        assert!(!progress.complete);
-        measured += progress.bytes;
-    }
-    // This is the byte count passed to the host's bounded save queue. It must
-    // include the picture held by the save, even before any VM records exist.
-    assert_eq!(
-        measured,
-        retained_bytes + size_of::<Option<Arc<reel_ui::frame::SavedRetainedScene>>>() as u64
-    );
 }
 
 #[test]

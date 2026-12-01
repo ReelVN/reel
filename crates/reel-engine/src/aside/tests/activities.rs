@@ -17,7 +17,10 @@ fn picture_prediction_follows_a_finite_activity_wait() {
         visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
     assert!(vm.predicted_images(&session).is_empty());
     models::drive(&mut vm, &mut session, false);
-    assert_eq!(vm.predicted_images(&session), &[Box::<str>::from("next.png")]);
+    assert_eq!(
+        vm.predicted_images(&session),
+        &[Box::<str>::from("next.png")]
+    );
 
     vm.advance_time(&session, 1., 4096).unwrap();
     models::drive(&mut vm, &mut session, false);
@@ -26,19 +29,24 @@ fn picture_prediction_follows_a_finite_activity_wait() {
 
 #[test]
 fn explicit_and_scoped_prefetch_priorities_and_fast_forward_suppression() {
-    let (mut session, mut vm) = models::prepared(
-        r#"fn opening() {
-            assets.prefetch(["global/a.png", "global/b.png"]);
-            scope(body: |s| {
-                s.prefetch(["scope/one.png", "global/a.png"]);
-                narrator("inside scope");
-            });
-            narrator("after scope");
-            stage.replace(image("auto/next.png"));
-            narrator("done");
-        }"#,
-        true,
-    );
+    let oversized = "界".repeat(342);
+    let code = r#"fn opening() {
+        assets.prefetch(["global/a.png", "global/b.png"]);
+        for sources in ["OVERSIZED", ["valid.png", "OVERSIZED"]] {
+            let mut rejected = false;
+            try { assets.prefetch(sources); } catch error { rejected = true; }
+            if !rejected { throw "oversized path accepted"; }
+        }
+        scope(body: |s| {
+            s.prefetch(["scope/one.png", "global/a.png"]);
+            narrator("inside scope");
+        });
+        narrator("after scope");
+        stage.replace(image("auto/next.png"));
+        narrator("done");
+    }"#
+    .replace("OVERSIZED", &oversized);
+    let (mut session, mut vm) = models::prepared(&code, true);
     vm.visual_plan =
         visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
     models::drive(&mut vm, &mut session, false);
@@ -65,8 +73,7 @@ fn explicit_and_scoped_prefetch_priorities_and_fast_forward_suppression() {
 }
 
 #[test]
-fn initially_paused_activity_restores_before_first_activation() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn initially_paused_activity_samples_current_state_on_first_activation() {
     let source = r#"fn opening() {
         let node=stack(x:0); stage.replace(node);
         let moving=tween(node,x:100,duration:10).run();
@@ -96,27 +103,6 @@ fn initially_paused_activity_restores_before_first_activation() {
         let node = vm.stage().root().unwrap();
         vm.sync_stage(&session).unwrap();
         assert_eq!(vm.stage().node(node).unwrap().props.x, 20.);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(42),
-                epoch: Epoch(21),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         advance_dialogue(&mut vm, &mut session);
         advance_clock(&mut vm, &session, 2.5, 64);
         advance_dialogue(&mut vm, &mut session);
@@ -247,8 +233,7 @@ fn observable_clock_coalesces_deadlines_and_keeps_activity_ownership() {
 }
 
 #[test]
-fn clock_ticks_index_and_slice_through_pause_restore_and_stop() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn clock_ticks_index_and_slice_through_pause_resume_and_stop() {
     use std::time::Duration;
     let source = r#"fn check(timer, expected: int) {
         let ticks: int = timer.ticks;
@@ -296,29 +281,6 @@ fn clock_ticks_index_and_slice_through_pause_restore_and_stop() {
         advance_clock(&mut vm, &session, 0.875, 1);
         advance_dialogue(&mut vm, &mut session);
         shown(&vm, "雪a🙂");
-        assert_eq!(vm.activities_poll_after(), None);
-
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         assert_eq!(vm.activities_poll_after(), None);
         advance_clock(&mut vm, &session, 10.875, 1);
         models::drive(&mut vm, &mut session, false);
@@ -1309,8 +1271,7 @@ fn main() {
 }
 
 #[test]
-fn quart_elastic_easing_source_asb_overshoot_pause_restore_and_terminal_values() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn quart_elastic_easing_source_asb_overshoot_pause_and_terminal_values() {
     let source = r#"fn opening() {
         let owner = stack(); stage.replace(owner);
         let active = [];
@@ -1362,27 +1323,6 @@ fn quart_elastic_easing_source_asb_overshoot_pause_restore_and_terminal_values()
         assert_eq!(vm.vm.heap().stats().chunk_allocations, allocations);
         advance_dialogue(&mut vm, &mut session);
         let paused = positions(&vm);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         advance_clock(&mut vm, &session, 10.4, 1);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(positions(&vm), paused);

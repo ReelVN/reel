@@ -96,12 +96,12 @@ pub(in crate::aside) fn logical_owner(
         "logical resource owner must be a Node, the current Root scope or null",
     ))
 }
-fn shape(kind: &str) -> Result<snapshot::Shape, TypedDataError> {
+fn shape(kind: &str) -> Result<shape::Shape, TypedDataError> {
     schema::shape(kind).ok_or(TypedDataError::Contract(
         "unsupported logical scene resource kind",
     ))
 }
-fn names(shape: snapshot::Shape) -> impl Iterator<Item = &'static str> {
+fn names(shape: shape::Shape) -> impl Iterator<Item = &'static str> {
     schema::properties(shape)
         .iter()
         .map(|p| p.name)
@@ -469,7 +469,7 @@ impl LogicalReferences for SceneRestore<'_> {
         if *cursor == 0 {
             let shape = stage.handles[&id].shape;
             let fields = heap.host_fields(value)?;
-            let (mut kind, input) = if shape == snapshot::Shape::Input {
+            let (mut kind, input) = if shape == shape::Shape::Input {
                 let (kind, declaration) = input::prepare(heap, fields)?;
                 (
                     kind,
@@ -509,7 +509,7 @@ impl LogicalReferences for SceneRestore<'_> {
                 interaction::listening(heap, fields, binding.interaction_offset, Value::NULL)?;
             binding.mask_source = mask_handle(heap, fields, shape.prefix(), Value::NULL)?;
             binding.effect_source = effect_stamp(heap, fields, shape.prefix(), Value::NULL)?;
-            binding.radio_option = (shape == snapshot::Shape::Radio)
+            binding.radio_option = (shape == shape::Shape::Radio)
                 .then(|| {
                     heap.table_entry(fields, controls::RadioField::Option.index() as u32)
                         .map(|(_, v)| v)
@@ -519,17 +519,17 @@ impl LogicalReferences for SceneRestore<'_> {
             binding.text_source = if binding.image_skin.is_none()
                 && matches!(
                     shape,
-                    snapshot::Shape::Text
-                        | snapshot::Shape::TextInput
-                        | snapshot::Shape::TextArea
-                        | snapshot::Shape::Image
-                        | snapshot::Shape::Video
+                    shape::Shape::Text
+                        | shape::Shape::TextInput
+                        | shape::Shape::TextArea
+                        | shape::Shape::Image
+                        | shape::Shape::Video
                 ) {
                 Some(heap.handle(heap.table_entry(fields, 0)?.1)?)
             } else {
                 None
             };
-            binding.text_listening = shape == snapshot::Shape::Text
+            binding.text_listening = shape == shape::Shape::Text
                 && heap.table_entry(fields, 1)?.1.tag() != ValueTag::Null;
             stage
                 .scene
@@ -584,7 +584,7 @@ impl StageBinding {
         heap: &mut Heap,
         fields: Value,
         children: Value,
-        shape: snapshot::Shape,
+        shape: shape::Shape,
         type_name: &str,
     ) -> Result<(NodeId, Value), AdapterError> {
         let id = self.scene.next_identity()?;
@@ -603,7 +603,7 @@ impl StageBinding {
     fn resource_shell(
         &mut self,
         heap: &mut Heap,
-        shape: snapshot::Shape,
+        shape: shape::Shape,
     ) -> Result<Value, AdapterError> {
         let mut values = schema::properties(shape)
             .iter()
@@ -624,10 +624,7 @@ impl StageBinding {
             heap.table_store(fields, offset + i as u32, key, Value::bool(false))?;
         }
         heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
-        if matches!(
-            shape,
-            snapshot::Shape::TextInput | snapshot::Shape::TextArea
-        ) {
+        if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
             for (i, name) in text_input::METRICS.into_iter().enumerate() {
                 let key = self.property_key(heap, name)?;
                 heap.table_store(
@@ -647,7 +644,7 @@ impl StageBinding {
                 text_input::METRICS.len() as u32,
             )?;
         }
-        if shape == snapshot::Shape::Scroll {
+        if shape == shape::Shape::Scroll {
             self.initialize_scroll_metrics(
                 heap,
                 value,

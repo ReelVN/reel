@@ -63,8 +63,8 @@ aside_host::native_documentation! {
         /// text nodes. `ready` means printing and inline pauses have completed.
         /// `advance_requested` records an accepted manual advance for the active segment,
         /// including ready text. Protected incomplete reveal and playback do not set it.
-        /// Append/new dialogue/clear reset it; snapshots retain it. The root field is
-        /// false after the interaction ends. Older displayed rows retain their last
+        /// Append, new dialogue and clear reset it. The root field is false after
+        /// the interaction ends. Older displayed rows retain their last
         /// projected value; current_line_ids identifies the active segment's lines.
         /// `voice` is the most recent automatically started Playback in this context,
         /// or null. Awaiting it is separate from dialogue advance.
@@ -73,7 +73,8 @@ aside_host::native_documentation! {
         "reel::game::dialogue";
         /// Clear displayed lines and ADV fields while retaining the current speech's
         /// wait and advance ownership. History entries are retained. Append displays
-        /// the updated speech again; the cleared page survives ticks and snapshots.
+        /// the updated speech again. A checkpoint of the current speech preserves
+        /// the cleared display state.
         "reel::dialogue::clear";
         /// Return the active reading context's observable choice view with options and active. Call `.select(option.id)`
         /// from an authored control using the opaque id of a current option. The option's
@@ -418,7 +419,6 @@ enum ReadingField {
     AutoReady,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Narrative {
     dialogue: Value,
     choice: Value,
@@ -426,16 +426,13 @@ pub(super) struct Narrative {
     text_revision: u64,
     display_cleared: bool,
     pub(in crate::aside) page: crate::reading::checkpoint::DisplayPage,
-    #[serde(skip)]
     option_ids: Vec<(HeapHandle, ChoiceId)>,
     roots: Value,
     root: RootToken,
     reading: Value,
     auto_condition: Value,
-    #[serde(skip)]
     reading_values: Option<[Value; 7]>,
     #[cfg(test)]
-    #[serde(skip)]
     pub(super) reading_publishes: usize,
     history: Option<history::History>,
 }
@@ -480,51 +477,6 @@ impl Narrative {
         })?
         .as_bool()
         .ok_or(AdapterError::Input("auto condition requires bool"))
-    }
-    pub(super) fn snapshot_options(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            self.option_ids
-                .iter()
-                .map(|option| Record::new(Part::NarrativeOption, option)),
-        )
-    }
-    pub(super) fn restore_option(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        identity: SessionIdentity,
-    ) -> Result<(), AdapterError> {
-        let (handle, mut id): (HeapHandle, ChoiceId) = record.read()?;
-        id.rebase(identity);
-        self.option_ids.push((map.handle(handle)?, id));
-        Ok(())
-    }
-    pub(super) fn restore(
-        &mut self,
-        map: &aside_vm::snapshot::SnapshotMap,
-        identity: SessionIdentity,
-    ) -> Result<(), aside_vm::snapshot::SnapshotError> {
-        self.dialogue = map.value(self.dialogue)?;
-        self.choice = map.value(self.choice)?;
-        self.roots = map.value(self.roots)?;
-        self.root = map.root(self.root)?;
-        self.reading = map.value(self.reading)?;
-        self.auto_condition = map.value(self.auto_condition)?;
-        if let Some(id) = &mut self.interaction {
-            id.rebase(identity);
-        }
-        for line in &mut self.page.lines {
-            line.id.interaction_id.rebase(identity);
-        }
-        for (handle, id) in &mut self.option_ids {
-            *handle = map.handle(*handle)?;
-            id.rebase(identity);
-        }
-        if let Some(history) = &mut self.history {
-            history.value = map.value(history.value)?;
-        }
-        Ok(())
     }
     pub(in crate::aside) fn new(
         vm: &mut Vm,

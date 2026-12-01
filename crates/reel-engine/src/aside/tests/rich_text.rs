@@ -76,8 +76,7 @@ fn dialogue_ready_tracks_group_timing_and_interaction_boundaries_from_source_and
 use reel_ui::stage::{NodeKind, NodeLink};
 
 #[test]
-fn protected_reveal_consumes_input_and_restores_its_timing() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn protected_reveal_consumes_input_and_preserves_its_timing() {
     use std::time::Duration;
 
     let code = r#"
@@ -109,88 +108,61 @@ fn protected_reveal_consumes_input_and_restores_its_timing() {
         assert_eq!(d.reveal().revealed_count, 1);
         assert!(!d.reveal_skippable());
 
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
+        let (session, vm) = (&mut session, &mut vm);
+        for expected in ["A", "C", "E"] {
+            models::drive(vm, session, true);
+            let owner = session.root_owner();
+            let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+                panic!()
+            };
+            assert!(d.text().starts_with(expected));
+            assert!(!d.reveal_skippable());
+            let id = d.id();
+            assert_eq!(
+                session
+                    .handle_local_input(owner, InputAction::Advance(id))
+                    .unwrap(),
+                crate::InputOutcome::Pending
+            );
+            // Completing characters alone cannot skip the rich tail pause.
+            session
+                .advance_reveal(owner, id, Duration::from_millis(100), 10.)
                 .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        for (session, vm) in [
-            (&mut session, &mut vm),
-            (&mut restored_session, &mut restored),
-        ] {
-            for expected in ["A", "C", "E"] {
-                models::drive(vm, session, true);
-                let owner = session.root_owner();
-                let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-                    panic!()
-                };
-                assert!(d.text().starts_with(expected));
-                assert!(!d.reveal_skippable());
-                let id = d.id();
+            if expected == "C" {
                 assert_eq!(
                     session
                         .handle_local_input(owner, InputAction::Advance(id))
                         .unwrap(),
                     crate::InputOutcome::Pending
                 );
-                // Completing characters alone cannot skip the rich tail pause.
-                session
-                    .advance_reveal(owner, id, Duration::from_millis(100), 10.)
-                    .unwrap();
-                if expected == "C" {
-                    assert_eq!(
-                        session
-                            .handle_local_input(owner, InputAction::Advance(id))
-                            .unwrap(),
-                        crate::InputOutcome::Pending
-                    );
-                }
-                session
-                    .advance_reveal(owner, id, Duration::from_secs(2), 10.)
-                    .unwrap();
-                assert_eq!(
-                    session
-                        .handle_local_input(owner, InputAction::Advance(id))
-                        .unwrap(),
-                    crate::InputOutcome::Completed
-                );
             }
-            models::drive(vm, session, true);
-            let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
-                panic!()
-            };
-            assert!(d.reveal_skippable());
-            let id = d.id();
+            session
+                .advance_reveal(owner, id, Duration::from_secs(2), 10.)
+                .unwrap();
             assert_eq!(
                 session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                    .handle_local_input(owner, InputAction::Advance(id))
                     .unwrap(),
-                crate::InputOutcome::Revealed
+                crate::InputOutcome::Completed
             );
         }
+        models::drive(vm, session, true);
+        let Some(crate::InteractionView::Dialogue(d)) = session.view().interaction else {
+            panic!()
+        };
+        assert!(d.reveal_skippable());
+        let id = d.id();
+        assert_eq!(
+            session
+                .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                .unwrap(),
+            crate::InputOutcome::Revealed
+        );
     }
 }
 
 #[test]
-fn text_wrap_validates_reacts_and_restores_from_source_and_asb() {
-    use aside_vm::snapshot::SnapshotBudget;
-
+fn text_wrap_validates_and_reacts_from_source_and_asb() {
     let code = r#"
     fn dynamic(value) {value}
     fn opening() {
@@ -236,47 +208,23 @@ fn text_wrap_validates_reacts_and_restores_from_source_and_asb() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
         assert_wrap(&vm, false);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        for (session, vm) in [
-            (&mut session, &mut vm),
-            (&mut restored_session, &mut restored),
-        ] {
+        let (session, vm) = (&mut session, &mut vm);
+        models::drive(vm, session, true);
+        assert_wrap(vm, false);
+        let button = vm
+            .stage()
+            .nodes()
+            .find(|node| {
+                matches!(
+                    &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
+                )
+            })
+            .unwrap()
+            .id;
+        for expected in [true, false] {
+            assert!(vm.click(session, button).unwrap());
             models::drive(vm, session, true);
-            assert_wrap(vm, false);
-            let button = vm
-                .stage()
-                .nodes()
-                .find(|node| {
-                    matches!(
-                        &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
-                    )
-                })
-                .unwrap()
-                .id;
-            for expected in [true, false] {
-                assert!(vm.click(session, button).unwrap());
-                models::drive(vm, session, true);
-                assert_wrap(vm, expected);
-            }
+            assert_wrap(vm, expected);
         }
     }
 }
@@ -547,9 +495,7 @@ fn styled_dialogue_history_reveal_and_owned_links_from_source_and_asb() {
 }
 
 #[test]
-fn font_weight_validates_reacts_and_restores_from_source_and_asb() {
-    use aside_vm::snapshot::SnapshotBudget;
-
+fn font_weight_validates_and_reacts_from_source_and_asb() {
     let code = r#"
     fn opening() {
         let state = model({weight: 600});
@@ -597,47 +543,23 @@ fn font_weight_validates_reacts_and_restores_from_source_and_asb() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
         assert_weight(&vm, 600.);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        for (session, vm) in [
-            (&mut session, &mut vm),
-            (&mut restored_session, &mut restored),
-        ] {
+        let (session, vm) = (&mut session, &mut vm);
+        models::drive(vm, session, true);
+        assert_weight(vm, 600.);
+        let button = vm
+            .stage()
+            .nodes()
+            .find(|node| {
+                matches!(
+                    &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
+                )
+            })
+            .unwrap()
+            .id;
+        for expected in [450.5, 600.] {
+            assert!(vm.click(session, button).unwrap());
             models::drive(vm, session, true);
-            assert_weight(vm, 600.);
-            let button = vm
-                .stage()
-                .nodes()
-                .find(|node| {
-                    matches!(
-                        &node.kind, NodeKind::Button { label: Some(label), .. } if label == "toggle"
-                    )
-                })
-                .unwrap()
-                .id;
-            for expected in [450.5, 600.] {
-                assert!(vm.click(session, button).unwrap());
-                models::drive(vm, session, true);
-                assert_weight(vm, expected);
-            }
+            assert_weight(vm, expected);
         }
     }
 }

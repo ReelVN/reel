@@ -1,29 +1,5 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::{frame::ImageColorAdjustment, stage::NodeKind};
-
-fn restore(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
 
 fn adjustment(vm: &SessionVm, image: bool) -> ImageColorAdjustment {
     vm.stage()
@@ -78,7 +54,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
-fn layered_images_use_shared_image_defaults_and_keep_slots_across_restore_and_updates() {
+fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
     use reel_ui::kurbo::Rect;
     let code = r#"fn opening() {
         let state=model({changed:false});
@@ -93,7 +69,7 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_restore_and_up
         state.changed=true;
         narrator("custom fields");
         state.changed=false;
-        narrator("restored defaults");
+        narrator("defaults");
     }"#;
     let image = |vm: &SessionVm| {
         vm.stage().nodes().find(|node|matches!(&node.kind,NodeKind::Image {source,..} if source.key()=="still.png")).unwrap().clone()
@@ -116,8 +92,7 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_restore_and_up
         assert_eq!(sampling, reel_ui::peniko::ImageQuality::Medium);
         assert_eq!(initial.props.x, 7.);
         assert_eq!(initial.props.width, Some(80.));
-        (session, vm) = restore(&session, &mut vm);
-        let restored_id = image(&vm).id;
+        let initial_id = initial.id;
         for changed in [true, false] {
             let id = session.view().interaction.unwrap().id();
             for _ in 0..2 {
@@ -127,7 +102,7 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_restore_and_up
             }
             drive(&mut vm, &mut session);
             let current = image(&vm);
-            assert_eq!(current.id, restored_id);
+            assert_eq!(current.id, initial_id);
             let NodeKind::Image {
                 adjustment,
                 source_rect,
@@ -214,14 +189,11 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
         if let Some(face) = face {
             assert_eq!(*ids.get_or_insert((body.id, face.id)), (body.id, face.id));
         }
-        if index == 1 {
-            (session, vm) = restore(&session, &mut vm);
-        }
     }
 }
 
 #[test]
-fn image_colors_validate_atomically_bind_and_restore_for_images_and_video() {
+fn image_colors_validate_atomically_and_bind_for_images_and_video() {
     let code = r#"fn opening() {
         let state=model({saturation:0.5});
         let p=image("still.png"); let v=video("movie.mp4");
@@ -242,11 +214,11 @@ fn image_colors_validate_atomically_bind_and_restore_for_images_and_video() {
             throw "failed colors changed previous values";
         }
         stage.replace(row(){p;v;});
-        narrator("before restore");
+        narrator("before update");
         state.saturation=0;
         p.with(brightness:1,color_offset:0);
         v.saturation=2;
-        narrator("after restore");
+        narrator("after update");
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
@@ -267,8 +239,6 @@ fn image_colors_validate_atomically_bind_and_restore_for_images_and_video() {
                 offset: [0., 0.2, 0.]
             }
         );
-        (session, vm) = restore(&session, &mut vm);
-        assert_eq!(adjustment(&vm, true).gain, [2., 0.5, 1.]);
         let id = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session
@@ -288,7 +258,7 @@ fn image_colors_validate_atomically_bind_and_restore_for_images_and_video() {
 }
 
 #[test]
-fn image_source_rect_binds_validates_and_restores_from_source_and_asb() {
+fn image_source_rect_binds_and_validates_from_source_and_asb() {
     use reel_ui::kurbo::Rect;
     let code = r#"fn opening() {
         let frames=[(0,0,64,64),(64,0,64,64)];
@@ -325,8 +295,6 @@ fn image_source_rect_binds_validates_and_restores_from_source_and_asb() {
         ];
         assert_eq!(rectangles(&vm), expected);
         let identities = vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>();
-        (session, vm) = restore(&session, &mut vm);
-        assert_eq!(rectangles(&vm), expected);
         let id = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session

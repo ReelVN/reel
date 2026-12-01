@@ -110,18 +110,11 @@ fn box_style_source_asb_defaults_binding_writes_and_atomic_configuration_failure
         assert_eq!((p.border_width, p.corner_radius), (1000., 1000.));
         assert_eq!(p.border_color, [0x11, 0x22, 0x33, 0x44]);
         assert_eq!((p.width, p.height, p.padding), (Some(80.), Some(30.), 3.));
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (1000., 1000.)
-        );
-        assert_eq!(props(&vm).border_color, [0x11, 0x22, 0x33, 0x44]);
     }
 }
 
 #[test]
-fn box_style_source_asb_tween_snapshot_completion_and_stop_preserve_bound_values() {
+fn box_style_source_asb_tween_completion_and_stop_preserve_bound_values() {
     let code = r##"fn opening() {
         let state=model({width:2,radius:4,color:"#8899aa"});
         let node=stack(width:80,height:40,padding:5,border_width:bind(state.width),
@@ -131,7 +124,7 @@ fn box_style_source_asb_tween_snapshot_completion_and_stop_preserve_bound_values
         narrator("moving");
         if await moving!="Completed" || state.width!=10 || state.radius!=20 {throw "tween endpoint";}
         node.with(border_color:"#010203");
-        if state.color!="#010203" {throw "restored color binding";}
+        if state.color!="#010203" {throw "updated color binding";}
         let stopped=tween(node,border_width:30,corner_radius:40,duration:2).run();
         narrator("stopping");
         stopped.stop();
@@ -154,13 +147,7 @@ fn box_style_source_asb_tween_snapshot_completion_and_stop_preserve_bound_values
             (6., 12.)
         );
         assert_eq!(props(&vm).border_color, [0x88, 0x99, 0xaa, 255]);
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
         assert_eq!(vm.stage().root(), Some(id));
-        assert_eq!(
-            (props(&vm).border_width, props(&vm).corner_radius),
-            (6., 12.)
-        );
         activities::advance_clock(&mut vm, &session, 2., 64);
         vm.sync_stage(&session).unwrap();
         assert_eq!(
@@ -223,7 +210,7 @@ fn box_style_schema_exposes_typed_writes_and_numeric_animation_targets() {
 }
 
 #[test]
-fn font_projection_reuses_text_and_tracks_binding_overrides_after_restore() {
+fn font_projection_reuses_text_and_tracks_binding_overrides() {
     use std::sync::Arc;
     let code = r#"fn opening() {
         let state=model({font:"明朝体, system-ui"});
@@ -238,7 +225,7 @@ fn font_projection_reuses_text_and_tracks_binding_overrides_after_restore() {
             page.override(node,{font:"temporary"});
             narrator("covered");
         });
-        narrator("restored");
+        narrator("updated");
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
@@ -252,9 +239,6 @@ fn font_projection_reuses_text_and_tracks_binding_overrides_after_restore() {
         advance(&mut vm, &mut session);
         assert_eq!(&*props(&vm).font, "黑体, system-ui");
         advance(&mut vm, &mut session);
-        assert_eq!(&*props(&vm).font, "temporary");
-        (session, vm) = scopes::restored(&mut vm, &session);
-        vm.sync_stage(&session).unwrap();
         assert_eq!(&*props(&vm).font, "temporary");
         advance(&mut vm, &mut session);
         assert_eq!(&*props(&vm).font, "黑体, system-ui");

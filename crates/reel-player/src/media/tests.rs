@@ -886,21 +886,17 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
 }
 
 #[test]
-fn bounded_audio_source_and_asb_restore_real_transport_and_queue_endpoints() {
-    use aside_vm::snapshot::SnapshotBudget;
-    use reel_engine::{
-        InputAction, SessionIdentity,
-        aside::{SessionVm, snapshot::SessionSnapshot},
-    };
+fn bounded_audio_reaches_the_real_transport_and_queue_endpoints_in_source_and_asb() {
+    use reel_engine::InputAction;
     let text = r#"fn main() {
         let sound = audio.play("assets/chime.wav", start: 0.04, end: 0.08, rate: 0.5);
         audio.queue(sound, "assets/chime.wav", start: 0.02, end: 0.12);
         sound.pause();
         audio.rate(sound, 2, duration: 0.04);
-        narrator("save bounded audio");
-        if sound.position() != 0.04 { throw "restored absolute position"; }
+        narrator("advance bounded audio");
+        if sound.position() != 0.04 { throw "paused absolute position"; }
         sound.resume();
-        if await sound != "Completed" || sound.position() != 0.12 { throw "restored queue end"; }
+        if await sound != "Completed" || sound.position() != 0.12 { throw "queued absolute endpoint"; }
         if await sound != "Completed" { throw "terminal replay"; }
     }"#;
     for binary in [false, true] {
@@ -922,75 +918,25 @@ fn bounded_audio_source_and_asb_restore_real_transport_and_queue_endpoints() {
         .unwrap()
         .with_media(Box::new(backend))
         .unwrap();
-        let mut original = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver);
         until(|| {
-            original.tick(SliceBudget::default(), || 0).unwrap();
-            assert_eq!(original.driver().state(), StoryState::Running);
+            runtime.tick(SliceBudget::default(), || 0).unwrap();
+            assert_eq!(runtime.driver().state(), StoryState::Running);
             assert_eq!(
                 output.render(),
                 0.,
                 "paused initial batch must remain silent"
             );
-            original
-                .driver()
-                .ui()
-                .session()
-                .view()
-                .interaction
-                .is_some()
-                && pcm.usage().bytes > 0
+            runtime.driver().ui().session().view().interaction.is_some() && pcm.usage().bytes > 0
         });
-        let live = original.driver();
-        let mut capture = live.snapshot_begin().unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = SessionSnapshot::decode(&bytes).unwrap();
-        let (backend, output) = rig();
-        let restored_pcm = backend.pcm.clone();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            live.adapter().vm().program().clone(),
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(2),
-                epoch: Epoch(2),
-            },
-            Default::default(),
-            Some(Box::new(backend)),
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (session, vm) = restore.finish().unwrap();
-        let mut restored = AsideSessionUi::restored(
-            session,
-            vm,
-            "en".into(),
-            live.ui().assets(),
-            live.initializer(),
-            live.entry_function(),
-            live.catalogs(),
-        )
-        .unwrap();
-        while !restored
-            .prepare_restored(SliceBudget::default(), &mut || 0)
-            .unwrap()
-        {}
-        restored.resume_media();
-        original.close().unwrap();
-        until(|| {
-            original.tick(SliceBudget::default(), || 0).unwrap();
-            original.close_complete()
-        });
-        assert_eq!(pcm.usage().bytes, 0);
-        let session = restored.ui_mut().session_mut();
+        let session = runtime.driver_mut().unwrap().ui_mut().session_mut();
         let interaction = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session
                 .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
                 .unwrap();
         }
-        let mut runtime = StoryRuntime::new(restored);
+        runtime.wake_input();
         let mut peak = 0_f32;
         until(|| {
             peak = peak.max(output.render());
@@ -1006,7 +952,12 @@ fn bounded_audio_source_and_asb_restore_real_transport_and_queue_endpoints() {
             runtime.driver().state() == StoryState::Finished && !runtime.needs_tick()
         });
         assert!(peak > 0.1);
-        assert_eq!(restored_pcm.usage().bytes, 0);
+        runtime.close().unwrap();
+        until(|| {
+            runtime.tick(SliceBudget::default(), || 0).unwrap();
+            runtime.close_complete()
+        });
+        assert_eq!(pcm.usage().bytes, 0);
     }
 }
 

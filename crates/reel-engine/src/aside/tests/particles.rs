@@ -2,7 +2,7 @@ use super::*;
 use reel_ui::stage::{NodeKind, particles::ParticleNode};
 
 #[test]
-fn particle_size_scale_preserves_trajectories_bindings_pause_and_restore_source_asb() {
+fn particle_size_scale_preserves_trajectories_bindings_and_pause_source_asb() {
     let code = r#"use std::math::curve;
         fn opening() {
             let state = model({scale: 1});
@@ -33,7 +33,6 @@ fn particle_size_scale_preserves_trajectories_bindings_pause_and_restore_source_
             expected.size *= 0.5;
             assert_eq!(expected, *actual);
         }
-        (session, vm) = scopes::restored(&mut vm, &session);
         activities::advance_clock(&mut vm, &session, 8., 32);
         assert_eq!(batch(&vm).samples().collect::<Vec<_>>(), half);
         dialogue(&mut vm, &mut session);
@@ -64,7 +63,7 @@ fn particle_size_scale_preserves_trajectories_bindings_pause_and_restore_source_
 }
 
 #[test]
-fn particle_envelope_radial_motion_prewarm_pause_and_restore() {
+fn particle_envelope_radial_motion_prewarm_and_pause() {
     let code = r#"use std::math::curve;
         fn opening() {
             let p = particles("spark.png", seed: 42);
@@ -103,7 +102,8 @@ fn particle_envelope_radial_motion_prewarm_pause_and_restore() {
         } else {
             canonical = Some(sprites);
         }
-        let (mut split_session, mut split) = scopes::restored(&mut vm, &session);
+        let (mut split_session, mut split) = models::prepared(code, encoded);
+        models::drive(&mut split, &mut split_session, false);
         for tick in 1..=60 {
             activities::advance_clock(&mut split, &split_session, f64::from(tick) / 60., 32);
         }
@@ -114,7 +114,6 @@ fn particle_envelope_radial_motion_prewarm_pause_and_restore() {
         );
         dialogue(&mut split, &mut split_session);
         let paused = batch(&split).samples().collect::<Vec<_>>();
-        (split_session, split) = scopes::restored(&mut split, &split_session);
         activities::advance_clock(&mut split, &split_session, 8., 32);
         assert_eq!(paused, batch(&split).samples().collect::<Vec<_>>());
         dialogue(&mut split, &mut split_session);
@@ -126,7 +125,7 @@ fn particle_envelope_radial_motion_prewarm_pause_and_restore() {
 }
 
 #[test]
-fn is_checked_node_keeps_particle_type_in_owned_task_after_restore() {
+fn is_checked_node_keeps_particle_type_in_owned_task() {
     let code = r#"use reel::types::{Node,ParticlesNode};
         fn spray(node:Node) {
             if node is ParticlesNode {
@@ -148,7 +147,6 @@ fn is_checked_node_keeps_particle_type_in_owned_task_after_restore() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(batch(&vm).samples().count(), 1);
-        (session, vm) = scopes::restored(&mut vm, &session);
         dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 1., 64);
         models::drive(&mut vm, &mut session, false);
@@ -229,8 +227,7 @@ fn particle_fade_publishes_middle_frames_without_restarting_owner_maintenance() 
     }
 }
 #[test]
-fn restored_paused_particle_owner_retires_without_advancing_time() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn paused_particle_owner_retires_without_advancing_time() {
     let code = r#"fn opening() {
         let old=stack();old.remove();
         let p=particles("spark.png");stage.replace(p);
@@ -240,33 +237,13 @@ fn restored_paused_particle_owner_retires_without_advancing_time() {
         owner.remove();
         let mut cancelled=false;
         try {await flight;} catch error {cancelled=true;}
-        if !cancelled {throw "restored owner survived";}
+        if !cancelled {throw "vm owner survived";}
         narrator("cancelled");
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         assert!(!vm.activities_need_time());
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(91),
-                epoch: Epoch(12),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         dialogue(&mut vm, &mut session);
         assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="cancelled"));
@@ -540,8 +517,7 @@ fn particle_scope_and_owner_cancel_only_their_batches() {
 }
 
 #[test]
-fn particle_snapshot_restores_overlap_pause_and_next_seed() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn particles_keep_overlap_pause_and_next_seed() {
     let code = r#"fn opening() {
         let p=particles("spark.png", seed:42,width:100,height:30); stage.replace(p);
         let a=emit(p,burst:80,lifetime:1,lifetime_spread:0.5,size_end:0);
@@ -552,7 +528,7 @@ fn particle_snapshot_restores_overlap_pause_and_next_seed() {
         emit(p,burst:11,lifetime:1,lifetime_spread:0.2,x:-2.5,y:12);
         narrator("third");
         a.stop(); b.resume();
-        if await b != "Completed" { throw "restored terminal"; }
+        if await b != "Completed" { throw "vm terminal"; }
         stage.replace(text("done"));
     }"#;
     for encoded in [false, true] {
@@ -560,57 +536,23 @@ fn particle_snapshot_restores_overlap_pause_and_next_seed() {
         models::drive(&mut vm, &mut session, false);
         let partial = vm.advance_time(&session, 0.2, 1).unwrap();
         assert!(partial.pending);
-        assert!(
-            vm.snapshot_begin(&session).is_err(),
-            "capture waits for complete particle maintenance"
-        );
         activities::advance_clock(&mut vm, &session, 0.2, 1);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(91),
-                epoch: Epoch(12),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut rs, mut rv) = restore.finish().unwrap();
-        assert_eq!(
-            batch(&vm).samples().collect::<Vec<_>>(),
-            batch(&rv).samples().collect::<Vec<_>>()
+        let (s, v) = (&mut session, &mut vm);
+        activities::advance_clock(v, s, 0.5, 1);
+        dialogue(v, s);
+        assert_eq!(batch(v).batches.len(), 3);
+        assert_eq!(batch(v).batches[2].sequence, 3);
+        assert_eq!(batch(v).batches[2].frame.extent, [300., 30.]);
+        assert_eq!(batch(v).batches[2].frame.origin, [-2.5, 12.]);
+        let (s, v) = (&mut session, &mut vm);
+        dialogue(v, s);
+        activities::advance_clock(v, s, 3., 1);
+        models::drive(v, s, false);
+        assert!(
+            v.stage()
+                .nodes()
+                .any(|n| n.kind == NodeKind::Text("done".into()))
         );
-        for (s, v) in [(&mut session, &mut vm), (&mut rs, &mut rv)] {
-            activities::advance_clock(v, s, 0.5, 1);
-            dialogue(v, s);
-            assert_eq!(batch(v).batches.len(), 3);
-            assert_eq!(batch(v).batches[2].sequence, 3);
-            assert_eq!(batch(v).batches[2].frame.extent, [300., 30.]);
-            assert_eq!(batch(v).batches[2].frame.origin, [-2.5, 12.]);
-        }
-        assert_eq!(
-            batch(&vm).samples().collect::<Vec<_>>(),
-            batch(&rv).samples().collect::<Vec<_>>()
-        );
-        for (s, v) in [(&mut session, &mut vm), (&mut rs, &mut rv)] {
-            dialogue(v, s);
-            activities::advance_clock(v, s, 3., 1);
-            models::drive(v, s, false);
-            assert!(
-                v.stage()
-                    .nodes()
-                    .any(|n| n.kind == NodeKind::Text("done".into()))
-            );
-        }
     }
 }
 
@@ -779,8 +721,7 @@ fn particle_repeated_small_emissions_cost_and_retirement() {
 }
 
 #[test]
-fn particle_restore_keeps_paint_order_after_emit_during_a_clock_slice() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn particle_keeps_paint_order_after_emit_during_a_clock_slice() {
     let code = r#"fn opening() {
         let p=particles("spark.png",seed:99); stage.replace(p);
         emit(p,burst:3,lifetime:2,velocity_x:100);
@@ -826,39 +767,18 @@ fn particle_restore_keeps_paint_order_after_emit_during_a_clock_slice() {
         vm.dispatch(&mut session, third, "en", NativeBudget::Exact(1))
             .unwrap();
         activities::advance_clock(&mut vm, &session, 0.2, 1);
-        let expected = batch(&vm).samples().collect::<Vec<_>>();
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image = capture.finish().unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(92),
-                epoch: Epoch(13),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut restored) = restore.finish().unwrap();
         assert_eq!(
-            batch(&restored)
+            batch(&vm)
                 .batches
                 .iter()
                 .map(|b| b.sequence)
                 .collect::<Vec<_>>(),
             [1, 2, 3]
         );
-        assert_eq!(batch(&restored).samples().collect::<Vec<_>>(), expected);
-        models::drive(&mut restored, &mut session, false);
+        models::drive(&mut vm, &mut session, false);
         assert!(session.view().interaction.is_some());
         assert_eq!(
-            batch(&restored).batches.len(),
+            batch(&vm).batches.len(),
             3,
             "ready native continuation does not emit again"
         );

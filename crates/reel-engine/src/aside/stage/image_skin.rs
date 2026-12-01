@@ -75,10 +75,10 @@ pub(super) fn is_skin(heap: &Heap, value: Value) -> bool {
 
 pub(super) fn binding(
     heap: &Heap,
-    shape: snapshot::Shape,
+    shape: shape::Shape,
     fields: Value,
 ) -> Result<Option<HeapHandle>, HeapError> {
-    if shape != snapshot::Shape::Image {
+    if shape != shape::Shape::Image {
         return Ok(None);
     }
     let value = heap.table_entry(fields, 0)?.1;

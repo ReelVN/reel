@@ -459,11 +459,9 @@ fn cursor_modal_focus_loss_and_cleared_presentation_withdraw_without_stale_reviv
 }
 
 #[test]
-fn cursor_snapshot_restores_subtree_and_owned_activity() {
+fn cursor_subtree_keeps_its_owned_activity_running() {
     use crate::aside_session::{AsideSessionUi, StoryProgress};
-    use aside_vm::snapshot::SnapshotBudget;
-    use reel_engine::SessionIdentity;
-    use reel_engine::aside::{SessionVm, SliceBudget, VmLimits};
+    use reel_engine::aside::{SliceBudget, VmLimits};
     fn drain(d: &mut AsideSessionUi) {
         for _ in 0..10000 {
             match d.tick(SliceBudget::default(), 32, || 0).unwrap() {
@@ -495,52 +493,17 @@ fn cursor_snapshot_restores_subtree_and_owned_activity() {
         .props
         .opacity;
     assert!((opacity - 0.6).abs() < 0.001);
-    let mut capture = live.snapshot_begin().unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = reel_engine::aside::snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        live.adapter().vm().program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(2),
-            epoch: Epoch(2),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (session, vm) = restore.finish().unwrap();
-    let mut restored = AsideSessionUi::restored(
-        session,
-        vm,
-        "en".into(),
-        live.ui().assets(),
-        live.initializer(),
-        live.entry_function(),
-        live.catalogs(),
-    )
-    .unwrap();
-    while !restored
-        .prepare_restored(SliceBudget::default(), &mut || 0)
-        .unwrap()
-    {}
-    drain(&mut restored);
-    assert!(restored.activities_need_time());
-    let pointer = restored
+    assert!(live.activities_need_time());
+    let pointer = live
         .adapter()
         .stage()
         .nodes()
         .find(|n| n.kind == NodeKind::Cursor)
         .unwrap();
     assert_eq!(pointer.children.len(), 1);
-    assert_eq!(pointer.props.opacity, opacity);
-    while restored.advance_time(0.75, 16).unwrap().pending {}
-    drain(&mut restored);
-    let value = restored
+    while live.advance_time(0.75, 16).unwrap().pending {}
+    drain(&mut live);
+    let value = live
         .adapter()
         .stage()
         .nodes()
@@ -550,7 +513,7 @@ fn cursor_snapshot_restores_subtree_and_owned_activity() {
         .opacity;
     assert!(
         value < opacity,
-        "restored activity continues from captured progress"
+        "the activity continues after another clock advance"
     );
 }
 

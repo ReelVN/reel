@@ -184,44 +184,8 @@ impl AsideSessionUi {
         }
         Ok(complete)
     }
-    #[cfg(test)]
-    pub(crate) fn snapshot_begin(
-        &self,
-    ) -> Result<reel_engine::aside::snapshot::SessionCapture<'_>, reel_engine::aside::AdapterError>
-    {
-        self.vm.snapshot_begin(self.ui.session())
-    }
     pub(crate) fn adapter_mut(&mut self) -> &mut SessionVm {
         &mut self.vm
-    }
-    #[cfg(test)]
-    pub(crate) fn restored(
-        session: Session,
-        mut vm: SessionVm,
-        locale: String,
-        assets: crate::assets::Assets,
-        initializer: source::StoryFunction,
-        entry_function: source::StoryFunction,
-        catalogs: crate::localization::CatalogIndex,
-    ) -> Result<Self, Error> {
-        let mut ui = SessionUi::new(session)?.with_assets(assets);
-        vm.set_asset_loader(Box::new(crate::assets::AssetDataLoader::new(ui.assets())))?;
-        ui.set_stage(vm.stage());
-        Ok(Self {
-            ui,
-            vm,
-            entry: None,
-            initializer,
-            entry_function,
-            awaiting_stage: false,
-            locale,
-            catalogs,
-            state: StoryState::Running,
-            host_failure: None,
-            transitions: Default::default(),
-            authored_stage_revision: 0,
-            restore_retried_collection: false,
-        })
     }
     pub(crate) fn locale(&self) -> &str {
         &self.locale
@@ -229,14 +193,6 @@ impl AsideSessionUi {
 
     pub(crate) fn catalogs(&self) -> crate::localization::CatalogIndex {
         self.catalogs.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn catalog_loader(&self) -> Box<dyn reel_engine::localization::CatalogLoader> {
-        Box::new(crate::localization::AssetCatalogLoader::new(
-            self.ui.assets(),
-            self.catalogs(),
-        ))
     }
 
     pub(crate) fn initializer(&self) -> source::StoryFunction {

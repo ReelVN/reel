@@ -1,28 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
-
-fn restore(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
 
 fn position(vm: &mut SessionVm, session: &Session) -> (f64, f64, Option<f64>) {
     vm.sync_stage(session).unwrap();
@@ -31,7 +7,7 @@ fn position(vm: &mut SessionVm, session: &Session) -> (f64, f64, Option<f64>) {
 }
 
 #[test]
-fn tween_custom_curve_shared_sampling_restore_and_controls() {
+fn tween_custom_curve_shared_sampling_and_controls() {
     let source = r#"use std::math::curve as scalar_curve;
     fn opening() {
         let curve=scalar_curve([
@@ -70,7 +46,6 @@ fn tween_custom_curve_shared_sampling_restore_and_controls() {
         }
         assert_eq!(vm.vm.heap().stats().chunk_allocations, chunks);
         assert_eq!(position(&mut vm, &session).0, 37.5);
-        (session, vm) = restore(&session, &mut vm);
         advance_dialogue(&mut vm, &mut session);
         advance_clock(&mut vm, &session, 5., 64);
         assert_eq!(position(&mut vm, &session).0, 37.5);
@@ -84,7 +59,7 @@ fn tween_custom_curve_shared_sampling_restore_and_controls() {
 }
 
 #[test]
-fn tween_from_dynamic_record_delayed_repeat_and_snapshot() {
+fn tween_from_dynamic_record_delayed_repeat() {
     let source = r#"fn opening() {
         let node=stack(x:7,y:3);stage.replace(node);
         let initial={x:0,width:10};
@@ -108,7 +83,6 @@ fn tween_from_dynamic_record_delayed_repeat_and_snapshot() {
         models::drive(&mut vm, &mut session, false);
         advance_clock(&mut vm, &session, 5., 1);
         assert_eq!(position(&mut vm, &session), (7., 3., None));
-        (session, vm) = restore(&session, &mut vm);
         advance_dialogue(&mut vm, &mut session);
         advance_clock(&mut vm, &session, 5.5, 1);
         advance_dialogue(&mut vm, &mut session);
@@ -116,7 +90,6 @@ fn tween_from_dynamic_record_delayed_repeat_and_snapshot() {
         assert_eq!(position(&mut vm, &session), (0., 13., Some(10.)));
         advance_clock(&mut vm, &session, 7., 1);
         assert_eq!(position(&mut vm, &session), (10., 18., Some(20.)));
-        (session, vm) = restore(&session, &mut vm);
         advance_clock(&mut vm, &session, 8., 1);
         assert_eq!(position(&mut vm, &session), (0., 23., Some(10.)));
         advance_clock(&mut vm, &session, 9., 1);

@@ -355,32 +355,6 @@ pub(super) fn initialize(
     }))
 }
 
-pub(super) fn restore(
-    heap: &mut Heap,
-    node: Value,
-    fields: Value,
-) -> Result<(NodeKind, Box<State>), AdapterError> {
-    let payload = heap.host_payload(node, NODE_SLOT)?;
-    let snapshot = heap.sequence_get(payload, CURRENT)?;
-    let mut definitions = Vec::new();
-    for i in 0..heap.sequence_len(snapshot)? {
-        let row = heap.sequence_get(snapshot, i)?;
-        definitions.push(ActionDefinition {
-            name: String::from_value(heap, heap.sequence_get(row, 0)?)?.into(),
-            bindings: read_controls(heap, heap.sequence_get(row, 1)?)?,
-        });
-    }
-    let bindings =
-        InputBindings::new(definitions).map_err(|_| AdapterError::Input("saved input bindings"))?;
-    heap.set_field(payload, RETIRING, Value::NULL)?;
-    let state = Box::new(State {
-        source: Source::read(heap, fields)?,
-        values: values(&bindings),
-        retiring: None,
-    });
-    Ok((kind(heap, fields, bindings)?, state))
-}
-
 pub(super) fn kind(
     heap: &Heap,
     fields: Value,

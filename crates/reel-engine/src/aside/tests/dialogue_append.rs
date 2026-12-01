@@ -1,30 +1,5 @@
 use super::*;
 use crate::{InputOutcome, InteractionView};
-use aside_vm::snapshot::SnapshotBudget;
-
-fn restored(session: &Session, vm: &mut SessionVm, epoch: u64) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let progress = session.read_progress().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(epoch),
-        },
-        progress,
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
 
 fn advance(session: &mut Session) {
     let id = session.view().interaction.unwrap().id();
@@ -178,7 +153,7 @@ fn dialogue_append_wait_handles_allocate_only_the_host_and_own_fields_table() {
 }
 
 #[test]
-fn dialogue_append_source_asb_checkpoints_history_prefix_and_restore() {
+fn dialogue_append_source_asb_preserves_history_prefix_and_pending_advance() {
     let code = r#"
     fn opening() {
         let d = game.dialogue(); let history = game.history();
@@ -227,7 +202,6 @@ fn dialogue_append_source_asb_checkpoints_history_prefix_and_restore() {
             InputOutcome::Pending
         );
         assert!(session.take_completion().is_none());
-        (session, vm) = restored(&session, &mut vm, 20);
         vm.advance_time(&session, 1.0, 10000).unwrap();
         models::drive(&mut vm, &mut session, true);
         let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
@@ -237,7 +211,6 @@ fn dialogue_append_source_asb_checkpoints_history_prefix_and_restore() {
         assert_eq!(d.lines()[0].visible_text(), "A");
         assert!(d.awaiting_advance());
         assert_eq!(session.view().history[0].lines()[0].resolved_text(), "Ae");
-        (session, vm) = restored(&session, &mut vm, 21);
         advance(&mut session);
         models::drive(&mut vm, &mut session, true);
         let Some(InteractionView::Dialogue(d)) = session.view().interaction else {
@@ -298,9 +271,6 @@ fn dialogue_clear_completed_adv_nvl_history_and_snapshot() {
         models::drive(&mut vm, &mut session, true);
         assert!(session.view().interaction.is_none());
         assert_eq!(session.view().history.len(), 1);
-        assert_no_old_body(&vm, "Old body");
-        (session, vm) = restored(&session, &mut vm, 30);
-        models::drive(&mut vm, &mut session, true);
         assert_no_old_body(&vm, "Old body");
         assert!(
             vm.stage()
@@ -376,9 +346,6 @@ fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
             .unwrap();
         models::drive(&mut vm, &mut session, true);
         assert_no_old_body(&vm, "Waiting body");
-        (session, vm) = restored(&session, &mut vm, 31);
-        models::drive(&mut vm, &mut session, true);
-        assert_no_old_body(&vm, "Waiting body");
         advance(&mut session);
         models::drive(&mut vm, &mut session, true);
         assert!(
@@ -391,7 +358,7 @@ fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
 }
 
 #[test]
-fn dialogue_clear_open_speech_append_restores_same_rows_and_new_dialogue_retires_handle() {
+fn dialogue_clear_open_speech_append_retains_rows_and_new_dialogue_retires_handle() {
     let code = format!(
         r#"{CLEAR_ASSERTIONS}
         fn opening() {{
@@ -429,8 +396,6 @@ fn dialogue_clear_open_speech_append_restores_same_rows_and_new_dialogue_retires
         let (mut session, mut vm) = models::prepared(&code, encoded);
         models::drive(&mut vm, &mut session, true);
         assert_no_old_body(&vm, "First");
-        (session, vm) = restored(&session, &mut vm, 32);
-        models::drive(&mut vm, &mut session, true);
         let append = vm
             .stage()
             .nodes()

@@ -2,7 +2,7 @@
 use super::{FieldIndex, Schema};
 use crate::aside::{
     AdapterError, NativeBudget,
-    stage::{NodeProperty, StageBinding, snapshot::Shape},
+    stage::{NodeProperty, StageBinding, shape::Shape},
 };
 use aside_host::PropertySchema;
 use aside_vm::executor::FaultKind;

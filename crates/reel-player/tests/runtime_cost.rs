@@ -1,8 +1,8 @@
 //! Host-side distribution costs with optional ordinary rendering.
-use aside_vm::{GcPhase, snapshot::SnapshotBudget};
+use aside_vm::GcPhase;
 use reel_engine::{
-    Epoch, Session, SessionId, SessionIdentity,
-    aside::{SessionVm, SliceBudget, VmLimits},
+    Epoch, Session, SessionId,
+    aside::{SliceBudget, VmLimits},
 };
 use reel_player::{aside_session::AsideSessionUi, story_runtime::StoryRuntime};
 use std::time::Instant;
@@ -827,84 +827,5 @@ fn runtime_cost() {
     assert!(
         after.collections - before.collections < 20,
         "low-allocation wakeups repeatedly scanned the retained graph"
-    );
-
-    let driver = runtime.driver();
-    let program = driver.adapter().vm().program().clone();
-    let start = Instant::now();
-    let ((mut image, begin_ns, finish_ns, steps, max_ns), allocation) = measure(|| {
-        let begin = Instant::now();
-        let mut capture = driver
-            .adapter()
-            .snapshot_begin(driver.ui().session())
-            .unwrap();
-        let begin_ns = begin.elapsed().as_nanos();
-        let mut max_ns = 0;
-        let mut steps = 0;
-        loop {
-            let slice = Instant::now();
-            let progress = capture.step(SnapshotBudget { units: 256 }).unwrap();
-            max_ns = max_ns.max(slice.elapsed().as_nanos());
-            steps += 1;
-            if progress.complete {
-                break;
-            }
-        }
-        let finish = Instant::now();
-        let image = capture.finish().unwrap();
-        (image, begin_ns, finish.elapsed().as_nanos(), steps, max_ns)
-    });
-    eprintln!(
-        "capture,rows={rows},elapsed_ns={},begin_ns={begin_ns},finish_ns={finish_ns},steps={steps},max_slice_ns={max_ns},allocated_bytes={},live_delta_bytes={},peak_delta_bytes={}",
-        start.elapsed().as_nanos(),
-        allocation.bytes_total,
-        allocation.bytes_current,
-        allocation.bytes_max
-    );
-    let start = Instant::now();
-    let ((restored, begin_ns, finish_ns, steps, max_ns), allocation) = measure(|| {
-        let begin = Instant::now();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(92),
-                epoch: Epoch(2),
-            },
-            Default::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        let begin_ns = begin.elapsed().as_nanos();
-        let mut max_ns = 0;
-        let mut steps = 0;
-        loop {
-            let slice = Instant::now();
-            let progress = restore.step(SnapshotBudget { units: 256 }).unwrap();
-            max_ns = max_ns.max(slice.elapsed().as_nanos());
-            steps += 1;
-            if progress.complete {
-                break;
-            }
-        }
-        let finish = Instant::now();
-        let (_session, restored) = restore.finish().unwrap();
-        (
-            restored,
-            begin_ns,
-            finish.elapsed().as_nanos(),
-            steps,
-            max_ns,
-        )
-    });
-    eprintln!(
-        "restore,rows={rows},elapsed_ns={},begin_ns={begin_ns},finish_ns={finish_ns},steps={steps},max_slice_ns={max_ns},allocated_bytes={},live_delta_bytes={},peak_delta_bytes={},candidate_charged_bytes={}",
-        start.elapsed().as_nanos(),
-        allocation.bytes_total,
-        allocation.bytes_current,
-        allocation.bytes_max,
-        restored.vm().heap().stats().charged_bytes
     );
 }

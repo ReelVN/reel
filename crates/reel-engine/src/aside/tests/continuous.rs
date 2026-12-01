@@ -100,7 +100,7 @@ fn clock_next_pause_resume_and_stop_settle_waits() {
 }
 
 #[test]
-fn clock_next_restores_pending_wait_and_owner_retirement_cancels_it() {
+fn clock_next_resumes_wait_and_owner_retirement_cancels_it() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(
             r#"
@@ -120,36 +120,6 @@ fn clock_next_restores_pending_wait_and_owner_retirement_cancels_it() {
         );
         models::drive(&mut vm, &mut session, false);
         activities::advance_clock(&mut vm, &session, 0.2, 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(marker(&vm, "position"), 2.);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture
-            .step(aside_vm::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            crate::SessionIdentity {
-                session_id: SessionId(42),
-                epoch: Epoch(2),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore
-            .step(aside_vm::snapshot::SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         models::drive(&mut vm, &mut session, false);
         assert_eq!(marker(&vm, "position"), 2.);
         activities::advance_clock(&mut vm, &session, 0.5, 1);

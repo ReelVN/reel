@@ -5,7 +5,6 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use unic_langid::LanguageIdentifier;
 
 pub struct Catalog {
-    source: String,
     locale: LanguageIdentifier,
     resource: Arc<FluentResource>,
     bundle: FluentBundle<Arc<FluentResource>>,
@@ -59,7 +58,6 @@ impl Catalog {
             resource,
             bundle,
             static_messages,
-            source: source.into(),
         })
     }
 
@@ -154,15 +152,6 @@ impl Default for Localization {
     }
 }
 impl Localization {
-    pub(crate) fn sources(&self) -> impl Iterator<Item = (String, String, bool)> + '_ {
-        self.catalogs.values().map(|entry| {
-            (
-                entry.catalog.locale.to_string(),
-                entry.catalog.source.clone(),
-                entry.pinned,
-            )
-        })
-    }
     pub fn locale(&self) -> &LanguageIdentifier {
         &self.locale
     }

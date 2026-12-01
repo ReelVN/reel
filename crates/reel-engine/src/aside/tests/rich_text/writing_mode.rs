@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 
 fn drive(vm: &mut SessionVm, session: &mut Session) {
     for _ in 0..100_000 {
@@ -40,7 +39,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
-fn writing_mode_source_asb_validation_bindings_configuration_and_snapshot() {
+fn writing_mode_source_asb_validation_bindings_configuration() {
     let code = r#"
     fn dynamic(value) { value }
     fn opening() {
@@ -101,50 +100,25 @@ fn writing_mode_source_asb_validation_bindings_configuration_and_snapshot() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         drive(&mut vm, &mut session);
         assert_modes(&vm, reel_ui::WritingMode::VerticalRl);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut restored_session, mut restored) = restore.finish().unwrap();
-        for (session, vm) in [
-            (&mut session, &mut vm),
-            (&mut restored_session, &mut restored),
+        let (session, vm) = (&mut session, &mut vm);
+        drive(vm, session);
+        assert_modes(vm, reel_ui::WritingMode::VerticalRl);
+        let button = vm
+            .stage()
+            .nodes()
+            .find(|node| {
+                matches!(&node.kind,
+            NodeKind::Button {label: Some(label), ..} if label == "toggle")
+            })
+            .unwrap()
+            .id;
+        for mode in [
+            reel_ui::WritingMode::VerticalLr,
+            reel_ui::WritingMode::VerticalRl,
         ] {
+            assert!(vm.click(session, button).unwrap());
             drive(vm, session);
-            assert_modes(vm, reel_ui::WritingMode::VerticalRl);
-            let button = vm
-                .stage()
-                .nodes()
-                .find(|node| {
-                    matches!(&node.kind,
-                NodeKind::Button {label: Some(label), ..} if label == "toggle")
-                })
-                .unwrap()
-                .id;
-            for mode in [
-                reel_ui::WritingMode::VerticalLr,
-                reel_ui::WritingMode::VerticalRl,
-            ] {
-                assert!(vm.click(session, button).unwrap());
-                drive(vm, session);
-                assert_modes(vm, mode);
-            }
+            assert_modes(vm, mode);
         }
     }
 }

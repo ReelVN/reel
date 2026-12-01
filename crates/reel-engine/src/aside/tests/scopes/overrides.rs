@@ -17,7 +17,7 @@ fn panel(vm: &SessionVm) -> &reel_ui::stage::StageNode {
 }
 
 #[test]
-fn scope_override_layers_preserve_latest_base_derive_null_and_snapshot() {
+fn scope_override_layers_preserve_latest_base_derive_and_null() {
     let code = r#"fn opening() {
         let data=model({x:3,width:80,alpha:0.8});
         let panel=text("covered",x:derive(|| data.x*2),width:bind(data.width),opacity:0.9);
@@ -52,7 +52,6 @@ fn scope_override_layers_preserve_latest_base_derive_null_and_snapshot() {
         ] {
             let props = &panel(&vm).props;
             assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
-            (session, vm) = restored(&mut vm, &session);
             let props = &panel(&vm).props;
             assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
             advance(&mut vm, &mut session);
@@ -109,7 +108,6 @@ fn scope_override_target_retirement_and_task_cancellation_release_layers() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        (session, vm) = restored(&mut vm, &session);
         advance(&mut vm, &mut session);
         assert!(vm.scopes.live.is_empty());
         assert!(!vm.activities.has_active());
@@ -118,7 +116,7 @@ fn scope_override_target_retirement_and_task_cancellation_release_layers() {
 }
 
 #[test]
-fn scope_override_independent_and_hidden_animations_continue_after_restore() {
+fn scope_override_independent_and_hidden_animations_continue_during_scope() {
     let code = r#"fn opening() {
         let panel=text("covered",x:0); stage.replace(panel);
         let base=tween(panel,x:100,duration:10).run();
@@ -144,8 +142,7 @@ fn scope_override_independent_and_hidden_animations_continue_after_restore() {
         super::super::activities::advance_clock(&mut vm, &session, 2., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!(panel(&vm).props.x, 420.);
-        (session, vm) = restored(&mut vm, &session);
-        // The captured activity clock remains at two seconds.
+        // The activity clock remains at two seconds.
         super::super::activities::advance_clock(&mut vm, &session, 5., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!(panel(&vm).props.x, 450.);
@@ -207,7 +204,6 @@ fn scope_override_hidden_choice_tracks_base_and_cancel_exposes_current_state() {
         drive(&mut vm, &mut session, false);
         for _ in 0..3 {
             assert!(!panel(&vm).props.visible);
-            (session, vm) = restored(&mut vm, &session);
             assert!(!panel(&vm).props.visible);
             advance(&mut vm, &mut session);
         }
@@ -313,7 +309,6 @@ fn scope_override_fault_and_owner_cancellation_unwind_to_latest_layer() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        (session, vm) = restored(&mut vm, &session);
         advance(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 10.);
         advance(&mut vm, &mut session);

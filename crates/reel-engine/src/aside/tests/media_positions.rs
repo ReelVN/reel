@@ -1,6 +1,5 @@
 use super::*;
 use crate::{audio::*, media::*, video::*};
-use aside_vm::snapshot::SnapshotBudget;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -300,7 +299,7 @@ fn source_types_playback_and_position_cues_use_real_audio_and_video_handles() {
 }
 
 #[test]
-fn initially_paused_media_seeks_restores_and_resumes_shared_activity() {
+fn initially_paused_media_seeks_and_resumes_shared_activity() {
     for encoded in [false, true] {
         for video in [false, true] {
             let start = if video {
@@ -319,7 +318,7 @@ fn initially_paused_media_seeks_restores_and_resumes_shared_activity() {
                 let reached=media.at(2);
                 if !(await reached) {{throw "paused seek";}}
                 narrator("paused");
-                if media!=alias || alias.position()!=2 || !(await reached) {{throw "restored paused state";}}
+                if media!=alias || alias.position()!=2 || !(await reached) {{throw "shared paused state";}}
                 media.resume();
                 narrator("resumed");
                 media.stop();
@@ -337,88 +336,18 @@ fn initially_paused_media_seeks_restores_and_resumes_shared_activity() {
                 MediaPlayback::Video(p) => p.paused,
             };
             assert!(paused(&host));
-            let program = vm.vm.program().clone();
-            let mut capture = vm.snapshot_begin(&session).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let mut image =
-                snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                    .unwrap();
-            let restored = Host::default();
-            let mut restore = SessionVm::restore_begin(
-                &mut image,
-                program,
-                VmLimits::default(),
-                SessionIdentity {
-                    session_id: SessionId(45),
-                    epoch: Epoch(23),
-                },
-                crate::ReadProgress::default(),
-                Some(Box::new(restored.clone())),
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let (mut session, mut vm) = restore.finish().unwrap();
-            assert!(paused(&restored));
             flush(&mut vm, &mut session, 20.);
-            assert_eq!(restored.position(MediaId(1)), Some(Duration::from_secs(2)));
+            assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
             say(&mut session);
             flush(&mut vm, &mut session, 20.);
             dialogue(&session, "resumed");
-            assert!(!paused(&restored));
+            assert!(!paused(&host));
             say(&mut session);
             flush(&mut vm, &mut session, 20.);
             dialogue(&session, "done");
         }
     }
 }
-#[test]
-fn capture_keeps_its_initial_media_position_while_live_playback_advances() {
-    for video in [false, true] {
-        let start = if video {
-            r#"let movie=video("track");root.add(movie);let media=movie.play(start:3);"#
-        } else {
-            r#"let media=audio.play("track",start:3);"#
-        };
-        let source = format!(
-            r#"fn opening() {{let root=stack();stage.replace(root);{start}narrator("playing");}}"#
-        );
-        let (mut session, mut vm) = models::prepared(&source, true);
-        let live = Host::default();
-        vm.set_media(Box::new(live.clone())).unwrap();
-        flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "playing");
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        live.set(0, 9., None);
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image = capture.finish().unwrap();
-        let restored = Host::default();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(45),
-                epoch: Epoch(24),
-            },
-            crate::ReadProgress::default(),
-            Some(Box::new(restored.clone())),
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let _restored_session = restore.finish().unwrap();
-        assert_eq!(live.position(MediaId(1)), Some(Duration::from_secs(9)));
-        assert_eq!(restored.position(MediaId(1)), Some(Duration::from_secs(3)));
-        let paused = match &restored.0.borrow()[0] {
-            MediaPlayback::Audio(value) => value.paused,
-            MediaPlayback::Video(value) => value.paused,
-        };
-        assert!(!paused);
-    }
-}
-
 pub(super) fn flush(vm: &mut SessionVm, session: &mut Session, seconds: f64) {
     for _ in 0..10 {
         vm.maintain_media().unwrap();
@@ -596,67 +525,34 @@ fn owner_retirement_and_waiter_cancellation_preserve_shared_sound() {
         flush(&mut vm, &mut session, 0.1);
         dialogue(&session, "alive");
         assert!(matches!(&host.0.borrow()[0],MediaPlayback::Audio(e) if e.result.is_none()));
-        assert!(
-            !vm.media
-                .snapshot_records()
-                .unwrap()
-                .any(|record| matches!(record.unwrap().part, snapshot::Part::MediaCue))
-        );
     }
 }
 
 #[test]
-fn pending_cue_snapshot_preserves_shared_media_and_completed_result() {
+fn seeking_preserves_shared_media_and_completed_cue_results() {
     let source = r#"fn opening() {
         let media=audio.play("track");
         let alias=media;
         let reached=media.at(0);
         let cue=media.at(2);
         narrator("save");
-        if alias!=media || !(await reached) {throw "restored identity/result";}
+        if alias!=media || !(await reached) {throw "shared identity/result";}
         alias.seek(2);
-        if !(await cue) || !(await cue) {throw "restored pending cue";}
+        if !(await cue) || !(await cue) {throw "pending cue";}
         media.seek(0);
-        if !(await reached) || !(await cue) {throw "restored result rewound";}
-        narrator("restored");
+        if !(await reached) || !(await cue) {throw "result rewound";}
+        narrator("done");
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(source, encoded);
-        vm.set_media(Box::new(Host::default())).unwrap();
+        let host = Host::default();
+        vm.set_media(Box::new(host.clone())).unwrap();
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "save");
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
-                .unwrap();
-        let host = Host::default();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(30),
-            },
-            crate::ReadProgress::default(),
-            Some(Box::new(host.clone())),
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         say(&mut session);
         flush(&mut vm, &mut session, 0.);
-        dialogue(&session, "restored");
+        dialogue(&session, "done");
         assert_eq!(host.0.borrow().len(), 1);
-        assert!(
-            !vm.media
-                .snapshot_records()
-                .unwrap()
-                .any(|record| matches!(record.unwrap().part, snapshot::Part::MediaCue))
-        );
     }
 }
 
@@ -729,12 +625,6 @@ fn shared_cue_delivers_more_than_one_wait_slice_after_backend_stops_polling() {
         flush(&mut vm, &mut session, 0.1);
         dialogue(&session, "done");
         assert_eq!(vm.media_poll_after(), None);
-        assert!(
-            !vm.media
-                .snapshot_records()
-                .unwrap()
-                .any(|record| matches!(record.unwrap().part, snapshot::Part::MediaWait))
-        );
     }
 }
 

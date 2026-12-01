@@ -116,22 +116,7 @@ fn event(vm: &SessionVm, y: f64, width: f64, retained: &[NodeId]) -> NodeVirtual
 }
 fn feedback(vm: &mut SessionVm, session: &mut Session, y: f64, width: f64, retained: &[NodeId]) {
     let event = event(vm, y, width, retained);
-    let NodeKind::VirtualList(view) = &vm.stage().node(event.node).unwrap().kind else {
-        unreachable!()
-    };
-    let scroll = NodeScroll {
-        input: false,
-        node: event.scroll,
-        requested: event.requested,
-        offset: event.offset,
-        viewport: event.viewport,
-        content: Size::new(width, view.total_height),
-    };
-    vm.interactions(
-        session,
-        &[NodeEvent::Scroll(scroll), NodeEvent::VirtualList(event)],
-    )
-    .unwrap();
+    queue_feedback(vm, session, event, false);
     drive(vm, session);
 }
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
@@ -146,17 +131,25 @@ fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
 }
 
 fn request_feedback(vm: &mut SessionVm, session: &mut Session, y: f64, retained: &[NodeId]) {
-    let request = event(vm, y, 320., retained);
+    let event = event(vm, y, 320., retained);
+    queue_feedback(vm, session, event, false);
+}
+fn queue_feedback(
+    vm: &mut SessionVm,
+    session: &mut Session,
+    request: NodeVirtualList,
+    input: bool,
+) {
     let NodeKind::VirtualList(view) = &vm.stage().node(request.node).unwrap().kind else {
         unreachable!()
     };
     let scroll = NodeScroll {
-        input: false,
+        input,
         node: request.scroll,
         requested: request.requested,
         offset: request.offset,
         viewport: request.viewport,
-        content: Size::new(320., view.total_height),
+        content: Size::new(request.width, view.total_height),
     };
     vm.interactions(
         session,
@@ -238,7 +231,6 @@ fn virtual_list_continuous_small_moves_keep_candidate_progress_and_new_pins() {
 
 #[test]
 fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidates() {
-    use aside_vm::snapshot::SnapshotBudget;
     let code = r#"fn opening(){
         let values=[];for i in 0..1000 {values.append(i);}
         let viewport=scroll(width:320,height:120);
@@ -257,29 +249,9 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
     }
     request_feedback(&mut vm, &mut session, 15_000., &[]);
     next_row_boundary(&mut vm, &mut session);
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut saved = capture.finish().unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(73),
-            epoch: Epoch(2),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (restored_session, restored) = restore.finish().unwrap();
-    session = restored_session;
-    vm = restored;
     assert!(
         vm.derived_task.is_none(),
-        "snapshot is between whole row factories"
+        "the first row factory has returned"
     );
     let detached = vm
         .stage()
@@ -306,7 +278,10 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
             let built = t.input == NativeInput::CallbackReturned
                 && p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list";
             if built {
-                request_feedback(&mut vm, &mut session, 15_001., &[]);
+                // Layout feedback still refers to the last published offset.
+                // A physical scroll can update the VM while this row is pending.
+                let scroll = event(&vm, 15_001., 320., &[]);
+                queue_feedback(&mut vm, &mut session, scroll, true);
             }
             vm.dispatch(&mut session, t, "en", NativeBudget::Exact(32))
                 .unwrap();
@@ -321,42 +296,11 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
         !vm.virtual_feedback_boundary(),
         "scroll dependency queues Source before the candidate can complete"
     );
-    let mut hit_source = false;
-    for _ in 0..100_000 {
-        if let SessionStep::Vm(RunOutcome::HostCall(t)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 100,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            let p = vm.vm.program().package();
-            if t.input == NativeInput::Entry
-                && p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list"
-            {
-                assert!(
-                    vm.stage().node(detached).is_some(),
-                    "source must start before the old window commits"
-                );
-                vm.dispatch(&mut session, t, "en", NativeBudget::Exact(32))
-                    .unwrap();
-                assert!(
-                    vm.stage().node(detached).is_none(),
-                    "source clears detached rows before copying entries"
-                );
-                hit_source = true;
-                break;
-            }
-            vm.dispatch(&mut session, t, "en", NativeBudget::Exact(32))
-                .unwrap();
-        }
-    }
-    assert!(hit_source);
     drive(&mut vm, &mut session);
+    assert!(
+        vm.stage().node(detached).is_none(),
+        "source reorder retires the detached row"
+    );
     let (list, _) = ids(&vm);
     let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
         unreachable!()
@@ -408,8 +352,7 @@ fn virtual_list_materialization_depends_on_viewport_not_total_rows() {
 }
 
 #[test]
-fn virtual_list_native_capture_survives_snapshot_and_cancellation_inside_factory() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
     let code = r#"
         let mut builds=0;
         fn opening() {
@@ -451,32 +394,11 @@ fn virtual_list_native_capture_survives_snapshot_and_cancellation_inside_factory
     }
     assert!(vm.vm.heap().reactive_evaluating());
     collect(&mut vm);
-    let program = vm.vm.program().clone();
     vm.advance_time(&session, 0., 64).unwrap();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut saved =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(56),
-            epoch: Epoch(15),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored_session, mut restored) = restore.finish().unwrap();
-    drive(&mut restored, &mut restored_session);
-    assert!(!restored.vm.heap().reactive_evaluating());
+    drive(&mut vm, &mut session);
+    assert!(!vm.vm.heap().reactive_evaluating());
     assert_eq!(
-        restored
-            .stage()
+        vm.stage()
             .nodes()
             .filter(|n| matches!(&n.kind,NodeKind::Button {label:Some(s),..} if s=="seed"))
             .count(),
@@ -598,8 +520,7 @@ fn virtual_list_jumps_retires_rows_and_preserves_a_retained_row() {
 }
 
 #[test]
-fn virtual_list_reorder_keeps_anchor_and_snapshot_keeps_window() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn virtual_list_reorder_keeps_anchor_and_bounds_window() {
     let (mut session, mut vm) = prepared(1000);
     for _ in 0..3 {
         feedback(&mut vm, &mut session, 400., 320., &[]);
@@ -635,36 +556,14 @@ fn virtual_list_reorder_keeps_anchor_and_snapshot_keeps_window() {
         next.offset + within,
         "reorder keeps the visible key and intra-row offset"
     );
-    let before = vm.stage().node(list).unwrap().kind.clone();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut saved = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(52),
-            epoch: Epoch(13),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored_session, mut restored) = restore.finish().unwrap();
-    assert_eq!(restored.stage().node(list).unwrap().kind, before);
-    feedback(&mut restored, &mut restored_session, 0., 280., &[]);
-    click(&mut restored, &mut restored_session, "remove");
-    collect(&mut restored);
-    assert!(restored.stage().nodes().count() < 70);
+    feedback(&mut vm, &mut session, 0., 280., &[]);
+    click(&mut vm, &mut session, "remove");
+    collect(&mut vm);
+    assert!(vm.stage().nodes().count() < 70);
 }
 
 #[test]
-fn virtual_list_derived_factory_snapshot_keeps_old_projection_and_latest_request() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     let (mut session, mut vm) = prepared(1000);
     for _ in 0..3 {
         feedback(&mut vm, &mut session, 0., 320., &[]);
@@ -713,36 +612,6 @@ fn virtual_list_derived_factory_snapshot_keeps_old_projection_and_latest_request
     assert!(vm.derived_task.is_some());
     assert!(vm.vm.heap().reactive_evaluating());
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
-    vm.advance_time(&session, 0., 64).unwrap();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut saved = capture.finish().unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(59),
-            epoch: Epoch(18),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored_session, mut restored) = restore.finish().unwrap();
-    assert!(restored.derived_task.is_some());
-    assert_eq!(
-        restored.stage().node(list).unwrap().kind,
-        before,
-        "in-flight candidate is not published by restore"
-    );
-    drive(&mut restored, &mut restored_session);
-    assert!(restored.derived_task.is_none());
-    assert!(restored.stage().nodes().count() < 70);
-    click(&mut restored, &mut restored_session, "check");
-
     // A newer drag supersedes the one in progress; no FIFO of distant windows.
     feedback(&mut vm, &mut session, 0., 320., &[]);
     let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
@@ -768,8 +637,7 @@ fn virtual_list_derived_factory_snapshot_keeps_old_projection_and_latest_request
 }
 
 #[test]
-fn virtual_list_invalid_factory_retires_candidates_and_restores_queued_fault() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     let code = r#"fn opening() {
         stage.replace(scroll(width:320,height:120) {
             list(||[0,1,2,3],key:|x|x,virtual:true,build:|row|{
@@ -828,29 +696,10 @@ fn virtual_list_invalid_factory_retires_candidates_and_restores_queued_fault() {
     );
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
     vm.advance_time(&session, 0., 64).unwrap();
-    let mut capture = vm.snapshot_begin(&session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut saved = capture.finish().unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(64),
-            epoch: Epoch(19),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (mut restored_session, mut restored) = restore.finish().unwrap();
-    assert_eq!(restored.stage().node(list).unwrap().kind, before);
-    let delivery = restored.delivery.unwrap();
+    assert_eq!(vm.stage().node(list).unwrap().kind, before);
+    let delivery = vm.delivery.unwrap();
     assert!(
-        restored
-            .vm
+        vm.vm
             .delivery_fault(delivery)
             .unwrap()
             .unwrap()
@@ -858,10 +707,9 @@ fn virtual_list_invalid_factory_retires_candidates_and_restores_queued_fault() {
             .source
             .is_some()
     );
-    assert_eq!(restored.reactive_ready, vm.reactive_ready);
-    assert_eq!(restored.delivery_task, restored.derived_task);
-    restored.discard_delivery(&mut restored_session).unwrap();
-    assert!(restored.derived_task.is_none());
+    assert_eq!(vm.delivery_task, vm.derived_task);
+    vm.discard_delivery(&mut session).unwrap();
+    assert!(vm.derived_task.is_none());
 }
 
 #[test]

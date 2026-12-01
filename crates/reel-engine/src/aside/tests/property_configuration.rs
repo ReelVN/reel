@@ -1,6 +1,5 @@
 use super::*;
 use aside_vm::PropertyId;
-use aside_vm::snapshot::SnapshotBudget;
 use std::cell::Cell;
 
 fn native_symbol(vm: &SessionVm, ticket: HostTicket) -> &str {
@@ -55,29 +54,6 @@ fn run_configuration(
     panic!("configuration continuation did not finish");
 }
 
-fn restore_configuration(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(10),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
 fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
     let code = r#"fn opening() {
@@ -121,7 +97,7 @@ fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
 }
 
 #[test]
-fn scroll_boundary_policy_and_logical_position_survive_snapshot_restore() {
+fn scroll_projects_boundary_policy_and_logical_position() {
     use reel_ui::widgets::ScrollOverscroll;
     let code = r#"fn opening() {
         stage.replace(scroll(width:200,height:100,overscroll:"bounce",scroll_y:20) {
@@ -132,8 +108,7 @@ fn scroll_boundary_policy_and_logical_position_survive_snapshot_restore() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
-        let (_, restored) = restore_configuration(&session, &mut vm);
-        let stage = restored.stage();
+        let stage = vm.stage();
         match stage.node(stage.root().unwrap()).unwrap().kind {
             reel_ui::stage::NodeKind::Scroll {
                 overscroll, offset, ..
@@ -141,13 +116,13 @@ fn scroll_boundary_policy_and_logical_position_survive_snapshot_restore() {
                 assert_eq!(overscroll, ScrollOverscroll::Bounce);
                 assert_eq!(offset.y, 20.);
             }
-            _ => panic!("restored scroll changed kind"),
+            _ => panic!("expected a projected scroll"),
         }
     }
 }
 
 #[test]
-fn with_exact_zero_and_retry_restore_evaluates_arguments_once() {
+fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
     let code = r#"fn opening() {
         let state=model({value:1,calls:0});
         let node=text("source",x:bind(state.value));
@@ -162,7 +137,7 @@ fn with_exact_zero_and_retry_restore_evaluates_arguments_once() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         let mut zero = false;
-        let mut restored = false;
+        let mut resumed = false;
         for _ in 0..100_000 {
             match next(&mut vm, &mut session) {
                 RunOutcome::HostCall(ticket) => {
@@ -189,21 +164,18 @@ fn with_exact_zero_and_retry_restore_evaluates_arguments_once() {
                         let result = vm
                             .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                             .unwrap();
-                        if !restored
-                            && matches!(result,NativeDispatch::BudgetYield{work,..} if work>32)
-                        {
-                            (session, vm) = restore_configuration(&session, &mut vm);
-                            restored = true;
-                        }
+                        resumed |= matches!(
+                            result, NativeDispatch::BudgetYield { work, .. } if work > 32
+                        );
                     }
                 }
                 RunOutcome::Returned(id) => {
                     assert_eq!(vm.vm.delivery_value(id).unwrap().as_bool(), Some(true));
-                    assert!(zero && restored);
+                    assert!(zero && resumed);
                     break;
                 }
                 RunOutcome::Fault(id) => panic!(
-                    "configuration restore fault: {:?}; value {:?}",
+                    "configuration retry fault: {:?}; value {:?}",
                     vm.vm.delivery_fault(id).unwrap(),
                     text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
                 ),

@@ -104,39 +104,6 @@ impl SessionVm {
         }
         Ok(())
     }
-    pub(in crate::aside) fn restore_virtual_presentation(
-        &mut self,
-        id: NodeId,
-    ) -> Result<(), AdapterError> {
-        if !matches!(
-            self.stage.scene.node(id).unwrap().kind,
-            NodeKind::VirtualList(_)
-        ) {
-            return Ok(());
-        }
-        let host = self.stage.value(self.vm.heap(), id)?;
-        let s = state(self.vm.heap(), host)?;
-        let scroll = get(self.vm.heap(), s, S::Scroll)?;
-        if scroll.tag() != ValueTag::Null {
-            let owner = NodeId(self.vm.heap().host_payload(scroll, 0)?.as_int().unwrap() as u64);
-            self.stage.virtual_scrolls.bind(id, owner);
-        }
-        put(self.vm.heap_mut(), s, S::MeasuredRevision, Value::NULL)?;
-        put(self.vm.heap_mut(), s, S::LastNavigation, Value::int(0))?;
-        let t = get(self.vm.heap(), s, S::Target)?;
-        if t.tag() == ValueTag::Null {
-            return Ok(());
-        }
-        if field(self.vm.heap(), t, T::Navigation)?.tag() != ValueTag::Null {
-            self.virtual_target_cancel(s)?;
-        } else {
-            self.virtual_target_invalidate(s)?;
-            self.vm
-                .heap_mut()
-                .set_field(t, T::Expected as u32, Value::NULL)?;
-        }
-        Ok(())
-    }
     pub(in crate::aside) fn dispatch_list_scroll_to(
         &mut self,
         ticket: HostTicket,

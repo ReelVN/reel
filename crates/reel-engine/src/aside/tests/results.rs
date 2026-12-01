@@ -338,8 +338,7 @@ fn null_failure_owner_retirement_and_late_waits_share_terminal_state() {
 }
 
 #[test]
-fn embedded_puzzle_source_pauses_restores_and_returns_to_dialogue() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn embedded_puzzle_source_pauses_and_returns_to_dialogue() {
     let code = concat!(
         include_str!("../../../../../examples/author_embedded_puzzle/src/main.aside"),
         "\nfn opening() { main(); }"
@@ -370,26 +369,6 @@ fn embedded_puzzle_source_pauses_restores_and_returns_to_dialogue() {
         super::activities::advance_clock(&mut vm, &session, 30., 1);
         drive(&mut vm, &mut session, false);
         assert_eq!(hint(&vm), frozen);
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(19),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         drive(&mut vm, &mut session, false);
         assert_eq!(hint(&vm), frozen);
         assert_eq!(vm.activities_poll_after(), None);

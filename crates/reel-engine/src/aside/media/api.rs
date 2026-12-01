@@ -43,8 +43,8 @@ aside_host::native_documentation! {
         /// of 2 consumes twice as much source content per output second.
         /// `duration` defaults to 0; positive durations interpolate linearly in
         /// active playback seconds. Pausing freezes the ramp, and immediate changes
-        /// apply while paused. Queued items share the transport rate. Snapshots
-        /// preserve its current value and remaining ramp. Returns the activity.
+        /// apply while paused. Queued items share the transport rate. A saved
+        /// playback retains the current rate and remaining ramp. Returns the activity.
         "reel::audio::rate";
         /// Stop a media activity, fading out over `fade` seconds when requested.
         /// Returns the same activity immediately; await it to observe the terminal result.

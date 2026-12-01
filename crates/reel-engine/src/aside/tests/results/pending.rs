@@ -127,8 +127,7 @@ fn result_pending_keeps_shared_producer_and_reports_task_faults() {
 }
 
 #[test]
-fn result_pending_restores_scoped_modal_and_reopens_after_caller_cancel() {
-    use aside_vm::snapshot::SnapshotBudget;
+fn result_pending_keeps_scoped_modal_and_reopens_after_caller_cancel() {
     let code = r#"
     fn ask(root,state) {
         if state.request!=null && state.request.pending {return null;}
@@ -158,26 +157,6 @@ fn result_pending_restores_scoped_modal_and_reopens_after_caller_cancel() {
         drive(&mut vm, &mut session, false);
         click(&mut vm, &mut session, "open");
         assert!(has_text(&vm, "asking"));
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(19),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
         drive(&mut vm, &mut session, false);
         assert!(has_text(&vm, "asking"));
         click(&mut vm, &mut session, "cancel");

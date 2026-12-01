@@ -1,5 +1,5 @@
-//! Accepted drawing retention and asset rebinding shared by every story host.
-use crate::assets::{AssetKind, Assets, LoadId};
+//! Retain accepted drawings and resolve transition masks for every story host.
+use crate::assets::Assets;
 use reel_engine::aside::{
     SessionVm,
     transitions::{TransitionId, TransitionPhase, TransitionRequest},
@@ -7,10 +7,7 @@ use reel_engine::aside::{
 use reel_ui::{
     bridge::{PresentationBridge, RecordedSource},
     core::{PaintImageMask, WidgetId},
-    frame::{
-        BuildLimits, FrameTransition, RenderFrame, RetainBuild, RetainedAssetKind, RetainedRestore,
-        SavedRetainedScene, StepBudget,
-    },
+    frame::{BuildLimits, FrameTransition, RenderFrame, RetainBuild, StepBudget},
     resources::ResourceLease,
 };
 use std::{
@@ -31,23 +28,6 @@ struct Retaining {
     build: RetainBuild,
     budget: StepBudget,
 }
-struct Restoring {
-    id: TransitionId,
-    saved: Arc<SavedRetainedScene>,
-    build: RetainedRestore,
-    asset: Option<(u32, RestoreAsset)>,
-    budget: StepBudget,
-}
-struct RestoreAsset {
-    assets: Assets,
-    id: LoadId,
-}
-impl Drop for RestoreAsset {
-    fn drop(&mut self) {
-        self.assets.cancel(self.id);
-    }
-}
-
 #[derive(Default, Debug)]
 pub(crate) struct TransitionReceipt {
     retains: Vec<(TransitionId, WidgetId)>,
@@ -64,7 +44,6 @@ impl TransitionReceipt {
 pub(crate) struct Transitions {
     waiting: Vec<TransitionRequest>,
     retaining: Vec<Retaining>,
-    restoring: Vec<Restoring>,
     masks: Option<crate::images::Images>,
     wanted_masks: BTreeMap<String, Option<String>>,
     prefetch_masks: BTreeSet<String>,
@@ -85,7 +64,7 @@ impl Transitions {
         !self.waiting.is_empty() || !self.retaining.is_empty() || !self.ready()
     }
     pub fn ready(&self) -> bool {
-        self.restoring.is_empty() && (self.wanted_masks.is_empty() || self.masks_ready)
+        self.wanted_masks.is_empty() || self.masks_ready
     }
     pub fn resources(&self) -> &[ResourceLease] {
         &self.resources
@@ -128,84 +107,10 @@ impl Transitions {
                     let work = self.retaining.remove(index);
                     let retained = result
                         .and_then(|_| work.build.finish())
-                        .and_then(|scene| {
-                            let saved = scene.snapshot(|lease| assets.retained_asset(lease))?;
-                            Ok((Arc::new(scene), Arc::new(saved)))
-                        })
+                        .map(Arc::new)
                         .map_err(|error| format!("retaining transition drawing: {error:?}"));
                     changed |= vm.complete_transition_request(work.id, retained)?;
                 }
-            }
-        }
-        for (id, saved) in vm.pending_transition_pictures() {
-            if self.restoring.iter().any(|work| work.id == id) {
-                continue;
-            }
-            let build = saved
-                .restore_begin(LIMITS, &assets.output_pool())
-                .map_err(|error| format!("restoring transition drawing: {error:?}"))?;
-            self.restoring.push(Restoring {
-                id,
-                saved,
-                build,
-                asset: None,
-                budget: STEP,
-            });
-        }
-        let mut index = 0;
-        while index < self.restoring.len() {
-            if !vm
-                .transition_views()
-                .any(|view| view.id == self.restoring[index].id)
-            {
-                self.restoring.remove(index);
-                continue;
-            }
-            let work = &mut self.restoring[index];
-            if let Some((slot, request)) = &work.asset {
-                let Some(lease) = assets.poll(request.id)? else {
-                    index += 1;
-                    continue;
-                };
-                work.build
-                    .bind_asset(*slot, lease)
-                    .map_err(|error| format!("restoring transition asset: {error:?}"))?;
-                work.asset = None;
-            }
-            let progress = work
-                .build
-                .step(work.budget)
-                .map_err(|error| format!("restoring transition drawing: {error:?}"))?;
-            if let Some(slot) = progress.missing_asset {
-                let (_, asset) = work
-                    .saved
-                    .assets()
-                    .find(|(index, _)| *index == slot)
-                    .expect("restore requests an indexed saved asset");
-                let kind = match asset.kind {
-                    RetainedAssetKind::Image => AssetKind::Image,
-                    RetainedAssetKind::Font => AssetKind::Font,
-                    RetainedAssetKind::EffectShader => AssetKind::EffectShader,
-                };
-                work.asset = Some((
-                    slot,
-                    RestoreAsset {
-                        assets: assets.clone(),
-                        id: assets.request_version(asset.version.clone(), kind),
-                    },
-                ));
-                index += 1;
-            } else if progress.build.complete {
-                let work = self.restoring.remove(index);
-                let scene = work
-                    .build
-                    .finish()
-                    .map_err(|error| format!("restoring transition drawing: {error:?}"))?;
-                changed |= vm.install_transition_picture(work.id, Arc::new(scene))?;
-            } else {
-                work.budget.max_units = work.budget.max_units.max(progress.build.minimum_units);
-                work.budget.max_bytes = work.budget.max_bytes.max(progress.build.minimum_bytes);
-                index += 1;
             }
         }
         changed |= self.request_masks(

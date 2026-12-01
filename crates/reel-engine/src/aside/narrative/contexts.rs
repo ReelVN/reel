@@ -36,75 +36,16 @@ impl aside_vm::PropertyWrites for EntryWrites {
     }
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub(in crate::aside) struct Contexts {
-    #[serde(skip)]
     pub(in crate::aside) frames: std::collections::VecDeque<Context>,
     selection: Option<(Value, RootToken)>,
-    #[serde(skip)]
     charge: Option<aside_vm::HeapReservation>,
 }
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(in crate::aside) struct Context {
-    id: ReadingId,
     pub(in crate::aside) parent: ReadingId,
     scope: FrameId,
     pub(in crate::aside) model: Option<Narrative>,
-}
-
-impl Contexts {
-    pub(in crate::aside) fn restore(
-        &mut self,
-        map: &aside_vm::snapshot::SnapshotMap,
-    ) -> Result<(), aside_vm::snapshot::SnapshotError> {
-        if let Some((value, root)) = &mut self.selection {
-            *value = map.value(*value)?;
-            *root = map.root(*root)?;
-        }
-        Ok(())
-    }
-    pub(in crate::aside) fn restore_frame(
-        &mut self,
-        mut frame: Context,
-        map: &aside_vm::snapshot::SnapshotMap,
-        session: &Session,
-        scopes: &scopes::Scopes,
-        task: Option<TaskId>,
-        heap: &Heap,
-    ) -> Result<(), AdapterError> {
-        let index = self.frames.len();
-        let parent = session.parked_readings.get(index);
-        let id = session
-            .parked_readings
-            .get(index + 1)
-            .map_or(session.reading_id, |p| p.id);
-        if parent.is_none_or(|p| p.id != frame.parent)
-            || frame.id != id
-            || !scopes
-                .live
-                .iter()
-                .any(|s| s.frame == frame.scope && Some(s.task) == task)
-            || self
-                .frames
-                .back()
-                .is_some_and(|p| p.scope.0 >= frame.scope.0)
-        {
-            return Err(AdapterError::Input("invalid reading context stack"));
-        }
-        if let Some(model) = &mut frame.model {
-            model.restore(map, session.identity())?;
-        }
-        results::reserve_queue(heap, &mut self.frames, &mut self.charge)?;
-        self.frames.push_back(frame);
-        Ok(())
-    }
-
-    pub(in crate::aside) fn validate(&self, session: &Session) -> Result<(), AdapterError> {
-        if self.frames.len() != session.parked_readings.len() {
-            return Err(AdapterError::Input("incomplete reading context stack"));
-        }
-        Ok(())
-    }
 }
 
 impl SessionVm {
@@ -159,7 +100,6 @@ impl SessionVm {
         // All fallible preparation precedes moving the original data and model.
         session.push_reading(id);
         self.narrative_contexts.frames.push_back(Context {
-            id,
             parent,
             scope: ticket.frame,
             model: self.narrative.take(),

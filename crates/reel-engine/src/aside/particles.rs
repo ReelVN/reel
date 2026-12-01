@@ -268,7 +268,6 @@ fn validate_size_scale(_: &Heap, value: Value) -> Result<(), HeapError> {
 
 /// Exact finite end time, found backwards without retaining individual particles.
 /// Earlier births cannot improve `end` once even their maximum lifetime ends before it.
-#[derive(serde::Serialize, serde::Deserialize)]
 struct Completion {
     end: f64,
     next: u64,
@@ -306,7 +305,6 @@ impl Completion {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 struct Live {
     root: RootToken,
     target: NodeId,
@@ -328,13 +326,10 @@ impl Live {
         }
     }
 }
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub(super) struct Particles {
-    #[serde(skip)]
     live: VecDeque<Live>,
-    #[serde(skip)]
     charge: Option<HeapReservation>,
-    #[serde(skip)]
     projection_pool: Option<BudgetPool>,
     time: f64,
     remaining: usize,
@@ -345,57 +340,6 @@ pub(super) struct Particles {
 impl Particles {
     pub(super) fn owners_changed(&mut self) {
         self.remaining = self.live.len();
-    }
-    pub(super) fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        use super::snapshot::{Part, Record};
-        Box::new(
-            std::iter::once_with(|| Record::new(Part::Particles, self)).chain(
-                self.live
-                    .iter()
-                    .map(|live| Record::new(Part::Particle, live)),
-            ),
-        )
-    }
-    pub(super) fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &Heap,
-        stage: &mut reel_ui::stage::Stage,
-        retirement_revision: u64,
-    ) -> Result<(), AdapterError> {
-        use super::snapshot::Part;
-        match record.part {
-            Part::Particles => {
-                *self = record.read()?;
-            }
-            Part::Particle => {
-                let mut live: Live = record.read()?;
-                // Emission configuration now belongs to adapter records rather
-                // than constructor fields: restoration uses the same boundary.
-                validate_configuration(&live.config)?;
-                if let Some(curve) = &mut live.config.size_curve {
-                    curve
-                        .admit(self.pool(heap))
-                        .map_err(|_| AdapterError::Allocation)?;
-                }
-                live.root = map.root(live.root)?;
-                let batches = self.project(
-                    heap,
-                    stage,
-                    live.target,
-                    live.sequence,
-                    Some(live.projection()),
-                )?;
-                stage.set_particle_batches(live.target, batches)?;
-                stage.set_particle_time(live.target, self.time)?;
-                results::reserve_queue(heap, &mut self.live, &mut self.charge)?;
-                self.live.push_back(live);
-            }
-            _ => unreachable!(),
-        }
-        self.revision = retirement_revision;
-        Ok(())
     }
     fn pool(&mut self, heap: &Heap) -> &BudgetPool {
         self.projection_pool.get_or_insert_with(|| {

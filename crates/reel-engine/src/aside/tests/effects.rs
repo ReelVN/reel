@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::effect::{EffectInstance, EffectValue};
 use std::sync::Arc;
 
@@ -23,7 +22,7 @@ fn advance(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
-fn compiled_effect_bindings_reuse_definitions_and_restore_parameter_ownership() {
+fn compiled_effect_bindings_reuse_definitions_and_keep_parameter_ownership() {
     let code = r##"
 use reel::types::Fragment;
 fn tone(pixel: Fragment, amount: float = 0.5) -> (float, float, float, float) {
@@ -62,37 +61,10 @@ fn opening() {
         drop(initial);
         vm.sync_stage(&session).unwrap();
         assert_eq!(usage.charged_bytes(), retained_bytes - initial_storage);
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut image = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            vm.vm.program().clone(),
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(41),
-                epoch: Epoch(20),
-            },
-            crate::ReadProgress::default(),
-            None,
-            None,
-        )
-        .unwrap()
-        .with_effect_products(vm.effect_products())
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut restored) = restore.finish().unwrap();
-        assert!(Arc::ptr_eq(
-            updated.program(),
-            instance(&restored).program()
-        ));
-        assert_eq!(updated.values(), instance(&restored).values());
-        advance(&mut restored, &mut session);
+        advance(&mut vm, &mut session);
         assert!(
-            restored
-                .stage()
-                .node(restored.stage().root().unwrap())
+            vm.stage()
+                .node(vm.stage().root().unwrap())
                 .unwrap()
                 .props
                 .effect

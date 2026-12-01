@@ -49,10 +49,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             TypeHint::Null,
             vec![(
                 "sources",
-                nullable(TypeHint::Union(vec![
-                    TypeHint::String,
-                    TypeHint::Array,
-                ])),
+                nullable(TypeHint::Union(vec![TypeHint::String, TypeHint::Array])),
             )],
         ),
         ("cancel", TypeHint::Bool, Vec::new()),
@@ -174,6 +171,8 @@ aside_host::native_documentation! {
         /// Return an override token controlled by the scope.
         "reel::scope::offset";
         /// Hint image asset paths scoped to this scope's lifetime.
+        /// Accepts a path string, an array of up to 32 paths, or null to clear.
+        /// Each path must contain 1–1024 UTF-8 bytes.
         /// Retiring, finishing, or cancelling the scope clears its hints automatically.
         "reel::scope::prefetch";
     }
@@ -188,7 +187,6 @@ pub(super) fn is_scope(heap: &Heap, value: Value) -> bool {
         .is_ok_and(|tag| tag.as_int() == Some(TAG))
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Scope {
     pub task: TaskId,
     pub frame: FrameId,
@@ -196,7 +194,7 @@ pub(super) struct Scope {
     root: RootToken,
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) enum ScopeExit {
     Cancel,
     Finish,
@@ -226,20 +224,7 @@ pub(super) fn owner_live(heap: &Heap, owner: Value) -> bool {
     owner.tag() == ValueTag::Null || heap.host_fields(owner).is_ok()
 }
 
-impl Scopes {
-    pub fn restore(
-        &mut self,
-        mut scope: Scope,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &Heap,
-    ) -> Result<(), AdapterError> {
-        scope.task = map.task(scope.task)?;
-        scope.root = map.root(scope.root)?;
-        results::reserve_queue(heap, &mut self.live, &mut self.charge)?;
-        self.live.push_back(scope);
-        Ok(())
-    }
-}
+impl Scopes {}
 
 impl SessionVm {
     pub(super) fn dispatch_scope_wait(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -649,7 +634,10 @@ impl SessionVm {
         Ok(())
     }
 
-    pub(super) fn dispatch_scope_prefetch(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn dispatch_scope_prefetch(
+        &mut self,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let [object, sources] = [args[0], args[1]];
         match self.vm.heap().host_fields(object) {

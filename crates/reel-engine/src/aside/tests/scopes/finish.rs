@@ -27,9 +27,9 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
         root.add(text("returned to title"));
     }"#;
     for encoded in [false, true] {
-        for restore_request in [false, true] {
+        for slice_exit_request in [false, true] {
             let (mut session, mut vm) = prepared(code, encoded);
-            if restore_request {
+            if slice_exit_request {
                 for _ in 0..10_000 {
                     if vm.scopes.live.iter().any(|scope| {
                         matches!(scope.exit, Some(crate::aside::scopes::ScopeExit::Finish))
@@ -64,7 +64,6 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
                     matches!(scope.exit, Some(crate::aside::scopes::ScopeExit::Finish))
                 }));
                 collect(&mut vm);
-                (session, vm) = restored(&mut vm, &session);
             }
             drive(&mut vm, &mut session, true);
             collect(&mut vm);
@@ -82,7 +81,7 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
 }
 
 #[test]
-fn waiting_scope_parks_until_input_finishes_it_after_restore() {
+fn waiting_scope_parks_until_input_finishes_it() {
     let code = r#"fn opening() {
         let root = stack(); stage.replace(root);
         let result = scope(body: |page| {
@@ -96,7 +95,6 @@ fn waiting_scope_parks_until_input_finishes_it_after_restore() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
-        (session, vm) = restored(&mut vm, &session);
         let button = vm
             .stage()
             .nodes()
@@ -136,11 +134,8 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
-        for visit in 0..3 {
+        for _ in 0..3 {
             drive(&mut vm, &mut session, true);
-            if visit == 1 {
-                (session, vm) = restored(&mut vm, &session);
-            }
             assert!(session.view().interaction.is_some());
             let button=vm.stage().nodes().find(|node|matches!(&node.kind,NodeKind::Button {label:Some(label),..} if label=="Leave")).unwrap().id;
             assert!(vm.click(&mut session, button).unwrap());

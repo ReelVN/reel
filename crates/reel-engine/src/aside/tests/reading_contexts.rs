@@ -76,30 +76,25 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_sou
         stage.replace(text("reading complete"));
     }"#;
     for encoded in [false, true] {
-        for restored in [false, true] {
-            let (mut session, mut vm) = models::prepared(code, encoded);
-            models::drive(&mut vm, &mut session, true);
-            assert!(matches!(session.view().interaction,
-                Some(InteractionView::Dialogue(d)) if d.text()=="child checkpoint"));
-            assert_eq!(session.parked_readings.len(), 1);
-            if restored {
-                (session, vm) = scopes::restored(&mut vm, &session);
-            }
-            advance(&mut vm, &mut session);
-            assert!(matches!(session.view().interaction,
-                Some(InteractionView::Dialogue(d)) if d.text()=="parent"));
-            assert!(session.parked_readings.is_empty());
-            assert_eq!(session.read_progress().ids().count(), 1);
-            advance(&mut vm, &mut session);
-            assert!(
-                vm.stage()
-                    .nodes()
-                    .any(|n| n.kind == NodeKind::Text("reading complete".into()))
-            );
-            assert_eq!(session.read_progress().ids().count(), 2);
-            assert_eq!(session.view().history.len(), 1);
-            assert!(vm.narrative_contexts.frames.is_empty());
-        }
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, true);
+        assert!(matches!(session.view().interaction,
+            Some(InteractionView::Dialogue(d)) if d.text()=="child checkpoint"));
+        assert_eq!(session.parked_readings.len(), 1);
+        advance(&mut vm, &mut session);
+        assert!(matches!(session.view().interaction,
+            Some(InteractionView::Dialogue(d)) if d.text()=="parent"));
+        assert!(session.parked_readings.is_empty());
+        assert_eq!(session.read_progress().ids().count(), 1);
+        advance(&mut vm, &mut session);
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|n| n.kind == NodeKind::Text("reading complete".into()))
+        );
+        assert_eq!(session.read_progress().ids().count(), 2);
+        assert_eq!(session.view().history.len(), 1);
+        assert!(vm.narrative_contexts.frames.is_empty());
     }
 }
 
@@ -138,56 +133,51 @@ fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source
         narrator("parent checkpoint");
     }"#;
     for encoded in [false, true] {
-        for restored in [false, true] {
-            let (mut session, mut vm) = models::prepared(code, encoded);
-            models::drive(&mut vm, &mut session, true);
-            assert!(session.reading().paused());
-            assert!(!session.reading().auto_ready());
-            assert!(has_text(&vm, "parent ready"));
-            assert!(has_text(&vm, "active paused"));
-            if restored {
-                (session, vm) = scopes::restored(&mut vm, &session);
-            }
-            let condition = vm
-                .narrative
-                .as_ref()
-                .unwrap()
-                .condition_weak(vm.vm.heap())
-                .unwrap();
-            click(&mut vm, &mut session, "parent pause");
-            assert!(has_text(&vm, "parent paused"));
-            assert!(has_text(&vm, "active paused"));
-            click(&mut vm, &mut session, "parent resume");
-            assert!(has_text(&vm, "parent ready"));
-            assert!(
-                session.reading().paused(),
-                "parent receiver changed foreground"
-            );
-            let old = session.view().interaction.unwrap().id();
-            click(&mut vm, &mut session, "leave");
-            assert!(has_text(&vm, "event returned"));
-            assert!(has_text(&vm, "active ready"));
-            assert!(has_text(&vm, "parent ready"));
-            assert!(
-                matches!(session.view().interaction,Some(InteractionView::Dialogue(d))
-                if d.text()=="parent checkpoint" && d.id()!=old)
-            );
-            assert!(!session.reading().automatic());
-            assert!(!session.reading().paused());
-            assert!(session.reading().auto_ready());
-            assert!(
-                !vm.stage()
-                    .nodes()
-                    .any(|n| matches!(n.kind, NodeKind::Button { .. }))
-            );
-            assert!(session.read_progress().ids().next().is_none());
-            collect(&mut vm);
-            assert!(
-                vm.vm.heap_mut().upgrade(condition).unwrap().is_none(),
-                "the retired auto condition retained the old scene closure"
-            );
-            advance(&mut vm, &mut session);
-        }
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, true);
+        assert!(session.reading().paused());
+        assert!(!session.reading().auto_ready());
+        assert!(has_text(&vm, "parent ready"));
+        assert!(has_text(&vm, "active paused"));
+        let condition = vm
+            .narrative
+            .as_ref()
+            .unwrap()
+            .condition_weak(vm.vm.heap())
+            .unwrap();
+        click(&mut vm, &mut session, "parent pause");
+        assert!(has_text(&vm, "parent paused"));
+        assert!(has_text(&vm, "active paused"));
+        click(&mut vm, &mut session, "parent resume");
+        assert!(has_text(&vm, "parent ready"));
+        assert!(
+            session.reading().paused(),
+            "parent receiver changed foreground"
+        );
+        let old = session.view().interaction.unwrap().id();
+        click(&mut vm, &mut session, "leave");
+        assert!(has_text(&vm, "event returned"));
+        assert!(has_text(&vm, "active ready"));
+        assert!(has_text(&vm, "parent ready"));
+        assert!(
+            matches!(session.view().interaction,Some(InteractionView::Dialogue(d))
+            if d.text()=="parent checkpoint" && d.id()!=old)
+        );
+        assert!(!session.reading().automatic());
+        assert!(!session.reading().paused());
+        assert!(session.reading().auto_ready());
+        assert!(
+            !vm.stage()
+                .nodes()
+                .any(|n| matches!(n.kind, NodeKind::Button { .. }))
+        );
+        assert!(session.read_progress().ids().next().is_none());
+        collect(&mut vm);
+        assert!(
+            vm.vm.heap_mut().upgrade(condition).unwrap().is_none(),
+            "the retired auto condition retained the old scene closure"
+        );
+        advance(&mut vm, &mut session);
     }
 }
 
@@ -290,7 +280,7 @@ fn reading_rejects_non_story_tasks_and_releases_contexts_on_session_revocation()
 }
 
 #[test]
-fn reading_outer_finish_request_restores_with_nested_wait_and_original_result_identity() {
+fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
     let code = r#"fn opening() {
         let parent=game.reading();let history=game.history();
         let root=column();stage.replace(root);
@@ -312,7 +302,6 @@ fn reading_outer_finish_request_restores_with_nested_wait_and_original_result_id
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
-        (session, vm) = scopes::restored(&mut vm, &session);
         let button = vm
             .stage()
             .nodes()
@@ -349,7 +338,7 @@ fn reading_outer_finish_request_restores_with_nested_wait_and_original_result_id
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => {
-                    panic!("before exit capture: {:?}", vm.vm.delivery_fault(id))
+                    panic!("before reading exit: {:?}", vm.vm.delivery_fault(id))
                 }
                 _ => {}
             }
@@ -362,7 +351,6 @@ fn reading_outer_finish_request_restores_with_nested_wait_and_original_result_id
         );
         assert_eq!(session.parked_readings.len(), 2);
         collect(&mut vm);
-        (session, vm) = scopes::restored(&mut vm, &session);
         models::drive(&mut vm, &mut session, true);
         assert!(has_text(&vm, "saved exit"));
         assert_eq!(vm.stage().nodes().count(), 2);

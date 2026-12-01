@@ -2,11 +2,10 @@ use super::*;
 use crate::audio::{AudioPlayback, AudioQueueItem, AudioRequest};
 use crate::video::VideoPlaybackState;
 use crate::{
-    Epoch, InputAction, Session, SessionId, SessionIdentity,
+    Epoch, InputAction, Session, SessionId,
     aside::{
         RunOutcome, SessionBudget, SessionStep, SliceBudget, VmLimits,
-        checkpoint::{CheckpointLoad, CheckpointRecord},
-        snapshot::{SessionSnapshot, SnapshotBudget},
+        checkpoint::{CheckpointCapture, CheckpointLoad, CheckpointRecord},
         source,
     },
 };
@@ -245,7 +244,15 @@ fn start(code: &str, encoded: bool, backend: Backend) -> (Session, SessionVm) {
     (session, vm)
 }
 fn capture(vm: &mut SessionVm, session: &Session) -> CheckpointRecord {
-    let mut capture = vm.capture_checkpoint_begin(session).unwrap();
+    let capture = vm.capture_checkpoint_begin(session).unwrap();
+    finish_capture(vm, session, capture)
+}
+
+fn finish_capture(
+    vm: &mut SessionVm,
+    session: &Session,
+    mut capture: CheckpointCapture,
+) -> CheckpointRecord {
     for _ in 0..100_000 {
         if capture
             .step(vm, session, NativeBudget::RetryMinimum(1), 1)
@@ -288,28 +295,6 @@ fn restore(
     }
     panic!("media load exhausted work")
 }
-fn restore_exact(vm: &SessionVm, session: &Session, backend: Backend) -> (Session, SessionVm) {
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(918),
-            epoch: Epoch(2),
-        },
-        Default::default(),
-        Some(Box::new(backend)),
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 fn advance(session: &mut Session) {
     let id = session.view().interaction.unwrap().id();
     for _ in 0..2 {
@@ -335,7 +320,9 @@ fn audio_queue_position_aliases_and_adoption_use_one_typed_graph_source_asb() {
         let (session, mut vm) = start(&a, encoded, old.clone());
         assert_eq!(old.0.borrow().entries.len(), 2);
         old.position_to(4.5);
-        let record = capture(&mut vm, &session);
+        let capture = vm.capture_checkpoint_begin(&session).unwrap();
+        old.position_to(9.);
+        let record = finish_capture(&mut vm, &session, capture);
         let backend = Backend::default();
         let (mut session, mut vm) = restore(&b, encoded, record, backend.clone());
         {
@@ -385,10 +372,6 @@ fn overlapping_ducks_restore_owned_levels_and_release_independently() {
             (MediaId(1), 0.125, Duration::from_millis(150)),
         ],
     );
-    let exact = Backend::default();
-    let _ = restore_exact(&vm, &session, exact.clone());
-    assert_eq!(exact.0.borrow().gains.last().unwrap().1, 0.125);
-
     let record = capture(&mut vm, &session);
     let backend = Backend::default();
     let (mut session, mut vm) = restore(&program, true, record, backend.clone());
@@ -531,11 +514,6 @@ fn dialogue_voice_restores_without_replaying_and_keeps_history_replay_path() {
             session.view().history[0].lines()[0].voice(),
             Some("original.ogg")
         );
-        let (restored, _) = restore_exact(&vm, &session, Backend::default());
-        assert_eq!(
-            restored.view().history[0].lines()[0].voice(),
-            Some("original.ogg")
-        );
         old.position_to(2.5);
         let record = capture(&mut vm, &session);
         let backend = Backend::default();
@@ -574,7 +552,9 @@ fn video_target_and_transport_position_restore_in_the_same_graph() {
     let old = Backend::default();
     let (session, mut vm) = start(&a, true, old.clone());
     old.position_to(3.25);
-    let record = capture(&mut vm, &session);
+    let capture = vm.capture_checkpoint_begin(&session).unwrap();
+    old.position_to(9.);
+    let record = finish_capture(&mut vm, &session, capture);
     let backend = Backend::default();
     let (mut session, mut vm) = restore(&b, true, record, backend.clone());
     {

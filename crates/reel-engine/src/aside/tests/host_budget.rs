@@ -1,5 +1,4 @@
 use super::*;
-use aside_vm::snapshot::SnapshotBudget;
 
 fn wide_source(body: &str) -> String {
     let mut source = String::from("fn wide(n) {");
@@ -16,29 +15,6 @@ fn wide_source(body: &str) -> String {
     source
 }
 
-fn restore(session: &Session, vm: &mut SessionVm) -> (Session, SessionVm) {
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-    let mut image =
-        snapshot::SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(42),
-            epoch: Epoch(10),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-
 #[test]
 fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb() {
     for (kind, body) in [
@@ -49,7 +25,6 @@ fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb()
         for encoded in [false, true] {
             let (mut session, mut vm) = models::prepared(&wide_source(body), encoded);
             let mut measured = false;
-            let mut restored = false;
             let mut settled = false;
             for _ in 0..100_000 {
                 match vm
@@ -63,15 +38,6 @@ fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb()
                     SessionStep::Vm(RunOutcome::BudgetYield(usage))
                         if !measured && usage.required_work > SliceBudget::default().work =>
                     {
-                        if encoded && !restored {
-                            // Scheduling hints are omitted from the snapshot.
-                            // Restore can compact the pool; the pending call
-                            // recalculates its current need instead of replaying a grant.
-                            (session, vm) = restore(&session, &mut vm);
-                            restored = true;
-                            measured = true;
-                            continue;
-                        }
                         // Exact keeps rejecting this same operation, despite the hint.
                         let SessionStep::Vm(RunOutcome::BudgetYield(rejected)) = vm
                             .step(
@@ -307,7 +273,6 @@ fn host_budget_retries_hidden_cleanup_minima_for_main_and_derived_tasks() {
             }
         }
         assert!(blocked);
-        (session, vm) = restore(&session, &mut vm);
         vm.revoke(&mut session).unwrap();
         let mut denied = false;
         for _ in 0..100_000 {

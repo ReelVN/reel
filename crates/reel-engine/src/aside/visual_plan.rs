@@ -511,11 +511,9 @@ pub(super) fn looks_like_image_path(path: &str) -> bool {
     let Some((_, ext)) = path.rsplit_once('.') else {
         return false;
     };
-    [
-        "png", "jpg", "jpeg", "webp", "qoi", "rtex", "ratl", "rtile",
-    ]
-    .into_iter()
-    .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    ["png", "jpg", "jpeg", "webp", "qoi", "rtex", "ratl", "rtile"]
+        .into_iter()
+        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
 fn is_page_factory(program: &bc::VerifiedProgram, function: &bc::RuntimeFunction) -> bool {
@@ -554,8 +552,9 @@ fn static_globals(
             let [a, b, _] = instruction.operands;
             match bc::instruction_spec(instruction.opcode).map(|spec| spec.opcode) {
                 Some(Opcode::MakeClosure) => {
-                    if let bc::Descriptor::Closure { function: target, .. } =
-                        &function.descriptors[b as usize]
+                    if let bc::Descriptor::Closure {
+                        function: target, ..
+                    } = &function.descriptors[b as usize]
                     {
                         set_closure(&mut closures, a, *target);
                     }
@@ -702,11 +701,9 @@ mod tests {
                         &function.descriptors[instruction.operands[1] as usize]
                 {
                     let matches = match call.target {
-                        bc::CallTarget::Native(id) => {
-                            program.package().symbols
-                                [program.package().natives[id.index()].symbol.index()]
-                            .contains(name)
-                        }
+                        bc::CallTarget::Native(id) => program.package().symbols
+                            [program.package().natives[id.index()].symbol.index()]
+                        .contains(name),
                         bc::CallTarget::Function(id) => {
                             program.package().symbols
                                 [program.package().functions[id.index()].name.index()]
@@ -819,9 +816,8 @@ mod tests {
 
     #[test]
     fn decode_rejects_corrupt_plans() {
-        let program = compile_program(
-            r#"fn main() { narrator("a"); stage.replace(image("bg.png")); }"#,
-        );
+        let program =
+            compile_program(r#"fn main() { narrator("a"); stage.replace(image("bg.png")); }"#);
         let plan = VisualPlan::compile(&program, 64 * 1024).unwrap();
         let mut bad = plan.as_bytes().to_vec();
         bad.pop();
@@ -846,9 +842,11 @@ mod tests {
             "#,
         );
         let bytes = bc::encode(compiled.package(), bc::Limits::default()).unwrap();
-        let cold_program =
-            bc::verify(bc::decode(&bytes, bc::Limits::default()).unwrap(), bc::Limits::default())
-                .unwrap();
+        let cold_program = bc::verify(
+            bc::decode(&bytes, bc::Limits::default()).unwrap(),
+            bc::Limits::default(),
+        )
+        .unwrap();
         let plan = VisualPlan::compile(&cold_program, 64 * 1024).unwrap();
         let site = call_sites(&cold_program, "reel::narrator")[0];
         assert_eq!(

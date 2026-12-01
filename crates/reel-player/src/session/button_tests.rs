@@ -354,9 +354,7 @@ fn interaction_appearance_preserves_pointer_press_and_tracks_ancestor_disable() 
 }
 
 #[test]
-fn radio_group_snapshot_rebuilds_binding_identity_and_restores_selection_without_focus() {
-    use reel_engine::aside::{SessionVm, snapshot::SnapshotBudget};
-    use reel_engine::{Epoch, SessionId, SessionIdentity};
+fn radio_group_keyboard_navigation_updates_the_shared_selection_once() {
     let mut story = runtime(
         r#"
         fn main(){
@@ -401,51 +399,12 @@ fn radio_group_snapshot_rebuilds_binding_identity_and_restores_selection_without
     press(&mut story, &mut bridge, keyboard::NamedKey::Tab);
     press(&mut story, &mut bridge, keyboard::NamedKey::ArrowDown);
     assert_eq!(state(&story), "selection:1:1");
-    let live = story.driver();
-    let mut capture = live.snapshot_begin().unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut image = reel_engine::aside::snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        live.adapter().vm().program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(802),
-            epoch: Epoch(2),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let (session, vm) = restore.finish().unwrap();
-    let mut restored = AsideSessionUi::restored(
-        session,
-        vm,
-        "en".into(),
-        live.ui().assets(),
-        live.initializer(),
-        live.entry_function(),
-        live.catalogs(),
-    )
-    .unwrap();
-    while !restored
-        .prepare_restored(SliceBudget::default(), &mut || 0)
-        .unwrap()
-    {}
-    let mut story = StoryRuntime::new(restored);
-    drain(&mut story);
-    let (mut bridge, root) = mount(story.driver().ui());
-    assert!(bridge.root().focused_widget().is_none());
-    present(&mut story, &mut bridge, root, 1);
-    press(&mut story, &mut bridge, keyboard::NamedKey::Tab);
+    present(&mut story, &mut bridge, root, 2);
     press(&mut story, &mut bridge, keyboard::NamedKey::ArrowDown);
     assert_eq!(
         state(&story),
         "selection:0:2",
-        "the restored group selects the next item once"
+        "the shared selection wraps and emits one change"
     );
 }
 fn drain(runtime: &mut StoryRuntime) {

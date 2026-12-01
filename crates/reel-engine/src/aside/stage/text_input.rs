@@ -8,12 +8,10 @@ pub(in crate::aside) mod filter;
 mod history;
 mod queue;
 mod runtime;
-mod saved;
 pub(super) use history::{History, HistoryState};
 pub(super) use queue::project as project_queue;
 pub(super) use runtime::describe;
 pub(in crate::aside) use runtime::{contracts, dispatch, documentation};
-pub(in crate::aside) use saved::{SavedTextInputIntent, snapshot_intents, snapshot_records};
 
 pub(super) const METRICS: [&str; 4] = [
     "selection_anchor",

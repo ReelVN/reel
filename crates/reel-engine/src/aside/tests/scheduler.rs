@@ -83,12 +83,9 @@ fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
 }
 
 #[test]
-fn restoring_cached_waits_rebuilds_the_task_index_and_subscription_checks() {
+fn cached_waits_remain_live_until_callbacks_resume() {
     let (mut session, mut vm) = waiting_tasks(16);
     settle_once(&mut vm, &mut session);
-    let old_wait = vm.tasks[0].wait.unwrap();
-    (session, vm) = scopes::restored(&mut vm, &session);
-    assert!(!vm.vm.wait_is_pending(old_wait));
     assert!(
         vm.tasks
             .iter()

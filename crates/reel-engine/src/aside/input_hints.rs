@@ -150,22 +150,6 @@ impl SessionVm {
         self.input_hints.current = hints;
         Ok(true)
     }
-    pub(super) fn reset_input_hints(&mut self) -> Result<(), AdapterError> {
-        // Saved references keep their identity; current device state belongs to the host.
-        if let Some(root) = self.input_hints.root {
-            let heap = self.vm.heap_mut();
-            let value = heap.root_value(root)?;
-            for (field, text) in ["unknown", "generic"].into_iter().enumerate() {
-                let text = heap.alloc_string(text)?;
-                observable::publish(heap, value, field as u32, text)?;
-            }
-            let labels = buttons(heap, GamepadLayout::Generic)?;
-            self.stage.types.mark(heap, labels, LABELS)?;
-            observable::publish(heap, value, 2, labels)?;
-        }
-        self.input_hints.current = InputHints::default();
-        Ok(())
-    }
     pub(super) fn dispatch_input_hints(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let heap = self.vm.heap_mut();
         let value = if let Some(root) = self.input_hints.root {

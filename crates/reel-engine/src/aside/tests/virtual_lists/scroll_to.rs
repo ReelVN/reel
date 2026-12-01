@@ -156,91 +156,6 @@ fn virtual_list_scroll_to_far_window_is_bounded_without_reindexing() {
     );
 }
 
-pub(super) fn restore(vm: &mut SessionVm, session: &Session) -> (Session, SessionVm) {
-    use aside_vm::snapshot::SnapshotBudget;
-    vm.advance_time(session, 0., 64).unwrap();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut saved = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut saved,
-        vm.vm.program().clone(),
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(71),
-            epoch: Epoch(19),
-        },
-        Default::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
-}
-#[test]
-fn virtual_list_scroll_to_snapshot_before_measurement_inside_factory_and_after_arming() {
-    for phase in 0..3 {
-        let (mut session, mut vm) = setup(1000, true);
-        let (list, _) = ids(&vm);
-        if phase == 1 {
-            let before = vm.stage().node(list).unwrap().kind.clone();
-            let nodes = vm.stage().nodes().count();
-            let button = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(label),..}if label=="jump"))
-                .unwrap()
-                .id;
-            vm.click(&mut session, button).unwrap();
-            for _ in 0..10_000 {
-                match vm
-                    .step(
-                        &mut session,
-                        SessionBudget::Exact(SliceBudget {
-                            instructions: 1,
-                            ..Default::default()
-                        }),
-                        || 0,
-                    )
-                    .unwrap()
-                {
-                    SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                        vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1))
-                            .unwrap();
-                    }
-                    SessionStep::Vm(RunOutcome::Returned(_)) => {
-                        vm.discard_delivery(&mut session).unwrap()
-                    }
-                    _ => {}
-                }
-                if vm.derived_task.is_some() && vm.stage().nodes().count() > nodes {
-                    break;
-                }
-            }
-            assert!(vm.derived_task.is_some());
-            assert_eq!(vm.stage().node(list).unwrap().kind, before);
-        } else {
-            click(&mut vm, &mut session, "jump");
-            if phase == 2 {
-                layout(&mut vm, &mut session);
-            }
-        }
-        let old = vm.presentation_request();
-        let (mut restored_session, mut restored) = restore(&mut vm, &session);
-        restored
-            .accept_presentation(&restored_session, old)
-            .unwrap();
-        drive(&mut restored, &mut restored_session);
-        assert!(status(&restored, "waiting"), "phase {phase}");
-        layout(&mut restored, &mut restored_session);
-        assert!(restored.presentation_request() > old, "phase {phase}");
-        accept(&mut restored, &mut restored_session);
-        assert!(status(&restored, "done"), "phase {phase}");
-        click(&mut restored, &mut restored_session, "index");
-    }
-}
 #[test]
 fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
     let (mut session, mut vm) = setup(1000, true);
@@ -687,39 +602,6 @@ fn virtual_list_scroll_to_does_not_disarm_plain_presentation_with_the_same_owner
             layout(&mut vm, &mut session);
             accept(&mut vm, &mut session);
             assert!(status(&vm, "done"));
-        }
-    }
-}
-
-#[test]
-fn virtual_list_scroll_to_snapshot_during_dirty_source_and_reindexing_rejects_old_frames() {
-    for encoded in [false, true] {
-        for pause in [Pause::Dirty, Pause::Scheduled, Pause::Entry, Pause::Index] {
-            let (mut session, mut vm) = setup_source(1000, encoded, true);
-            click(&mut vm, &mut session, "jump");
-            layout(&mut vm, &mut session);
-            let old = vm.presentation_request();
-            pause_source_update(&mut vm, &mut session, "reverse", pause);
-            if matches!(pause, Pause::Entry) {
-                assert!(
-                    vm.snapshot_begin(&session).is_err(),
-                    "an issued host call must first be admitted"
-                );
-                vm.dispatch(
-                    &mut session,
-                    vm.issued.unwrap(),
-                    "en",
-                    NativeBudget::Exact(1),
-                )
-                .unwrap();
-            }
-            let (mut session, mut vm) = restore(&mut vm, &session);
-            vm.accept_presentation(&session, old).unwrap();
-            drive(&mut vm, &mut session);
-            assert!(status(&vm, "waiting"), "{pause:?}");
-            layout(&mut vm, &mut session);
-            accept(&mut vm, &mut session);
-            assert!(status(&vm, "done"), "{pause:?}");
         }
     }
 }

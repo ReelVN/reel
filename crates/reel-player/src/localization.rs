@@ -302,24 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn restored_source_locale_resolves_before_reactive_projection_and_later_switches() {
-        use reel_engine::{
-            SessionIdentity,
-            aside::{
-                SessionVm,
-                snapshot::{SessionSnapshot, SnapshotBudget},
-            },
+    fn source_locale_switch_updates_reactive_text() {
+        use crate::session::tests::{mount, mouse};
+        use reel_core::identity::{FrameId, SurfaceEpoch};
+        use reel_ui::{
+            bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
+            stage::NodeKind,
         };
-        use reel_ui::stage::NodeKind;
         let script = r#"fn main(){
             localization.set_locale("en");
             let translated=derive(||tr("原文",{en:"English",fr:"Français"}));
-            stage.replace(column{text(translated);button("French",on_click:||localization.set_locale("fr"));});
+            stage.replace(stack(width:640,height:420){
+                text(translated,y:60);
+                button("French",width:100,height:50,on_click:||localization.set_locale("fr"));
+            });
         }"#;
         let driver = AsideSessionUi::from_source(
             Session::new(SessionId(75), Epoch(1)).unwrap(),
             script,
-            "source_restore",
+            "source_reactive_locale",
             1,
             "main",
             "zh-CN",
@@ -329,57 +330,39 @@ mod tests {
         let mut runtime = StoryRuntime::new(driver);
         for _ in 0..1000 {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
-            if runtime.driver().state() == StoryState::Finished && !runtime.needs_tick() {
+            if !runtime.needs_tick() {
                 break;
             }
         }
-        let live = runtime.driver();
-        let mut capture = live.snapshot_begin().unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let mut image =
-            SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut image,
-            live.adapter().vm().program().clone(),
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(75),
-                epoch: Epoch(2),
-            },
-            Default::default(),
-            None,
-            Some(live.catalog_loader()),
-        )
-        .unwrap()
-        .with_source_catalogs(live.adapter().source_catalogs())
-        .unwrap()
-        .with_effect_products(live.adapter().effect_products())
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let (mut session, mut vm) = restore.finish().unwrap();
-        vm.sync_stage(&session).unwrap();
-        let button=vm.stage().nodes().find(|node|matches!(&node.kind,NodeKind::Button{label:Some(label),..} if label=="French")).unwrap().id;
         assert!(
-            vm.stage()
+            runtime
+                .driver()
+                .adapter()
+                .stage()
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("English".into()))
         );
-        assert!(vm.click(&mut session, button).unwrap());
-        let mut restored = AsideSessionUi::restored(
-            session,
-            vm,
-            "zh-CN".into(),
-            live.ui().assets(),
-            live.initializer(),
-            live.entry_function(),
-            live.catalogs(),
-        )
-        .unwrap();
-        while !restored
-            .prepare_restored(SliceBudget::default(), &mut || 0)
+        let (mut bridge, root) = mount(runtime.driver().ui());
+        let driver = runtime.driver_mut().unwrap();
+        driver.sync(&mut bridge, root).unwrap();
+        let (recording, stamp) = driver
+            .record(&mut bridge, root, FrameId(1))
             .unwrap()
-        {}
-        let mut runtime = StoryRuntime::new(restored);
+            .unwrap();
+        assert_eq!(
+            bridge.resolve(PresentationNotice::new(
+                recording.key(),
+                SurfaceEpoch(1),
+                PresentationOutcome::Accepted(FrameId(1))
+            )),
+            NoticeResult::Accepted
+        );
+        driver.presented(&bridge, &stamp).unwrap();
+        for kind in ["move", "down", "up"] {
+            driver
+                .handle_pointer(&mut bridge, mouse(kind, (50., 30.)))
+                .unwrap();
+        }
         runtime.wake_input();
         for _ in 0..1000 {
             runtime.tick(SliceBudget::default(), || 0).unwrap();
@@ -393,7 +376,10 @@ mod tests {
                 .adapter()
                 .stage()
                 .nodes()
-                .any(|node| node.kind == NodeKind::Text("Français".into()))
+                .any(|node| node.kind == NodeKind::Text("Français".into())),
+            "locale {:?}, story {:?}",
+            runtime.driver().adapter().locale(),
+            runtime.driver().state()
         );
     }
 

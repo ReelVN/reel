@@ -180,43 +180,18 @@ fn advance(vm: &mut SessionVm, session: &mut Session) {
     }
     pump(vm, session);
 }
-fn restore(vm: &mut SessionVm, session: &mut Session) {
-    use aside_vm::snapshot::SnapshotBudget;
-    let program = vm.vm.program().clone();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let bytes = capture.finish().unwrap().encode().unwrap();
-    let mut snapshot = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut snapshot,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(43),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        Default::default(),
-        Some(Box::new(Backend::new())),
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    (*session, *vm) = restore.finish().unwrap();
-    vm.resume_media();
-    pump(vm, session);
-}
 fn has_frame(vm: &SessionVm) -> bool {
     vm.stage()
         .nodes()
         .any(|n| matches!(&n.kind, NodeKind::Image { source, .. } if source.lease().is_some()))
 }
 #[test]
-fn terminal_video_collected_before_publication_restores_its_picture() {
+fn terminal_video_collected_before_publication_retains_its_picture() {
     for encoded in [false, true] {
         let source = r#"fn opening(){
             let movie=video("movie.mp4",width:32,height:18); stage.replace(movie);
-            let playing=movie.play(); narrator("save");
-            if await playing!="Completed" || playing.position()!=1 {throw "restored terminal";}
+            let playing=movie.play(); narrator("playing");
+            if await playing!="Completed" || playing.position()!=1 {throw "terminal position or result";}
             narrator("done");
         }"#;
         let (mut session, mut vm) = models::prepared(source, encoded);
@@ -225,9 +200,8 @@ fn terminal_video_collected_before_publication_restores_its_picture() {
         activities::advance_clock(&mut vm, &session, 2., 16);
         vm.maintain_media().unwrap();
         assert_eq!(vm.media_poll_after(), Some(Duration::ZERO));
-        restore(&mut vm, &mut session);
-        assert!(has_frame(&vm));
         advance(&mut vm, &mut session);
+        assert!(has_frame(&vm));
         assert!(
             matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
         );
@@ -235,7 +209,7 @@ fn terminal_video_collected_before_publication_restores_its_picture() {
 }
 
 #[test]
-fn video_alpha_layout_binds_configures_and_restores_from_source_and_asb() {
+fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
     use reel_ui::frame::ImageAlphaLayout;
     let source = r#"fn opening() {
         let settings = model({alpha: "top_bottom"});
@@ -277,8 +251,6 @@ fn video_alpha_layout_binds_configures_and_restores_from_source_and_asb() {
         vm.set_media(Box::new(Backend::new())).unwrap();
         pump(&mut vm, &mut session);
         assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
-        restore(&mut vm, &mut session);
-        assert_eq!(layout(&vm), ImageAlphaLayout::TopBottom);
         advance(&mut vm, &mut session);
         assert_eq!(layout(&vm), ImageAlphaLayout::Native);
         advance(&mut vm, &mut session);
@@ -286,7 +258,7 @@ fn video_alpha_layout_binds_configures_and_restores_from_source_and_asb() {
     }
 }
 #[test]
-fn video_nodes_share_activity_ownership_and_restore_live_and_terminal_frames() {
+fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
     source::compile_story(
         include_str!("../../../../../examples/author_video/src/main.aside"),
         "author_video",
@@ -337,7 +309,6 @@ fn video_nodes_share_activity_ownership_and_restore_live_and_terminal_frames() {
         assert!(has_frame(&vm));
         collect(&mut vm);
         if encoded {
-            restore(&mut vm, &mut session);
             assert!(has_frame(&vm));
         }
         advance(&mut vm, &mut session);
@@ -348,8 +319,6 @@ fn video_nodes_share_activity_ownership_and_restore_live_and_terminal_frames() {
         pump(&mut vm, &mut session);
         advance(&mut vm, &mut session);
         assert!(has_frame(&vm));
-        restore(&mut vm, &mut session);
-        assert!(has_frame(&vm), "terminal video frame must survive a save");
         advance(&mut vm, &mut session);
         assert!(
             vm.stage()
@@ -364,7 +333,7 @@ fn video_nodes_share_activity_ownership_and_restore_live_and_terminal_frames() {
 }
 
 #[test]
-fn reparent_preserves_video_transport_and_restoration_until_new_parent_retires() {
+fn reparent_preserves_video_transport_until_new_parent_retires() {
     let code = r#"fn opening() {
         let movie = video("movie.mp4", width: 320, height: 180);
         let first = stack { movie; };
@@ -397,8 +366,6 @@ fn reparent_preserves_video_transport_and_restoration_until_new_parent_retires()
         vm.sync_stage(&session).unwrap();
         assert!(has_frame(&vm));
         assert!(vm.media.active());
-        restore(&mut vm, &mut session);
-        assert!(has_frame(&vm));
         advance(&mut vm, &mut session);
         assert!(
             vm.stage()

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn composed_actions_share_children_and_preserve_paused_repeated_playback_after_restore() {
+fn composed_actions_share_children_and_repeat_from_paused_start() {
     let source = r#"fn opening() {
         let node = stack(); stage.replace(node);
         let entrance = tween(node, from: {x: 0}, x: 10, duration: 0.5);
@@ -42,7 +42,6 @@ fn composed_actions_share_children_and_preserve_paused_repeated_playback_after_r
         assert_eq!((props.x, props.y), (10., 0.));
         assert_eq!(props.opacity, 0.75);
 
-        let (mut session, mut vm) = scopes::restored(&mut vm, &session);
         advance_clock(&mut vm, &session, 1.25, 1);
         vm.sync_stage(&session).unwrap();
         let root = vm.stage().root().unwrap();

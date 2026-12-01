@@ -3,7 +3,6 @@ use super::{AdapterError, HostResponse, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
 use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
 use reel_core::identity::ContentVersion;
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -28,10 +27,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         TypeHint::Null,
         &[(
             "sources",
-            nullable(TypeHint::Union(vec![
-                TypeHint::String,
-                TypeHint::Array,
-            ])),
+            nullable(TypeHint::Union(vec![TypeHint::String, TypeHint::Array])),
         )],
     );
 }
@@ -44,11 +40,11 @@ aside_host::native_documentation! {
         /// `owner` defaults to the current scope or callback owner. Retiring it
         /// cancels pending IO and copying. Cancelling one waiter leaves the shared
         /// request running. Existing resource and VM budgets govern admission.
-        /// Snapshots retain completed bytes and restart pending reads; known content
-        /// versions remain pinned. Failures are raised at the author's await.
+        /// Failures are raised at the author's await.
         "reel::assets::read";
         /// Hint image asset paths that the player may preload at low priority.
         /// Accepts a path string, an array of up to 32 paths, or null to clear.
+        /// Each path must contain 1–1024 UTF-8 bytes.
         /// Hints are best-effort, suspended during fast-forward, and excluded
         /// from logical save checkpoints.
         ///
@@ -68,7 +64,10 @@ const PATH_LIMIT: usize = 1024;
 #[derive(Default)]
 pub(super) struct ExplicitPrefetch {
     pub(super) global: Box<[Box<str>]>,
-    pub(super) scopes: Vec<((aside_vm::executor::TaskId, aside_vm::executor::FrameId), Box<[Box<str>]>)>,
+    pub(super) scopes: Vec<(
+        (aside_vm::executor::TaskId, aside_vm::executor::FrameId),
+        Box<[Box<str>]>,
+    )>,
     pub(super) revision: u64,
 }
 
@@ -116,18 +115,21 @@ pub(super) fn read_prefetch_sources(
     value: Value,
     read_limit: usize,
 ) -> Result<Box<[Box<str>]>, AdapterError> {
+    let read_path = |path, len: u32| {
+        if len == 0 {
+            return Err(AdapterError::Input("prefetch path must not be empty"));
+        }
+        if len as usize > PATH_LIMIT {
+            return Err(AdapterError::Input("prefetch path exceeds 1024 bytes"));
+        }
+        text::read_string(heap, path, read_limit).map(String::into_boxed_str)
+    };
     match value.tag() {
         ValueTag::Null => Ok(Box::default()),
         _ => {
             let info = heap.info(value)?;
             match info.kind {
-                aside_vm::ObjectKind::String => {
-                    let path = text::read_string(heap, value, read_limit.min(PATH_LIMIT))?;
-                    if path.is_empty() {
-                        return Err(AdapterError::Input("prefetch path must not be empty"));
-                    }
-                    Ok(vec![path.into_boxed_str()].into_boxed_slice())
-                }
+                aside_vm::ObjectKind::String => Ok(Box::new([read_path(value, info.len)?])),
                 aside_vm::ObjectKind::Array => {
                     let len = heap.sequence_len(value)?;
                     if len as usize > PREFETCH_LIMIT {
@@ -136,16 +138,13 @@ pub(super) fn read_prefetch_sources(
                     let mut paths = Vec::with_capacity(len as usize);
                     for index in 0..len {
                         let item = heap.sequence_get(value, index)?;
-                        if heap.info(item)?.kind != aside_vm::ObjectKind::String {
+                        let info = heap.info(item)?;
+                        if info.kind != aside_vm::ObjectKind::String {
                             return Err(AdapterError::Input("prefetch path requires string"));
                         }
-                        let path = text::read_string(heap, item, read_limit.min(PATH_LIMIT))?;
-                        if path.is_empty() {
-                            return Err(AdapterError::Input("prefetch path must not be empty"));
-                        }
-                        let boxed: Box<str> = path.into_boxed_str();
-                        if !paths.contains(&boxed) {
-                            paths.push(boxed);
+                        let path = read_path(item, info.len)?;
+                        if !paths.contains(&path) {
+                            paths.push(path);
                         }
                     }
                     Ok(paths.into_boxed_slice())
@@ -166,12 +165,6 @@ struct Pending {
     version: Option<[u8; 32]>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Saved {
-    root: RootToken,
-    version: Option<[u8; 32]>,
-}
-
 #[derive(Default)]
 pub(super) struct AssetReads {
     loader: Option<Box<dyn AssetLoader>>,
@@ -183,42 +176,6 @@ pub(super) struct AssetReads {
 impl AssetReads {
     pub fn active(&self) -> bool {
         !self.pending.is_empty()
-    }
-
-    pub fn snapshot_records(&self) -> super::snapshot::RecordStream<'_> {
-        Box::new(self.pending.iter().map(|pending| {
-            super::snapshot::Record::new(
-                super::snapshot::Part::AssetRead,
-                &Saved {
-                    root: pending.root,
-                    version: pending.version,
-                },
-            )
-        }))
-    }
-
-    pub fn restore_record(
-        &mut self,
-        record: &super::snapshot::Record,
-        map: &aside_vm::snapshot::SnapshotMap,
-        heap: &mut aside_vm::Heap,
-    ) -> Result<(), AdapterError> {
-        let saved: Saved = record.read()?;
-        let root = map.root(saved.root)?;
-        let result = heap.root_value(root)?;
-        results::asset_path(heap, result)?;
-        // A captured unpublished partial buffer belongs to the old IO attempt.
-        // The result keeps its identity; rereading its pinned source starts fresh.
-        results::attach(heap, result, Value::NULL)?;
-        results::reserve_queue(heap, &mut self.pending, &mut self.charge)?;
-        self.pending.push_back(Pending {
-            root,
-            load: None,
-            input: None,
-            offset: 0,
-            version: saved.version,
-        });
-        Ok(())
     }
 
     pub fn close(&mut self) {
@@ -272,7 +229,10 @@ impl SessionVm {
                 .any(|pending| pending.load.is_none())
     }
 
-    pub(super) fn dispatch_asset_prefetch(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn dispatch_asset_prefetch(
+        &mut self,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
         let value = self.vm.host_arguments(ticket)?[0];
         let paths = read_prefetch_sources(self.vm.heap(), value, self.read_limit)?;
         self.asset_reads.prefetch.set_global(paths);

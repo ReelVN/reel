@@ -46,7 +46,6 @@ mod gradients;
 mod masks;
 mod rich_text;
 pub mod saves;
-pub mod snapshot;
 pub mod source;
 mod stage;
 #[cfg(test)]
@@ -84,7 +83,6 @@ pub enum AdapterError {
     Markup(reel_core::text::MarkupError),
     Allocation,
     Stage(reel_ui::stage::StageError),
-    Snapshot(aside_vm::snapshot::SnapshotError),
     State(aside_vm::typed_data::SchemaError),
     Resume(aside_vm::resume::ResumeError),
 }
@@ -100,11 +98,6 @@ impl From<aside_vm::typed_data::SchemaError> for AdapterError {
             aside_vm::typed_data::SchemaError::Allocation => Self::Allocation,
             error => Self::State(error),
         }
-    }
-}
-impl From<aside_vm::snapshot::SnapshotError> for AdapterError {
-    fn from(error: aside_vm::snapshot::SnapshotError) -> Self {
-        Self::Snapshot(error)
     }
 }
 impl From<reel_ui::stage::StageError> for AdapterError {
@@ -150,7 +143,6 @@ impl std::fmt::Display for AdapterError {
             Self::Input(message) => f.write_str(message),
             Self::Declaration(error) => write!(f, "{error}"),
             Self::Asset(message) => f.write_str(message),
-            Self::Snapshot(error) => write!(f, "{error}"),
             Self::State(error) => write!(f, "{error}"),
             Self::Resume(error) => write!(f, "{error}"),
             _ => write!(f, "{self:?}"),
@@ -1104,9 +1096,11 @@ impl SessionVm {
                         for path in paths {
                             push_unique(&mut merged, path);
                         }
-                    } else if let Some(paths) = dialogue.into_iter().chain(&mut completions).find_map(
-                        |wait| plan.next_images(program, self.vm.wait_call_sites(wait)),
-                    ) {
+                    } else if let Some(paths) = dialogue
+                        .into_iter()
+                        .chain(&mut completions)
+                        .find_map(|wait| plan.next_images(program, self.vm.wait_call_sites(wait)))
+                    {
                         for path in paths {
                             push_unique(&mut merged, path);
                         }

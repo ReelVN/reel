@@ -60,7 +60,7 @@ fn scope_nodes_share_mount_admission_and_retire_only_registered_subtrees() {
 }
 
 #[test]
-fn scope_nodes_restore_without_rebuilding_and_cancel_node_owned_work() {
+fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
     let code = r#"fn opening() {
         let root=stack(); stage.replace(root);
         let entered=completion();
@@ -80,13 +80,12 @@ fn scope_nodes_restore_without_rebuilding_and_cancel_node_owned_work() {
         for work in [job,state.child,state.motion,state.presented] {
             try { await work; } catch error { cancelled+=1; }
         }
-        if cancelled!=4 || state.created!=1 { throw "restored cleanup replayed work"; }
+        if cancelled!=4 || state.created!=1 { throw "scope cleanup replayed work"; }
         root.add(text("page retired"));
     }"#;
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let (mut session, mut vm) = restored(&mut vm, &session);
         assert!(
             vm.stage()
                 .nodes()
@@ -177,34 +176,6 @@ fn scope_nodes_retirement_reuses_parent_edges_without_vm_chunk_allocation() {
         stage.node(children[1]).unwrap().kind,
         NodeKind::Text("after".into())
     );
-}
-
-pub(super) fn restored(vm: &mut SessionVm, session: &Session) -> (Session, SessionVm) {
-    use super::snapshot::{SessionSnapshot, SnapshotBudget};
-    let bytecode = bc::encode(vm.vm.program().package(), bc::Limits::default()).unwrap();
-    let mut capture = vm.snapshot_begin(session).unwrap();
-    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    let mut image = SessionSnapshot::decode(&capture.finish().unwrap().encode().unwrap()).unwrap();
-    let program = bc::verify(
-        bc::decode(&bytecode, bc::Limits::default()).unwrap(),
-        bc::Limits::default(),
-    )
-    .unwrap();
-    let mut restore = SessionVm::restore_begin(
-        &mut image,
-        program,
-        VmLimits::default(),
-        SessionIdentity {
-            session_id: SessionId(41),
-            epoch: Epoch(session.identity().epoch.0 + 1),
-        },
-        crate::ReadProgress::default(),
-        None,
-        None,
-    )
-    .unwrap();
-    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-    restore.finish().unwrap()
 }
 
 #[test]
@@ -303,7 +274,7 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
 }
 
 #[test]
-fn effect_scope_restore_waiting_or_during_callback_cleanup() {
+fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
     let code = r#"fn opening() {
         let owner = stack(); stage.replace(owner);
         let started = {value:0}; let child = {value:null};
@@ -315,14 +286,14 @@ fn effect_scope_restore_waiting_or_during_callback_cleanup() {
         }); } catch error { if error != "ScopeCancelled" { throw error; } }
         let mut caught = false;
         try { await child.value; } catch error { caught = true; }
-        if started.value != 1 || !caught { throw "scope restore replayed work"; }
-        stage.replace(text("restored scope"));
+        if started.value != 1 || !caught { throw "scope cancellation replayed work"; }
+        stage.replace(text("closed scope"));
     }"#;
-    for cancel_before_capture in [false, true] {
+    for slice_cancellation in [false, true] {
         let (mut session, mut vm) = prepared(code, true);
         drive(&mut vm, &mut session, false);
         assert_eq!(vm.scopes.live.len(), 1);
-        if cancel_before_capture {
+        if slice_cancellation {
             let scope = &vm.scopes.live[0];
             let task = scope.task;
             let wait = vm.main_wait.unwrap();
@@ -350,8 +321,7 @@ fn effect_scope_restore_waiting_or_during_callback_cleanup() {
             };
             assert!(usage.work <= 1);
         }
-        let (mut session, mut vm) = restored(&mut vm, &session);
-        if !cancel_before_capture {
+        if !slice_cancellation {
             let scope = &vm.scopes.live[0];
             assert!(vm.vm.cancel_host_callback(scope.task, scope.frame).unwrap());
         }
@@ -359,7 +329,7 @@ fn effect_scope_restore_waiting_or_during_callback_cleanup() {
         assert!(
             vm.stage()
                 .nodes()
-                .any(|n| n.kind == NodeKind::Text("restored scope".into()))
+                .any(|n| n.kind == NodeKind::Text("closed scope".into()))
         );
         assert!(vm.scopes.live.is_empty());
         assert!(vm.tasks.is_empty());
@@ -417,7 +387,6 @@ fn effect_scope_cancels_story_wait_and_allows_following_dialogue() {
         let (mut session, mut vm) = prepared(&code, true);
         drive(&mut vm, &mut session, false);
         let old = session.view().interaction.unwrap().id();
-        let (mut session, mut vm) = restored(&mut vm, &session);
         super::activities::advance_clock(&mut vm, &session, 2., 1);
         drive(&mut vm, &mut session, false);
         let interaction = session.view().interaction.unwrap();
@@ -465,7 +434,7 @@ mod offsets;
 mod overrides;
 
 #[test]
-fn scope_cancel_self_and_pending_request_restore_preserve_outer_fault_boundary() {
+fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
     let code = r#"
     use std::core;
     fn opening() {
@@ -496,9 +465,9 @@ fn scope_cancel_self_and_pending_request_restore_preserve_outer_fault_boundary()
         stage.replace(text("cancel complete"));
     }"#;
     for encoded in [false, true] {
-        for snapshot in [false, true] {
+        for slice_exit_request in [false, true] {
             let (mut session, mut vm) = prepared(code, encoded);
-            if snapshot {
+            if slice_exit_request {
                 for _ in 0..10000 {
                     if vm
                         .scopes
@@ -527,7 +496,7 @@ fn scope_cancel_self_and_pending_request_restore_preserve_outer_fault_boundary()
                             vm.discard_delivery(&mut session).unwrap()
                         }
                         SessionStep::Vm(RunOutcome::Fault(id)) => {
-                            panic!("before capture: {:?}", vm.vm.delivery_fault(id))
+                            panic!("before scope cleanup: {:?}", vm.vm.delivery_fault(id))
                         }
                         _ => {}
                     }
@@ -538,7 +507,6 @@ fn scope_cancel_self_and_pending_request_restore_preserve_outer_fault_boundary()
                         .iter()
                         .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Cancel)))
                 );
-                (session, vm) = restored(&mut vm, &session);
                 assert!(
                     vm.scopes
                         .live
@@ -560,7 +528,7 @@ fn scope_cancel_self_and_pending_request_restore_preserve_outer_fault_boundary()
 }
 
 #[test]
-fn scope_cancel_from_retained_callback_after_restore_is_idempotent() {
+fn scope_cancel_from_retained_callback_is_idempotent() {
     let code = r#"fn opening() {
         let root=stack();stage.replace(root);
         let signal=completion();let state={cancel:null,first:false,second:true,created:0};
@@ -579,7 +547,6 @@ fn scope_cancel_from_retained_callback_after_restore_is_idempotent() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        (session, vm) = restored(&mut vm, &session);
         let interaction = session.view().interaction.unwrap().id();
         for _ in 0..2 {
             session
@@ -731,7 +698,7 @@ fn scope_storage_cost() {
 }
 
 #[test]
-fn scope_and_override_shared_methods_keep_receivers_through_gc_restore_and_retirement() {
+fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() {
     let code = r#"fn opening() {
         let root=stack();stage.replace(root);
         let saved={finish:null,cancel:null,remove:null,node:null};
@@ -756,35 +723,30 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_restore_and_retir
         stage.replace(text("shared complete"));
     }"#;
     for encoded in [false, true] {
-        for restore in [false, true] {
-            let (mut session, mut vm) = prepared(code, encoded);
-            drive(&mut vm, &mut session, true);
-            collect(&mut vm);
-            let object = vm.current_scope(vm.task.unwrap()).unwrap().unwrap();
-            assert_eq!(
-                vm.vm
-                    .heap()
-                    .table_len(vm.vm.heap().host_fields(object).unwrap())
-                    .unwrap(),
-                0
-            );
-            if restore {
-                (session, vm) = restored(&mut vm, &session);
-            }
-            let interaction = session.view().interaction.unwrap().id();
-            for _ in 0..2 {
-                session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                    .unwrap();
-            }
-            drive(&mut vm, &mut session, true);
-            assert!(vm.scopes.live.is_empty());
-            assert_eq!(vm.stage().nodes().count(), 1);
-            assert!(
-                vm.stage()
-                    .nodes()
-                    .any(|n| n.kind == NodeKind::Text("shared complete".into()))
-            );
+        let (mut session, mut vm) = prepared(code, encoded);
+        drive(&mut vm, &mut session, true);
+        collect(&mut vm);
+        let object = vm.current_scope(vm.task.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            vm.vm
+                .heap()
+                .table_len(vm.vm.heap().host_fields(object).unwrap())
+                .unwrap(),
+            0
+        );
+        let interaction = session.view().interaction.unwrap().id();
+        for _ in 0..2 {
+            session
+                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
+                .unwrap();
         }
+        drive(&mut vm, &mut session, true);
+        assert!(vm.scopes.live.is_empty());
+        assert_eq!(vm.stage().nodes().count(), 1);
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|n| n.kind == NodeKind::Text("shared complete".into()))
+        );
     }
 }

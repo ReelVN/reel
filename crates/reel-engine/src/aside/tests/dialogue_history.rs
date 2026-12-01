@@ -1,6 +1,5 @@
 use super::*;
 use crate::{HistoryInput, InteractionView};
-use aside_vm::snapshot::SnapshotBudget;
 use reel_ui::stage::NodeKind;
 
 fn advance(vm: &mut SessionVm, session: &mut Session) {
@@ -113,7 +112,7 @@ fn history_configuration_controls_live_readings_and_validates_before_changes() {
 }
 
 #[test]
-fn retaining_history_rows_preserves_partial_groups_views_and_restored_aliases() {
+fn retaining_history_rows_preserves_partial_groups_views_and_aliases() {
     let code = r#"
     let history = game.history();
     fn dynamic(value) {value}
@@ -154,7 +153,7 @@ fn retaining_history_rows_preserves_partial_groups_views_and_restored_aliases() 
             || lines[0] != first || lines[1] != second || group.text != first.text
             || group.speaker_name != first.speaker_name || d.lines.len() != 5
             || first.id != d.lines[2].id || second.id != d.lines[3].id {
-            throw "retained identity, sparse index, NVL or restore";
+            throw "retained identity, sparse index or NVL";
         }
         game.record("new group");
         if history.len() != 3 || history[2].group_id <= last.group_id {
@@ -205,27 +204,6 @@ fn retaining_history_rows_preserves_partial_groups_views_and_restored_aliases() 
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("first retained first; rows 2".into()))
         );
-        // A partial group's original row/array aliases survive graph restore.
-        let program = vm.vm.program().clone();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let bytes = capture.finish().unwrap().encode().unwrap();
-        let mut saved = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-        let mut restore = SessionVm::restore_begin(
-            &mut saved,
-            program,
-            VmLimits::default(),
-            SessionIdentity {
-                session_id: SessionId(42),
-                epoch: Epoch(10),
-            },
-            Default::default(),
-            None,
-            None,
-        )
-        .unwrap();
-        while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        (session, vm) = restore.finish().unwrap();
         advance(&mut vm, &mut session);
         assert_eq!(
             session
@@ -244,7 +222,7 @@ fn retaining_history_rows_preserves_partial_groups_views_and_restored_aliases() 
 }
 
 #[test]
-fn clear_history_preserves_observers_display_and_saved_continuations() {
+fn clear_history_preserves_observers_and_current_display() {
     let code = r#"
     let history = game.history();
     fn opening() {
@@ -274,9 +252,6 @@ fn clear_history_preserves_observers_display_and_saved_continuations() {
         models::drive(&mut vm, &mut session, true);
         assert_eq!(session.view().history.len(), 2);
         let active = session.view().interaction.unwrap().id();
-        let mut capture = vm.snapshot_begin(&session).unwrap();
-        while !capture.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-        let saved_before_clear = capture.finish().unwrap().encode().unwrap();
         let button = vm.stage().nodes().find(|node| {
             matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "clear")
         }).unwrap().id;
@@ -292,49 +267,6 @@ fn clear_history_preserves_observers_display_and_saved_continuations() {
                 .any(|node| node.kind == NodeKind::Text("groups 0".into()))
         );
         collect(&mut vm);
-
-        if encoded {
-            let program = vm.vm.program().clone();
-            // Old saves retain their own history; clearing does not edit them.
-            let mut old = snapshot::SessionSnapshot::decode(&saved_before_clear).unwrap();
-            let mut restore = SessionVm::restore_begin(
-                &mut old,
-                program.clone(),
-                VmLimits::default(),
-                SessionIdentity {
-                    session_id: SessionId(43),
-                    epoch: Epoch(11),
-                },
-                Default::default(),
-                None,
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-            let (old_session, _) = restore.finish().unwrap();
-            assert_eq!(old_session.view().history.len(), 2);
-
-            let mut capture = vm.snapshot_begin(&session).unwrap();
-            while !capture.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-            let bytes = capture.finish().unwrap().encode().unwrap();
-            let mut cleared = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-            let mut restore = SessionVm::restore_begin(
-                &mut cleared,
-                program,
-                VmLimits::default(),
-                SessionIdentity {
-                    session_id: SessionId(42),
-                    epoch: Epoch(10),
-                },
-                Default::default(),
-                None,
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 64 }).unwrap().complete {}
-            (session, vm) = restore.finish().unwrap();
-            assert!(session.view().history.is_empty());
-        }
         advance(&mut vm, &mut session);
         assert_eq!(session.view().history.len(), 1);
         assert_eq!(session.view().history[0].text(), "next chapter");
@@ -413,7 +345,7 @@ fn successive_retention_within_the_same_group_preserves_its_projection() {
 }
 
 #[test]
-fn independent_history_keeps_display_identity_callbacks_and_snapshot_continuations() {
+fn independent_history_keeps_display_identity_and_callbacks() {
     let code = r#"
     fn dynamic(value) {value}
     fn opening() {
@@ -447,7 +379,7 @@ fn independent_history_keeps_display_identity_callbacks_and_snapshot_continuatio
         if h.len() != 4 || h[2].text != "normal" || h[3].text.plain != "background voice"
            || h[3].speaker_name != "Mio" { throw "background record missing"; }
         say([later]);
-        if h.len() != 5 || h[4].text.plain != "later history" { throw "descriptor restore"; }
+        if h.len() != 5 || h[4].text.plain != "later history" { throw "retained line descriptor"; }
         narrator("finished", history: false);
     }
     "#;
@@ -466,31 +398,6 @@ fn independent_history_keeps_display_identity_callbacks_and_snapshot_continuatio
         assert_eq!(group.lines()[0].id().index(), 1);
         assert_eq!(group.lines()[1].resolved_text(), "clean");
         assert!(!group.lines()[1].content().styled().spans().is_empty());
-
-        // Capture a waiting group and an unused character.line descriptor, then
-        // resume the same control flow without reconstructing or replaying it.
-        if encoded {
-            let program = vm.vm.program().clone();
-            let mut capture = vm.snapshot_begin(&session).unwrap();
-            while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            let bytes = capture.finish().unwrap().encode().unwrap();
-            let mut saved = snapshot::SessionSnapshot::decode(&bytes).unwrap();
-            let mut restore = SessionVm::restore_begin(
-                &mut saved,
-                program,
-                VmLimits::default(),
-                SessionIdentity {
-                    session_id: SessionId(42),
-                    epoch: Epoch(10),
-                },
-                Default::default(),
-                None,
-                None,
-            )
-            .unwrap();
-            while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-            (session, vm) = restore.finish().unwrap();
-        }
         advance(&mut vm, &mut session);
         let id = session.view().interaction.unwrap().id();
         let button = vm
