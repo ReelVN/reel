@@ -26,10 +26,6 @@ impl FrameSlots {
 
     pub(super) fn check_heap_in<const VM: bool>(&self, heap: &Heap) -> Result<(), HeapError> {
         if VM && self.vm_access_active() && Rc::ptr_eq(&self.usage.0, &heap.usage.0) {
-            #[cfg(test)]
-            self.vm_access_stats
-                .heap_proofs
-                .set(self.vm_access_stats.heap_proofs.get() + 1);
             return Ok(());
         }
         self.check_heap(heap)
@@ -40,10 +36,6 @@ impl FrameSlots {
         token: RootRangeToken,
     ) -> Result<Window, HeapError> {
         if VM && self.vm_access_active() {
-            #[cfg(test)]
-            self.vm_access_stats
-                .window_proofs
-                .set(self.vm_access_stats.window_proofs.get() + 1);
             // All executor tokens are published by this Vm's pool or rebased at
             // restore. The exclusive run scope excludes external replacement.
             debug_assert_eq!(token.heap, self.heap);
@@ -113,13 +105,6 @@ impl FrameSlots {
     }
 }
 
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct AccessStats {
-    pub(crate) provider_checks: std::cell::Cell<u64>,
-    pub(crate) heap_proofs: std::cell::Cell<u64>,
-    pub(crate) window_proofs: std::cell::Cell<u64>,
-}
 #[cfg(test)]
 mod tests;
 

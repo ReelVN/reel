@@ -177,7 +177,7 @@ fn package(case: u8) -> BytecodePackage {
     p
 }
 
-fn loaded(_enabled: bool, encoded: bool, case: u8) -> (Vm, TaskId) {
+fn loaded(encoded: bool, case: u8) -> (Vm, TaskId) {
     let program = verify(package(case), Limits::default()).unwrap();
     assert!(!program.scalar_entry(FunctionId(1)));
     let entry = program.value_entry(FunctionId(1)).unwrap();
@@ -256,7 +256,7 @@ fn loaded(_enabled: bool, encoded: bool, case: u8) -> (Vm, TaskId) {
 }
 
 fn pending() -> (Vm, TaskId) {
-    let (mut vm, task) = loaded(true, false, 1);
+    let (mut vm, task) = loaded(false, 1);
     vm.program.package().functions[0]
         .code
         .fetch_budgeted(0, &mut vm.code_window, &mut |_, _| true)

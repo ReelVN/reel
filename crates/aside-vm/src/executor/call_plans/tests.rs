@@ -1,9 +1,9 @@
-//! Compare call plans with the original successful/error preparation sequence.
+//! Exercise call planning, admission, and cancellation.
 use super::*;
 use crate::class::{InstanceSlot, State};
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
-fn loaded(case: u8, encoded: bool, _reference: bool) -> (Vm, TaskId, Value) {
+fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
     let mut p = fixtures::helper_native();
     p.signatures[0].parameters[0].ty = TypeId(0);
     p.constants.push(Const::Int(42));
@@ -127,23 +127,8 @@ fn loaded(case: u8, encoded: bool, _reference: bool) -> (Vm, TaskId, Value) {
     (vm, task, receiver)
 }
 
-#[derive(Debug, PartialEq)]
-struct Observation {
-    usage: SliceUsage,
-    frames: Vec<u8>,
-    values: Vec<u8>,
-    clocks: u32,
-}
-
-fn trace(
-    case: u8,
-    encoded: bool,
-    reference: bool,
-    work: u64,
-    deadline: bool,
-    quota: bool,
-) -> Vec<Observation> {
-    let (mut vm, task, _) = loaded(case, encoded, reference);
+fn exercise_call(case: u8, encoded: bool, work: u64, deadline: bool, quota: bool) {
+    let (mut vm, task, _) = loaded(case, encoded);
     if quota {
         vm.limits.max_frames = 1;
     }
@@ -153,7 +138,6 @@ fn trace(
         allocation_bytes: 0,
         deadline_ns: deadline.then_some(1),
     };
-    let mut trace = Vec::new();
     for _ in 0..10000 {
         let mut clocks = 0;
         let outcome = vm
@@ -163,29 +147,10 @@ fn trace(
                 now
             })
             .unwrap();
-        let values = vm
-            .active
-            .frames
-            .data
-            .iter()
-            .map(|frame| {
-                let ranges = match frame {
-                    Frame::Script(s) => [s.regs, s.env, s.args, s.bound],
-                    Frame::Native(n) => [n.roots, n.args, n.bound, n.roots],
-                };
-                ranges.map(|range| {
-                    (0..vm.slots.len(range).unwrap())
-                        .map(|i| vm.slots.read(at(range, i)).ok())
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        trace.push(Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            values: postcard::to_allocvec(&values).unwrap(),
-            clocks,
-        });
+        assert!(vm.last_usage.instructions <= budget.instructions);
+        assert!(vm.last_usage.work <= budget.work);
+        assert!(vm.last_usage.allocation_bytes <= budget.allocation_bytes);
+        assert_eq!(clocks != 0, deadline);
         match outcome {
             RunOutcome::BudgetYield(usage) => {
                 budget.work = work.max(usage.required_work);
@@ -200,7 +165,7 @@ fn trace(
             RunOutcome::Returned(delivery) => {
                 assert!(!quota && case != 5 && case != 7);
                 assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(42));
-                return trace;
+                return;
             }
             RunOutcome::Fault(delivery) => {
                 let expected = match case {
@@ -210,7 +175,7 @@ fn trace(
                     _ => panic!("unexpected call fault"),
                 };
                 assert_eq!(vm.delivery_fault(delivery).unwrap().unwrap().kind, expected);
-                return trace;
+                return;
             }
             other => panic!("call outcome {other:?}"),
         }
@@ -225,11 +190,7 @@ fn callee_plans_preserve_each_budget_root_clock_native_and_fault_boundary() {
             for work in [1, 7, 31, 64, 4096] {
                 for deadline in [false, true] {
                     for quota in [false, true] {
-                        assert_eq!(
-                            trace(case, encoded, false, work, deadline, quota),
-                            trace(case, encoded, true, work, deadline, quota),
-                            "case={case} encoded={encoded} work={work} deadline={deadline} quota={quota}"
-                        );
+                        exercise_call(case, encoded, work, deadline, quota);
                     }
                 }
             }
@@ -239,7 +200,7 @@ fn callee_plans_preserve_each_budget_root_clock_native_and_fault_boundary() {
 
 #[test]
 fn only_valid_non_initializer_calls_prepare_and_quotas_precede_receiver_errors() {
-    let (mut vm, _, _) = loaded(1, true, false);
+    let (mut vm, _, _) = loaded(1, true);
     let Frame::Script(frame) = *vm.active.frames.data.last().unwrap() else {
         unreachable!()
     };
@@ -290,7 +251,7 @@ fn only_valid_non_initializer_calls_prepare_and_quotas_precede_receiver_errors()
 #[test]
 fn budget_and_snapshot_retry_recheck_receiver_state_before_execution() {
     for restore in [false, true] {
-        let (mut vm, task, receiver) = loaded(1, true, false);
+        let (mut vm, task, receiver) = loaded(1, true);
         let outcome = vm
             .run_slice(
                 task,
@@ -361,45 +322,43 @@ fn budget_and_snapshot_retry_recheck_receiver_state_before_execution() {
 
 #[test]
 fn cancellation_before_retry_releases_the_call_without_entering_its_callee() {
-    for reference in [false, true] {
-        for hard in [false, true] {
-            let (mut vm, task, _) = loaded(2, true, reference);
-            let outcome = vm
-                .run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 1,
-                        work: 1,
-                        allocation_bytes: 0,
-                        deadline_ns: None,
-                    },
-                    || 0,
-                )
-                .unwrap();
-            assert!(matches!(outcome, RunOutcome::BudgetYield(usage) if usage.instructions == 0));
-            let entries = vm.native_entries;
-            if hard {
-                vm.cancel_task(task).unwrap();
-            } else {
-                vm.cancel_cooperatively(task).unwrap();
-            }
-            loop {
-                match vm.run_slice(task, SliceBudget::default(), || 0) {
-                    Ok(RunOutcome::BudgetYield(_)) => {}
-                    Err(VmError::Idle) if hard => break,
-                    Ok(RunOutcome::Fault(delivery)) if !hard => {
-                        assert_eq!(
-                            vm.delivery_fault(delivery).unwrap().unwrap().kind,
-                            FaultKind::Cancelled
-                        );
-                        vm.discard_delivery(delivery).unwrap();
-                        break;
-                    }
-                    other => panic!("cancelled Call outcome {other:?}"),
-                }
-            }
-            assert_eq!(vm.native_entries, entries);
+    for hard in [false, true] {
+        let (mut vm, task, _) = loaded(2, true);
+        let outcome = vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    instructions: 1,
+                    work: 1,
+                    allocation_bytes: 0,
+                    deadline_ns: None,
+                },
+                || 0,
+            )
+            .unwrap();
+        assert!(matches!(outcome, RunOutcome::BudgetYield(usage) if usage.instructions == 0));
+        let entries = vm.native_entries;
+        if hard {
+            vm.cancel_task(task).unwrap();
+        } else {
+            vm.cancel_cooperatively(task).unwrap();
         }
+        loop {
+            match vm.run_slice(task, SliceBudget::default(), || 0) {
+                Ok(RunOutcome::BudgetYield(_)) => {}
+                Err(VmError::Idle) if hard => break,
+                Ok(RunOutcome::Fault(delivery)) if !hard => {
+                    assert_eq!(
+                        vm.delivery_fault(delivery).unwrap().unwrap().kind,
+                        FaultKind::Cancelled
+                    );
+                    vm.discard_delivery(delivery).unwrap();
+                    break;
+                }
+                other => panic!("cancelled Call outcome {other:?}"),
+            }
+        }
+        assert_eq!(vm.native_entries, entries);
     }
 }
 
@@ -497,13 +456,13 @@ fn borrowed_callee_decode_matches_original_errors_and_receiver_values() {
         }
     }
     for case in 0..=8 {
-        let (vm, _, _) = loaded(case, true, false);
+        let (vm, _, _) = loaded(case, true);
         let Frame::Script(frame) = vm.active.frames.data.last().unwrap() else {
             unreachable!()
         };
         compare(&vm, vm.value(frame.regs, 0).unwrap());
     }
-    let (mut vm, _, _) = loaded(0, false, false);
+    let (mut vm, _, _) = loaded(0, false);
     for kind in [ObjectKind::Closure, ObjectKind::BoundNative] {
         for fields in [
             vec![],

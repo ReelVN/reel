@@ -185,7 +185,8 @@ fn named_blocks_preserve_cold_warm_mixed_key_root_work_and_clock_boundaries() {
                     for warm in [false, true] {
                         for work in [1, 3, 7, 31, 32, 128, 4096] {
                             for deadline in [false, true] {
-                                let observations = trace(host, model, long, encoded, warm, work, deadline);
+                                let observations =
+                                    trace(host, model, long, encoded, warm, work, deadline);
                                 assert!(!observations.is_empty());
                             }
                         }

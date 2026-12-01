@@ -2,7 +2,6 @@
 use super::*;
 mod equality;
 mod key_comparison;
-mod operand_cost;
 mod search_tests;
 mod table_index;
 mod text_dispatch;

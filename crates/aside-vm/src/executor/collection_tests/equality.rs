@@ -1,4 +1,4 @@
-//! Byte equality batching preserves the single-byte walk at observable yields.
+//! Exercise byte equality, bounded yields, and resumable cursors.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
@@ -16,23 +16,13 @@ fn comparison(left: Const, right: Const, negated: bool) -> BytecodePackage {
     )
 }
 
-#[derive(Debug, PartialEq)]
-struct Observation {
-    usage: SliceUsage,
-    frames: Vec<u8>,
-    cursors: Vec<u32>,
-    roots: Vec<u8>,
-    clock_calls: u32,
-}
-
-fn trace(
+fn exercise_comparison(
     p: &BytecodePackage,
-    _single: bool,
     encoded: bool,
     work: u64,
     deadline: bool,
     expected: bool,
-) -> Vec<Observation> {
+) {
     let program = verify(p.clone(), Limits::default()).unwrap();
     let program = if encoded {
         VerifiedProgram::decode(
@@ -59,7 +49,6 @@ fn trace(
         allocation_bytes: 0,
         deadline_ns: deadline.then_some(1),
     };
-    let mut observations = Vec::new();
     for _ in 0..10000 {
         let mut clock_calls = 0;
         let outcome = vm
@@ -69,19 +58,10 @@ fn trace(
                 now
             })
             .unwrap();
-        let roots = vm.active.equality_roots.map(|range| {
-            let len = (vm.active.equality_cursors.data.len().max(1) * 2) as u32;
-            (0..len)
-                .map(|index| vm.slots.read(at(range, index)).ok())
-                .collect::<Vec<_>>()
-        });
-        observations.push(Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            cursors: vm.active.equality_cursors.data.clone(),
-            roots: postcard::to_allocvec(&roots).unwrap(),
-            clock_calls,
-        });
+        assert!(vm.last_usage.instructions <= budget.instructions);
+        assert!(vm.last_usage.work <= budget.work);
+        assert!(vm.last_usage.allocation_bytes <= budget.allocation_bytes);
+        assert_eq!(clock_calls != 0, deadline);
         match outcome {
             RunOutcome::BudgetYield(usage) => {
                 budget.work = work.max(usage.required_work);
@@ -94,7 +74,7 @@ fn trace(
                     Some(expected)
                 );
                 assert!(vm.active.equality_cursors.data.is_empty());
-                return observations;
+                return;
             }
             other => panic!("unexpected comparison outcome {other:?}"),
         }
@@ -129,11 +109,7 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
             for encoded in [false, true] {
                 for work in [1, 7, 31, 32, 64, 4096] {
                     for deadline in [false, true] {
-                        assert_eq!(
-                            trace(&p, false, encoded, work, deadline, equal != negated),
-                            trace(&p, true, encoded, work, deadline, equal != negated),
-                            "encoded={encoded} work={work} deadline={deadline} negated={negated}"
-                        );
+                        exercise_comparison(&p, encoded, work, deadline, equal != negated);
                     }
                 }
             }
@@ -149,10 +125,7 @@ fn byte_batches_preserve_cursors_roots_work_and_clock_yields() {
     p.functions[0].code[0].operands[1] = 3;
     p.functions[0].code[1].operands[1] = 4;
     for deadline in [false, true] {
-        assert_eq!(
-            trace(&p, false, true, 31, deadline, false),
-            trace(&p, true, true, 31, deadline, false)
-        );
+        exercise_comparison(&p, true, 31, deadline, false);
     }
 }
 

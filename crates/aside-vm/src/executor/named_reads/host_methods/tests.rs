@@ -1,15 +1,14 @@
-//! The original table cursor is the semantic and small-budget oracle.
+//! Exercise host method lookup, admission, and retained bindings.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry};
 
 const OWNER: RootOwner = RootOwner(121);
 
-fn load(reference: bool, encoded: bool, call: bool) -> (Vm, TaskId, Value, Value, RuntimeSupport) {
-    load_reads(reference, encoded, call, 1)
+fn load(encoded: bool, call: bool) -> (Vm, TaskId, Value, Value, RuntimeSupport) {
+    load_reads(encoded, call, 1)
 }
 
 fn load_reads(
-    _reference: bool,
     encoded: bool,
     call: bool,
     reads: usize,
@@ -105,21 +104,7 @@ fn start(vm: &mut Vm, host: Value) -> TaskId {
     task
 }
 
-#[derive(Debug, PartialEq)]
-struct ResultObservation {
-    work: u64,
-    instructions: u64,
-    clocks: u64,
-    native_entries: u64,
-    binding_hits: u64,
-    binding_misses: u64,
-    fault: Option<FaultKind>,
-    value: Option<i64>,
-}
-
-fn finish(vm: &mut Vm, task: TaskId, work: u64, deadline: bool) -> (DeliveryId, ResultObservation) {
-    let before = vm.stats();
-    let mut clock_calls = 0;
+fn finish(vm: &mut Vm, task: TaskId, work: u64, deadline: bool) -> DeliveryId {
     let mut budget = SliceBudget {
         instructions: 1,
         work,
@@ -134,7 +119,10 @@ fn finish(vm: &mut Vm, task: TaskId, work: u64, deadline: bool) -> (DeliveryId, 
                 u64::from(clocks > 1)
             })
             .unwrap();
-        clock_calls += clocks;
+        assert!(vm.last_usage.instructions <= budget.instructions);
+        assert!(vm.last_usage.work <= budget.work);
+        assert!(vm.last_usage.allocation_bytes <= budget.allocation_bytes);
+        assert_eq!(clocks != 0, deadline);
         match result {
             RunOutcome::BudgetYield(usage) => {
                 budget.work = work.max(usage.required_work);
@@ -153,23 +141,7 @@ fn finish(vm: &mut Vm, task: TaskId, work: u64, deadline: bool) -> (DeliveryId, 
                 vm.respond(ticket, HostResponse::Ready(Value::int(42)))
                     .unwrap();
             }
-            RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) => {
-                let after = vm.stats();
-                return (
-                    delivery,
-                    ResultObservation {
-                        work: after.cumulative_work - before.cumulative_work,
-                        instructions: after.cumulative_instructions
-                            - before.cumulative_instructions,
-                        clocks: clock_calls,
-                        native_entries: after.native_entries - before.native_entries,
-                        binding_hits: after.native_binding_hits - before.native_binding_hits,
-                        binding_misses: after.native_binding_misses - before.native_binding_misses,
-                        fault: vm.delivery_fault(delivery).unwrap().map(|f| f.kind),
-                        value: vm.delivery_value(delivery).ok().and_then(|v| v.as_int()),
-                    },
-                );
-            }
+            RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) => return delivery,
             other => panic!("host method: {other:?}"),
         }
     }
@@ -181,17 +153,12 @@ fn empty_hosts_keep_work_clock_native_binding_and_small_budget_results() {
     for encoded in [false, true] {
         for work in [1, 2, 3, 7, 31, 64, 1024] {
             for deadline in [false, true] {
-                let observations = [false, true].map(|reference| {
-                    let (mut vm, task, _, _, _) = load(reference, encoded, true);
-                    let (_, observation) = finish(&mut vm, task, work, deadline);
-                    assert_eq!(observation.fault, None);
-                    assert_eq!(observation.value, Some(42));
-                    observation
-                });
-                assert_eq!(
-                    observations[0], observations[1],
-                    "encoded={encoded} work={work} deadline={deadline}"
-                );
+                let (mut vm, task, _, _, _) = load(encoded, true);
+                let before = vm.stats().native_entries;
+                let result = finish(&mut vm, task, work, deadline);
+                assert!(vm.delivery_fault(result).unwrap().is_none());
+                assert_eq!(vm.delivery_value(result).unwrap().as_int(), Some(42));
+                assert_eq!(vm.stats().native_entries - before, 1);
             }
         }
     }
@@ -199,213 +166,185 @@ fn empty_hosts_keep_work_clock_native_binding_and_small_budget_results() {
 
 #[test]
 fn method_values_keep_weak_identity_own_field_priority_and_retired_receiver_rules() {
-    for reference in [false, true] {
-        let (mut vm, task, host, fields, _) = load(reference, true, false);
-        let (first, _) = finish(&mut vm, task, 1024, false);
-        let value = vm.delivery_value(first).unwrap();
-        assert_eq!(vm.closure_function(value).unwrap(), FunctionId(1));
-        assert!(
-            vm.callable_receiver(value)
-                .unwrap()
-                .unwrap()
-                .same_bits(host)
-        );
-        let second_task = start(&mut vm, host);
-        let (second, _) = finish(&mut vm, second_task, 1024, false);
-        assert!(vm.delivery_value(second).unwrap().same_bits(value));
-        let key = vm.heap.alloc_string("sample").unwrap();
-        vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
-        let shadowed_task = start(&mut vm, host);
-        let (shadowed, _) = finish(&mut vm, shadowed_task, 1024, false);
-        assert_eq!(vm.delivery_value(shadowed).unwrap().as_int(), Some(7));
-        vm.heap.retire_host(host).unwrap();
-        let retired_task = start(&mut vm, host);
-        let (retired, _) = finish(&mut vm, retired_task, 1024, false);
-        assert!(vm.delivery_value(retired).unwrap().same_bits(value));
-    }
+    let (mut vm, task, host, fields, _) = load(true, false);
+    let first = finish(&mut vm, task, 1024, false);
+    let value = vm.delivery_value(first).unwrap();
+    assert_eq!(vm.closure_function(value).unwrap(), FunctionId(1));
+    assert!(
+        vm.callable_receiver(value)
+            .unwrap()
+            .unwrap()
+            .same_bits(host)
+    );
+    let second_task = start(&mut vm, host);
+    let second = finish(&mut vm, second_task, 1024, false);
+    assert!(vm.delivery_value(second).unwrap().same_bits(value));
+    let key = vm.heap.alloc_string("sample").unwrap();
+    vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
+    let shadowed_task = start(&mut vm, host);
+    let shadowed = finish(&mut vm, shadowed_task, 1024, false);
+    assert_eq!(vm.delivery_value(shadowed).unwrap().as_int(), Some(7));
+    vm.heap.retire_host(host).unwrap();
+    let retired_task = start(&mut vm, host);
+    let retired = finish(&mut vm, retired_task, 1024, false);
+    assert!(vm.delivery_value(retired).unwrap().same_bits(value));
 }
 
 #[test]
 fn member_binding_precedes_later_mutation_and_restores_before_call() {
-    for reference in [false, true] {
-        let (mut vm, task, host, fields, support) = load(reference, true, true);
-        loop {
-            let outcome = vm
-                .run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    },
-                    || 0,
-                )
-                .unwrap();
-            assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
-            if matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if f.pc != Pc(0) && matches!(f.phase, ScriptPhase::Body))
-            {
-                break;
-            }
+    let (mut vm, task, host, fields, support) = load(true, true);
+    loop {
+        let outcome = vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    instructions: 1,
+                    ..Default::default()
+                },
+                || 0,
+            )
+            .unwrap();
+        assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
+        if matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if f.pc != Pc(0) && matches!(f.phase, ScriptPhase::Body))
+        {
+            break;
         }
-        let key = vm.heap.alloc_string("sample").unwrap();
-        vm.heap.table_store(fields, 0, key, Value::int(-1)).unwrap();
-        review_tests::collect(&mut vm);
-        let registry = SnapshotRegistry::default();
-        let mut capture = vm.snapshot_begin(&registry).unwrap();
-        while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-        let image = capture.finish().unwrap();
-        let mut restoring = Vm::restore_begin(
-            &image,
-            vm.program().clone(),
-            support,
-            vm.limits,
-            SessionEpoch(122),
-            &registry,
-        )
-        .unwrap();
-        while !restoring
-            .step(SnapshotBudget { units: 1 })
-            .unwrap()
-            .complete
-        {}
-        let (mut restored, map) = restoring.finish().unwrap();
-        let (_, result) = finish(&mut restored, map.task(task).unwrap(), 1024, false);
-        assert_eq!(result.value, Some(42));
-        assert_eq!(result.fault, None);
-        // The original VM also retains the pre-mutation binding and receiver.
-        assert!(vm.heap.info(host).is_ok());
     }
+    let key = vm.heap.alloc_string("sample").unwrap();
+    vm.heap.table_store(fields, 0, key, Value::int(-1)).unwrap();
+    review_tests::collect(&mut vm);
+    let registry = SnapshotRegistry::default();
+    let mut capture = vm.snapshot_begin(&registry).unwrap();
+    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
+    let image = capture.finish().unwrap();
+    let mut restoring = Vm::restore_begin(
+        &image,
+        vm.program().clone(),
+        support,
+        vm.limits,
+        SessionEpoch(122),
+        &registry,
+    )
+    .unwrap();
+    while !restoring
+        .step(SnapshotBudget { units: 1 })
+        .unwrap()
+        .complete
+    {}
+    let (mut restored, map) = restoring.finish().unwrap();
+    let result = finish(&mut restored, map.task(task).unwrap(), 1024, false);
+    assert_eq!(restored.delivery_value(result).unwrap().as_int(), Some(42));
+    assert!(restored.delivery_fault(result).unwrap().is_none());
+    // The original VM also retains the pre-mutation binding and receiver.
+    assert!(vm.heap.info(host).is_ok());
 }
 
 #[test]
-fn allocation_effect_failure_keeps_original_fault_and_work() {
-    let observations = [false, true].map(|reference| {
-        let (mut vm, task, _, _, _) = load(reference, true, true);
-        let Frame::Script(frame) = vm.active.frames.data.last_mut().unwrap() else {
-            unreachable!()
-        };
-        frame.effects = Effects(Effects::ALL.0 & !Effects::ALLOCATE);
-        let (_, observation) = finish(&mut vm, task, 1024, false);
-        assert_eq!(observation.fault, Some(FaultKind::Effect));
-        observation
-    });
-    assert_eq!(observations[0], observations[1]);
+fn method_binding_requires_allocation_effect() {
+    let (mut vm, task, _, _, _) = load(true, true);
+    let Frame::Script(frame) = vm.active.frames.data.last_mut().unwrap() else {
+        unreachable!()
+    };
+    frame.effects = Effects(Effects::ALL.0 & !Effects::ALLOCATE);
+    let result = finish(&mut vm, task, 1024, false);
+    assert_eq!(
+        vm.delivery_fault(result).unwrap().unwrap().kind,
+        FaultKind::Effect
+    );
 }
 
 #[test]
 fn insufficient_admission_keeps_the_versioned_cursor_and_cancellation_roots() {
-    for reference in [false, true] {
-        for cancel in [false, true] {
-            let (mut vm, task, _, fields, _) = load(reference, true, true);
-            vm.program.package().functions[0]
-                .code
-                .fetch_budgeted(0, &mut vm.code_window, &mut |_, _| true)
-                .unwrap()
-                .unwrap();
-            assert!(matches!(
-                vm.run_slice(
-                    task,
-                    SliceBudget {
-                        instructions: 1,
-                        work: 1,
-                        ..Default::default()
-                    },
-                    || 0
-                )
-                .unwrap(),
-                RunOutcome::BudgetYield(_)
-            ));
-            assert!(
-                matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if matches!(f.phase, ScriptPhase::TableValidate) && f.table_work.is_some())
-            );
-            if cancel {
-                vm.cancel_task(task).unwrap();
-                loop {
-                    match vm.run_slice(task, SliceBudget::default(), || 0) {
-                        Err(VmError::Idle) => break,
-                        Ok(RunOutcome::BudgetYield(_)) => {}
-                        other => panic!("cancelling lookup: {other:?}"),
-                    }
-                }
-                assert!(vm.active.frames.data.is_empty());
-                assert!(vm.active.equality_cursors.data.is_empty());
-            } else {
-                let key = vm.heap.alloc_string("sample").unwrap();
-                vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
-                let (_, outcome) = finish(&mut vm, task, 1024, false);
-                assert_eq!(outcome.fault, Some(FaultKind::ConcurrentModification));
-            }
-        }
-    }
-}
-
-#[test]
-fn fused_lookups_stop_at_the_same_soft_clock_boundary() {
-    let observations = [false, true].map(|reference| {
-        let (mut vm, task, _, _, _) = load_reads(reference, true, false, 96);
+    for cancel in [false, true] {
+        let (mut vm, task, _, fields, _) = load(true, true);
         vm.program.package().functions[0]
             .code
             .fetch_budgeted(0, &mut vm.code_window, &mut |_, _| true)
             .unwrap()
             .unwrap();
-        let mut clocks = 0;
-        let RunOutcome::BudgetYield(usage) = vm
-            .run_slice(
+        assert!(matches!(
+            vm.run_slice(
                 task,
                 SliceBudget {
-                    instructions: 1000,
-                    work: 100_000,
-                    deadline_ns: Some(1),
+                    instructions: 1,
+                    work: 1,
                     ..Default::default()
                 },
-                || {
-                    clocks += 1;
-                    u64::from(clocks > 1)
-                },
+                || 0
             )
-            .unwrap()
-        else {
-            panic!("clock yield")
-        };
-        let Frame::Script(frame) = vm.active.frames.data.last().unwrap() else {
-            unreachable!()
-        };
-        (
-            usage,
-            clocks,
-            frame.pc,
-            postcard::to_allocvec(&frame.phase).unwrap(),
-            vm.native_binding_hits,
-            vm.native_binding_misses,
+            .unwrap(),
+            RunOutcome::BudgetYield(_)
+        ));
+        assert!(
+            matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if matches!(f.phase, ScriptPhase::TableValidate) && f.table_work.is_some())
+        );
+        if cancel {
+            vm.cancel_task(task).unwrap();
+            loop {
+                match vm.run_slice(task, SliceBudget::default(), || 0) {
+                    Err(VmError::Idle) => break,
+                    Ok(RunOutcome::BudgetYield(_)) => {}
+                    other => panic!("cancelling lookup: {other:?}"),
+                }
+            }
+            assert!(vm.active.frames.data.is_empty());
+            assert!(vm.active.equality_cursors.data.is_empty());
+        } else {
+            let key = vm.heap.alloc_string("sample").unwrap();
+            vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
+            let result = finish(&mut vm, task, 1024, false);
+            assert_eq!(
+                vm.delivery_fault(result).unwrap().unwrap().kind,
+                FaultKind::ConcurrentModification,
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_lookups_yield_at_the_soft_deadline() {
+    let (mut vm, task, host, _, _) = load_reads(true, false, 96);
+    // Cache the bound method first so most reads can fuse without allocation.
+    let result = finish(&mut vm, task, 1024, false);
+    let method = vm.delivery_value(result).unwrap();
+    let task = start(&mut vm, host);
+    let mut clocks = 0;
+    let RunOutcome::BudgetYield(usage) = vm
+        .run_slice(
+            task,
+            SliceBudget {
+                instructions: 1000,
+                work: 100_000,
+                deadline_ns: Some(1),
+                ..Default::default()
+            },
+            || {
+                clocks += 1;
+                u64::from(clocks > 1)
+            },
         )
-    });
-    assert_eq!(observations[0], observations[1]);
+        .unwrap()
+    else {
+        panic!("clock yield")
+    };
+    assert_eq!(clocks, 2);
+    assert!((1..96).contains(&usage.instructions));
+    let resumed = finish(&mut vm, task, 1024, false);
+    assert!(vm.delivery_value(resumed).unwrap().same_bits(method));
 }
 
 #[cfg(feature = "execution-counts")]
 #[test]
-fn completed_empty_lookups_remove_only_the_cursor_and_scratch_root_operations() {
-    let observed = [false, true].map(|reference| {
-        let (mut vm, task, _, _, _) = load(reference, true, false);
-        let before = vm.execution_counts();
-        let heap_before = vm.heap.stats();
-        let (_, result) = finish(&mut vm, task, 1024, false);
-        let counts = vm.execution_counts().checked_delta(&before).unwrap();
-        (
-            result,
-            counts,
-            vm.heap.stats().live_objects - heap_before.live_objects,
-        )
-    });
-    let (fast_result, fast, fast_objects) = &observed[0];
-    let (slow_result, slow, slow_objects) = &observed[1];
-    assert_eq!(fast_result, slow_result);
-    assert_eq!(fast.named_table_starts, 0);
-    assert_eq!(slow.named_table_starts, 1);
-    assert_eq!(fast.named_host_methods, slow.named_host_methods);
-    assert_eq!(fast.native_binding_misses, slow.native_binding_misses);
-    assert_eq!(fast.slots.open_calls, slow.slots.open_calls);
-    assert_eq!(fast.slots.open_values, slow.slots.open_values);
-    assert_eq!(fast_objects, slow_objects);
-    assert_eq!(fast.slots.write_calls + 4, slow.slots.write_calls);
-    assert_eq!(fast.slots.clear_calls + 2, slow.slots.clear_calls);
+fn cached_empty_host_methods_bypass_the_table_cursor() {
+    let (mut vm, task, host, _, _) = load(true, false);
+    let previous = finish(&mut vm, task, 1024, false);
+    let method = vm.delivery_value(previous).unwrap();
+    let task = start(&mut vm, host);
+    let before = vm.execution_counts();
+    let result = finish(&mut vm, task, 1024, false);
+    let counts = vm.execution_counts().checked_delta(&before).unwrap();
+    assert!(vm.delivery_value(result).unwrap().same_bits(method));
+    assert_eq!(counts.named_host_methods, 1);
+    assert_eq!(counts.named_table_starts, 0);
+    assert_eq!(counts.native_binding_misses, 0);
 }

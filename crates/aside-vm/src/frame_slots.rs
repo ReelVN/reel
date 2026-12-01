@@ -117,12 +117,8 @@ pub struct FrameSlots {
     closed: bool,
     #[cfg(feature = "execution-counts")]
     execution_counts: SlotState,
-    #[cfg(test)]
-    pub(crate) paired_reads: bool,
     #[cfg(any(test, feature = "vm-validation-oracle"))]
     pub(crate) checked_vm_access: bool,
-    #[cfg(test)]
-    pub(crate) vm_access_stats: vm_access::AccessStats,
     // Keep the bounded inline control metadata charged until this owner drops.
     control_charge: Reservation,
 }
@@ -215,20 +211,12 @@ impl FrameSlots {
             closed: false,
             #[cfg(feature = "execution-counts")]
             execution_counts: SlotState::default(),
-            #[cfg(test)]
-            paired_reads: true,
             #[cfg(any(test, feature = "vm-validation-oracle"))]
             checked_vm_access: vm_access::checked_oracle(),
-            #[cfg(test)]
-            vm_access_stats: vm_access::AccessStats::default(),
             control_charge,
         })
     }
     fn attached(&self) -> Result<(), HeapError> {
-        #[cfg(test)]
-        self.vm_access_stats
-            .provider_checks
-            .set(self.vm_access_stats.provider_checks.get() + 1);
         if !self.usage.0.heap_alive.get() {
             return Err(HeapError::HeapUnavailable);
         }
@@ -548,19 +536,6 @@ impl FrameSlots {
     ) -> Result<(Value, Value), HeapError> {
         #[cfg(feature = "execution-counts")]
         self.execution_counts.add(SlotCounter::PairReads, 1);
-        #[cfg(test)]
-        if !self.paired_reads {
-            return Ok((
-                self.read_in::<VM>(RangePosition {
-                    range,
-                    index: first,
-                })?,
-                self.read_in::<VM>(RangePosition {
-                    range,
-                    index: second,
-                })?,
-            ));
-        }
         let w = self.window_in::<VM>(range)?;
         let read = |index: u32| {
             if index >= w.len {

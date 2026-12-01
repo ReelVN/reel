@@ -1,4 +1,4 @@
-//! Compare bounded borrowed execution with checked one-instruction execution.
+//! Exercise scalar execution across budget, code page, and restoration boundaries.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 
@@ -146,7 +146,7 @@ fn package(case: u8) -> BytecodePackage {
     p
 }
 
-fn load(case: u8, encoded: bool, _reference: bool) -> Vm {
+fn load(case: u8, encoded: bool) -> Vm {
     let program = verify(package(case), Limits::default()).unwrap();
     let program = if encoded {
         VerifiedProgram::decode(
@@ -166,26 +166,8 @@ fn load(case: u8, encoded: bool, _reference: bool) -> Vm {
     .unwrap()
 }
 
-#[derive(Debug, PartialEq)]
-struct Observation {
-    usage: SliceUsage,
-    frames: Vec<u8>,
-    values: Vec<u8>,
-    clock_calls: u32,
-    caches: Vec<Cache>,
-}
-
-type Cache = (u32, u32, Option<u32>, Option<Instruction>);
-
-fn trace(
-    case: u8,
-    encoded: bool,
-    reference: bool,
-    work: u64,
-    instructions: u32,
-    deadline: bool,
-) -> Vec<Observation> {
-    let mut vm = load(case, encoded, reference);
+fn exercise_scalar(case: u8, encoded: bool, work: u64, instructions: u32, deadline: bool) {
+    let mut vm = load(case, encoded);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
         .unwrap();
@@ -195,7 +177,6 @@ fn trace(
         allocation_bytes: 0,
         deadline_ns: deadline.then_some(1),
     };
-    let mut trace = Vec::new();
     for _ in 0..10000 {
         let mut clock_calls = 0;
         let outcome = vm
@@ -205,33 +186,10 @@ fn trace(
                 now
             })
             .unwrap();
-        let mut values = Vec::new();
-        let mut caches = Vec::new();
-        for frame in &vm.active.frames.data {
-            let Frame::Script(frame) = frame else {
-                unreachable!()
-            };
-            caches.push((
-                frame.instruction_end.0,
-                frame.instruction_pc.0,
-                frame.member_symbol.map(|s| s.0),
-                frame.instruction,
-            ));
-            for range in [frame.regs, frame.env, frame.args, frame.bound] {
-                values.push(
-                    (0..vm.slots.len(range).unwrap())
-                        .map(|index| vm.slots.read(at(range, index)).ok())
-                        .collect::<Vec<_>>(),
-                );
-            }
-        }
-        trace.push(Observation {
-            usage: vm.last_usage,
-            frames: postcard::to_allocvec(&vm.active.frames.data).unwrap(),
-            values: postcard::to_allocvec(&values).unwrap(),
-            clock_calls,
-            caches,
-        });
+        assert!(vm.last_usage.instructions <= budget.instructions);
+        assert!(vm.last_usage.work <= budget.work);
+        assert!(vm.last_usage.allocation_bytes <= budget.allocation_bytes);
+        assert_eq!(clock_calls != 0, deadline);
         match outcome {
             RunOutcome::BudgetYield(usage) => {
                 budget.work = work.max(usage.required_work);
@@ -245,7 +203,7 @@ fn trace(
                 } else {
                     assert_eq!(value.as_int(), Some(37));
                 }
-                return trace;
+                return;
             }
             RunOutcome::Fault(delivery) => {
                 let kind = vm.delivery_fault(delivery).unwrap().unwrap().kind;
@@ -258,7 +216,7 @@ fn trace(
                         _ => panic!("unexpected fault {kind:?}"),
                     }
                 );
-                return trace;
+                return;
             }
             other => panic!("unexpected scalar outcome {other:?}"),
         }
@@ -273,11 +231,7 @@ fn borrowed_blocks_preserve_each_budget_clock_and_fault_boundary() {
             for work in [1, 3, 7, 31, 32, 64, 4096] {
                 for instructions in [1, 7, 64] {
                     for deadline in [false, true] {
-                        assert_eq!(
-                            trace(case, encoded, false, work, instructions, deadline),
-                            trace(case, encoded, true, work, instructions, deadline),
-                            "case={case} encoded={encoded} work={work} instructions={instructions} deadline={deadline}"
-                        );
+                        exercise_scalar(case, encoded, work, instructions, deadline);
                     }
                 }
             }
@@ -289,10 +243,7 @@ fn borrowed_blocks_preserve_each_budget_clock_and_fault_boundary() {
 fn lifetime_suffix_preserves_code_page_admission_and_resume() {
     for encoded in [false, true] {
         for deadline in [false, true] {
-            assert_eq!(
-                trace(10, encoded, false, 512, 128, deadline),
-                trace(10, encoded, true, 512, 128, deadline)
-            );
+            exercise_scalar(10, encoded, 512, 128, deadline);
         }
     }
 }
@@ -300,7 +251,7 @@ fn lifetime_suffix_preserves_code_page_admission_and_resume() {
 #[test]
 fn published_block_cursor_restores_and_observes_cancellation() {
     for cancel in [false, true] {
-        let mut vm = load(1, true, false);
+        let mut vm = load(1, true);
         let task = vm
             .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
             .unwrap();
