@@ -1,12 +1,18 @@
 //! Value summaries over bound HIR for editor queries and guarded resume points.
-use super::{ExternalSymbol, TypeHint};
-use crate::{
-    TextRange,
-    hir::{NodeId, SymbolId},
-};
-use std::{collections::HashMap, sync::Arc};
+use super::TypeHint;
+use crate::TextRange;
+use std::sync::Arc;
 
+#[cfg(feature = "frontend")]
+use super::ExternalSymbol;
+#[cfg(feature = "frontend")]
+use crate::hir::{NodeId, SymbolId};
+#[cfg(feature = "frontend")]
+use std::collections::HashMap;
+
+#[cfg(feature = "frontend")]
 mod infer;
+#[cfg(feature = "frontend")]
 pub(crate) use infer::analyze;
 
 /// The original declaration of a source record field, including through imports.
@@ -81,6 +87,7 @@ impl SourceType {
 
 /// Compiler-owned query facts, indexed by the original bound nodes/symbols.
 /// Shared summaries retain no VM values and are discarded with analysis.
+#[cfg(feature = "frontend")]
 #[derive(Debug, Clone, Default)]
 pub struct SourceTypes {
     pub(crate) interface: Option<super::ModuleInterface>,
@@ -91,6 +98,7 @@ pub struct SourceTypes {
     pub(crate) definitions: HashMap<NodeId, SourceDefinition>,
     pub(crate) external: HashMap<NodeId, Arc<ExternalSymbol>>,
 }
+#[cfg(feature = "frontend")]
 impl SourceTypes {
     /// Work used to build this module's source-only summaries. Zero means no
     /// summary was retained, including a bounded-analysis fallback.

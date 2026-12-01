@@ -1,32 +1,53 @@
 //! Aside v1 lossless syntax and conservative semantic analysis.
 //! Source analysis and bounded lowering to the shared bytecode format.
+#[cfg(feature = "frontend")]
 mod diagnostic;
+#[cfg(feature = "frontend")]
 pub mod documentation;
+#[cfg(feature = "frontend")]
 pub mod editor;
+#[cfg(feature = "frontend")]
 mod format;
+#[cfg(feature = "frontend")]
 pub mod hir;
+#[cfg(feature = "frontend")]
 pub mod lowering;
 pub mod semantic;
+#[cfg(feature = "frontend")]
 pub mod strings;
+#[cfg(feature = "frontend")]
 pub use semantic::{
     Analysis, AnalysisContext, AnalysisLimits, AnalysisOptions, analyze, analyze_module,
     analyze_source,
 };
+#[cfg(feature = "frontend")]
 mod lexer;
+#[cfg(feature = "frontend")]
 mod parser;
+#[cfg(feature = "frontend")]
 mod progress;
+#[cfg(feature = "frontend")]
 pub use progress::{Progress, ProgressStage};
+#[cfg(feature = "frontend")]
 mod raw;
+#[cfg(feature = "frontend")]
 mod syntax;
 pub use aside_syntax::{GreenNode, TextRange, TextSize};
+#[cfg(feature = "frontend")]
 pub use diagnostic::*;
+#[cfg(feature = "frontend")]
 pub use format::{FormatError, format, format_parsed};
+#[cfg(feature = "frontend")]
 pub use lexer::{Lexed, Token, lex, lex_with_limits};
 /// Shared source indexing for diagnostics and editor protocol adapters.
+#[cfg(feature = "frontend")]
 pub use line_index::{LineCol, LineIndex, WideEncoding, WideLineCol};
+#[cfg(feature = "frontend")]
 pub use parser::{EntryPoint, Parse, ParseOptions, parse, parse_with_options};
+#[cfg(feature = "frontend")]
 pub use syntax::*;
 /// Pinned Unicode XID table version used by this package.
+#[cfg(feature = "frontend")]
 pub const UNICODE_VERSION: (u8, u8, u8) = unicode_ident::UNICODE_VERSION;
 /// Caller-configurable budgets. Source bytes are rejected before allocation;
 /// other exhaustion preserves the remaining source as an error leaf.
@@ -63,6 +84,7 @@ impl std::fmt::Display for SourceTooLarge {
     }
 }
 impl std::error::Error for SourceTooLarge {}
+#[cfg(feature = "frontend")]
 impl Limits {
     pub(crate) fn normalized(mut self) -> Self {
         self.max_source_bytes = self.max_source_bytes.min(u32::MAX as usize);

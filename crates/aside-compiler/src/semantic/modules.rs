@@ -523,6 +523,7 @@ impl MemoryResolver {
             .flatten();
         (namespace, symbol_module)
     }
+    #[cfg(feature = "frontend")]
     pub(super) fn dependency_modules(&self, request: &ImportRequest) -> Vec<String> {
         let (namespace, symbol_module) = self.candidates(request);
         namespace

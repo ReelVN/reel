@@ -5,7 +5,7 @@
 //!
 //! This uses a custom log format specialised for GUI applications,
 //! and will write all logs to a temporary file in debug mode.
-//! This also uses a default filter, which can be overwritten using `RUST_LOG`.
+//! The desktop and Android default filter can be overridden using `RUST_LOG`.
 //! This will include all [`DEBUG`](tracing::Level::DEBUG) messages in debug mode,
 //! and all [`INFO`](tracing::Level::INFO) level messages in release mode.
 //!
@@ -23,7 +23,7 @@ use std::time::UNIX_EPOCH;
 #[cfg(not(target_arch = "wasm32"))]
 use time::macros::format_description;
 use tracing::Subscriber;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "vita")))]
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,15 +37,19 @@ use tracing_subscriber::prelude::*;
 fn default_tracing_subscriber_native(
     default_level: LevelFilter,
 ) -> (impl Subscriber, Option<Box<dyn Error>>) {
-    // Use EnvFilter to allow the user to override the log level without recompiling.
-    let env_filter_builder = EnvFilter::builder()
-        .with_default_directive(default_level.into())
-        .with_env_var("RUST_LOG");
-    let err = env_filter_builder
-        .from_env()
-        .err()
-        .map(|err| format!("failed to parse RUST_LOG environment variable: {err:#}").into());
-    let env_filter = env_filter_builder.from_env_lossy();
+    #[cfg(not(target_os = "vita"))]
+    let (console_filter, err) = {
+        let builder = EnvFilter::builder()
+            .with_default_directive(default_level.into())
+            .with_env_var("RUST_LOG");
+        let err = builder
+            .from_env()
+            .err()
+            .map(|err| format!("failed to parse RUST_LOG environment variable: {err:#}").into());
+        (builder.from_env_lossy(), err)
+    };
+    #[cfg(target_os = "vita")]
+    let (console_filter, err) = (default_level, None);
 
     // This format is more concise than even the 'Compact' default:
     // - We print the time without the date (GUI apps usually run for very short periods).
@@ -61,7 +65,7 @@ fn default_tracing_subscriber_native(
     let console_layer = tracing_subscriber::fmt::layer()
         .with_timer(timer.clone())
         .with_target(false)
-        .with_filter(env_filter);
+        .with_filter(console_filter);
 
     // We skip the layer which stores to a file in `--release` mode for performance.
     let log_file_layer = if cfg!(debug_assertions) {

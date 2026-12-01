@@ -1,11 +1,6 @@
 //! Source compilation and editor metadata share ABI v1 descriptions with runtime admission.
 use super::{AdapterError, registry};
-use aside_compiler::{
-    AnalysisOptions, analyze_module,
-    hir::AnalyzedModule,
-    lowering,
-    semantic::{ExternalSymbol, MemoryResolver, ModuleDiagnostic, ModuleInterface},
-};
+use aside_compiler::semantic::{ExternalSymbol, MemoryResolver, ModuleInterface};
 use aside_host::source::{Api, Declaration};
 use aside_vm::bytecode as bc;
 pub use bc::FunctionId as StoryFunction;
@@ -14,8 +9,14 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[cfg(not(target_os = "vita"))]
 mod audio;
+#[cfg(not(target_os = "vita"))]
+mod compile;
+mod effect_products;
+#[cfg(not(target_os = "vita"))]
 mod effects;
+#[cfg(not(target_os = "vita"))]
 mod translations;
 
 /// Offer literal spellings from native parsers while keeping dynamic strings valid.
@@ -59,13 +60,25 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
     }
 }
 
+#[cfg(not(target_os = "vita"))]
 pub use audio::audio_diagnostics;
-pub use effects::{
-    CompiledEffect, EffectCompileLimits, EffectDefinition, EffectDefinitionId, EffectDiagnostic,
-    EffectFunction, EffectLoadLimits, EffectLocation, EffectOrigin, EffectProductError,
-    EffectProducts, EffectSource, collect_effects, compile_effect, decode_definition,
-    encode_definition, encode_mask_template, resolve_effect_function,
+#[cfg(all(test, not(target_os = "vita")))]
+use compile::environment;
+#[cfg(not(target_os = "vita"))]
+pub use compile::{
+    ProjectSourceCompilation, SourceCompilation, compile_module, compile_project,
+    compile_project_with_progress, compile_story, compile_story_for_target,
 };
+pub use effect_products::{
+    EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation, EffectOrigin,
+    EffectProductError, EffectProducts, decode_definition, encode_definition, encode_mask_template,
+};
+#[cfg(not(target_os = "vita"))]
+pub use effects::{
+    CompiledEffect, EffectCompileLimits, EffectDiagnostic, EffectFunction, EffectSource,
+    collect_effects, compile_effect, resolve_effect_function,
+};
+#[cfg(not(target_os = "vita"))]
 pub use translations::{
     TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
     TranslationVariant, analyze_translations, extract_translations,
@@ -297,16 +310,24 @@ pub(super) fn validate_entry(
 
 #[derive(Debug)]
 pub enum SourceError {
+    #[cfg(not(target_os = "vita"))]
     Source(aside_compiler::SourceTooLarge),
+    #[cfg(not(target_os = "vita"))]
     Analysis(aside_compiler::semantic::AnalysisFailure),
-    Lowering(Box<lowering::Error>),
+    #[cfg(not(target_os = "vita"))]
+    Lowering(Box<aside_compiler::lowering::Error>),
     Format(bc::Error),
     Resume(aside_vm::resume::ResumeError),
     Entry,
+    #[cfg(not(target_os = "vita"))]
     ProjectAnalysis(aside_compiler::semantic::ProjectAnalysis),
-    ProjectLowering(lowering::ProjectError),
-    NativeArgument(ModuleDiagnostic),
+    #[cfg(not(target_os = "vita"))]
+    ProjectLowering(aside_compiler::lowering::ProjectError),
+    #[cfg(not(target_os = "vita"))]
+    NativeArgument(aside_compiler::semantic::ModuleDiagnostic),
+    #[cfg(not(target_os = "vita"))]
     Translation(TranslationDiagnostic),
+    #[cfg(not(target_os = "vita"))]
     Effect(EffectDiagnostic),
     EffectProduct(EffectProductError),
 }
@@ -316,47 +337,6 @@ impl std::fmt::Display for SourceError {
     }
 }
 impl std::error::Error for SourceError {}
-
-/// One source analysis and its B01 lowering, shared with author tools.
-pub struct SourceCompilation {
-    pub module: AnalyzedModule,
-    pub compilation: lowering::Compilation,
-    pub catalogs: Arc<CatalogProducts>,
-    pub effects: Arc<EffectProducts>,
-}
-
-/// Verified project products without retained source-analysis arenas.
-pub struct ProjectSourceCompilation {
-    pub compilation: lowering::ProjectCompilation,
-    pub catalogs: Arc<CatalogProducts>,
-    pub effects: Arc<EffectProducts>,
-}
-
-struct SourceProducts {
-    catalogs: CatalogProducts,
-    expansions: Vec<Vec<lowering::CallExpansion>>,
-    effects: Vec<CompiledEffect>,
-}
-
-fn collect_source_products(modules: &[AnalyzedModule]) -> Result<SourceProducts, SourceError> {
-    let selected = translations::select_branches(modules).map_err(SourceError::Translation)?;
-    for (module, selected) in modules.iter().zip(&selected) {
-        if let Some(diagnostic) = audio::check_selected(module.into(), Some(selected)).next() {
-            return Err(SourceError::NativeArgument(ModuleDiagnostic {
-                module: module.source_path().into(),
-                diagnostic,
-            }));
-        }
-    }
-    let (catalogs, expansions) =
-        translations::extract_selected(modules, &selected).map_err(SourceError::Translation)?;
-    let effects = effects::collect_registered(modules, &selected).map_err(SourceError::Effect)?;
-    Ok(SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    })
-}
 
 fn compiler_intrinsic(
     name: &str,
@@ -648,291 +628,6 @@ fn build_api() -> Api {
     api.globals = prelude;
     api.modules = resolver.modules.into_values().collect();
     api
-}
-
-struct SourceEnvironment(MemoryResolver);
-impl aside_compiler::semantic::ModuleResolver for SourceEnvironment {
-    fn has_closed_members(&self, ty: &str) -> bool {
-        api().types.iter().any(|named| named.name == ty)
-    }
-    fn resolve_type_call(&mut self, ty: &str) -> Option<ExternalSymbol> {
-        api()
-            .types
-            .iter()
-            .find(|named| named.name == ty)?
-            .call
-            .as_ref()
-            .map(|declaration| declaration.symbol.clone())
-    }
-    fn resolve_type_await(&mut self, ty: &str) -> Option<aside_compiler::semantic::TypeHint> {
-        api()
-            .types
-            .iter()
-            .find(|named| named.name == ty)?
-            .await_result
-            .clone()
-    }
-    fn resolve_type_member(
-        &mut self,
-        ty: &str,
-        member: &str,
-    ) -> Option<aside_compiler::semantic::ExternalMember> {
-        api().member(ty, member)
-    }
-    fn is_named_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        api().is_subtype(actual, expected)
-    }
-    fn canonical_request<'a>(
-        &self,
-        request: &'a aside_compiler::semantic::ImportRequest,
-    ) -> std::borrow::Cow<'a, aside_compiler::semantic::ImportRequest> {
-        aside_compiler::semantic::ModuleResolver::canonical_request(&self.0, request)
-    }
-    fn resolve(
-        &mut self,
-        request: &aside_compiler::semantic::ImportRequest,
-    ) -> Result<aside_compiler::semantic::ResolvedImport, aside_compiler::semantic::ResolveError>
-    {
-        aside_compiler::semantic::ModuleResolver::resolve(&mut self.0, request)
-    }
-}
-fn environment(target: &str) -> (SourceEnvironment, Vec<ExternalSymbol>) {
-    let mut resolver = MemoryResolver::default();
-    for module in &api().modules {
-        resolver.insert(module.clone());
-    }
-    resolver
-        .modules
-        .get_mut("reel::build")
-        .expect("registered build module")
-        .exports[0]
-        .constant = Some(Arc::new(aside_compiler::semantic::CompileConstant::Utf8(
-        target.into(),
-    )));
-    (SourceEnvironment(resolver), api().globals.clone())
-}
-
-pub fn compile_module(
-    source: &str,
-    module_path: &str,
-    source_path: &str,
-    content_version: u64,
-) -> Result<SourceCompilation, SourceError> {
-    compile_module_for_target(
-        source,
-        module_path,
-        source_path,
-        content_version,
-        HOST_BUILD_TARGET,
-    )
-}
-
-fn compile_module_for_target(
-    source: &str,
-    module_path: &str,
-    source_path: &str,
-    content_version: u64,
-    target: &str,
-) -> Result<SourceCompilation, SourceError> {
-    let (mut resolver, prelude) = environment(target);
-    let options = AnalysisOptions {
-        module: module_path.into(),
-        source_path: Some(source_path.into()),
-        version: content_version.to_string(),
-        hosts: prelude,
-        ..Default::default()
-    };
-    let module = analyze_module(source, &options, &mut resolver)
-        .map_err(SourceError::Source)?
-        .into_module()
-        .map_err(SourceError::Analysis)?;
-    let SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    } = collect_source_products(std::slice::from_ref(&module))?;
-    let compiled = aside_host::lower(
-        &module,
-        contracts(),
-        &api().functions,
-        types(),
-        &registry::capabilities(),
-        aside_host::CompileOptions {
-            lowering: lowering::Options {
-                content_version,
-                ..Default::default()
-            },
-            expansions: &expansions,
-        },
-    )
-    .map_err(|error| match error {
-        aside_host::BuildError::Format(error) => SourceError::Format(error),
-        aside_host::BuildError::Lowering(error) => SourceError::Lowering(error),
-    })?;
-    let effects = effects::bind_single(effects, &compiled).map_err(SourceError::EffectProduct)?;
-    Ok(SourceCompilation {
-        module,
-        compilation: compiled,
-        catalogs: Arc::new(catalogs),
-        effects: Arc::new(effects),
-    })
-}
-
-pub fn compile_story(
-    source: &str,
-    module_path: &str,
-    content_version: u64,
-    entry_name: &str,
-) -> Result<CompiledStory, SourceError> {
-    compile_story_for_target(
-        source,
-        module_path,
-        module_path,
-        content_version,
-        entry_name,
-        HOST_BUILD_TARGET,
-    )
-}
-
-/// Compile a single-source story with the selected `build.target` and diagnostic path.
-pub fn compile_story_for_target(
-    source: &str,
-    module_path: &str,
-    source_path: &str,
-    content_version: u64,
-    entry_name: &str,
-    target: &str,
-) -> Result<CompiledStory, SourceError> {
-    let SourceCompilation {
-        module,
-        compilation: compiled,
-        catalogs,
-        effects,
-    } = compile_module_for_target(source, module_path, source_path, content_version, target)?;
-    // The compiler initializes module function globals at runtime; their
-    // GlobalDef.linked_function is intentionally None. Select the real HIR
-    // declaration/output mapping, not that optional prelinked-closure field.
-    let root_scope = module.facts()[0].scope.ok_or(SourceError::Entry)?;
-    let declared = module
-        .symbols()
-        .iter()
-        .position(|symbol| {
-            symbol.scope == root_scope
-                && module.hir().name(symbol.name) == entry_name
-                && symbol.kind == aside_compiler::hir::SymbolKind::Function
-        })
-        .map(|index| aside_compiler::hir::SymbolId(index as u32))
-        .ok_or(SourceError::Entry)?;
-    let function_index = module
-        .functions()
-        .iter()
-        .position(|function| module.facts()[function.node.0 as usize].symbol == Some(declared))
-        .ok_or(SourceError::Entry)?;
-    let entry = compiled.metadata.functions[function_index]
-        .output
-        .ok_or(SourceError::Entry)?;
-    let resume = compiled
-        .program
-        .verify_resume(
-            compiled.resume,
-            crate::aside::source::types(),
-            Default::default(),
-        )
-        .map_err(SourceError::Resume)?;
-    let story = CompiledStory {
-        program: compiled.program,
-        resume,
-        initializer: compiled.entry,
-        entry,
-        catalogs,
-        effects,
-        visual_plan: None,
-    };
-    story.validate()?;
-    Ok(story)
-}
-
-pub fn compile_project(
-    inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
-    content_version: u64,
-) -> Result<ProjectSourceCompilation, SourceError> {
-    compile_project_with_progress(
-        inputs,
-        aliases,
-        content_version,
-        HOST_BUILD_TARGET,
-        &mut |_| {},
-    )
-}
-
-/// Run the same pipeline while reporting completed stages and modules.
-pub fn compile_project_with_progress(
-    inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
-    content_version: u64,
-    target: &str,
-    progress: &mut dyn FnMut(aside_compiler::Progress),
-) -> Result<ProjectSourceCompilation, SourceError> {
-    let (mut resolver, prelude) = environment(target);
-
-    resolver.0.aliases = aliases.clone();
-    let options = AnalysisOptions {
-        version: content_version.to_string(),
-        hosts: prelude,
-        ..Default::default()
-    };
-    let mut analysis = aside_compiler::semantic::analyze_project_with_progress(
-        inputs,
-        &options,
-        &mut resolver,
-        progress,
-    )
-    .map_err(SourceError::Source)?;
-
-    if !analysis.is_ok() {
-        return Err(SourceError::ProjectAnalysis(analysis));
-    }
-    let plan = std::mem::take(&mut analysis.plan);
-    let modules = analysis
-        .into_modules()
-        .map_err(SourceError::ProjectAnalysis)?;
-
-    let SourceProducts {
-        catalogs,
-        expansions,
-        effects,
-    } = collect_source_products(&modules)?;
-    let module_paths = modules
-        .iter()
-        .map(|module| module.canonical_path().to_owned())
-        .collect::<Vec<_>>();
-
-    let compilation = aside_host::lower_project_with_progress(
-        modules,
-        &plan,
-        contracts(),
-        &api().functions,
-        types(),
-        &registry::capabilities(),
-        aside_host::CompileOptions {
-            lowering: lowering::Options {
-                content_version,
-                ..Default::default()
-            },
-            expansions: &expansions,
-        },
-        progress,
-    )
-    .map_err(SourceError::ProjectLowering)?;
-
-    let effects = effects::bind_project(effects, &module_paths, &compilation)
-        .map_err(SourceError::EffectProduct)?;
-    Ok(ProjectSourceCompilation {
-        compilation,
-        catalogs: Arc::new(catalogs),
-        effects: Arc::new(effects),
-    })
 }
 
 impl From<SourceError> for AdapterError {

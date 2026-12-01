@@ -5,7 +5,7 @@ mod enumerations;
 mod refinement;
 mod results;
 use crate::hir::*;
-use crate::{DiagnosticCode as D, RelatedRange, SyntaxKind as K, TextRange};
+use crate::{Diagnostic, DiagnosticCode as D, RelatedRange, SyntaxKind as K, TextRange};
 use hashbrown::HashTable;
 use smallvec::{SmallVec, smallvec};
 use std::collections::{HashMap, HashSet, VecDeque};

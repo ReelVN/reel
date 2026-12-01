@@ -7,11 +7,12 @@ license = "MIT OR Apache-2.0"
 description = "Host-independent standard library for Aside"
 
 [dependencies]
-aside-host = { path = "../aside-host" }
+aside-host = { path = "../aside-host", default-features = false }
 fastrand = "=2.5.0"
 jiff = { version = "=0.2.38", features = ["js"] }
 
 [dev-dependencies]
+aside-host = { path = "../aside-host" }
 stats_alloc = "=0.1.10"
 
 [lints]

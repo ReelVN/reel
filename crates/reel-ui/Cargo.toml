@@ -29,7 +29,7 @@ taffy = { version = "=0.14.0", default-features = false, features = ["std", "fle
 skrifa = "=0.48.0"
 tracing = { workspace = true, features = ["default"] }
 tracing-core = { version = "=0.1.36", default-features = false }
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "time"] }
+tracing-subscriber = "=0.3.23"
 tracing-tracy = { version = "=0.12.0", features = ["manual-lifetime"], optional = true }
 hashbrown.workspace = true
 tree_arena = { version = "=0.2.0", default-features = false }
@@ -45,6 +45,10 @@ reel-text = { workspace = true, features = ["system"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 time = { workspace = true, features = ["macros", "formatting"] }
+tracing-subscriber = { version = "=0.3.23", features = ["time"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "vita")))'.dependencies]
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook.workspace = true

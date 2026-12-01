@@ -2,7 +2,7 @@
 
 [English](aside-host.md) · [文档目录](README.zh.md) · [Aside 语言规范](aside-language.zh.md)
 
-`aside-host` 为嵌入 Aside 提供原生声明、Rust 值转换和属性模式，依赖 Aside 编译器和 VM。它重新导出的 `native` 和 `Properties` 宏使用 [Moxy](https://github.com/aacebo/moxy)，编译期依赖固定为 0.5.4。
+`aside-host` 为嵌入 Aside 提供原生声明、Rust 值转换和属性模式。默认的 `compiler` feature 启用源码编译。载入已验证字节码的宿主可以设置 `default-features = false`，继续使用同一套原生绑定、声明类型和 VM 准入检查。它重新导出的 `native` 和 `Properties` 宏使用 [Moxy](https://github.com/aacebo/moxy)，编译期依赖固定为 0.5.4。
 
 ## 导出 Rust 函数
 

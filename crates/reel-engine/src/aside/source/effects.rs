@@ -13,13 +13,10 @@ use std::{collections::HashMap, sync::Arc};
 mod collect;
 mod lower;
 mod masks;
+use super::effect_products as products;
 pub use collect::collect_effects;
 pub(super) use collect::{bind_project, bind_single, collect_registered};
-mod products;
-pub use products::{
-    EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation, EffectOrigin,
-    EffectProductError, EffectProducts, decode_definition, encode_definition, encode_mask_template,
-};
+use products::{EffectProductError, EffectProducts};
 #[cfg(test)]
 mod tests;
 

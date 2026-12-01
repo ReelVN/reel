@@ -262,6 +262,7 @@ struct ImagePrediction {
 /// work by the VM's most recently active task.
 pub struct SessionVm {
     vm: Vm,
+    dispatch_routes: Box<[dispatch::Route]>,
     resume: aside_vm::resume::VerifiedResumeTable,
     flow: checkpoint::FlowRuntime,
     reading_resume: Option<checkpoint::ReadingResume>,
@@ -391,6 +392,7 @@ impl SessionVm {
         let owner = session.root_owner();
         let stage = stage::StageBinding::new(vm.heap())?;
         let standard = aside_std::StandardLibrary::new(vm.program());
+        let dispatch_routes = dispatch::resolve(vm.program());
         let resume = vm
             .program()
             .verify_resume(
@@ -401,6 +403,7 @@ impl SessionVm {
             .expect("the empty continuation table is valid for every verified program");
         Ok(Self {
             vm,
+            dispatch_routes,
             resume,
             flow: checkpoint::FlowRuntime::default(),
             reading_resume: None,

@@ -1,10 +1,14 @@
 //! Canonical effect definitions, bounded typed admission and linked function lookup.
-use super::*;
 use aside_vm::bytecode as bc;
+use reel_ui::stage::effect::{
+    EffectNode, EffectNodeId as Id, EffectParameter, EffectProgram, EffectTextureParameter,
+    EffectType as Ty, EffectValue as Constant,
+};
 use serde::{
     Deserialize,
     de::{self, DeserializeSeed, SeqAccess, Visitor},
 };
+use std::sync::Arc;
 use std::{fmt, marker::PhantomData};
 
 const MAGIC: &[u8; 8] = b"REELFXD1";
@@ -218,6 +222,7 @@ impl EffectProducts {
                 })
                 .sum::<usize>()
     }
+    #[cfg(not(target_os = "vita"))]
     fn bind(
         &mut self,
         program: &bc::VerifiedProgram,
@@ -260,6 +265,7 @@ impl EffectProducts {
         Ok(())
     }
 
+    #[cfg(not(target_os = "vita"))]
     pub(super) fn insert(
         &mut self,
         code: &bc::VerifiedProgram,
@@ -729,6 +735,7 @@ pub fn decode_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reel_ui::stage::effect::{EffectOp as Op, EffectUnary as Unary};
 
     fn definition() -> Arc<EffectProgram> {
         EffectProgram::new(

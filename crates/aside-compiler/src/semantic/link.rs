@@ -3,7 +3,9 @@
 use super::types::type_hint;
 use super::*;
 use crate::hir::{Form, Hir, HirElement, HirKind as H, NameId, NodeId};
-use crate::{DiagnosticCode as D, SyntaxKind as K, TextRange, TextSize};
+use crate::{
+    Diagnostic, DiagnosticCode as D, Parse, SourceTooLarge, SyntaxKind as K, TextRange, TextSize,
+};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,

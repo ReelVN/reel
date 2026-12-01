@@ -6,10 +6,19 @@ rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Rust host declarations and bindings for Aside"
 
+[features]
+default = ["compiler"]
+compiler = ["aside-compiler/frontend"]
+
 [dependencies]
 aside-vm = { path = "../aside-vm" }
-aside-compiler = { path = "../aside-compiler" }
+aside-compiler = { path = "../aside-compiler", default-features = false }
 aside-host-macros = { path = "../aside-host-macros" }
+
+[[test]]
+name = "extension"
+path = "tests/extension/main.rs"
+required-features = ["compiler"]
 
 [lints]
 workspace = true

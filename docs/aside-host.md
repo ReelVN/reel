@@ -2,7 +2,7 @@
 
 [中文](aside-host.zh.md) · [Documentation](README.md) · [Aside language reference](aside-language.md)
 
-`aside-host` provides native declarations, Rust value conversions and property schemas for embedding Aside. It depends on Aside's compiler and VM. The re-exported `native` and `Properties` macros use [Moxy](https://github.com/aacebo/moxy), pinned to 0.5.4 as a compile-time dependency.
+`aside-host` provides native declarations, Rust value conversions and property schemas for embedding Aside. Its default `compiler` feature enables source lowering. Hosts that load verified bytecode can use `default-features = false` and still use the same native bindings, declaration types and VM admission checks. The re-exported `native` and `Properties` macros use [Moxy](https://github.com/aacebo/moxy), pinned to 0.5.4 as a compile-time dependency.
 
 ## Export a Rust function
 

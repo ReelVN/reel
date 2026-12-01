@@ -280,6 +280,7 @@ impl AsideSessionUi {
             }
         }
     }
+    #[cfg(not(target_os = "vita"))]
     pub fn from_source(
         session: Session,
         text: &str,
