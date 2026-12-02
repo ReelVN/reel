@@ -1,2 +1,0 @@
-"  hi  ".strip() = [hi]
-"  hi  ".strip() == strmod.strip("  hi  ") = true

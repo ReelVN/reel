@@ -1,2 +1,0 @@
-s.slice(0, 9) = (thread :
-t.tostring(1) throws: wrong number of parameters passed to native closure 'tostring' (2 passed, 1 required)

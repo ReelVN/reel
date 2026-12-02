@@ -1,2 +1,0 @@
-typeof names = array
-hasModules && hasTypes = true

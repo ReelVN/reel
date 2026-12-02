@@ -1,2 +1,0 @@
-type(t1) = integer
-t2 >= t1 = true

@@ -1,3 +1,0 @@
-b.tell() at start = 0
-b.tell() after readn('i') = 4
-b.tell() after b[0] = 4

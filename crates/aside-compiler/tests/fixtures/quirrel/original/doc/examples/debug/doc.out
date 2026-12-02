@@ -1,3 +1,0 @@
-doc(Greeter) = Says hello politely.
-doc(Greeter()) = Says hello politely.
-doc([].insert) = null

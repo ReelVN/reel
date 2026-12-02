@@ -1,2 +1,0 @@
-squad.is_frozen() = true
-[].is_frozen() = false

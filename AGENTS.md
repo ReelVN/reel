@@ -14,7 +14,7 @@ Use the existing module boundaries. Aside remains independent of Reel and platfo
 
 ## Dependencies
 
-Use pinned ordinary dependencies by default. Maintain required borrowed implementations in workspace crates, with provenance, licenses, and a concise local change record. Preserve the Quirrel test inputs and original oracles under compiler fixtures until their valuable behavior is migrated. Keep each maintained implementation in one workspace crate, with a single source for shared UI types.
+Use pinned ordinary dependencies by default. Maintain required borrowed implementations in workspace crates, with provenance, licenses, and a concise local change record. Keep the original inputs and expected output used by registered Quirrel-derived tests beside the compiler fixtures. Keep each maintained implementation in one workspace crate, with a single source for shared UI types.
 
 ## Implementation quality
 

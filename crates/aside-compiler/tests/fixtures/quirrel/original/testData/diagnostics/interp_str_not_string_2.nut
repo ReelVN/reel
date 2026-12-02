@@ -1,5 +1,0 @@
-
-
-function foo() {}
-
-println($foo())

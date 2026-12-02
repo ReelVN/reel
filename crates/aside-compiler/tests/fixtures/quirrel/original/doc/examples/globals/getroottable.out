@@ -1,3 +1,0 @@
-::GLOBAL_VAR = 2
-::NEW_ONE = 3
-getroottable() == getroottable() = true

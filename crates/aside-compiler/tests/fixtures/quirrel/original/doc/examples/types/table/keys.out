@@ -1,3 +1,0 @@
-keys sorted = abc
-k.len() == t.len(): true
-{}.keys().len() = 0

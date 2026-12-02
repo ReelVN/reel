@@ -1,4 +1,0 @@
-assert(1+1==3, ...) throws: math is broken
-pings = 0
-assert(false, ...) throws: built on demand
-pings = 1

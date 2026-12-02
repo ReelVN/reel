@@ -1,1 +1,0 @@
-squadTag.hash() == "alpha-squad".hash() = true

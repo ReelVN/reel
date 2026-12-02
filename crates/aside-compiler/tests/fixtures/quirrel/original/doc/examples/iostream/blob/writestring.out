@@ -1,3 +1,0 @@
-b.writestring("hi") = 2
-b.len() = 2
-b.as_string() = hi

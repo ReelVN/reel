@@ -1,7 +1,0 @@
-ERROR: expected 'expression'
-testData/diagnostics/interp_str_not_string.nut:3:8
-
-println($'{{{{{{{{')
-        ^
-
-

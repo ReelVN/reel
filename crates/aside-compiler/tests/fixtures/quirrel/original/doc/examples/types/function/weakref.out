@@ -1,2 +1,0 @@
-typeof w, (w.ref() == f) = weakref true
-w.ref() = null

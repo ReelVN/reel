@@ -1,3 +1,0 @@
-"hello world".startswith("hello") = true
-"hello world".startswith("world") = false
-"hello".startswith("") = true

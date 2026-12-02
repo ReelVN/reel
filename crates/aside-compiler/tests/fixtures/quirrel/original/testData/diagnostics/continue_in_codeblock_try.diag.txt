@@ -1,9 +1,0 @@
-ERROR: 'continue' has to be in a loop block
-testData/diagnostics/continue_in_codeblock_try.nut:6:6
-
-    try {
-      continue
-      ^-------
-    } catch (e) {
-
-

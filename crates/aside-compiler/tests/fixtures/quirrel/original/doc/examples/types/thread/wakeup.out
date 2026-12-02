@@ -1,3 +1,0 @@
-thread saw a
-t.wakeup("a", "b", "c") = done
-t.wakeup() throws: cannot wakeup a idle thread

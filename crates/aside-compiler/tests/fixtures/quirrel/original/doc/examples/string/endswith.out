@@ -1,3 +1,0 @@
-endswith("hello world", "world") = true
-endswith("world", "hello world") = false
-endswith("anything", "") = true

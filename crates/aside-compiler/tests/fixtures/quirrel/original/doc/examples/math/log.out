@@ -1,3 +1,0 @@
-log(1) = 0
-log(2) = 0.693147
-type(log(1)) = float

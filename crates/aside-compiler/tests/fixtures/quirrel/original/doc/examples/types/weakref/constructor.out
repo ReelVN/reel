@@ -1,3 +1,0 @@
-type(wr) = weakref
-wr.ref() == t = true
-type(types.WeakRef(5)) = integer
