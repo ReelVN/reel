@@ -181,7 +181,7 @@ fn cancelling_a_backpressured_movie_releases_queues_without_waiting_on_control()
 }
 
 #[test]
-fn silent_movie_uses_session_time_and_stop_remains_terminal() {
+fn silent_movie_uses_session_time_and_retains_its_first_frame_after_stop() {
     let budget = pool();
     let mut movie = VideoPlayback::start(
         Box::new(std::io::Cursor::new(
@@ -195,20 +195,29 @@ fn silent_movie_uses_session_time_and_stop_remains_terminal() {
     .unwrap();
     wait(|| movie.worker_finished());
     assert!(movie.take_audio().is_none());
-    assert!(movie.take_frame().is_some());
+    let first = movie.take_frame().unwrap();
+    let first_planes: [Vec<u8>; 3] = std::array::from_fn(|index| first.frame.plane(index).to_vec());
     movie.pause(true);
     movie.tick(Duration::from_secs(2));
     assert_eq!(movie.position(), Duration::ZERO);
     movie.pause(false);
     movie.tick(Duration::from_millis(125));
     assert_eq!(movie.position(), Duration::from_millis(125));
-    assert!(movie.take_frame().is_some());
+    assert!(movie.take_frame().unwrap().frame.pts > first.frame.pts);
     movie.stop();
     movie.tick(Duration::from_secs(2));
     movie.cancel();
     assert_eq!(movie.terminal(), Some(VideoTerminal::Stopped));
     drop(movie);
+    for (index, plane) in first_planes.iter().enumerate() {
+        assert_eq!(first.frame.plane(index), plane);
+    }
+    let frame_bytes = first_planes.iter().map(Vec::len).sum::<usize>() as u64;
+    assert_eq!(budget.usage().bytes, frame_bytes);
+    assert_eq!(budget.usage().tickets, 1);
+    drop(first);
     assert_eq!(budget.usage().bytes, 0);
+    assert_eq!(budget.usage().tickets, 0);
 }
 
 mod video_decode {
