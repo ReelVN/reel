@@ -61,7 +61,7 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
             progress.push(event)
         })
         .unwrap();
-    use aside_compiler::ProgressStage::{Analyze, Discover, Lower, Parse, Verify};
+    use aside_compiler::ProgressStage::{Analyze, Discover, Lower, Verify};
     let mut stages = Vec::new();
     for event in &progress {
         if stages.last() != Some(&event.stage) {
@@ -71,8 +71,8 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
             assert!(event.completed <= event.total);
         }
     }
-    assert_eq!(stages, [Discover, Parse, Analyze, Lower, Verify]);
-    for stage in [Discover, Parse, Analyze, Lower] {
+    assert_eq!(stages, [Discover, Analyze, Lower, Verify]);
+    for stage in [Discover, Analyze, Lower] {
         let last = progress.iter().rfind(|event| event.stage == stage).unwrap();
         assert_eq!((last.completed, last.total), (2, 2));
     }
@@ -85,6 +85,13 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
     assert_eq!(loaded.project_root, root.canonicalize().unwrap());
     assert_eq!(loaded.root, root.join("src").canonicalize().unwrap());
     assert_eq!(loaded.files.len(), 2);
+    let direct = reel_cli::check_sources(loaded.sources(), &loaded.aliases).unwrap();
+    assert_eq!(
+        aside_vm::bytecode::encode(checked.compilation.program.package(), Default::default())
+            .unwrap(),
+        aside_vm::bytecode::encode(direct.compilation.program.package(), Default::default())
+            .unwrap()
+    );
     assert_eq!(
         loaded.assets(),
         root.join("resources").canonicalize().unwrap()
@@ -801,7 +808,7 @@ fn main() {
         );
         let loaded =
             reel_cli::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
-        assert_eq!(loaded.sources.len(), 2);
+        assert_eq!(loaded.sources().len(), 2);
         let checked = loaded.check().unwrap();
         let (result, settings) =
             execute(reel_cli::into_story(checked, reel_cli::project::ENTRY).unwrap());
@@ -886,6 +893,12 @@ fn main() {
             .find(|d| d["source"] == "src/ui.aside")
             .unwrap_or_else(|| panic!("imported source diagnostic: {report}"));
         assert_eq!(diagnostic["range"]["start"]["line"], 2);
+        write(root, "src/ui.aside", "use game::missing;\npub fn panel( {");
+        let output = command(root, &["check", "--format", "json"]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["stage"], "parse");
+        assert_eq!(report["diagnostics"][0]["source"], "src/ui.aside");
+        assert_eq!(report["diagnostics"][0]["range"]["start"]["line"], 1);
         fs::remove_file(root.join("src/ui.aside")).unwrap();
         let output = command(root, &["check", "--format", "json"]);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();

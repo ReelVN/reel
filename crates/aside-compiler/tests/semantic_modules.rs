@@ -715,12 +715,26 @@ fn dependency_discovery_projects_real_grouped_aliased_and_nested_uses() {
             "{declaration}"
         );
     }
+    let mut prepared = PreparedProjectSources::new(AnalysisLimits::default());
+    let discovery = prepared.push(&input("current", source)).unwrap();
+    let requests = |discovery: ImportDiscovery| {
+        discovery
+            .requests
+            .into_iter()
+            .map(|(request, range)| (request.from, request.path, request.kind, range))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(discovery.diagnostics, found.diagnostics);
+    assert_eq!(requests(discovery), requests(found));
     let invalid = "use root::api; fn broken(){let = 1;}";
     let parsed = parse(invalid).unwrap();
     assert!(!parsed.is_ok());
     let found = discover_imports(invalid, "current", AnalysisLimits::default()).unwrap();
     assert!(found.requests.is_empty());
     assert_eq!(found.diagnostics, parsed.diagnostics());
+    let discovery = prepared.push(&input("invalid", invalid)).unwrap();
+    assert!(discovery.requests.is_empty());
+    assert_eq!(discovery.diagnostics, parsed.diagnostics());
 }
 
 #[test]
@@ -744,4 +758,85 @@ fn import_projection_does_not_replace_complete_module_admission() {
     .unwrap();
     assert!(analysis.exhausted);
     assert_eq!(analysis.diagnostics[0].code, DiagnosticCode::BudgetExceeded);
+
+    let inputs = [input("current", source)];
+    let mut prepared = PreparedProjectSources::new(limits);
+    let found = prepared.push(&inputs[0]).unwrap();
+    assert!(found.diagnostics.is_empty());
+    assert_eq!(found.requests.len(), 1);
+    let options = AnalysisOptions {
+        limits,
+        ..Default::default()
+    };
+    let raw = analyze_project(&inputs, &options, &mut NoModules).unwrap();
+    let prepared =
+        analyze_prepared_project_with_progress(prepared, &options, &mut NoModules, &mut |_| {})
+            .unwrap();
+    assert!(prepared.exhausted);
+    assert_eq!(prepared.diagnostics[0].module, raw.diagnostics[0].module);
+    assert_eq!(
+        prepared.diagnostics[0].diagnostic,
+        raw.diagnostics[0].diagnostic
+    );
+}
+
+#[test]
+fn prepared_project_reuses_source_and_binds_with_the_original_module_plan() {
+    let inputs = [
+        input("main", "use chapter::value; fn main() { value() }"),
+        input("chapter", "pub fn value() { 7 }"),
+    ];
+    let options = AnalysisOptions::default();
+    let mut prepared = PreparedProjectSources::new(options.limits);
+    for input in &inputs {
+        assert!(prepared.push(input).unwrap().diagnostics.is_empty());
+    }
+    let raw = analyze_project(&inputs, &options, &mut NoModules).unwrap();
+    assert!(raw.is_ok(), "{:?}", raw.diagnostics);
+    let mut stages = Vec::new();
+    let prepared =
+        analyze_prepared_project_with_progress(prepared, &options, &mut NoModules, &mut |event| {
+            stages.push(event.stage)
+        })
+        .unwrap();
+    assert!(prepared.is_ok(), "{:?}", prepared.diagnostics);
+    assert!(!stages.contains(&ProgressStage::Parse));
+    assert!(stages.contains(&ProgressStage::Analyze));
+    assert_eq!(prepared.plan.components, raw.plan.components);
+    assert_eq!(
+        prepared.plan.initialization_order,
+        raw.plan.initialization_order
+    );
+    for module in prepared.modules().unwrap() {
+        let input = inputs
+            .iter()
+            .find(|input| input.canonical_path == module.canonical_path())
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&module.hir().source, &input.source));
+    }
+    let limits = AnalysisLimits {
+        max_nodes: raw
+            .modules()
+            .unwrap()
+            .iter()
+            .map(|module| module.hir().nodes.len())
+            .sum::<usize>()
+            - 1,
+        ..options.limits
+    };
+    let options = AnalysisOptions { limits, ..options };
+    let raw = analyze_project(&inputs, &options, &mut NoModules).unwrap();
+    let mut prepared = PreparedProjectSources::new(limits);
+    for input in &inputs {
+        assert!(prepared.push(input).unwrap().diagnostics.is_empty());
+    }
+    let prepared =
+        analyze_prepared_project_with_progress(prepared, &options, &mut NoModules, &mut |_| {})
+            .unwrap();
+    assert!(prepared.exhausted);
+    assert_eq!(prepared.diagnostics[0].module, raw.diagnostics[0].module);
+    assert_eq!(
+        prepared.diagnostics[0].diagnostic,
+        raw.diagnostics[0].diagnostic
+    );
 }

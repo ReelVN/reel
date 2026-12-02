@@ -181,7 +181,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
             return source_error(json_format, path, &error.sources, error.failure);
         }
     };
-    let inputs = &loaded.sources;
+    let inputs = loaded.sources();
     let entry = reel_cli::project::ENTRY;
     progress.phase("Compiling source");
     let compilation = match &command {

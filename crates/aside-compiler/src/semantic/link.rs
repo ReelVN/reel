@@ -24,6 +24,11 @@ pub struct ImportDiscovery {
     pub requests: Vec<(ImportRequest, TextRange)>,
     pub diagnostics: Vec<Diagnostic>,
 }
+
+mod prepared;
+pub use prepared::PreparedProjectSources;
+use prepared::PreparedSyntax;
+
 /// File providers discover dependencies through the same parsed import forms
 /// as analysis. All syntax diagnostics are preserved; only import subtrees enter
 /// the dependency projection. Full analysis separately admits the source bodies.
@@ -34,27 +39,37 @@ pub fn discover_imports(
     limits: AnalysisLimits,
 ) -> Result<ImportDiscovery, SourceTooLarge> {
     let parsed = crate::parse(source)?;
+    Ok(discover_parsed_imports(&parsed, source, module, limits))
+}
+
+fn discover_parsed_imports(
+    parsed: &Parse,
+    source: &str,
+    module: &str,
+    limits: AnalysisLimits,
+) -> ImportDiscovery {
     if !parsed.is_ok() {
-        return Ok(ImportDiscovery {
+        return ImportDiscovery {
             requests: Vec::new(),
             diagnostics: parsed.diagnostics().to_vec(),
-        });
+        };
     }
     if parsed.import_offsets().is_empty() && limits.max_nodes != 0 {
-        return Ok(ImportDiscovery {
+        return ImportDiscovery {
             requests: Vec::new(),
             diagnostics: Vec::new(),
-        });
+        };
     }
-    let hir = match super::project::project_imports(&parsed, source, limits) {
-        Ok(hir) => hir,
-        Err(diagnostic) => {
-            return Ok(ImportDiscovery {
-                requests: Vec::new(),
-                diagnostics: vec![diagnostic],
-            });
-        }
-    };
+    match super::project::project_imports(parsed, source, limits) {
+        Ok(hir) => imports_from_hir(&hir, module),
+        Err(diagnostic) => ImportDiscovery {
+            requests: Vec::new(),
+            diagnostics: vec![diagnostic],
+        },
+    }
+}
+
+fn imports_from_hir(hir: &Hir, module: &str) -> ImportDiscovery {
     let mut requests = Vec::new();
     for (index, node) in hir
         .nodes
@@ -66,13 +81,13 @@ pub fn discover_imports(
             continue;
         };
         let mut imports = Vec::new();
-        import_requests(&hir, path, &[], false, false, module, &mut imports);
+        import_requests(hir, path, &[], false, false, module, &mut imports);
         requests.extend(imports.into_iter().map(|(request, _)| (request, node.span)));
     }
-    Ok(ImportDiscovery {
+    ImportDiscovery {
         requests,
         diagnostics: Vec::new(),
-    })
+    }
 }
 #[derive(Debug, Clone)]
 pub struct ModuleDiagnostic {
@@ -219,13 +234,47 @@ pub fn analyze_project_with_progress(
     progress: &mut dyn FnMut(crate::Progress),
 ) -> Result<ProjectAnalysis, SourceTooLarge> {
     let result = analyze_project_inner(
-        inputs.iter().map(|input| (input, None)),
+        inputs.iter().map(|input| (input, ModuleSyntax::Source)),
+        project_source_bytes(inputs.iter()),
         options,
+        options.limits,
         resolver,
-        false,
+        ProjectMode::Source,
         progress,
     )?;
-    Ok(ProjectAnalysis {
+    Ok(finish_project(result))
+}
+
+/// Bind and analyze the compact graph with the same limits used to prepare it.
+/// Preparation has already completed syntax parsing and HIR projection.
+/// This uses `prepared.limits()` in place of `options.limits` so the budgets
+/// for full projection and binding remain those selected before discovery.
+pub fn analyze_prepared_project_with_progress(
+    prepared: PreparedProjectSources,
+    options: &AnalysisOptions,
+    resolver: &mut dyn ModuleResolver,
+    progress: &mut dyn FnMut(crate::Progress),
+) -> Result<ProjectAnalysis, SourceTooLarge> {
+    if prepared.budget_exhausted {
+        return Ok(finish_project(project_budget_failure(options)));
+    }
+    let result = analyze_project_inner(
+        prepared
+            .sources
+            .iter()
+            .zip(prepared.syntax.into_iter().map(ModuleSyntax::Prepared)),
+        prepared.source_bytes,
+        options,
+        prepared.limits,
+        resolver,
+        ProjectMode::Prepared,
+        progress,
+    )?;
+    Ok(finish_project(result))
+}
+
+fn finish_project(result: crate::editor::EditorProjectAnalysis) -> ProjectAnalysis {
+    ProjectAnalysis {
         modules: if result.diagnostics.is_empty() && !result.exhausted {
             Some(result.modules)
         } else {
@@ -234,7 +283,7 @@ pub fn analyze_project_with_progress(
         diagnostics: result.diagnostics,
         plan: result.plan,
         exhausted: result.exhausted,
-    })
+    }
 }
 
 pub(crate) fn analyze_editor_project(
@@ -245,19 +294,61 @@ pub(crate) fn analyze_editor_project(
     analyze_project_inner(
         inputs
             .iter()
-            .map(|input| (&input.source, Some(&input.parsed))),
+            .map(|input| (&input.source, ModuleSyntax::Parsed(&input.parsed))),
+        project_source_bytes(inputs.iter().map(|input| &input.source)),
         options,
+        options.limits,
         resolver,
-        true,
+        ProjectMode::Editor,
         &mut |_| {},
     )
 }
 
+enum ModuleSyntax<'a> {
+    Source,
+    Parsed(&'a Parse),
+    Prepared(PreparedSyntax),
+}
+
+enum ProjectMode {
+    Source,
+    Editor,
+    Prepared,
+}
+
+fn project_source_bytes<'a>(inputs: impl Iterator<Item = &'a SourceModule>) -> usize {
+    inputs.fold(0usize, |total, input| {
+        total.saturating_add(input.source.len())
+    })
+}
+
+fn project_budget_diagnostic() -> Diagnostic {
+    Diagnostic::error(
+        D::BudgetExceeded,
+        TextRange::empty(TextSize::from(0)),
+        "project module budget exceeded",
+    )
+}
+
+fn project_budget_failure(options: &AnalysisOptions) -> crate::editor::EditorProjectAnalysis {
+    crate::editor::EditorProjectAnalysis {
+        modules: Vec::new(),
+        diagnostics: vec![ModuleDiagnostic {
+            module: options.module.clone(),
+            diagnostic: project_budget_diagnostic(),
+        }],
+        plan: ModulePlan::default(),
+        exhausted: true,
+    }
+}
+
 fn analyze_project_inner<'a>(
-    inputs: impl ExactSizeIterator<Item = (&'a SourceModule, Option<&'a Parse>)> + Clone,
+    inputs: impl ExactSizeIterator<Item = (&'a SourceModule, ModuleSyntax<'a>)>,
+    source_bytes: usize,
     options: &AnalysisOptions,
+    limits: AnalysisLimits,
     resolver: &mut dyn ModuleResolver,
-    recover: bool,
+    mode: ProjectMode,
     progress: &mut dyn FnMut(crate::Progress),
 ) -> Result<crate::editor::EditorProjectAnalysis, SourceTooLarge> {
     let mut diagnostics = Vec::new();
@@ -265,35 +356,22 @@ fn analyze_project_inner<'a>(
     let mut memory = MemoryResolver::default();
     let mut aliases = BTreeMap::new();
     let mut exhausted = false;
-    let diagnostic_limit = options.limits.max_diagnostics.max(1);
+    let recover = matches!(mode, ProjectMode::Editor);
+    let report_parse = !matches!(mode, ProjectMode::Prepared);
+    let diagnostic_limit = limits.max_diagnostics.max(1);
     let total = inputs.len();
-    if total > options.limits.max_modules
-        || inputs.clone().fold(0usize, |total, (input, _)| {
-            total.saturating_add(input.source.len())
-        }) > options.limits.max_total_source_bytes
-    {
-        diagnostics.push(ModuleDiagnostic {
-            module: options.module.clone(),
-            diagnostic: Diagnostic::error(
-                D::BudgetExceeded,
-                TextRange::empty(TextSize::from(0)),
-                "project module budget exceeded",
-            ),
-        });
-        return Ok(crate::editor::EditorProjectAnalysis {
-            modules: Vec::new(),
-            diagnostics,
-            plan: ModulePlan::default(),
-            exhausted: true,
-        });
+    if total > limits.max_modules || source_bytes > limits.max_total_source_bytes {
+        return Ok(project_budget_failure(options));
     }
     let mut total_nodes = 0usize;
-    for (completed, (input, parsed)) in inputs.enumerate() {
-        progress(crate::Progress {
-            stage: crate::ProgressStage::Parse,
-            completed,
-            total,
-        });
+    for (completed, (input, syntax)) in inputs.enumerate() {
+        if report_parse {
+            progress(crate::Progress {
+                stage: crate::ProgressStage::Parse,
+                completed,
+                total,
+            });
+        }
         if projected.contains_key(&input.canonical_path) {
             diagnostics.push(ModuleDiagnostic {
                 module: input.canonical_path.clone(),
@@ -306,39 +384,58 @@ fn analyze_project_inner<'a>(
             diagnostics.truncate(diagnostic_limit);
             continue;
         }
-        let owned_parse;
-        let parsed = match parsed {
-            Some(parsed) => parsed,
-            None => {
-                owned_parse = crate::parse(&input.source)?;
-                &owned_parse
-            }
-        };
-        if !parsed.is_ok() {
-            exhausted |= parsed.exhausted();
-            diagnostics.extend(parsed.diagnostics().iter().cloned().map(|diagnostic| {
-                ModuleDiagnostic {
-                    module: input.canonical_path.clone(),
-                    diagnostic,
-                }
-            }));
-            diagnostics.truncate(diagnostic_limit);
-            if !recover {
+        let projection = match syntax {
+            ModuleSyntax::Prepared(PreparedSyntax::Projected(projection)) => projection,
+            ModuleSyntax::Prepared(PreparedSyntax::Invalid {
+                diagnostics: parse_diagnostics,
+                exhausted: parse_exhausted,
+            }) => {
+                exhausted |= parse_exhausted;
+                diagnostics.extend(parse_diagnostics.into_iter().map(|diagnostic| {
+                    ModuleDiagnostic {
+                        module: input.canonical_path.clone(),
+                        diagnostic,
+                    }
+                }));
+                diagnostics.truncate(diagnostic_limit);
                 continue;
             }
-        }
-        let project = if recover {
-            super::project::project_editor
-        } else {
-            super::project::project
+            ModuleSyntax::Prepared(PreparedSyntax::Duplicate) => {
+                unreachable!("prepared duplicate has an earlier projection")
+            }
+            ModuleSyntax::Source | ModuleSyntax::Parsed(_) => {
+                let owned_parse;
+                let parsed = if let ModuleSyntax::Parsed(parsed) = syntax {
+                    parsed
+                } else {
+                    owned_parse = crate::parse(&input.source)?;
+                    &owned_parse
+                };
+                if !parsed.is_ok() {
+                    exhausted |= parsed.exhausted();
+                    diagnostics.extend(parsed.diagnostics().iter().cloned().map(|diagnostic| {
+                        ModuleDiagnostic {
+                            module: input.canonical_path.clone(),
+                            diagnostic,
+                        }
+                    }));
+                    diagnostics.truncate(diagnostic_limit);
+                    if !recover {
+                        continue;
+                    }
+                }
+                let remaining = AnalysisLimits {
+                    max_nodes: limits.max_nodes.saturating_sub(total_nodes),
+                    ..limits
+                };
+                if recover {
+                    super::project::project_editor(parsed, remaining)
+                } else {
+                    super::project::project_source(parsed, input.source.clone(), remaining)
+                }
+            }
         };
-        match project(
-            parsed,
-            AnalysisLimits {
-                max_nodes: options.limits.max_nodes.saturating_sub(total_nodes),
-                ..options.limits
-            },
-        ) {
+        match projection {
             Err(diagnostic) => {
                 exhausted = true;
                 diagnostics.push(ModuleDiagnostic {
@@ -357,11 +454,13 @@ fn analyze_project_inner<'a>(
             }
         }
     }
-    progress(crate::Progress {
-        stage: crate::ProgressStage::Parse,
-        completed: total,
-        total,
-    });
+    if report_parse {
+        progress(crate::Progress {
+            stage: crate::ProgressStage::Parse,
+            completed: total,
+            total,
+        });
+    }
     let analysis_total = projected.len();
     progress(crate::Progress {
         stage: crate::ProgressStage::Analyze,
@@ -420,7 +519,7 @@ fn analyze_project_inner<'a>(
         let mut changed = false;
         for (request, alias) in &requests[&path] {
             work += 1;
-            if work > options.limits.max_work {
+            if work > limits.max_work {
                 exhausted = true;
                 break;
             }
@@ -639,11 +738,11 @@ fn analyze_project_inner<'a>(
             local.source_path.clone_from(&input.source_path);
             local.version.clone_from(&memory.modules[&path].version);
             local.limits = AnalysisLimits {
-                max_work: options.limits.max_work.saturating_sub(work),
-                max_symbols: options.limits.max_symbols.saturating_sub(symbols),
-                max_captures: options.limits.max_captures.saturating_sub(captures),
-                max_imports: options.limits.max_imports.saturating_sub(imports),
-                ..options.limits
+                max_work: limits.max_work.saturating_sub(work),
+                max_symbols: limits.max_symbols.saturating_sub(symbols),
+                max_captures: limits.max_captures.saturating_sub(captures),
+                max_imports: limits.max_imports.saturating_sub(imports),
+                ..limits
             };
             let result = super::bind::bind_module(
                 hir,
@@ -685,7 +784,7 @@ fn analyze_project_inner<'a>(
                             .sum::<usize>(),
                     );
                 work = work.saturating_add(dependency_work);
-                if work > options.limits.max_work {
+                if work > limits.max_work {
                     exhausted = true;
                     diagnostics.push(ModuleDiagnostic {
                         module: path,
@@ -710,9 +809,9 @@ fn analyze_project_inner<'a>(
     }
     if !exhausted {
         let limits = AnalysisLimits {
-            max_work: options.limits.max_work.saturating_sub(work),
+            max_work: limits.max_work.saturating_sub(work),
             max_diagnostics: diagnostic_limit.saturating_sub(diagnostics.len()),
-            ..options.limits
+            ..limits
         };
         let (effect_work, effect_exhausted) =
             super::effects::check(&mut modules, limits, &mut diagnostics);
@@ -723,7 +822,7 @@ fn analyze_project_inner<'a>(
         }
     }
     if !exhausted && (recover || modules.iter().any(super::needs_source_types)) {
-        let remaining = options.limits.max_work.saturating_sub(work);
+        let remaining = limits.max_work.saturating_sub(work);
         let result = super::source_types::analyze(
             &mut modules,
             &mut Overlay {
@@ -732,8 +831,8 @@ fn analyze_project_inner<'a>(
                 aliases: &aliases,
             },
             AnalysisLimits {
-                max_work: options.limits.max_work.saturating_sub(work),
-                ..options.limits
+                max_work: limits.max_work.saturating_sub(work),
+                ..limits
             },
         );
         let inferred_work = match result {

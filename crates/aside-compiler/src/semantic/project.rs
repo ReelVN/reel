@@ -2,20 +2,33 @@ use super::AnalysisLimits;
 use crate::hir::*;
 use crate::{Diagnostic, DiagnosticCode as D, Parse, SyntaxKind as K, SyntaxNode};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub(super) fn project(parsed: &Parse, limits: AnalysisLimits) -> Result<Hir, Diagnostic> {
-    project_inner(parsed, limits, false)
+    project_inner(parsed, None, limits, false)
 }
 
 pub(super) fn project_editor(parsed: &Parse, limits: AnalysisLimits) -> Result<Hir, Diagnostic> {
-    project_inner(parsed, limits, true)
+    project_inner(parsed, None, limits, true)
 }
 
-fn project_inner(parsed: &Parse, limits: AnalysisLimits, recover: bool) -> Result<Hir, Diagnostic> {
+pub(super) fn project_source(
+    parsed: &Parse,
+    source: Arc<str>,
+    limits: AnalysisLimits,
+) -> Result<Hir, Diagnostic> {
+    project_inner(parsed, Some(source), limits, false)
+}
+
+fn project_inner(
+    parsed: &Parse,
+    source: Option<Arc<str>>,
+    limits: AnalysisLimits,
+    recover: bool,
+) -> Result<Hir, Diagnostic> {
     let syntax = parsed.syntax();
     let mut hir = Hir {
-        source: syntax.text().to_string().into(),
+        source: source.unwrap_or_else(|| syntax.text().to_string().into()),
         nodes: Vec::new(),
         elements: Vec::new(),
         names: Vec::new(),

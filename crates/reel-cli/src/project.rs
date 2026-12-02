@@ -2,10 +2,11 @@
 use super::{Checked, Failure, ReportedDiagnostic, error, read_source};
 use aside_compiler::{
     DiagnosticCode, TextRange,
-    semantic::{self, ImportKind, SourceModule, canonical_module_path},
+    semantic::{self, ImportKind, PreparedProjectSources, SourceModule, canonical_module_path},
 };
 use reel_package::resource_target::ResourceTarget;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, VecDeque},
     io,
     path::{Path, PathBuf},
@@ -90,7 +91,8 @@ pub struct Loaded {
     /// Canonical project directory for default outputs and loose resources.
     pub project_root: PathBuf,
     pub input: PathBuf,
-    pub sources: Vec<SourceModule>,
+    sources: Vec<SourceModule>,
+    prepared: Cell<Option<PreparedProjectSources>>,
     pub files: Vec<PathBuf>,
     pub aliases: BTreeMap<String, String>,
 }
@@ -133,6 +135,11 @@ fn module_file(path: &[String], root: &Path, input: &Path) -> Option<PathBuf> {
     Some(file)
 }
 impl Loaded {
+    /// Source files admitted during discovery, in discovery order.
+    pub fn sources(&self) -> &[SourceModule] {
+        &self.sources
+    }
+
     /// Project resources retain their logical path relative to `resources/`.
     pub fn assets(&self) -> PathBuf {
         self.project_root.join("resources")
@@ -198,6 +205,7 @@ impl Loaded {
     ) -> Result<Checked, Failure> {
         let mut checked = super::check_sources_with_module_check(
             &self.sources,
+            self.prepared.take(),
             &self.aliases,
             target.as_str(),
             progress,
@@ -289,6 +297,8 @@ fn load_project(
         }
     }
     let mut sources = Vec::new();
+    let limits = semantic::AnalysisLimits::default();
+    let mut prepared = PreparedProjectSources::new(limits);
     let mut files = Vec::new();
     let mut loaded = BTreeMap::<PathBuf, String>::new();
     let mut logical = std::collections::BTreeSet::new();
@@ -341,7 +351,7 @@ fn load_project(
             }
         };
         total_bytes += source.source.len();
-        if total_bytes > semantic::AnalysisLimits::default().max_total_source_bytes {
+        if total_bytes > limits.max_total_source_bytes {
             return Err(failure(
                 "input",
                 &origin_path,
@@ -350,11 +360,9 @@ fn load_project(
                 sources,
             ));
         }
-        let discovery =
-            semantic::discover_imports(&source.source, &name, semantic::AnalysisLimits::default())
-                .map_err(|e| {
-                    failure("parse", &origin_path, span, e.to_string(), sources.clone())
-                })?;
+        let discovery = prepared
+            .push(&source)
+            .map_err(|e| failure("parse", &origin_path, span, e.to_string(), sources.clone()))?;
         let label = source.source_path.clone().unwrap();
         loaded.insert(physical, name.clone());
         logical.insert(name);
@@ -431,6 +439,7 @@ fn load_project(
         project_root: location.root,
         input,
         sources,
+        prepared: Cell::new(Some(prepared)),
         files,
         aliases,
     })

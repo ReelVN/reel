@@ -9,9 +9,11 @@ use aside_compiler::{
     editor::EditorModule,
     hir::AnalyzedModule,
     lowering::{self, BranchSelection},
-    semantic::{ExternalSymbol, MemoryResolver, ModuleDiagnostic},
+    semantic::{
+        ExternalSymbol, MemoryResolver, ModuleDiagnostic, PreparedProjectSources, ProjectAnalysis,
+    },
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// One source analysis and its B01 lowering, shared with author tools.
 pub struct SourceCompilation {
@@ -254,7 +256,7 @@ pub fn compile_story_for_target(
 
 pub fn compile_project(
     inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     content_version: u64,
 ) -> Result<ProjectSourceCompilation, SourceError> {
     compile_project_with_progress(
@@ -269,7 +271,7 @@ pub fn compile_project(
 /// Run the same pipeline while reporting completed stages and modules.
 pub fn compile_project_with_progress(
     inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     content_version: u64,
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
@@ -288,28 +290,66 @@ pub fn compile_project_with_progress(
 /// target-selected branches before bytecode lowering consumes the source arenas.
 pub fn compile_project_with_module_check(
     inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     content_version: u64,
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
     check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
 ) -> Result<ProjectSourceCompilation, SourceError> {
-    let (mut resolver, prelude) = environment(target);
-
-    resolver.0.aliases = aliases.clone();
-    let options = AnalysisOptions {
-        version: content_version.to_string(),
-        hosts: prelude,
-        ..Default::default()
-    };
-    let mut analysis = aside_compiler::semantic::analyze_project_with_progress(
+    let (mut resolver, options) = project_environment(aliases, content_version, target);
+    let analysis = aside_compiler::semantic::analyze_project_with_progress(
         inputs,
         &options,
         &mut resolver,
         progress,
     )
     .map_err(SourceError::Source)?;
+    compile_analyzed_project(analysis, content_version, progress, check)
+}
 
+/// Compile a project whose sources were already prepared during import discovery.
+/// The selected-branch checks, source products and lowering are shared with the
+/// ordinary source entry point.
+pub fn compile_prepared_project_with_module_check(
+    prepared: PreparedProjectSources,
+    aliases: &BTreeMap<String, String>,
+    content_version: u64,
+    target: &str,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+    check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
+) -> Result<ProjectSourceCompilation, SourceError> {
+    let (mut resolver, options) = project_environment(aliases, content_version, target);
+    let analysis = aside_compiler::semantic::analyze_prepared_project_with_progress(
+        prepared,
+        &options,
+        &mut resolver,
+        progress,
+    )
+    .map_err(SourceError::Source)?;
+    compile_analyzed_project(analysis, content_version, progress, check)
+}
+
+fn project_environment(
+    aliases: &BTreeMap<String, String>,
+    content_version: u64,
+    target: &str,
+) -> (SourceEnvironment, AnalysisOptions) {
+    let (mut resolver, prelude) = environment(target);
+    resolver.0.aliases = aliases.clone();
+    let options = AnalysisOptions {
+        version: content_version.to_string(),
+        hosts: prelude,
+        ..Default::default()
+    };
+    (resolver, options)
+}
+
+fn compile_analyzed_project(
+    mut analysis: ProjectAnalysis,
+    content_version: u64,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+    check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
+) -> Result<ProjectSourceCompilation, SourceError> {
     if !analysis.is_ok() {
         return Err(SourceError::ProjectAnalysis(analysis));
     }

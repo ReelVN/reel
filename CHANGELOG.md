@@ -6,6 +6,7 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Speed up cold project compilation by reusing each module's first parse.
 - Start source previews faster when the project generates only shaders or lists the files to convert by exact path.
 
 - Read the last requested bus gain with `audio.group_volume(group)` and draw from a numeric interval with `random().float_range(min, max)`.

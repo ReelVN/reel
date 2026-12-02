@@ -34,6 +34,8 @@ Aside uses dynamic values with optional type annotations and provides functions,
 
 Parsing, semantic analysis, IR, bytecode encoding/decoding, and the VM share one execution model. A host can inject ambient names through `AnalysisOptions.hosts` (defaulting to empty), with author declarations, locals, and explicit `use` imports taking precedence. Host modules may declare compile-time scalar constants; when a normal `if` condition resolves statically from constants, literals, equality checks, and boolean operators, the compiler emits only the selected branch after checking both sides.
 
+File-backed project hosts can discover imports and prepare modules for analysis together. The compiler retains the source identity and projected module, releasing the syntax tree before the host proceeds to the next source file.
+
 ## 2. Syntax and evaluation order
 
 With no ordinary arguments, `component { ... }` is equivalent to `component() { ... }` for named functions, local function values, and member/index lookups. Control-flow headers (`if`, `while`, `for`, `match`) and `class` base expressions reserve outer braces for control flow; parenthesize an expression there to include a trailing children block. A standalone trailing-children call statement may omit its semicolon, ending on newline unless chained; other calls, bindings, and assignments end with semicolons.

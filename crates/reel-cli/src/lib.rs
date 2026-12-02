@@ -149,11 +149,12 @@ pub fn check_sources_with_progress(
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Checked, Failure> {
-    check_sources_with_module_check(inputs, aliases, target, progress, &mut |_, _| {})
+    check_sources_with_module_check(inputs, None, aliases, target, progress, &mut |_, _| {})
 }
 
 fn check_sources_with_module_check(
     inputs: &[aside_compiler::semantic::SourceModule],
+    prepared: Option<aside_compiler::semantic::PreparedProjectSources>,
     aliases: &std::collections::BTreeMap<String, String>,
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
@@ -162,22 +163,29 @@ fn check_sources_with_module_check(
         &aside_compiler::lowering::BranchSelection,
     ),
 ) -> Result<Checked, Failure> {
+    let result = match prepared {
+        Some(prepared) => source::compile_prepared_project_with_module_check(
+            prepared, aliases, 1, target, progress, check,
+        ),
+        None => {
+            source::compile_project_with_module_check(inputs, aliases, 1, target, progress, check)
+        }
+    };
     let ProjectSourceCompilation {
         compilation,
         catalogs,
         effects,
-    } = source::compile_project_with_module_check(inputs, aliases, 1, target, progress, check)
-        .map_err(|failure| {
-            let mut failure = source_failure(failure);
-            for diagnostic in &mut failure.diagnostics {
-                if let Some(module) = diagnostic.source.as_deref()
-                    && let Some(input) = inputs.iter().find(|input| input.canonical_path == module)
-                {
-                    diagnostic.source = input.source_path.clone().or_else(|| Some(module.into()));
-                }
+    } = result.map_err(|failure| {
+        let mut failure = source_failure(failure);
+        for diagnostic in &mut failure.diagnostics {
+            if let Some(module) = diagnostic.source.as_deref()
+                && let Some(input) = inputs.iter().find(|input| input.canonical_path == module)
+            {
+                diagnostic.source = input.source_path.clone().or_else(|| Some(module.into()));
             }
-            failure
-        })?;
+        }
+        failure
+    })?;
     let metadata = compilation
         .modules
         .iter()

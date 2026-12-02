@@ -72,9 +72,9 @@ pub use audio::audio_diagnostics;
 use compile::environment;
 #[cfg(not(target_os = "vita"))]
 pub use compile::{
-    ProjectSourceCompilation, SourceCompilation, compile_module, compile_project,
-    compile_project_with_module_check, compile_project_with_progress, compile_story,
-    compile_story_for_target,
+    ProjectSourceCompilation, SourceCompilation, compile_module,
+    compile_prepared_project_with_module_check, compile_project, compile_project_with_module_check,
+    compile_project_with_progress, compile_story, compile_story_for_target,
 };
 pub use effect_products::{
     EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation, EffectOrigin,
