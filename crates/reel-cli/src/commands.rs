@@ -36,7 +36,7 @@ pub enum Command {
     PrepareResources(PrepareResources),
     /// Remove local build products and caches, keeping packages in dist/.
     Clean(Clean),
-    /// Format every Aside source file in the current project's src directory.
+    /// Format one Aside file or every file in the current project's src directory.
     Fmt(Fmt),
 }
 
@@ -49,6 +49,9 @@ pub struct Clean {
 
 #[derive(Args)]
 pub struct Fmt {
+    /// Format this file instead of discovering a project.
+    #[arg(value_name = "FILE")]
+    pub file: Option<PathBuf>,
     /// Report formatting differences without writing files.
     #[arg(long)]
     pub check: bool,
@@ -99,7 +102,7 @@ impl Format {
 #[derive(Args)]
 pub struct Check {
     /// Select the compile-time build target.
-    #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
     #[arg(long, value_enum, default_value = "human")]
     pub format: Format,
@@ -125,7 +128,7 @@ impl BuildSettings {
 #[derive(Args)]
 pub struct Build {
     /// Select the compile-time build target and effect program format.
-    #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
     #[command(flatten)]
     pub settings: BuildSettings,
@@ -157,7 +160,7 @@ pub struct Export {
     #[arg(long, value_name = "PREFIX=DIRECTORY", value_parser = Mount::parse)]
     pub text: Vec<Mount>,
     /// Select @NAME resource variants, conversion rules and the release destination.
-    #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
     /// Use a compiled player or runtime directory. Vita accepts a SELF or a directory with eboot.bin.
     #[arg(long, value_name = "PATH", requires = "release")]
@@ -197,7 +200,7 @@ pub struct Playback {
     #[arg(long, value_name = "DIRECTORY")]
     pub assets: Option<PathBuf>,
     /// Select @NAME resource variants for preview in the current platform player.
-    #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
     /// Override the player's save directory.
     #[arg(long, value_name = "DIRECTORY")]
@@ -212,6 +215,9 @@ fn resource_target(value: &str) -> Result<ResourceTarget, String> {
     after_help = "Playback requires the complete Reel tool package, including its platform player."
 )]
 pub struct Dev {
+    /// Search for the project starting in this directory.
+    #[arg(value_name = "PROJECT_DIR", default_value = ".")]
+    pub project: PathBuf,
     /// Start a zero-argument preview function instead of main::main.
     #[arg(long, value_name = "MODULE::FUNCTION")]
     pub entry: Option<String>,
@@ -274,8 +280,11 @@ pub struct PrepareTexture {
 /// Project resource preparation and reporting options.
 pub struct PrepareResources {
     /// Select the resource overlay and matching resources.toml target rules.
-    #[arg(long, value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
+    #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
+    /// Show the selected source and first matching rule for one logical path.
+    #[arg(long, value_name = "PATH")]
+    pub explain: Option<String>,
     /// Maximum image/audio conversion workspace; cached outputs need no decode.
     #[arg(long, value_name = "BYTES", default_value_t = std::num::NonZeroU64::new(reel_cli::resource_conversion::MEMORY_BYTES).unwrap())]
     pub memory_bytes: std::num::NonZeroU64,
@@ -333,12 +342,12 @@ mod tests {
             "export",
             "prepare-resources",
         ] {
-            assert!(Cli::try_parse_from(["reel", command, "--resource-target", "vita"]).is_ok());
             assert!(Cli::try_parse_from(["reel", command]).is_ok());
-            for invalid in ["Vita", "../vita", "@vita", "vita/game", ""] {
-                assert!(
-                    Cli::try_parse_from(["reel", command, "--resource-target", invalid]).is_err()
-                );
+            for flag in ["--resource-target", "--target", "-t"] {
+                assert!(Cli::try_parse_from(["reel", command, flag, "vita"]).is_ok());
+                for invalid in ["Vita", "../vita", "@vita", "vita/game", ""] {
+                    assert!(Cli::try_parse_from(["reel", command, flag, invalid]).is_err());
+                }
             }
         }
         let Command::Source(SourceCommand::Dev(dev)) =
@@ -347,5 +356,6 @@ mod tests {
             panic!()
         };
         assert_eq!(dev.playback.resource_target, ResourceTarget::default());
+        assert_eq!(dev.project, PathBuf::from("."));
     }
 }

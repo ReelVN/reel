@@ -709,7 +709,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             "group_volume",
             vec![
                 parameter("group", None),
-                parameter("value", None),
+                parameter("value", Some(bc::Const::Null)),
                 parameter("duration", Some(bc::Const::Int(0))),
             ],
             false,
@@ -758,7 +758,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             read_only_leaf: None,
             rest: None,
             symbol: format!("reel::audio::{name}"),
-            abi_version: if name == "play" { 2 } else { 1 },
+            abi_version: if matches!(name, "play" | "group_volume") {
+                2
+            } else {
+                1
+            },
             parameters,
             result: if name == "queue" {
                 BuiltinType::Null

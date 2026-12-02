@@ -6,9 +6,12 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Read the last requested bus gain with `audio.group_volume(group)` and draw from a numeric interval with `random().float_range(min, max)`.
 - Add `wait(seconds)` for timed activities and expose audio controls such as `volume` and `stop(fade:)` directly on playback handles. Grouped dialogue accepts voice and portrait settings.
 - Write nonempty object literals directly as closure bodies. Common math names `min`, `max`, `clamp`, and `PI` are available without imports. Join plain and styled text with `rich_concat`.
 - Add script console logging and support a named entry in `reel dev`.
+- Preview projects from another directory with `reel dev PROJECT_DIR`, format a single file with `reel fmt FILE`, and select resource variants with `-t` or `--target`.
+- Use `reel prepare-resources --explain PATH` to see which source file and conversion rule apply to an asset.
 - Report missing literal asset paths during `reel check` and flag unknown platform sections in `distribution.toml`.
 - Restore voice tracks, portraits, and custom history notes when loading a saved game.
 - Allow history views to read fields in portrait and note data without a type error.

@@ -97,6 +97,22 @@ struct Configuration {
     targets: BTreeMap<String, Vec<RuleInput>>,
 }
 
+impl Configuration {
+    fn rules<'a>(
+        mut self,
+        target: &'a ResourceTarget,
+    ) -> impl Iterator<Item = (&'a str, usize, RuleInput)> {
+        target.overlays().flat_map(move |name| {
+            self.targets
+                .remove(name)
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(move |(index, input)| (name, index + 1, input))
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "convert", rename_all = "lowercase", deny_unknown_fields)]
 enum RuleInput {
@@ -251,19 +267,23 @@ impl RuleInput {
         }
     }
 
-    fn compile(self, root: &Path, target: &ResourceTarget) -> io::Result<Rule> {
+    fn matcher(&self) -> io::Result<GlobMatcher> {
         let pattern = self.pattern();
         if pattern.is_empty() || pattern.contains('\\') || pattern.starts_with('/') {
             return Err(invalid(
                 "match must be a nonempty relative glob using '/' separators",
             ));
         }
-        let matcher = GlobBuilder::new(pattern)
+        Ok(GlobBuilder::new(pattern)
             .literal_separator(true)
             .backslash_escape(false)
             .build()
             .map_err(invalid)?
-            .compile_matcher();
+            .compile_matcher())
+    }
+
+    fn compile(self, root: &Path, target: &ResourceTarget) -> io::Result<Rule> {
+        let matcher = self.matcher()?;
         let vita = target.as_str() == "vita";
         let texture_fallback = |format, explicit: Option<_>| {
             explicit.or_else(|| {
@@ -519,53 +539,103 @@ fn font_characters(
     Ok(characters)
 }
 
-fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
+fn configuration(root: &Path) -> io::Result<Configuration> {
     let path = root.join("resources.toml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Configuration::default());
+        }
         Err(error) => return Err(error),
     };
-    let mut config: Configuration =
+    let config: Configuration =
         toml::from_str(&text).map_err(|error| invalid(format!("{}: {error}", path.display())))?;
     for name in config.targets.keys() {
         ResourceTarget::parse(name)
             .map_err(|error| invalid(format!("{}: targets.{name}: {error}", path.display())))?;
     }
+    Ok(config)
+}
+
+fn rule_error(root: &Path, target: &str, position: usize, error: io::Error) -> io::Error {
+    invalid(format!(
+        "{}: targets.{target}[{position}]: {error}",
+        root.join("resources.toml").display()
+    ))
+}
+
+fn rules(root: &Path, target: &ResourceTarget) -> io::Result<Vec<Rule>> {
     let mut selected = Vec::new();
-    for name in target.overlays() {
-        let inputs = config.targets.remove(name).unwrap_or_default();
-        for (index, input) in inputs.into_iter().enumerate() {
-            let rule = input.compile(root, target).map_err(|error| {
-                invalid(format!(
-                    "{}: targets.{name}[{}]: {error}",
-                    path.display(),
-                    index + 1
-                ))
-            })?;
-            if name == "vita" && matches!(rule.recipe, Recipe::Webp | Recipe::Qoi) {
-                return Err(invalid(
-                    "Vita image rules prepare textures, tiles or atlases instead of WebP or QOI",
-                ));
-            }
-            if name == "vita"
-                && let Recipe::Video { size, .. } = &rule.recipe
-                && size
-                    .iter()
-                    .zip(reel_media::video::VITA_VIDEO_DIMENSIONS)
-                    .any(|(&requested, maximum)| requested > maximum)
-            {
-                let [width, height] = reel_media::video::VITA_VIDEO_DIMENSIONS;
-                return Err(invalid(format!(
-                    "{}: targets.{name}[{}]: Vita video size must fit within [{width}, {height}]",
-                    path.display(),
-                    index + 1
-                )));
-            }
-            selected.push(rule);
+    for (name, position, input) in configuration(root)?.rules(target) {
+        let rule = input
+            .compile(root, target)
+            .map_err(|error| rule_error(root, name, position, error))?;
+        if name == "vita" && matches!(rule.recipe, Recipe::Webp | Recipe::Qoi) {
+            return Err(invalid(
+                "Vita image rules prepare textures, tiles or atlases instead of WebP or QOI",
+            ));
         }
+        if name == "vita"
+            && let Recipe::Video { size, .. } = &rule.recipe
+            && size
+                .iter()
+                .zip(reel_media::video::VITA_VIDEO_DIMENSIONS)
+                .any(|(&requested, maximum)| requested > maximum)
+        {
+            let [width, height] = reel_media::video::VITA_VIDEO_DIMENSIONS;
+            return Err(rule_error(
+                root,
+                name,
+                position,
+                invalid(format!(
+                    "Vita video size must fit within [{width}, {height}]"
+                )),
+            ));
+        }
+        selected.push(rule);
     }
     Ok(selected)
+}
+
+/// The first matching entry in the selected targets' resource rules.
+#[derive(Serialize)]
+pub struct RuleMatch {
+    /// Name of the target table containing the rule.
+    pub target: String,
+    /// One-based position within that target table.
+    pub position: usize,
+    /// Logical-path glob as written in `resources.toml`.
+    pub pattern: String,
+}
+
+/// Resolve one resource and report its first matching rule without preparing it.
+pub fn explain(
+    root: &Path,
+    target: &ResourceTarget,
+    logical: &str,
+) -> io::Result<(PathBuf, Option<RuleMatch>)> {
+    let resources = target.clone().directory(root.join("resources"));
+    let source = resources.resolve(logical)?;
+    if !fs::metadata(&source)?.is_file() {
+        return Err(invalid("expected a regular resource file"));
+    }
+    // Match globs before recipe preparation, which can read source text for fonts.
+    for (name, position, input) in configuration(root)?.rules(target) {
+        let matcher = input
+            .matcher()
+            .map_err(|error| rule_error(root, name, position, error))?;
+        if matcher.is_match(logical) {
+            return Ok((
+                source,
+                Some(RuleMatch {
+                    target: name.to_owned(),
+                    position,
+                    pattern: input.pattern().to_owned(),
+                }),
+            ));
+        }
+    }
+    Ok((source, None))
 }
 
 /// Prepare a directory only when the selected target has conversion rules.

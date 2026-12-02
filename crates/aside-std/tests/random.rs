@@ -15,6 +15,13 @@ fn unknown(value) {value}
 fn typed(value:Random)->Random {value}
 fn detached() { random(seed: 19).int }
 fn main() {
+    let ranged = random(seed: 12);
+    let unit = random(seed: 12);
+    if ranged.float_range(1.5, 3) != unit.float() * 1.5 + 1.5
+        || ranged.float() != unit.float() { throw "range consumed a different draw"; }
+    let mut invalid_range = false;
+    try { ranged.float_range(3, 1); } catch error { invalid_range = true; }
+    if !invalid_range || ranged.float() != unit.float() { throw "invalid range changed the stream"; }
     let rng:Random = typed(random(seed: -42));
     if !(rng is Random) {throw "nominal identity";}
     let draw = rng.int;

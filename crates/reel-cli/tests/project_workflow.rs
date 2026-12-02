@@ -166,7 +166,8 @@ fn dev_entry_executes_and_logs_headlessly() {
     }
 
     let temporary = temporary();
-    let root = temporary.path();
+    let project = temporary.path().join("game project");
+    let root = project.as_path();
     write(
         root,
         "src/main.aside",
@@ -181,10 +182,14 @@ fn dev_entry_executes_and_logs_headlessly() {
     );
     // Fail resource setup after publication of the debug ASB, before launching a window.
     write(root, "resources.toml", "[");
-    let output = command(root, &["dev", "--entry", "preview::chapters::intro"]);
+    let output = command(
+        temporary.path(),
+        &["dev", "game project", "--entry", "preview::chapters::intro"],
+    );
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
     assert!(errors.contains("error[resources]"), "{errors}");
+    assert!(!temporary.path().join("build").exists());
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -199,6 +204,38 @@ fn dev_entry_executes_and_logs_headlessly() {
     assert!(output.status.success(), "{errors}");
     assert!(errors.lines().any(|line| line == "预览章节 42"), "{errors}");
     assert!(!errors.contains("Default entry"), "{errors}");
+}
+
+#[test]
+fn fmt_one_file_works_without_a_project() {
+    let temporary = temporary();
+    let root = temporary.path();
+    let unformatted = "fn  demo( ){let 中文=1;}";
+    write(root, "scratch.aside", unformatted);
+    write(root, "unchanged.aside", unformatted);
+
+    let check = command(root, &["fmt", "scratch.aside", "--check"]);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("scratch.aside"));
+    assert_eq!(
+        fs::read_to_string(root.join("scratch.aside")).unwrap(),
+        unformatted
+    );
+
+    let formatted = command(root, &["fmt", "scratch.aside"]);
+    assert_eq!(formatted.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&formatted.stdout).contains("Formatted 1 of 1 Aside files."));
+    assert_eq!(
+        fs::read_to_string(root.join("scratch.aside")).unwrap(),
+        aside_compiler::format(unformatted).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("unchanged.aside")).unwrap(),
+        unformatted
+    );
+    let check = command(root, &["fmt", "--check", "scratch.aside"]);
+    assert_eq!(check.status.code(), Some(0));
+    assert!(check.stdout.is_empty());
 }
 
 #[test]
@@ -260,6 +297,66 @@ fn resource_preparation_and_export_share_rules_and_report_content_cache_hits() {
             .code(),
         Some(2)
     );
+}
+
+#[test]
+fn resource_explanation_uses_the_selected_source_and_first_matching_rule() {
+    let temporary = temporary();
+    let root = temporary.path();
+    write(root, "src/main.aside", "fn main() { 1 }");
+    write(root, "resources/ui/panel.png", "common source");
+    write(root, "resources/@vita/ui/panel.png", "target source");
+    write(root, "resources/notes.txt", "unchanged resource");
+    write(
+        root,
+        "resources.toml",
+        r#"
+[[targets.vita]]
+match = "effects/**"
+convert = "copy"
+
+[[targets.vita]]
+match = "ui/panel.png"
+convert = "texture"
+
+[[targets.vita]]
+match = "ui/*.png"
+convert = "texture"
+"#,
+    );
+    let explain = |path| {
+        success(command(
+            root,
+            &[
+                "prepare-resources",
+                "-t",
+                "vita",
+                "--explain",
+                path,
+                "--format",
+                "json",
+            ],
+        ))
+    };
+    let panel = explain("ui/panel.png");
+    assert_eq!(panel["status"], "explained");
+    assert_eq!(panel["logical_path"], "ui/panel.png");
+    assert_eq!(
+        Path::new(panel["source"].as_str().unwrap()),
+        root.canonicalize()
+            .unwrap()
+            .join("resources/@vita/ui/panel.png")
+    );
+    assert_eq!(panel["rule"]["target"], "vita");
+    assert_eq!(panel["rule"]["position"], 2);
+    assert_eq!(panel["rule"]["pattern"], "ui/panel.png");
+    let notes = explain("notes.txt");
+    assert_eq!(
+        Path::new(notes["source"].as_str().unwrap()),
+        root.canonicalize().unwrap().join("resources/notes.txt")
+    );
+    assert!(notes.get("rule").unwrap().is_null());
+    assert!(!root.join("build").exists());
 }
 
 #[test]

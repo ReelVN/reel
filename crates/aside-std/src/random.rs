@@ -1,4 +1,4 @@
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, StandardLibrary, math::Number};
 use aside_host::aside_vm::{Heap, HeapError, Value, bytecode::Effects};
 use aside_host::source::named;
 use aside_host::{CallContext, native};
@@ -122,6 +122,25 @@ pub(super) fn float(
     let value = generator.f64();
     commit(context.vm.heap_mut(), receiver, generator)?;
     Ok(value)
+}
+
+/// Draw a floating-point number in `[min, max)` and advance the stream once.
+/// Bounds must be finite, increasing, and have a finite difference.
+#[native(symbol = "std::random::float_range", effects = Effects(Effects::WRITE))]
+pub(super) fn float_range(
+    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(doc_type = named(crate::source::RANDOM))] receiver: Value,
+    #[aside(doc_type = aside_host::source::number())] min: Number,
+    #[aside(doc_type = aside_host::source::number())] max: Number,
+) -> Result<f64, NativeError> {
+    let span = max.0 - min.0;
+    if !span.is_finite() || span <= 0.0 {
+        return Err(NativeError::Input(
+            "random.float_range requires finite min < max and a finite range",
+        ));
+    }
+    let value = float(context, receiver)? * span + min.0;
+    Ok(value.min(max.0.next_down()))
 }
 
 /// Select one element from a nonempty array or tuple and advance this stream.

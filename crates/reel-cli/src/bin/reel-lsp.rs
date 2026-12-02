@@ -8,7 +8,7 @@ use clap::Parser;
 )]
 struct Arguments {
     /// Select compile-time branches and resource overlays for this editor session.
-    #[arg(long, default_value = std::env::consts::OS, value_parser = reel_package::resource_target::ResourceTarget::parse)]
+    #[arg(long, short = 't', visible_alias = "target", default_value = std::env::consts::OS, value_parser = reel_package::resource_target::ResourceTarget::parse)]
     resource_target: reel_package::resource_target::ResourceTarget,
 }
 
@@ -19,5 +19,18 @@ fn main() {
     )) {
         eprintln!("reel-lsp: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_flags_select_the_same_editor_resources() {
+        for flag in ["--resource-target", "--target", "-t"] {
+            let args = Arguments::try_parse_from(["reel-lsp", flag, "vita"]).unwrap();
+            assert_eq!(args.resource_target.as_str(), "vita");
+        }
     }
 }

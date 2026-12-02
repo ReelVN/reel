@@ -73,6 +73,10 @@ pub trait MediaBackend {
         value: f64,
         duration: Duration,
     ) -> Result<(), String>;
+    /// The last accepted gain target for this bus. None selects master.
+    fn group_volume_target(&self, _group: Option<AudioGroup>) -> Result<f64, &'static str> {
+        Err("audio group volume observation is not installed")
+    }
     /// Change the aggregate temporary gain independently of a playback's base volume.
     fn duck_audio(&mut self, _id: MediaId, _gain: f64, _duration: Duration) -> Result<(), String> {
         Err("temporary audio gain is not installed".into())

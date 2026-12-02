@@ -31,7 +31,7 @@ pub(super) fn api() -> &'static Api {
         api.types.push(NamedType::new(
             RANDOM,
             "An independent mutable random stream. A story checkpoint restores its current position and shared identity.",
-            ["int", "float", "pick"]
+            ["int", "float", "float_range", "pick"]
                 .into_iter()
                 .map(|name| {
                     Member::method(

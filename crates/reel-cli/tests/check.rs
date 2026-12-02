@@ -97,7 +97,7 @@ fn main() {
     }
     let output = Command::new(env!("CARGO_BIN_EXE_reel"))
         .current_dir(case.dir.path())
-        .args(["check", "--resource-target", "vita", "--format", "json"])
+        .args(["check", "-t", "vita", "--format", "json"])
         .output()
         .unwrap();
     assert!(

@@ -779,8 +779,27 @@ fn seek_preserves_activity_pause_loop_and_immediate_snapshot_through_decode() {
 #[test]
 fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirement() {
     let text = r#"fn main() {
-        audio.group_volume("music", 0.5);
-        audio.group_volume("master", 1, duration: 0.01);
+        let initial_master: float = audio.group_volume("master");
+        if initial_master != 1 || audio.group_volume("music") != 1 { throw "initial bus gain"; }
+        if audio.group_volume("music", 0.5, duration: 0.01) != null { throw "gain write result"; }
+        if audio.group_volume("music") != 0.5 || audio.group_volume("master") != initial_master {
+            throw "independent bus gain targets";
+        }
+        audio.group_volume("master", 0.625);
+        let previous: float = audio.group_volume("master");
+        try {
+            try {
+                audio.group_volume("master", 0);
+                if audio.group_volume("master") != 0 { throw "temporary mute"; }
+                throw "exit muted scope";
+            } finally {
+                audio.group_volume("master", previous);
+            }
+        } catch error {
+            if error != "exit muted scope" { throw; }
+        }
+        if audio.group_volume("master") != 0.625 { throw "restore master gain"; }
+        audio.group_volume("master", initial_master, duration: 0.01);
         let early = audio.play("assets/chime.wav", group: "ui", looping: true, pan: -1, fade_in: 0.01);
         audio.stop(early, fade: 0.1);
         if await early != "Stopped" || await early != "Stopped" { throw "early stop"; }

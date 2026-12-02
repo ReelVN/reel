@@ -26,9 +26,9 @@ aside_host::native_documentation! {
         /// Set an activity's finite, nonnegative volume, optionally ramping over
         /// `duration` seconds. Returns the same activity without waiting for the ramp.
         "reel::audio::volume";
-        /// Set the finite, nonnegative gain of music, voice, effects, ui or master.
-        /// `duration` is a nonnegative ramp time in seconds. Returns null after admission.
-        /// This changes the shared bus rather than creating an owned playback activity.
+        /// Read the last accepted gain target for music, voice, effects, ui or master.
+        /// Supply `value` to set a finite, nonnegative target and return null.
+        /// With a value, `duration` specifies a nonnegative ramp time in seconds.
         "reel::audio::group_volume";
         /// Temporarily multiply one playback's gain while `by` is active.
         /// Both playbacks must be audio and distinct. Gain is in 0..1.
@@ -139,12 +139,14 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
             .collect::<Vec<_>>();
         for symbol in symbols {
             let signature = api.native_mut(&symbol).symbol.signature.as_mut().unwrap();
+            let function = symbol.rsplit("::").next().unwrap();
             for parameter in &mut signature.parameters {
                 parameter.ty = match parameter.name.as_str() {
                     "activity" | "by" => playback_type.clone(),
                     "source" | "group" => TypeHint::String,
                     "looping" | "paused" => TypeHint::Bool,
                     "end" | "loop_end" => nullable(number()),
+                    "value" if function == "group_volume" => nullable(number()),
                     "skip" => TypeHint::Union(vec![
                         TypeHint::StringLiteral("keep".into()),
                         TypeHint::StringLiteral("omit".into()),
@@ -154,14 +156,19 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
                     _ => parameter.ty.clone(),
                 };
             }
-            let function = symbol.rsplit("::").next().unwrap();
             signature.result = match function {
                 "volume" | "pan" | "stop" | "rate" | "duck" => playback_type.clone(),
-                "queue" | "group_volume" => TypeHint::Null,
+                "queue" => TypeHint::Null,
+                "group_volume" => nullable(TypeHint::Float),
                 _ => signature.result.clone(),
             };
         }
     }
+    api.native_mut("reel::audio::group_volume").result_cases(&[(
+        "value",
+        aside_vm::bytecode::Const::Null,
+        TypeHint::Float,
+    )]);
     playback.members.push(Member::method(
         api.native("reel::audio::volume").clone().bound("volume"),
     ));

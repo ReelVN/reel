@@ -285,6 +285,7 @@ pub struct MediaPlayer {
     events: Vec<AudioActivityEvent>,
     entries: BTreeMap<MediaId, Entry>,
     playing: BTreeMap<u64, MediaId>,
+    group_volume_targets: [f64; AudioGroup::ALL.len() + 1],
     cursor: Option<MediaId>,
     next: u64,
     closed: bool,
@@ -389,6 +390,7 @@ impl MediaPlayer {
             events: Vec::with_capacity(queue.max_requests as usize),
             entries: BTreeMap::new(),
             playing: BTreeMap::new(),
+            group_volume_targets: [1.; AudioGroup::ALL.len() + 1],
             cursor: None,
             next: 0,
             closed: false,
@@ -956,7 +958,17 @@ impl MediaBackend for MediaPlayer {
             .as_mut()
             .unwrap()
             .set_group_volume_db(group, db(value), duration)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let index = group.map_or(AudioGroup::ALL.len(), |group| group as usize);
+        self.group_volume_targets[index] = value;
+        Ok(())
+    }
+    fn group_volume_target(&self, group: Option<AudioGroup>) -> Result<f64, &'static str> {
+        if self.closed {
+            return Err("audio session closed");
+        }
+        let index = group.map_or(AudioGroup::ALL.len(), |group| group as usize);
+        Ok(self.group_volume_targets[index])
     }
     fn cancel(&mut self, id: MediaId) {
         #[cfg(feature = "video")]

@@ -11,24 +11,35 @@ struct Change {
     text: String,
 }
 
-pub(super) fn run(check: bool) -> io::Result<u8> {
-    let project = match reel_cli::project::locate(Path::new(".")) {
-        Ok(project) => project,
-        Err(error) => {
-            super::failure(false, "project", None, &error.to_string())?;
-            return Ok(2);
-        }
-    };
-    let files = match reel_cli::project::source_files(&project.root) {
-        Ok(files) => files,
-        Err(error) => {
-            super::failure(false, "input", project.root.to_str(), &error.to_string())?;
-            return Ok(2);
-        }
+fn display_path<'a>(path: &'a Path, project_root: Option<&Path>) -> &'a Path {
+    project_root
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path)
+}
+
+pub(super) fn run(file: Option<PathBuf>, check: bool) -> io::Result<u8> {
+    let (project_root, files) = if let Some(file) = file {
+        (None, vec![file])
+    } else {
+        let project = match reel_cli::project::locate(Path::new(".")) {
+            Ok(project) => project,
+            Err(error) => {
+                super::failure(false, "project", None, &error.to_string())?;
+                return Ok(2);
+            }
+        };
+        let files = match reel_cli::project::source_files(&project.root) {
+            Ok(files) => files,
+            Err(error) => {
+                super::failure(false, "input", project.root.to_str(), &error.to_string())?;
+                return Ok(2);
+            }
+        };
+        (Some(project.root), files)
     };
     let mut changes = Vec::new();
     for path in &files {
-        let label = path.strip_prefix(&project.root).unwrap().to_string_lossy();
+        let label = display_path(path, project_root.as_deref()).to_string_lossy();
         let source = match reel_cli::read_source(path) {
             Ok(source) => source,
             Err(error) => {
@@ -73,15 +84,15 @@ pub(super) fn run(check: bool) -> io::Result<u8> {
             writeln!(
                 io::stdout().lock(),
                 "Needs formatting: {}",
-                change.path.strip_prefix(&project.root).unwrap().display()
+                display_path(&change.path, project_root.as_deref()).display()
             )?;
         }
         return Ok(u8::from(!changes.is_empty()));
     }
     // Every candidate has parsed successfully before the first publication.
     for change in &changes {
-        let published = match reel_storage::publish(&change.path, true, |file| {
-            file.write_all(change.text.as_bytes())
+        let published = match change.path.canonicalize().and_then(|path| {
+            reel_storage::publish(&path, true, |file| file.write_all(change.text.as_bytes()))
         }) {
             Ok(published) => published,
             Err(error) => {

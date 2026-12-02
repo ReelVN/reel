@@ -522,16 +522,31 @@ impl SessionVm {
             } else {
                 Some(group(&name)?)
             };
-            let value = volume(args[1])?;
             let duration = duration(args[2])?;
-            let result = self
-                .media
-                .backend
-                .as_mut()
-                .ok_or_else(|| "media output is not installed".to_string())
-                .and_then(|backend| backend.group_volume(group, value, duration));
+            let result = if args[1].tag() == ValueTag::Null {
+                if !duration.is_zero() {
+                    return Err(AdapterError::Input(
+                        "audio group volume duration needs a value",
+                    ));
+                }
+                self.media
+                    .backend
+                    .as_ref()
+                    .ok_or("media output is not installed")
+                    .and_then(|backend| backend.group_volume_target(group))
+                    .map(Value::float)
+                    .map_err(str::to_owned)
+            } else {
+                let value = volume(args[1])?;
+                self.media
+                    .backend
+                    .as_mut()
+                    .ok_or_else(|| "media output is not installed".to_owned())
+                    .and_then(|backend| backend.group_volume(group, value, duration))
+                    .map(|()| Value::NULL)
+            };
             match result {
-                Ok(()) => self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?,
+                Ok(value) => self.vm.respond(ticket, HostResponse::Ready(value))?,
                 Err(error) => self.media_error(ticket, &error)?,
             }
         } else if symbol == "reel::audio::play" {

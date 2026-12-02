@@ -32,6 +32,7 @@ fn bindings() -> Vec<NativeBinding<StandardLibrary, NativeError>> {
         random::random::binding(),
         random::int::binding(),
         random::float::binding(),
+        random::float_range::binding(),
         random::pick::binding(),
         time::now::binding(),
         time::parts::binding(),

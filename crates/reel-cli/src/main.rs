@@ -53,7 +53,7 @@ fn run() -> io::Result<u8> {
         Command::PrepareTexture(args) => prepare_texture_command(args),
         Command::PrepareResources(args) => prepare_resources_command(args),
         Command::Clean(args) => cleaning::run(args.resources),
-        Command::Fmt(args) => formatting::run(args.check),
+        Command::Fmt(args) => formatting::run(args.file, args.check),
     }
 }
 
@@ -114,7 +114,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         progress.phase("Checking development cache");
         let entry = args.entry.as_deref().unwrap_or(reel_cli::project::ENTRY);
         let cache =
-            reel_cli::development::Cache::probe(Path::new("."), command.target().as_str(), entry)
+            reel_cli::development::Cache::probe(&args.project, command.target().as_str(), entry)
                 .ok();
         if let Some(cache) = &cache
             && let Some(story) = cache.read()
@@ -144,9 +144,12 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         progress.update(label, event.completed, event.total);
     };
     let loaded = match &command {
-        SourceCommand::Dev(args) if let Some(entry) = args.entry.as_deref() => {
-            reel_cli::project::load_preview_with_progress(Path::new("."), entry, &mut report)
-        }
+        SourceCommand::Dev(args) => match args.entry.as_deref() {
+            Some(entry) => {
+                reel_cli::project::load_preview_with_progress(&args.project, entry, &mut report)
+            }
+            None => reel_cli::project::load_with_progress(&args.project, &mut report),
+        },
         _ => reel_cli::project::load_with_progress(Path::new("."), &mut report),
     };
     let loaded = match loaded {
@@ -509,6 +512,9 @@ fn prepare_image_command(args: commands::PrepareImage) -> io::Result<u8> {
 
 fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8> {
     let json_format = args.format.json();
+    if let Some(logical) = &args.explain {
+        return explain_resource(logical, &args.resource_target, json_format);
+    }
     let mut progress = progress::Progress::new(json_format);
     progress.phase("Preparing resources");
     let result = reel_cli::project::locate(Path::new(".")).and_then(|project| {
@@ -552,6 +558,51 @@ fn prepare_resources_command(args: commands::PrepareResources) -> io::Result<u8>
         }
     }
 }
+
+fn explain_resource(
+    logical: &str,
+    target: &reel_package::resource_target::ResourceTarget,
+    json_format: bool,
+) -> io::Result<u8> {
+    let (source, rule) = match reel_cli::project::locate(Path::new("."))
+        .and_then(|project| reel_cli::resource_conversion::explain(&project.root, target, logical))
+    {
+        Ok(explanation) => explanation,
+        Err(error) => {
+            failure(json_format, "resources", Some(logical), &error.to_string())?;
+            return Ok(1);
+        }
+    };
+    if json_format {
+        report_json(&json!({
+            "schema_version": 1,
+            "status": "explained",
+            "resource_target": target.as_str(),
+            "logical_path": logical,
+            "source": source,
+            "rule": rule,
+        }))?;
+    } else {
+        let mut output = io::stdout().lock();
+        writeln!(
+            output,
+            "{logical} for {} uses {}",
+            target.as_str(),
+            source.display()
+        )?;
+        if let Some(rule) = rule {
+            writeln!(
+                output,
+                "Matched [[targets.{}]] rule {} ({:?})",
+                rule.target, rule.position, rule.pattern
+            )?;
+        } else {
+            writeln!(output, "Unchanged (no matching rule)")?;
+        }
+    }
+    Ok(0)
+}
+
 fn prepare_texture_command(args: commands::PrepareTexture) -> io::Result<u8> {
     let options = reel_cli::prepare_texture::Options {
         max_size: args.size,

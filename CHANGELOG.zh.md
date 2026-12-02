@@ -6,9 +6,12 @@
 
 ## 未发布
 
+- `audio.group_volume(group)` 可读取音频组上次设定的目标音量，`random().float_range(min, max)` 可从指定数值区间抽样。
 - 新增 `wait(seconds)` 简化计时动作，播放句柄可直接调用 `volume`、`stop(fade:)` 等音频控制。多行对白可指定共用语音和头像。
 - 闭包可直接返回非空对象字面量。`min`、`max`、`clamp` 和 `PI` 无需导入即可使用。`rich_concat` 可拼接普通字符串和富文本。
 - 新增脚本控制台日志，`reel dev` 支持指定预览入口。
+- 可用 `reel dev PROJECT_DIR` 从别的目录预览项目，用 `reel fmt FILE` 格式化单个文件，并用 `-t` 或 `--target` 选择资源目标。
+- `reel prepare-resources --explain PATH` 可查询资源选中了哪个源文件、命中了哪条转换规则。
 - `reel check` 提示找不到的字面资源路径，并报告 `distribution.toml` 中未知的平台段落。
 - 读档后恢复历史记录中的语音、头像和自定义备注。
 - 修复历史界面读取头像和备注字段时的类型错误。
