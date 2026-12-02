@@ -632,20 +632,18 @@ fn analyze_project_inner<'a>(
         let mut symbols = 0usize;
         let mut captures = 0usize;
         let mut imports = 0usize;
+        let mut local = options.clone();
+        local.context = AnalysisContext::Module;
         for (completed, (path, (hir, input))) in projected.into_iter().enumerate() {
-            let local = AnalysisOptions {
-                module: path.clone(),
-                source_path: input.source_path.clone(),
-                context: AnalysisContext::Module,
-                version: memory.modules[&path].version.clone(),
-                limits: AnalysisLimits {
-                    max_work: options.limits.max_work.saturating_sub(work),
-                    max_symbols: options.limits.max_symbols.saturating_sub(symbols),
-                    max_captures: options.limits.max_captures.saturating_sub(captures),
-                    max_imports: options.limits.max_imports.saturating_sub(imports),
-                    ..options.limits
-                },
-                ..options.clone()
+            local.module.clone_from(&path);
+            local.source_path.clone_from(&input.source_path);
+            local.version.clone_from(&memory.modules[&path].version);
+            local.limits = AnalysisLimits {
+                max_work: options.limits.max_work.saturating_sub(work),
+                max_symbols: options.limits.max_symbols.saturating_sub(symbols),
+                max_captures: options.limits.max_captures.saturating_sub(captures),
+                max_imports: options.limits.max_imports.saturating_sub(imports),
+                ..options.limits
             };
             let result = super::bind::bind_module(
                 hir,
