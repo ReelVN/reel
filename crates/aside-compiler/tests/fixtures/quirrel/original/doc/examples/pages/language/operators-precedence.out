@@ -1,3 +1,0 @@
-ammoLeft ?? ammoLeft > 0 = 0
-1 << 2 == 4 = true
-squadReady && hasFuel || override = true

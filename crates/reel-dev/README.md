@@ -6,7 +6,7 @@ Run these commands from the repository root with the workspace toolchain and loc
 
 | Command after `cargo run --locked -p reel-dev --` | Purpose |
 | --- | --- |
-| `check` | Quirrel-derived assertion and VM execution checks |
+| `check` | Run the Aside compiler test suite |
 | `deps` | Shared UI types and platform dependency boundaries |
 | `audio-regression [--release]` | Audio-library regression checks |
 | `audio-probe` | PCM allocation and background release measurements |
@@ -167,10 +167,10 @@ Behavior checks live in the owning crate's Rust tests. The CLI's
 [project scenarios](../reel-cli/tests/project_scenarios.rs) exercise source/ASB,
 save restoration, accepted input and offline audio through the shared player.
 
-Run crate checks with `cargo test --locked -p <crate>`; `--all-targets` includes
-Rust examples in compile and lint commands. Compiler execution fixtures are
-documented [beside their inputs](../aside-compiler/tests/fixtures/quirrel/README.md).
-Video tests require `cargo test --locked -p reel-media --features video`.
+Run crate tests with `cargo test --locked -p <crate>`. The `reel-dev check`
+command runs `cargo test --locked -p aside-compiler`. Use `--all-targets` to
+include Rust examples in compile and lint commands. Video tests require
+`cargo test --locked -p reel-media --features video`.
 
 ## Inspect a development session
 

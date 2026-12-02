@@ -4,19 +4,25 @@ use aside_vm::{GcBudget, GcPhase, RootOwner, SessionEpoch, Value, bytecode as bc
 
 #[path = "execution/binding_reads.rs"]
 mod binding_reads;
+#[path = "execution/control_regressions.rs"]
+mod control_regressions;
+#[path = "execution/discard.rs"]
+mod discard;
 #[path = "execution/generators.rs"]
 mod generators;
 #[path = "execution/numeric_match.rs"]
 mod numeric_match;
 #[path = "execution/text_match.rs"]
 mod text_match;
+#[path = "execution/type_regressions.rs"]
+mod type_regressions;
 #[path = "execution/typed_arrays.rs"]
 mod typed_arrays;
 
 #[path = "execution/optional_records.rs"]
 mod optional_records;
 
-fn finish(vm: &mut Vm, task: TaskId, tiny: bool) -> Value {
+fn run_to_outcome(vm: &mut Vm, task: TaskId, tiny: bool) -> RunOutcome {
     let mut budget = if tiny {
         SliceBudget {
             instructions: 1,
@@ -44,17 +50,75 @@ fn finish(vm: &mut Vm, task: TaskId, tiny: bool) -> Value {
                 budget.work = usage.required_work.max(1);
                 budget.allocation_bytes = usage.required_allocation;
             }
-            RunOutcome::Returned(id) => {
-                let value = vm.delivery_value(id).unwrap();
-                // These acceptance cases return scalars; no unrooted object escapes.
-                assert!(value.as_int().is_some() || value.same_bits(Value::NULL));
-                vm.discard_delivery(id).unwrap();
-                return value;
-            }
-            RunOutcome::Fault(id) => panic!("unexpected source fault: {:?}", vm.delivery_fault(id)),
-            other => panic!("unexpected source outcome: {other:?}"),
+            other => return other,
         }
     }
+}
+
+fn finish(vm: &mut Vm, task: TaskId, tiny: bool) -> Value {
+    match run_to_outcome(vm, task, tiny) {
+        RunOutcome::Returned(id) => {
+            let value = vm.delivery_value(id).unwrap();
+            // These acceptance cases return scalars; no unrooted object escapes.
+            assert!(value.as_int().is_some() || value.same_bits(Value::NULL));
+            vm.discard_delivery(id).unwrap();
+            value
+        }
+        RunOutcome::Fault(id) => panic!("unexpected source fault: {:?}", vm.delivery_fault(id)),
+        other => panic!("unexpected source outcome: {other:?}"),
+    }
+}
+
+fn with_source_vm(source: &str, check: impl Fn(&mut Vm, bc::FunctionId, bool)) {
+    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
+        .unwrap()
+        .into_module()
+        .unwrap();
+    let compiled = lowering::compile(
+        &module,
+        &lowering::Linkage::default(),
+        &[],
+        lowering::Options::default(),
+    )
+    .unwrap();
+    let package = compiled.program.package();
+    let entry = bc::FunctionId(
+        package
+            .functions
+            .iter()
+            .position(|function| package.symbols[function.name.index()] == "main")
+            .unwrap() as u32,
+    );
+    let bytes = bc::encode(package, bc::Limits::default()).unwrap();
+    for tiny in [false, true] {
+        let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
+        let mut vm = Vm::load(
+            program,
+            bc::RuntimeSupport::default(),
+            VmLimits::default(),
+            SessionEpoch(1),
+        )
+        .unwrap();
+        let init = vm
+            .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
+            .unwrap();
+        assert!(finish(&mut vm, init, tiny).same_bits(Value::NULL));
+        check(&mut vm, entry, tiny);
+        assert!(vm.is_idle());
+    }
+}
+
+fn assert_source_result(source: &str, expected: i64) {
+    with_source_vm(source, |vm, entry, tiny| {
+        let task = vm
+            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        assert_eq!(
+            finish(vm, task, tiny).as_int(),
+            Some(expected),
+            "{source}, tiny={tiny}"
+        );
+    });
 }
 
 #[test]

@@ -798,44 +798,7 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
     .collect();
     cases.extend(replace_cases.iter().map(|source| (source.as_str(), 42)));
     for (source, expected) in cases {
-        let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-            .unwrap()
-            .into_module()
-            .unwrap();
-        let compiled = lowering::compile(
-            &module,
-            &lowering::Linkage::default(),
-            &[],
-            lowering::Options::default(),
-        )
-        .unwrap();
-        let package = compiled.program.package();
-        let entry = bc::FunctionId(
-            package
-                .functions
-                .iter()
-                .position(|f| package.symbols[f.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let bytes = bc::encode(package, bc::Limits::default()).unwrap();
-        for tiny in [false, true] {
-            let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-            let mut vm = Vm::load(
-                program,
-                bc::RuntimeSupport {
-                    host_types: Vec::new(),
-                    opcodes: vec![],
-                    natives: vec![],
-                    capabilities: vec![],
-                },
-                VmLimits::default(),
-                SessionEpoch(1),
-            )
-            .unwrap();
-            let init = vm
-                .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-                .unwrap();
-            assert!(finish(&mut vm, init, tiny).same_bits(Value::NULL));
+        with_source_vm(source, |vm, entry, tiny| {
             let mut arguments = Vec::new();
             if source.contains("main(node)") {
                 let heap = vm.heap_mut();
@@ -850,7 +813,7 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
                 .unwrap();
             let allocations_before = vm.heap().stats().chunk_allocations;
             assert_eq!(
-                finish(&mut vm, task, tiny).as_int(),
+                finish(vm, task, tiny).as_int(),
                 Some(expected),
                 "{source}, tiny={tiny}"
             );
@@ -871,7 +834,6 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
                 );
                 println!("interpolation bytes={bytes} payload_chunks={chunks} tiny={tiny}");
             }
-            assert!(vm.is_idle());
-        }
+        });
     }
 }

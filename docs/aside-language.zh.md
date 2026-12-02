@@ -28,7 +28,7 @@
 
 ## 1. 范围与实现
 
-Aside 是用 Rust 实现的动态嵌入式语言，Reel 是它的第一个宿主。语言、编译器和 VM 独立于窗口、媒体与舞台实现；源码文件使用 `.aside` 扩展名。入口见 [aside-compiler](../crates/aside-compiler/src/lib.rs) 与 [aside-vm](../crates/aside-vm/src/lib.rs)，保留的语言回归用例见 [Quirrel 夹具](../crates/aside-compiler/tests/fixtures/quirrel/README.md)。
+Aside 是用 Rust 实现的动态嵌入式语言，Reel 是它的第一个宿主。语言、编译器和 VM 独立于窗口、媒体与舞台实现。源码文件使用 `.aside` 扩展名。入口见 [aside-compiler](../crates/aside-compiler/src/lib.rs) 与 [aside-vm](../crates/aside-vm/src/lib.rs)。
 
 Aside 采用带可选类型注解的动态值，提供函数、类、模块、异常、集合、可观察绑定、宿主等待与执行快照。脚本堆在单线程内协作运行；线程之间传递拥有所有权的数据与稳定身份。
 

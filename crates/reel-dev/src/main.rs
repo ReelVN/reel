@@ -17,7 +17,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Check the preserved compiler source fixtures.
+    /// Run the Aside compiler test suite.
     Check,
     /// Check workspace dependencies and platform boundaries.
     Deps,
@@ -81,18 +81,9 @@ fn main() -> Result<()> {
         Action::Check => {
             let status = Command::new("cargo")
                 .current_dir(root())
-                .args([
-                    "test",
-                    "--locked",
-                    "-p",
-                    "aside-compiler",
-                    "--test",
-                    "semantic_quirrel",
-                    "--test",
-                    "quirrel_vm",
-                ])
+                .args(["test", "--locked", "-p", "aside-compiler"])
                 .status()?;
-            anyhow::ensure!(status.success(), "compiler source fixture contract failed");
+            anyhow::ensure!(status.success(), "Aside compiler tests failed");
         }
         Action::Deps => maintenance::dependencies()?,
         Action::AudioRegression { release } => audio::regression(release)?,

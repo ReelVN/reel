@@ -28,7 +28,7 @@
 
 ## 1. Scope and implementation
 
-Aside is a dynamic embedded language implemented in Rust. Reel is its first host. The language, compiler, and VM are independent of windows, media, and stage implementations; source files use the `.aside` extension. See [aside-compiler](../crates/aside-compiler/src/lib.rs) and [aside-vm](../crates/aside-vm/src/lib.rs) for entry points, and [Quirrel fixtures](../crates/aside-compiler/tests/fixtures/quirrel/README.md) for retained language regression inputs.
+Aside is a dynamic embedded language implemented in Rust. Reel is its first host. The language, compiler, and VM are independent of windows, media, and stage implementations. Source files use the `.aside` extension. See [aside-compiler](../crates/aside-compiler/src/lib.rs) and [aside-vm](../crates/aside-vm/src/lib.rs) for entry points.
 
 Aside uses dynamic values with optional type annotations and provides functions, classes, modules, exceptions, collections, observable bindings, host waits, and execution snapshots. The script heap runs cooperatively on one thread; threads exchange owned data and stable identities.
 
