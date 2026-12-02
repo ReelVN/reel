@@ -49,7 +49,7 @@ fn opus_preskip_end_trim_and_reference_pcm_share_the_audible_timeline() {
         if bytes == MONO {
             assert!(pcm.iter().all(|f| f[0] == f[1]));
         } else {
-            // Independent FFmpeg/libopus float PCM oracle; see fixtures/README.md.
+            // Independent FFmpeg/libopus float PCM oracle.
             for (index, expected) in [
                 (0, [0.0019890526, 0.18117233]),
                 (500, [-0.18273059, -0.15810671]),

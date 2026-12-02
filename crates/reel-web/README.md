@@ -1,12 +1,10 @@
 # Reel browser preview
 
-[简体中文](README.zh.md)
-
-Embed a live Aside snippet in a documentation page or a small playground. The preview runs the same compiler, runtime, UI projection, and WGPU renderer as Reel. Each run starts a new session on the canvas. The host page supplies any assets the snippet uses.
+Embed a live Aside snippet in a web page or playground. The preview runs the shared Reel compiler, runtime, UI projection, and WGPU renderer on a `<canvas>`, starting a fresh session per run with assets supplied by the host page.
 
 ## Build
 
-Install the `wasm32-unknown-unknown` target for Reel's pinned Rust toolchain and `wasm-bindgen-cli` **0.2.129**. Run from the repository root.
+Install the `wasm32-unknown-unknown` target for Reel's pinned Rust toolchain and `wasm-bindgen-cli` **0.2.129**, then run from the repository root:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -14,13 +12,13 @@ cargo build --locked --release --target wasm32-unknown-unknown -p reel-web
 wasm-bindgen target/wasm32-unknown-unknown/release/reel_web.wasm --target web --remove-name-section --out-name reel_web --out-dir target/reel-web
 ```
 
-If Cargo uses a custom target directory, take `reel_web.wasm` from that directory. Copy [`web/preview.js`](web/preview.js) and [`web/preview.d.ts`](web/preview.d.ts) next to the generated `reel_web.js` and `reel_web_bg.wasm`. Serve them over HTTPS or localhost, with `application/wasm` for the WASM file. A WebGPU adapter is required.
+Copy [`web/preview.js`](web/preview.js) and [`web/preview.d.ts`](web/preview.d.ts) beside the generated `reel_web.js` and `reel_web_bg.wasm`. Serve over HTTPS or localhost with `Content-Type: application/wasm` (ideally gzip- or Brotli-compressed). A WebGPU-capable browser is required.
 
-On documentation pages, mount the preview when the reader chooses to run a snippet. The module loads once per page and can serve multiple canvases. Serve the WASM file with gzip or Brotli compression.
+The WASM module loads once per page and can drive multiple canvases; mount previews lazily when the reader runs a snippet.
 
 ## Embed
 
-Give the canvas its display size in CSS. The preview runs while its page has focus. The canvas receives keyboard input while it has focus.
+Size the canvas via CSS. The preview ticks while its page has focus, and the canvas receives keyboard input while focused.
 
 ```js
 import { mountPreview } from "./reel/preview.js";
@@ -34,14 +32,17 @@ const result = preview.run('fn main() { stage.replace(text("Hello, Reel")); }');
 if (result.status === "compile_error") showDiagnostics(result.diagnostics);
 ```
 
-Treat the editor contents as `src/main.aside` with a `main` function. Compilation uses `build.target == "web"`. A positioned diagnostic includes a zero-based line, UTF-16 column, and UTF-8 byte offset at both ends. Errors without a source range have null positions. Use `onError` for faults during playback.
+- Editor contents compile as `src/main.aside` with `build.target == "web"`.
+- Positioned diagnostics include zero-based line, UTF-16 column, and UTF-8 byte offsets; errors without a span report `null` positions. Runtime faults invoke `onError`.
+- Asset keys match logical paths in Aside (`fonts/body.ttf` acts as the default font when supplied) and accept URLs or bytes.
+- Call `preview.dispose()` when unmounting the canvas.
+- Effects compile to WGSL per preview session.
 
-Asset keys match the logical paths used in Aside, and their values may be URLs or bytes. `fonts/body.ttf` is the default text font when supplied. A script may choose its own fonts with `game.configure`. Call `preview.dispose()` when removing the canvas.
+## Editor analysis
 
-Effects declared in the snippet use the same WGSL preparation as desktop export. Prepared effect assets belong to the current preview session.
+Run `WebAnalysis` from a Web Worker to provide LSP-style editor queries without a canvas or WebGPU:
 
-Use the generated module's `WebAnalysis` from a Web Worker for editor queries. Call `setSource(source)` before requesting `completion(line, character)`, `hover(line, character)`, or `diagnostics()`. Queries return JSON in LSP format with zero-based UTF-16 positions. The analysis runs on the current snippet and can start without a canvas or WebGPU.
+- Call `setSource(source)` before querying `completion(line, character)`, `hover(line, character)`, or `diagnostics()`.
+- Queries return LSP JSON with zero-based UTF-16 positions.
 
-For a runnable editor example, copy [`web/example.html`](web/example.html) into the bundle directory and put the font and its `OFL.txt` in the bundle's `assets/` subdirectory. The browser preview covers source snippets and supplied image/font assets. Find the font and license in [the test fixtures](../../tests/fixtures/fonts/atkinson-hyperlegible).
-
-Use the native player to test audio, video and persistent saves.
+For a standalone runnable demo, copy [`web/example.html`](web/example.html) into the bundle directory and place `AtkinsonHyperlegible-Regular.ttf` and `OFL.txt` from [the test fixtures](../../tests/fixtures/fonts/atkinson-hyperlegible) under `assets/`. Audio, video, and persistent saves require the native player.

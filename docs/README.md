@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh.md)
 
-The website hosts the [creator guide](https://reelvn.com/en/docs/quickstart), [API reference](https://reelvn.com/en/reference), and [playground](https://reelvn.com/playground?lang=en).
+For authoring tutorials and the playground, see the [creator guide](https://reelvn.com/en/docs/quickstart), [API reference](https://reelvn.com/en/reference), and [playground](https://reelvn.com/playground?lang=en).
 
 | Document | Contents |
 | --- | --- |
@@ -14,4 +14,4 @@ The website hosts the [creator guide](https://reelvn.com/en/docs/quickstart), [A
 | [Developer tools](../crates/reel-dev/README.md) | Repository checks, debugging, and performance capture |
 | [Browser preview](../crates/reel-web/README.md) | Building and embedding the WebGPU player |
 
-Editor hover and parameter help use the English documentation beside Rust declarations. See the [repository rules](../AGENTS.md) for contributions.
+Editor hover and signature help read the English `///` documentation beside Rust declarations. Contribution rules are in [AGENTS.md](../AGENTS.md).

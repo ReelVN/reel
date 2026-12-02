@@ -1,51 +1,54 @@
 # Reel development rules
 
-[简体中文](AGENTS.zh.md)
-
 ## Source of truth
 
-Read `docs/engine-architecture.md` and `docs/aside-language.md` before editing code. These documents define the shared engine and language contracts. Propose and resolve interface changes in the documents before implementing a different behavior.
+Read [engine architecture](docs/engine-architecture.md) and [Aside language](docs/aside-language.md) before editing code. Propose and resolve contract changes in those documents before implementing different behavior.
 
 ## Scope
 
-Each task must identify its outcome, allowed directories, interface version, dependencies, behavior checks, and relevant performance limits. Keep changes within that scope. Report a concrete interface conflict to the integration owner rather than inventing a parallel API.
+Define each task's outcome, allowed directories, interface version, dependencies, behavior checks, and performance limits. Keep changes within that scope, and report interface conflicts to the integration owner rather than inventing a parallel API.
 
-Use the existing module boundaries. Aside remains independent of Reel and platform libraries. Platform adapters contain native handles. Author-facing UI, portraits, text, and effects use the common stage model.
+Respect module boundaries:
+- Aside remains independent of Reel and platform libraries.
+- Platform adapters hold native handles.
+- Author-facing UI, portraits, text, and effects share the common stage model.
 
 ## Dependencies
 
-Use pinned ordinary dependencies by default. Maintain required borrowed implementations in workspace crates, with provenance, licenses, and a concise local change record. Keep each maintained implementation in one workspace crate, with a single source for shared UI types.
+Use pinned ordinary dependencies by default. Keep required borrowed implementations in single workspace crates with preserved licenses and a concise upstream provenance note. Define shared UI types in one place.
 
 ## Implementation quality
 
-- Implement the agreed behavior; do not report placeholder success as a feature.
+- Implement the agreed behavior end to end.
 - Keep input ownership, cancellation, memory ownership, terminal results, and snapshot restoration explicit.
-- Validate at the agreed boundaries and avoid repeated speculative defensive layers.
-- Keep real-time audio free of allocation, file IO, and main-thread waits.
+- Validate at agreed boundaries without stacking redundant defensive layers.
+- Keep real-time audio free of allocations, file I/O, and main-thread waits.
 - Use bounded queues and the documented resource accounting.
-- Measure relevant behavior and cost with reproducible commands. A test count is not evidence of correctness or performance.
-- Keep diagnostics tied to the user's source location.
+- Verify behavior and performance with reproducible commands.
+- Tie diagnostics to user source locations.
 
 ## Repository hygiene
 
-- Keep Rust implementation files within 1,500 lines; files containing tests may reach 2,000 lines. Split modules by responsibility, using idiomatic Rust module and file names. Place unit tests with their owning module, integration tests under `tests/`, and shared test helpers in dedicated modules.
-- Maintain borrowed UI code in the single `crates/reel-ui` workspace package, organized by responsibility through modules. Reel maintains subsequent changes according to its module responsibilities. Preserve the original Apache license, necessary copyright/NOTICE and concise provenance. Keep production `unsafe_code = "forbid"` and native window/GPU dependencies outside UI.
-- First-party validation tooling belongs in Rust tests or `crates/reel-dev`. Keep unchanged upstream tools with their documented source snapshot; do not use them to hide a second first-party implementation.
-- Write reproducible logs, measurements, screenshots and generated reports under ignored `target/reel-artifacts/` or temporary storage. Track only source, concise contracts and necessary immutable test inputs. Update consumers and preserve assertions before retiring a fixture or validation tool.
-- Keep documentation linked to current commands; historical measurements use fixed commit links and are not current verification claims.
+- Keep Rust implementation files within 1,500 lines (files with tests up to 2,000 lines), split by responsibility. Place unit tests with their owning module, integration tests under `tests/`, and shared test helpers in dedicated modules.
+- Maintain borrowed UI code in `crates/reel-ui`, preserving its Apache-2.0 license, copyright/NOTICE, and provenance. Keep `unsafe_code = "forbid"` and native window/GPU dependencies out of UI.
+- First-party validation tooling belongs in Rust tests or `crates/reel-dev`. Keep upstream reference snapshots separate from first-party tools.
+- Write reproducible logs, measurements, screenshots, and generated reports under ignored `target/reel-artifacts/` or temporary storage. Track only source, concise contracts, and necessary test inputs.
+- Keep documentation linked to current commands; cite fixed commits for historical measurements.
 
 ## Documentation
 
-Maintain the English `CHANGELOG.md` for genuinely user-visible changes under `Unreleased` (and `CHANGELOG.zh.md` when keeping bilingual notes); never record internal micro-optimizations or private refactors there. When preparing a version baseline or release, move those entries into its dated version section.
+Record user-visible changes in `CHANGELOG.md` under `Unreleased` (and sync `CHANGELOG.zh.md`); skip internal micro-optimizations and private refactors. Move entries into a dated section on release.
 
-Public interfaces carry English source documentation beside their declarations. Native macros and property schemas expose the same documentation to editor tooling; executable Aside examples in these comments are checked against the registered interfaces. Update these declarations with API, default and behavior changes.
+Public interfaces carry English `///` documentation beside their Rust declarations. Native macros and property schemas expose the same documentation to editor tooling, and executable Aside examples in comments are checked against registered interfaces.
 
-`docs/engine-architecture.md` and `docs/aside-language.md` record only cross-module contracts, boundaries, and architectural invariants. Do not append PR micro-optimization logs, internal allocator/encoder heuristics, or author-facing API parameter lists to `docs/` (parameter names and defaults live beside Rust `///` declarations). Keep English and Chinese headings, structure, and relative links in sync across `docs/` and crate `README`/`FORMAT` files.
+`docs/engine-architecture.md` and `docs/aside-language.md` record cross-module contracts, boundaries, and architectural invariants. Keep PR logs, internal heuristics, and author API parameter tables out of `docs/` (parameters and defaults live beside Rust `///` declarations).
 
-The project lead maintains engine and language contracts in `docs/` and publishes game development tutorials at [reelvn.com](https://reelvn.com). Keep equivalent tutorial snippets identical in both editions. Preserve behavior assertions in Rust tests when moving examples out of Markdown. Verification logs and maintenance reports belong under ignored artifacts. Record completed work in its PR.
+Keep English and Chinese headings, structure, and relative links in sync across core bilingual docs (`README`, `CHANGELOG`, `docs/README`, `docs/engine-architecture`, `docs/aside-language`). Internal crate docs, format specs, host SDK docs, provenance notes, and this file stay English-only.
+
+Tutorials live at [reelvn.com](https://reelvn.com); keep equivalent bilingual tutorial snippets identical, and preserve behavior assertions in Rust tests when moving examples out of Markdown.
 
 ## Review and delivery
 
-Use small, independently reviewable PRs in draft mode while work is pending. Include the outcome, changed interfaces, actual verification commands/results, and remaining limitations. Keep the issue description current; comments are for decisions, blockers, review, and completion.
+Use small, independently reviewable PRs in draft mode while work is pending. Include the outcome, changed interfaces, verification commands/results, and remaining limitations.
 
-The integration owner reads critical code and reruns relevant checks before acceptance. Agent reports are inputs to that review, not acceptance by themselves. Platform/device behavior is marked verified only on the relevant target. A demo or complete playable story is not a prerequisite; focused contract checks are.
+Platform or device behavior is marked verified only after running on the target device. Focused contract checks are sufficient for acceptance when a full demo is not required.
