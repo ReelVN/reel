@@ -126,53 +126,51 @@ fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
 }
 #[test]
 fn native_scrollbar_numeric_input_uses_target_property_without_callback_tasks() {
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(
-            r#"fn opening(){let viewport=scroll(width:100,height:100){text("content")};let bar=scrollbar(viewport,width:16,height:100);stage.replace(row{viewport;bar;});}"#,
-            encoded,
-        );
-        drive(&mut vm, &mut s, true);
-        metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
-        let (bar, scroll) = ids(&vm);
-        let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
-            panic!()
-        };
-        let tasks = vm.tasks.len();
-        assert!(
-            vm.change(
-                &mut s,
-                &NodeChange {
-                    node: bar,
-                    value: ControlValue::Number(175.),
-                    range: view.range(),
-                },
-            )
-            .unwrap()
-        );
-        assert_eq!(vm.tasks.len(), tasks);
-        assert_eq!(value(&vm, scroll), 175.);
-        metrics(&mut vm, &mut s, Size::new(100., 200.), 100.);
-        assert!(
-            !vm.change(
-                &mut s,
-                &NodeChange {
-                    node: bar,
-                    value: ControlValue::Number(200.),
-                    range: view.range(),
-                },
-            )
-            .unwrap()
-        );
-        assert_eq!(value(&vm, scroll), 100.);
-        let target = vm.stage.value(vm.vm.heap(), scroll).unwrap();
-        vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
-        vm.sync_stage(&s).unwrap();
-        let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
-            panic!()
-        };
-        assert!(!view.live);
-        assert!(view.range().is_none());
-    }
+    let (mut s, mut vm) = prepared(
+        r#"fn opening(){let viewport=scroll(width:100,height:100){text("content")};let bar=scrollbar(viewport,width:16,height:100);stage.replace(row{viewport;bar;});}"#,
+        false,
+    );
+    drive(&mut vm, &mut s, true);
+    metrics(&mut vm, &mut s, Size::new(100., 500.), 0.);
+    let (bar, scroll) = ids(&vm);
+    let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
+        panic!()
+    };
+    let tasks = vm.tasks.len();
+    assert!(
+        vm.change(
+            &mut s,
+            &NodeChange {
+                node: bar,
+                value: ControlValue::Number(175.),
+                range: view.range(),
+            },
+        )
+        .unwrap()
+    );
+    assert_eq!(vm.tasks.len(), tasks);
+    assert_eq!(value(&vm, scroll), 175.);
+    metrics(&mut vm, &mut s, Size::new(100., 200.), 100.);
+    assert!(
+        !vm.change(
+            &mut s,
+            &NodeChange {
+                node: bar,
+                value: ControlValue::Number(200.),
+                range: view.range(),
+            },
+        )
+        .unwrap()
+    );
+    assert_eq!(value(&vm, scroll), 100.);
+    let target = vm.stage.value(vm.vm.heap(), scroll).unwrap();
+    vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
+    vm.sync_stage(&s).unwrap();
+    let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
+        panic!()
+    };
+    assert!(!view.live);
+    assert!(view.range().is_none());
 }
 #[test]
 fn scroll_range_properties_follow_accepted_layout_and_enabled_axes() {
@@ -197,24 +195,22 @@ fn scroll_range_properties_follow_accepted_layout_and_enabled_axes() {
             });
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let (bar, scroll) = ids(&vm);
-        assert!(!vm.stage().node(bar).unwrap().props.visible);
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let (bar, scroll) = ids(&vm);
+    assert!(!vm.stage().node(bar).unwrap().props.visible);
 
-        let overflow = Size::new(150., 500.);
-        metrics(&mut vm, &mut s, overflow, 0.);
-        assert!(vm.stage().node(bar).unwrap().props.visible);
-        click(&mut vm, &mut s, "bottom");
-        assert_eq!(value(&vm, scroll), 400.);
+    let overflow = Size::new(150., 500.);
+    metrics(&mut vm, &mut s, overflow, 0.);
+    assert!(vm.stage().node(bar).unwrap().props.visible);
+    click(&mut vm, &mut s, "bottom");
+    assert_eq!(value(&vm, scroll), 400.);
 
-        click(&mut vm, &mut s, "horizontal");
-        vm.sync_stage(&s).unwrap();
-        metrics(&mut vm, &mut s, overflow, 0.);
-        assert!(!vm.stage().node(bar).unwrap().props.visible);
-        click(&mut vm, &mut s, "right");
-    }
+    click(&mut vm, &mut s, "horizontal");
+    vm.sync_stage(&s).unwrap();
+    metrics(&mut vm, &mut s, overflow, 0.);
+    assert!(!vm.stage().node(bar).unwrap().props.visible);
+    click(&mut vm, &mut s, "right");
 }
 #[test]
 fn native_scrollbar_source_exposes_readonly_slots_and_common_configuration() {

@@ -22,7 +22,7 @@ use std::{
 static MEDIA_REPORT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[cfg(all(
-    feature = "performance",
+    feature = "profiling",
     any(feature = "window", target_os = "vita", test)
 ))]
 pub(crate) fn take_profile_report() -> Option<String> {

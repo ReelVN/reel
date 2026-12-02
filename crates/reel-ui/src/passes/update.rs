@@ -1,16 +1,17 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::tree_arena::{ArenaMut, ArenaMutList};
+use smallvec::SmallVec;
 use tracing::{info_span, trace};
 
 use crate::app::{GeometryView, RenderRoot, RenderRootSignal, RenderRootState};
 use crate::core::{
     ClassSetDiff, CursorIcon, DefaultProperties, Ime, PointerEvent, PropertiesMut, PropertiesRef,
-    PropertyArena, PropertyCache, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
-    WidgetArenaNode, WidgetId, WidgetState,
+    PropertyCache, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetArenaNode,
+    WidgetId, WidgetState,
 };
 use crate::passes::event::run_on_text_event_pass;
 use crate::passes::{enter_span, enter_span_if, merge_state_up, recurse_on_children};
@@ -29,8 +30,8 @@ fn get_id_path(root: &RenderRoot, widget_id: Option<WidgetId>) -> Vec<WidgetId> 
     root.widget_arena
         .nodes
         .get_id_path(widget_id)
-        .iter()
-        .map(|id| WidgetId((*id).try_into().unwrap()))
+        .into_iter()
+        .map(|id| WidgetId(id.try_into().unwrap()))
         .collect()
 }
 
@@ -48,9 +49,7 @@ fn run_targeted_update_pass(
         let state = &mut node.item.state;
         let properties = &mut node.item.properties;
         let class_set = &node.item.class_set;
-        let stack = root
-            .property_arena
-            .get(state.property_stack_id, widget.type_id());
+        let stack = root.default_properties.stack_for_widget(widget.type_id());
 
         let mut ctx = UpdateCtx {
             geometry: crate::app::ContextGeometry::Live,
@@ -58,14 +57,11 @@ fn run_targeted_update_pass(
             widget_state: state,
             children,
             ancestors: None,
-            property_arena: &root.property_arena,
+            default_properties: &root.default_properties,
         };
         let mut props = PropertiesMut {
             local: properties,
-            default_map: root
-                .property_arena
-                .default_properties
-                .for_widget(widget.type_id()),
+            default_map: root.default_properties.for_widget(widget.type_id()),
             stack,
             class_set,
         };
@@ -78,50 +74,9 @@ fn run_targeted_update_pass(
 pub(super) fn run_single_update_pass(
     root: &mut RenderRoot,
     target: Option<WidgetId>,
-    mut pass_fn: impl FnMut(&mut dyn Widget, &mut UpdateCtx<'_>, &mut PropertiesMut<'_>),
+    pass_fn: impl FnMut(&mut dyn Widget, &mut UpdateCtx<'_>, &mut PropertiesMut<'_>),
 ) {
-    let Some(target) = target else {
-        return;
-    };
-    if !root.widget_arena.has(target) {
-        return;
-    }
-
-    let node = root.widget_arena.get_node_mut(target);
-
-    let children = node.children;
-    let widget = &mut *node.item.widget;
-    let state = &mut node.item.state;
-    let properties = &mut node.item.properties;
-    let class_set = &node.item.class_set;
-    let stack = root
-        .property_arena
-        .get(state.property_stack_id, widget.type_id());
-
-    let mut ctx = UpdateCtx {
-        geometry: crate::app::ContextGeometry::Live,
-        global_state: &mut root.global_state,
-        widget_state: state,
-        children,
-        ancestors: None,
-        property_arena: &root.property_arena,
-    };
-    let mut props = PropertiesMut {
-        local: properties,
-        default_map: root
-            .property_arena
-            .default_properties
-            .for_widget(widget.type_id()),
-        stack,
-        class_set,
-    };
-    pass_fn(widget, &mut ctx, &mut props);
-
-    let mut current_id = Some(target);
-    while let Some(widget_id) = current_id {
-        merge_state_up(&mut root.widget_arena, widget_id);
-        current_id = root.widget_arena.parent_of(widget_id);
-    }
+    run_single_update_with_view(root, target, GeometryView::Live, pass_fn);
 }
 
 fn run_single_update_with_view(
@@ -147,9 +102,7 @@ fn run_single_update_with_view(
     let state = &mut node.item.state;
     let properties = &mut node.item.properties;
     let class_set = &node.item.class_set;
-    let stack = root
-        .property_arena
-        .get(state.property_stack_id, widget.type_id());
+    let stack = root.default_properties.stack_for_widget(widget.type_id());
 
     let mut ctx = UpdateCtx {
         geometry,
@@ -157,14 +110,11 @@ fn run_single_update_with_view(
         widget_state: state,
         children,
         ancestors: None,
-        property_arena: &root.property_arena,
+        default_properties: &root.default_properties,
     };
     let mut props = PropertiesMut {
         local: properties,
-        default_map: root
-            .property_arena
-            .default_properties
-            .for_widget(widget.type_id()),
+        default_map: root.default_properties.for_widget(widget.type_id()),
         stack,
         class_set,
     };
@@ -181,7 +131,6 @@ fn run_single_update_with_view(
 fn update_widget_tree(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     node: ArenaMut<'_, WidgetArenaNode>,
     ancestors: Option<&ParentLinkedList<'_>>,
     parent_cursor: bool,
@@ -205,14 +154,14 @@ fn update_widget_tree(
     register_children(global_state, widget, state, children.reborrow_mut());
 
     if state.is_new {
-        let stack = property_arena.get(state.property_stack_id, widget.type_id());
+        let stack = default_properties.stack_for_widget(widget.type_id());
         let mut ctx = UpdateCtx {
             geometry: crate::app::ContextGeometry::Live,
             global_state,
             widget_state: state,
             children: children.reborrow_mut(),
             ancestors,
-            property_arena,
+            default_properties,
         };
         let mut props = PropertiesMut {
             local: properties,
@@ -250,7 +199,6 @@ fn update_widget_tree(
         update_widget_tree(
             global_state,
             default_properties,
-            property_arena,
             node.reborrow_mut(),
             Some(&ancestors),
             in_cursor,
@@ -326,8 +274,7 @@ pub(crate) fn run_update_widget_tree_pass(root: &mut RenderRoot) {
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     update_widget_tree(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         root_node,
         None,
         false,
@@ -373,7 +320,6 @@ pub(crate) fn run_update_widget_tree_pass(root: &mut RenderRoot) {
 fn update_disabled_for_widget(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     node: ArenaMut<'_, WidgetArenaNode>,
     parent_disabled: bool,
 ) {
@@ -392,14 +338,14 @@ fn update_disabled_for_widget(
     }
 
     if disabled != state.is_disabled {
-        let stack = property_arena.get(state.property_stack_id, widget.type_id());
+        let stack = default_properties.stack_for_widget(widget.type_id());
         let mut ctx = UpdateCtx {
             geometry: crate::app::ContextGeometry::Live,
             global_state,
             widget_state: state,
             children: children.reborrow_mut(),
             ancestors: None,
-            property_arena,
+            default_properties,
         };
         let mut props = PropertiesMut {
             local: properties,
@@ -424,7 +370,6 @@ fn update_disabled_for_widget(
         update_disabled_for_widget(
             global_state,
             default_properties,
-            property_arena,
             node.reborrow_mut(),
             disabled,
         );
@@ -443,8 +388,7 @@ pub(crate) fn run_update_disabled_pass(root: &mut RenderRoot) {
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     update_disabled_for_widget(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         root_node,
         false,
     );
@@ -461,7 +405,6 @@ pub(crate) fn run_update_disabled_pass(root: &mut RenderRoot) {
 fn update_stashed_for_widget(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     node: ArenaMut<'_, WidgetArenaNode>,
     parent_stashed: bool,
 ) {
@@ -480,14 +423,14 @@ fn update_stashed_for_widget(
     }
 
     if stashed != state.is_stashed {
-        let stack = property_arena.get(state.property_stack_id, widget.type_id());
+        let stack = default_properties.stack_for_widget(widget.type_id());
         let mut ctx = UpdateCtx {
             geometry: crate::app::ContextGeometry::Live,
             global_state,
             widget_state: state,
             children: children.reborrow_mut(),
             ancestors: None,
-            property_arena,
+            default_properties,
         };
         let mut props = PropertiesMut {
             local: properties,
@@ -520,7 +463,6 @@ fn update_stashed_for_widget(
         update_stashed_for_widget(
             global_state,
             default_properties,
-            property_arena,
             node.reborrow_mut(),
             stashed,
         );
@@ -534,8 +476,7 @@ pub(crate) fn run_update_stashed_pass(root: &mut RenderRoot) {
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     update_stashed_for_widget(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         root_node,
         false,
     );
@@ -1188,17 +1129,12 @@ fn transition_contact_geometry(
                 widget_state: state,
                 properties: PropertiesRef {
                     local: &node.item.properties,
-                    default_map: root
-                        .property_arena
-                        .default_properties
-                        .for_widget(widget.type_id()),
-                    stack: root
-                        .property_arena
-                        .get(state.property_stack_id, widget.type_id()),
+                    default_map: root.default_properties.for_widget(widget.type_id()),
+                    stack: root.default_properties.stack_for_widget(widget.type_id()),
                     class_set: &node.item.class_set,
                 },
                 children: node.children,
-                property_arena: &root.property_arena,
+                default_properties: &root.default_properties,
             };
             if state.is_disabled {
                 CursorIcon::Default
@@ -1232,11 +1168,11 @@ fn transition_contact_geometry(
 /// See the [passes documentation](crate::doc::pass_system#update-passes).
 fn update_props_for_widget(
     global_state: &mut RenderRootState,
-    property_arena: &PropertyArena,
+    default_properties: &DefaultProperties,
     node: ArenaMut<'_, WidgetArenaNode>,
 ) {
     let widget_type_id = node.item.widget.type_id();
-    let stack = property_arena.get(node.item.state.property_stack_id, widget_type_id);
+    let stack = default_properties.stack_for_widget(widget_type_id);
 
     let mut children = node.children;
     let widget = &mut *node.item.widget;
@@ -1256,31 +1192,28 @@ fn update_props_for_widget(
         let reset_cache = cached_props_changed(&class_diff, &state.property_cache);
 
         if reset_cache {
-            let old_entries = std::mem::take(&mut state.property_cache.entries);
-            let mut new_entries = HashMap::with_capacity(old_entries.len());
-
-            // For now we just check the entire cache, which might be expensive
-            // if a widget has a lot of properties.
-            for (type_id, index) in &old_entries {
-                let new_index = stack.resolve_index(class_set, *type_id);
-
-                if new_index != *index || state.property_cache.invalidated {
-                    let mut ctx = UpdateCtx {
-                        geometry: crate::app::ContextGeometry::Live,
-                        global_state,
-                        widget_state: state,
-                        children: children.reborrow_mut(),
-                        ancestors: None,
-                        property_arena,
-                    };
-
-                    core_property_changed(&mut ctx, *type_id);
-                    widget.property_changed(&mut ctx, *type_id);
+            let invalidated = state.property_cache.invalidated;
+            let mut changed = SmallVec::<[_; 8]>::new();
+            state.property_cache.entries.retain(|type_id, index| {
+                if invalidated || stack.resolve_index(class_set, *type_id) != *index {
+                    changed.push(*type_id);
+                    false
                 } else {
-                    new_entries.insert(*type_id, *index);
+                    true
                 }
+            });
+            for type_id in changed {
+                let mut ctx = UpdateCtx {
+                    geometry: crate::app::ContextGeometry::Live,
+                    global_state,
+                    widget_state: state,
+                    children: children.reborrow_mut(),
+                    ancestors: None,
+                    default_properties,
+                };
+                core_property_changed(&mut ctx, type_id);
+                widget.property_changed(&mut ctx, type_id);
             }
-            state.property_cache.entries = new_entries;
         }
     }
 
@@ -1290,7 +1223,7 @@ fn update_props_for_widget(
 
     let parent_state = state;
     recurse_on_children(id, widget, children, |mut node| {
-        update_props_for_widget(global_state, property_arena, node.reborrow_mut());
+        update_props_for_widget(global_state, default_properties, node.reborrow_mut());
         parent_state.merge_up(&mut node.item.state);
     });
 }
@@ -1299,12 +1232,6 @@ fn update_props_for_widget(
 /// tracked in `cache`, or if the cache was invalidated.
 fn cached_props_changed(diff: &ClassSetDiff, cache: &PropertyCache) -> bool {
     if cache.invalidated {
-        return true;
-    }
-    if !diff.added.is_disjoint(&cache.relevant_classes) {
-        return true;
-    }
-    if !diff.removed.is_disjoint(&cache.relevant_classes) {
         return true;
     }
 
@@ -1322,7 +1249,7 @@ pub(crate) fn run_update_props_pass(root: &mut RenderRoot) {
     }
 
     let root_node = root.widget_arena.get_node_mut(root.root_id());
-    update_props_for_widget(&mut root.global_state, &root.property_arena, root_node);
+    update_props_for_widget(&mut root.global_state, &root.default_properties, root_node);
 }
 
 // ----------------
@@ -1332,7 +1259,6 @@ pub(crate) fn run_update_props_pass(root: &mut RenderRoot) {
 fn broadcast_update(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     node: ArenaMut<'_, WidgetArenaNode>,
     event: &Update,
 ) {
@@ -1345,14 +1271,14 @@ fn broadcast_update(
 
     let _span = enter_span(state);
 
-    let stack = property_arena.get(state.property_stack_id, widget.type_id());
+    let stack = default_properties.stack_for_widget(widget.type_id());
     let mut ctx = UpdateCtx {
         geometry: crate::app::ContextGeometry::Live,
         global_state,
         widget_state: state,
         children: children.reborrow_mut(),
         ancestors: None,
-        property_arena,
+        default_properties,
     };
     let mut props = PropertiesMut {
         local: properties,
@@ -1364,13 +1290,7 @@ fn broadcast_update(
 
     let parent_state = state;
     recurse_on_children(id, widget, children, |mut node| {
-        broadcast_update(
-            global_state,
-            default_properties,
-            property_arena,
-            node.reborrow_mut(),
-            event,
-        );
+        broadcast_update(global_state, default_properties, node.reborrow_mut(), event);
         parent_state.merge_up(&mut node.item.state);
     });
 }
@@ -1383,8 +1303,7 @@ pub(crate) fn run_global_update_pass(root: &mut RenderRoot, event: &Update) {
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     broadcast_update(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         root_node,
         event,
     );

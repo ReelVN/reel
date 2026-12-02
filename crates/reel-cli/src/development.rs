@@ -1,5 +1,5 @@
 //! Reuse source compilation while the compiler and project contents are unchanged.
-use crate::{Checked, artifact, project};
+use crate::{Checked, artifact, input::hash_file, project};
 use reel_engine::aside::source::{CatalogProducts, CompiledStory};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,25 +19,18 @@ struct Stamp<C> {
 /// One replaceable development artifact, with source maps and inline languages.
 pub struct Cache {
     root: PathBuf,
-    tool: PathBuf,
+    tool_identity: blake3::Hash,
     key: String,
     target: String,
 }
 
-fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    hash.update_reader(&mut file)?;
-    Ok(hash.finalize())
-}
-
-fn fingerprint(root: &Path, tool: &Path, target: &str) -> io::Result<String> {
+fn fingerprint(root: &Path, tool_identity: blake3::Hash, target: &str) -> io::Result<String> {
     let files = project::source_files(root)?;
     let mut hash = blake3::Hasher::new();
     hash.update(b"Reel development cache v1\0");
     hash.update(&(target.len() as u64).to_le_bytes());
     hash.update(target.as_bytes());
-    hash.update(hash_file(tool)?.as_bytes());
+    hash.update(tool_identity.as_bytes());
     for file in files {
         let name = file
             .strip_prefix(root)
@@ -59,15 +52,16 @@ impl Cache {
 
     /// Fingerprint source contents and the running tool without parsing the project.
     pub fn probe(directory: &Path, target: &str) -> io::Result<Self> {
-        Self::with_tool(directory, std::env::current_exe()?, target)
+        Self::with_tool(directory, &std::env::current_exe()?, target)
     }
 
-    fn with_tool(directory: &Path, tool: PathBuf, target: &str) -> io::Result<Self> {
+    fn with_tool(directory: &Path, tool: &Path, target: &str) -> io::Result<Self> {
         let root = project::locate(directory)?.root;
-        let key = fingerprint(&root, &tool, target)?;
+        let tool_identity = hash_file(tool)?;
+        let key = fingerprint(&root, tool_identity, target)?;
         Ok(Self {
             root,
-            tool,
+            tool_identity,
             key,
             target: target.into(),
         })
@@ -97,7 +91,7 @@ impl Cache {
     /// Publish a debug ASB and its catalog index after successful compilation.
     /// A source edit during compilation leaves the previous cache untouched.
     pub fn store(&self, checked: &Checked) -> io::Result<()> {
-        if fingerprint(&self.root, &self.tool, &self.target)? != self.key {
+        if fingerprint(&self.root, self.tool_identity, &self.target)? != self.key {
             return Ok(());
         }
         let artifact = artifact::build(checked, Some(project::ENTRY))
@@ -150,7 +144,7 @@ mod tests {
     #[test]
     fn cached_story_keeps_program_source_maps_and_inline_languages() {
         let (dir, tool) = fixture();
-        let cache = Cache::with_tool(dir.path(), tool, std::env::consts::OS).unwrap();
+        let cache = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
         assert!(cache.read().is_none());
         let checked = checked(dir.path());
         cache.store(&checked).unwrap();
@@ -173,10 +167,10 @@ mod tests {
             "new live resource",
         )
         .unwrap();
-        let next = Cache::with_tool(dir.path(), cache.tool.clone(), std::env::consts::OS).unwrap();
+        let next = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
         assert_eq!(next.key, cache.key);
         assert!(next.read().is_some());
-        let other = Cache::with_tool(dir.path(), cache.tool.clone(), "vita").unwrap();
+        let other = Cache::with_tool(dir.path(), &tool, "vita").unwrap();
         assert_ne!(other.key, cache.key);
         assert!(other.read().is_none());
     }
@@ -184,7 +178,7 @@ mod tests {
     #[test]
     fn source_and_tool_changes_invalidate_cache_while_partial_writes_rebuild() {
         let (dir, tool) = fixture();
-        let cache = Cache::with_tool(dir.path(), tool.clone(), std::env::consts::OS).unwrap();
+        let cache = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
         let original = checked(dir.path());
         cache.store(&original).unwrap();
         let main = dir.path().join("src/main.aside");
@@ -198,7 +192,7 @@ mod tests {
             .set_times(fs::FileTimes::new().set_modified(modified))
             .unwrap();
         assert!(
-            Cache::with_tool(dir.path(), tool.clone(), std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
                 .unwrap()
                 .read()
                 .is_none()
@@ -207,21 +201,21 @@ mod tests {
         let added = dir.path().join("src/added.aside");
         fs::write(&added, "pub fn f() { 1 }").unwrap();
         assert!(
-            Cache::with_tool(dir.path(), tool.clone(), std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
                 .unwrap()
                 .read()
                 .is_none()
         );
         fs::remove_file(added).unwrap();
         assert!(
-            Cache::with_tool(dir.path(), tool.clone(), std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
                 .unwrap()
                 .read()
                 .is_some()
         );
         fs::write(&tool, "compiler two").unwrap();
         assert!(
-            Cache::with_tool(dir.path(), tool.clone(), std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
                 .unwrap()
                 .read()
                 .is_none()

@@ -223,7 +223,7 @@ fn editor_validation_preserves_previews_and_regions_after_semantic_errors() {
         Some("Bonjour {missing}")
     );
     assert_eq!(result.calls[0].locales, ["en", "fr"]);
-    assert!(result.calls[0].table_span.is_some());
+    assert!(result.calls[0].table_node.is_some());
     assert_eq!(result.calls[0].holes.len(), 3);
     assert_eq!(result.calls[0].holes[1].source_slot, Some(0));
     assert_eq!(result.calls[0].holes[2].source_slot, None);

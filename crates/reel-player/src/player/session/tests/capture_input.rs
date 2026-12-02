@@ -88,7 +88,7 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
                 default_font: Some(reel_ui::peniko::Blob::new(Arc::new(
                     include_bytes!(concat!(
                         env!("CARGO_MANIFEST_DIR"),
-                        "/tests/fixtures/font-weight/400.ttf"
+                        "/../../tests/fixtures/font-weight/400.ttf"
                     ))
                     .to_vec(),
                 ))),
@@ -105,10 +105,8 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
             },
         )
         .unwrap();
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/save-tests")
-            .join(format!("input-{name}-{}", std::process::id()));
-        let storage = Arc::new(DirectorySaves::new(&folder, 16 << 20));
+        let folder = tempfile::tempdir().unwrap();
+        let storage = Arc::new(DirectorySaves::new(folder.path(), 16 << 20));
         let wake = WakeSignal::new(|| {});
         let service = SaveService::new(
             storage.clone(),
@@ -318,8 +316,6 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
             storage.delete("capture").unwrap();
         }
         window.close().unwrap();
-        if folder.exists() {
-            std::fs::remove_dir(folder).unwrap();
-        }
+        assert!(folder.path().read_dir().unwrap().next().is_none());
     }
 }

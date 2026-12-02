@@ -671,6 +671,23 @@ fn finally_transfers_and_dynamic_no_wait() {
             .filter_map(|f| f.control.as_ref())
             .any(|c| !c.finally.is_empty())
     );
+    let m = valid("fn f(){outer:loop{try {try {break outer;} finally {1;}} finally {2;}}}");
+    let leaving = m
+        .facts()
+        .iter()
+        .filter_map(|fact| fact.control.as_ref())
+        .find(|transfer| transfer.finally.len() == 2)
+        .expect("the labelled break exits both cleanup regions");
+    assert!(
+        m.hir()
+            .text(m.hir().node(leaving.finally[0]).span)
+            .contains("1;")
+    );
+    assert!(
+        m.hir()
+            .text(m.hir().node(leaving.finally[1]).span)
+            .contains("2;")
+    );
     rejects(
         "fn f(){try {} finally {return;}}",
         DiagnosticCode::InvalidControl,
@@ -696,7 +713,11 @@ fn finally_transfers_and_dynamic_no_wait() {
     );
     valid("fn f(callback){try{}finally{callback();}}");
     // Defining a callback in a restricted context does not execute its body.
-    valid("fn create(p){let callback=||{await p;};}");
+    valid("fn create(p){try{}finally{let callback=||{await p; return 1;}; fn local(){return 2;}}}");
+    rejects(
+        "fn f(){outer:loop{try{let callback=||{break outer;};}finally{} break outer;}}",
+        DiagnosticCode::InvalidControl,
+    );
 }
 #[test]
 fn static_types_signatures_and_dynamic_unknowns() {

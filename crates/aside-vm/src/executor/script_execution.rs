@@ -94,7 +94,6 @@ impl Vm {
                         self.step_costs.begin_fallback();
                         step_cost!(self, Script, self.script_step(working, meter))
                     }
-                    _ => unreachable!("a retained Body has no preparation or named cursor"),
                 }
             } else if named_reads::eligible(working, meter) {
                 #[cfg(feature = "profiling")]

@@ -2,8 +2,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
-    fs,
-    io::{self, Write},
+    fs, io,
     path::Path,
 };
 
@@ -76,14 +75,15 @@ pub fn prepare(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".reel-font-")
-        .tempfile_in(parent)?;
-    temporary.write_all(output_bytes.as_deref().unwrap_or(&data))?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(output)
-        .map_err(|error| error.error)?;
+    let filename = output
+        .file_name()
+        .ok_or_else(|| invalid("font output filename is missing"))?;
+    let published = reel_storage::publish(&parent.join(filename), false, |file| {
+        file.write_all(output_bytes.as_deref().unwrap_or(&data))
+    })?;
+    if let Some(warning) = published.cleanup_warning {
+        eprintln!("{warning}");
+    }
     Ok(workspace)
 }
 
@@ -465,8 +465,14 @@ fn collection_offset(value: usize) -> io::Result<u32> {
 mod tests {
     use super::*;
 
-    const REGULAR: &[u8] = include_bytes!("../../reel-player/tests/fixtures/font-weight/400.ttf");
-    const BOLD: &[u8] = include_bytes!("../../reel-player/tests/fixtures/font-weight/700.ttf");
+    const REGULAR: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/font-weight/400.ttf"
+    ));
+    const BOLD: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/font-weight/700.ttf"
+    ));
 
     #[test]
     fn invalid_unicode_and_low_budget_preserve_output() {

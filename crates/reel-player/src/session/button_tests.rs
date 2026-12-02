@@ -36,17 +36,8 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
             run_flow(story,data);
         }
     "#;
-    let folder = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/save-tests")
-        .join(format!(
-            "restart-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-    let storage = Arc::new(DirectorySaves::new(&folder, 16 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 16 << 20));
     let create = || {
         let wake = WakeSignal::new(|| {});
         let service = SaveService::new(
@@ -130,7 +121,7 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
     let checkpoint = storage.read("slot/一").unwrap();
     let mut original = Vec::new();
     checkpoint.write_to(&mut original).unwrap();
-    let too_small = DirectorySaves::new(&folder, 1);
+    let too_small = DirectorySaves::new(folder.path(), 1);
     assert!(
         too_small
             .write(slots[0].clone(), &checkpoint, None)
@@ -147,7 +138,7 @@ fn save_slot_survives_player_restart_rebuilds_callbacks_and_preserves_slot_on_wr
     wait(&mut second);
     storage.delete("slot/一").unwrap();
     assert!(storage.list().unwrap().is_empty());
-    std::fs::remove_dir(&folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
 fn runtime(source: &str) -> StoryRuntime {
@@ -1550,7 +1541,7 @@ fn virtual_images_cannot_settle_new_geometry_or_presentation_waits() {
 #[test]
 fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frames() {
     for prepared in [false, true] {
-        let generated = prepared.then(|| super::prepared_image_tests::fixture().6);
+        let generated = prepared.then(|| super::prepared_image_tests::fixture().0);
         let story = r#"fn main() {
         let data = model({message: "waiting"});
         let picture=image("assets/panels.png");
@@ -1588,9 +1579,12 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
             .driver_mut()
             .unwrap()
             .set_asset_options(crate::assets::AssetOptions {
-                root: generated.unwrap_or_else(|| {
-                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples")
-                }),
+                root: generated
+                    .as_ref()
+                    .map(|directory| directory.path().to_owned())
+                    .unwrap_or_else(|| {
+                        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+                    }),
                 ..Default::default()
             });
         let (send, receive) = std::sync::mpsc::channel();

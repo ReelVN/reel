@@ -212,7 +212,10 @@ fn borrowed_device_survives_player_font_frame_retirement_and_remount() {
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc};
-    const FONT: &[u8] = include_bytes!("../../tests/fixtures/font-weight/400.ttf");
+    const FONT: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/font-weight/400.ttf"
+    ));
     let limits = QueueLimits {
         max_requests: 16,
         max_bytes: 8 << 20,

@@ -33,110 +33,33 @@ Logs and measurements are written under `target/reel-artifacts/`.
 
 ## Package and save inspection
 
-`save-inspect` uses `DirectorySaves::list/read` and the production checkpoint
-reader. It prints JSON to stdout and never creates a directory, writes a slot,
-loads thumbnails, starts a VM, or reconstructs native resources. `--slot` selects
-one logical identifier. `--max-snapshot-bytes` defaults to 16777216 and applies
-the production decompressed-record and attachment limit. Invalid records are
-reported individually and make the command exit unsuccessfully.
+`save-inspect` reads committed saves via `DirectorySaves::list/read` and the production checkpoint reader, writing JSON to stdout without starting a VM or loading thumbnails. Use `--slot` to select a single slot; `--max-snapshot-bytes` defaults to 16777216. Invalid records are reported individually and make the command exit nonzero.
 
-The report includes physical file bytes, metadata, read/decode microseconds,
-detached host capacities, object/value counts, native resource kinds, and stable
-continuation frames and bindings (at most 32 displayed bindings per frame).
-Read/decode time includes file IO, gzip and validation; it is not restore latency.
-Graph counts use the decoded production value's Serialize representation, held
-temporarily for one slot. Values count the root and scalar/reference entries,
-including table keys; byte/string payloads are counted separately and omitted
-from output. Host capacities are not process or device RAM measurements.
-The production record currently exposes neither its private SavedReading
-controls nor executor wait tickets. Those fields explicitly report unavailable;
-the tool does not introduce a second header or native-payload decoder.
+Each slot report includes file size, metadata, read/decode time, host-side object/value counts, native resource kinds, and continuation frames with bindings (up to 32 bindings per frame). Timings and capacities reflect offline decode rather than runtime restore latency or device RAM; unexposed fields such as private `SavedReading` controls and executor wait tickets report `unavailable`.
 
-Repeat `--native-kind KIND` to inspect selected logical resource descriptions,
-for example `--native-kind reel.activity.clock`. This adds their named scalar
-fields, short string scalars (at most 256 UTF-8 bytes), object references and
-incoming table/State fields (at most 32 per resource). Other object contents and
-opaque payloads remain omitted. Float values use the production graph's saved
-bit pattern. This inspection does not allocate or start the described activity.
+Repeat `--native-kind KIND` (for example `--native-kind reel.activity.clock`) to include selected resource descriptions: named scalar fields, short strings (up to 256 UTF-8 bytes), object references, and incoming table/`State` fields (up to 32 per resource). Float values use the saved bit pattern.
 
-`package-size` uses the ordinary distribution loader. It reports actual ASB file
-size, retained bytecode capacities, the bounded execution-page cache and module
-code counts. It does not start a session or decode visual/media assets. Counts
-use the host pointer width and exclude the VM heap, resume/effect metadata,
-loader transients and decoded/GPU resources. They are not Vita memory or
-frame-rate measurements. Module code sizes are uncompressed and do not sum to
-ASB file size. Use a separate JSON output path. The tool rejects an output
-that points to the input ASB or one of its declared archives.
+`package-size` loads an ASB via the distribution loader and reports file size, retained bytecode capacities, execution-page cache size, and uncompressed per-module code counts. Choose an output JSON path separate from the input ASB and its archives.
 
-With `--resources DATA_ROOT`, the input ASB must be directly inside that actual
-exported data directory. The tool reads its production distribution manifest and
-mounts the declared text archive followed by resource volumes, without a loose
-overlay. It uses `ArchiveIndex::read_with_admission` and `PackIo::open`; it does
-not parse an alternative RPK format, decode artwork, start a story or render a
-frame. The index-accounting branch reads no archive payloads; the existing ASB
-distribution load may bind its original text pool, as before. A missing/invalid directory or malformed archive is
-an error. Existing invocations without this option retain their current output.
+Pass `--resources DATA_ROOT` when the input ASB sits directly inside an exported data directory to mount its text archive and resource volumes (skipping loose overlays) and include `resource_indexes`:
 
-The optional `resource_indexes` report separates `host_native` (the production
-mount's measured metadata reservations, including its parsing peak) from
-`vita32_projection`. The latter uses the ARM32 layout calibrated from the current
-Vita Release ELF: 72 bytes per index record, a 40-byte fixed mount allocation,
-24-byte file slots, 48-byte volume slots and 168-byte compressed-workspace owner.
-The calibration identifies its ELF digest. Host capacities and the parser's
-admission calls must match the calibrated shape; otherwise the projection is
-unavailable instead of silently using a stale layout. This is a logical target
-capacity projection, not a native allocator or device-RAM measurement.
-The host measurement ledger is bounded at 128 MiB, independently of the 32 MiB
-policy being evaluated. A larger host record must not prevent a complete target
-projection merely because the equivalent Vita32 record would fit that policy.
+- `host_native`: metadata reservations measured while mounting on the host (128 MiB measurement ceiling).
+- `vita32_projection`: ARM32 layout projection calibrated against the current Vita Release ELF (reported as unavailable if host layout shapes drift).
 
-Vita's metadata ceiling is 32 MiB, including mounting/parsing peak. Metadata and
-decoded asset output share a 96 MiB group: the configured 64 MiB resident amount
-is not a separate fixed image limit. The report records retained/peak index
-bytes, metadata headroom and `96 MiB - retained metadata` before any other asset
-metadata or decoded content. Compressed mounts additionally reserve one 128 KiB
-range-read scratch in the separate temporary pool. All volumes retain one shared
-immutable set of indexes, not one copy per foreground/worker consumer. Scene
-resources, fonts/images, VM/code, thread stacks and native MAIN/CDRAM allocations
-are excluded. A valid report can show a rejected host or projected metadata
-admission; inspect those fields rather than interpreting successful JSON output
-as device acceptance.
+On Vita, archive metadata is capped at 32 MiB (including mount/parse peaks) and shares a 96 MiB budget group with decoded assets. Because `package-size` only inspects static bytecode and archive indexes—excluding the VM heap, assets, and device RAM—check the admission fields in the JSON output rather than relying on command exit status alone.
 
-For a focused, explicitly requested inspection of a real export, the ignored
-`published_resources` integration probes reuse the same manifest/index reader.
-Set `REEL_EXPORTED_ASB` and `REEL_EXPORT_INSPECTION_DIR`, then run
-`cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`.
-Optional `REEL_INSPECT_NAMES` is a JSON array of basenames to list;
-`REEL_INSPECT_EXTRACT` maps selected logical paths to plain output filenames.
-`REEL_INSPECT_EXPECTED_FILES` can map those selected paths to original local files
-for byte equality. Only selected payloads are read, each capped at 32 MiB. The
-probe has no game-specific paths or unlock policy and adds no public CLI.
+For ad-hoc inspection of exported bundles, two ignored integration probes live in `published_resources` (`REEL_EXPORTED_ASB` and `REEL_EXPORT_INSPECTION_DIR` required):
 
-The separate ignored `inspect_published_font_coverage` probe requires
-`REEL_INSPECT_FONT`, `REEL_FONT_REQUIRED_TEXT` and `REEL_EXPORT_INSPECTION_DIR`.
-It invokes the installed fontTools parser through `REEL_PYTHON` (default `python`)
-and records parser version, missing code points and optional characters from
-`REEL_FONT_PROBE_CHARACTERS`. These probes are ignored by default; explicitly
-running one without its required inputs fails instead of reporting a skipped
-inspection as a success. Neither starts a story or device.
+- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`
+  Optional: `REEL_INSPECT_NAMES` (JSON array of basenames), `REEL_INSPECT_EXTRACT` (logical-path-to-filename map, 32 MiB cap per entry), `REEL_INSPECT_EXPECTED_FILES` (byte-equality check against local files).
+- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_font_coverage`
+  Requires `REEL_INSPECT_FONT` and `REEL_FONT_REQUIRED_TEXT`; runs fontTools via `REEL_PYTHON` (default `python`) to report missing code points and optional `REEL_FONT_PROBE_CHARACTERS`.
 
-`frame-cost` reads the latest complete version-1 frame report; an incomplete newer
-report is an error. Limits are an optional JSON map such as
-`{"session_us":6000,"vm_slice_us":3000}` in microseconds. First partial intervals
-and loops containing multiple submissions are identified separately. The report
-records declared environment, retention losses and sample size; GPU service time
-and display cadence require their own measurements. Nested phase percentiles are
-reported separately.
+Running either ignored probe without its required environment variables fails immediately.
 
-Desktop captures add bounded `desktop_wake` and `desktop_completion` rows to
-`frames.tsv`. Their timestamps share the `frame_sample` elapsed clock. Wake
-rows include the selected reason, planned deadline, Winit's reported deadline
-and the actual callback time. Timer lateness is available on deadline wakes.
-Completion rows record when the player retrieves frame and resource events from
-the backend, including polling latency. Match these rows to submission intervals
-to inspect swapchain acquisition alongside intent and observed completion.
-`frame-cost` and `perf report` include reason counts, timer-lateness percentiles,
-completion counts and the number of evicted events under `desktop_pacing`.
+`frame-cost` reads the latest complete version-1 frame report (failing if a newer report is still incomplete). Limits are an optional JSON map in microseconds, such as `{"session_us":6000,"vm_slice_us":3000}`. Leading partial intervals and loops with multiple submissions are separated; nested phase percentiles are reported individually, and GPU/display pacing require separate measurement.
+
+Desktop captures append bounded `desktop_wake` and `desktop_completion` rows to `frames.tsv` using the `frame_sample` clock. Wake rows record the wake reason, planned deadline, Winit deadline, and callback time (plus timer lateness); completion rows record backend event retrieval and polling latency. `frame-cost` and `perf report` summarize these under `desktop_pacing`.
 
 ## Performance capture
 
@@ -166,8 +89,8 @@ After `perf prepare` and `perf run`, evaluate that run against a project policy.
 Use distinct scene titles for the sections named in the policy.
 
 ```sh
-reel-dev perf run path/to/run --policy path/to/release-policy.json
-reel-dev perf verify path/to/run --policy path/to/release-policy.json
+cargo run --locked -p reel-dev -- perf run path/to/run --policy path/to/release-policy.json
+cargo run --locked -p reel-dev -- perf verify path/to/run --policy path/to/release-policy.json
 ```
 
 Use `verify` by itself to evaluate existing results against a changed policy.
@@ -261,7 +184,7 @@ Video tests require `cargo test --locked -p reel-media --features video`.
 ## Inspect a development session
 
 ```sh
-reel-dev debug path/to/project path/to/capture
+cargo run --locked -p reel-dev -- debug path/to/project path/to/capture
 ```
 
 Reproduce the issue in the game window and close it. Open `player.log` for

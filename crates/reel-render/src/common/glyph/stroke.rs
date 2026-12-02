@@ -15,6 +15,7 @@ impl StrokePath {
             commands: Vec::new(),
             storage: budget.reserve(0).map_err(|_| GpuError::Budget {
                 domain: "glyph stroke path",
+                category: Some(budget.category()),
                 requested: 0,
                 available,
             })?,
@@ -45,6 +46,7 @@ impl StrokePath {
             if peak > self.available || self.storage.resize(peak).is_err() {
                 self.error = Some(GpuError::Budget {
                     domain: "glyph stroke path",
+                    category: Some(self.storage.category()),
                     requested: peak,
                     available: self.available,
                 });

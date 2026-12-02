@@ -69,6 +69,42 @@ pub(super) fn line_id(heap: &mut Heap, id: crate::DialogueLineId) -> Result<Valu
     ))?)
 }
 
+pub(super) struct LineMedia {
+    voices: Value,
+    portrait: Value,
+    notes: Value,
+}
+
+impl LineMedia {
+    pub(super) fn roots(&self) -> [Value; 3] {
+        [self.voices, self.portrait, self.notes]
+    }
+
+    pub(super) fn step(
+        &self,
+        heap: &mut Heap,
+        line: &crate::HistoryLine,
+        chunk: usize,
+    ) -> Result<bool, AdapterError> {
+        let Some(media) = line.media.as_deref() else {
+            return Ok(true);
+        };
+        let voice = heap.sequence_len(self.voices)? as usize;
+        if let Some(path) = media.voices.get(voice) {
+            let value = text::alloc_string(heap, path, chunk)?;
+            heap.array_push(self.voices, value)?;
+            return Ok(false);
+        }
+        let note = heap.sequence_len(self.notes)? as usize;
+        if let Some(note) = media.notes.get(note) {
+            let value = super::super::dialogue::history_media::project_data(heap, note, chunk)?;
+            heap.array_push(self.notes, value)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
 impl History {
     pub(super) fn begin_projection(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
         let empty = heap.alloc_array(&[])?;
@@ -279,32 +315,50 @@ impl History {
                 text::alloc_string(heap, line.content().id(), chunk)?,
             )
         };
+        let media = self.prepare_line_media(heap, line, chunk)?;
+        while !media.step(heap, line, chunk)? {}
+        self.line_record(heap, [id, speaker, name, content, text], &media)
+    }
+
+    pub(super) fn prepare_line_media(
+        &mut self,
+        heap: &mut Heap,
+        line: &crate::HistoryLine,
+        chunk: usize,
+    ) -> Result<LineMedia, AdapterError> {
         let voices = if line.voices().is_empty() {
             self.empty_media(heap)?
         } else {
             array(heap)?
         };
-        let mut voice = Value::NULL;
-        for path in line.voices() {
-            let value = text::alloc_string(heap, path, chunk)?;
-            if voice.tag() == ValueTag::Null {
-                voice = value;
-            }
-            heap.array_push(voices, value)?;
-        }
         let portrait =
             super::super::dialogue::history_media::portrait(heap, line.media.as_deref(), chunk)?;
-        let notes = match line.media.as_ref().map(|media| media.notes.as_slice()) {
-            Some(notes) if !notes.is_empty() => {
-                let values = array(heap)?;
-                for note in notes {
-                    let note =
-                        super::super::dialogue::history_media::project_data(heap, note, chunk)?;
-                    heap.array_push(values, note)?;
-                }
-                values
-            }
-            _ => self.empty_media(heap)?,
+        let notes = if line
+            .media
+            .as_ref()
+            .is_some_and(|media| !media.notes.is_empty())
+        {
+            array(heap)?
+        } else {
+            self.empty_media(heap)?
+        };
+        Ok(LineMedia {
+            voices,
+            portrait,
+            notes,
+        })
+    }
+
+    pub(super) fn line_record(
+        &mut self,
+        heap: &mut Heap,
+        [id, speaker, name, content, text]: [Value; 5],
+        media: &LineMedia,
+    ) -> Result<Value, AdapterError> {
+        let voice = if heap.sequence_len(media.voices)? == 0 {
+            Value::NULL
+        } else {
+            heap.sequence_get(media.voices, 0)?
         };
         self.keys.record(
             heap,
@@ -315,9 +369,9 @@ impl History {
                 ("content_id", content),
                 ("text", text),
                 ("voice", voice),
-                ("voices", voices),
-                ("portrait", portrait),
-                ("notes", notes),
+                ("voices", media.voices),
+                ("portrait", media.portrait),
+                ("notes", media.notes),
             ],
             &[],
         )

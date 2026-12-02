@@ -1,22 +1,4 @@
-/*!
-Modifies audio signals.
-
-Any type that implements [`EffectBuilder`] can be added to a mixer track by
-using [`TrackBuilder::add_effect`](crate::track::TrackBuilder::add_effect). Kira
-comes with a number of commonly used effects.
-
-If needed, you can create custom effects by implementing the [`EffectBuilder`]
-and [`Effect`] traits.
-*/
-
-pub mod compressor;
-pub mod delay;
-pub mod distortion;
-pub mod eq_filter;
-pub mod filter;
-pub mod panning_control;
-pub mod reverb;
-pub mod volume_control;
+//! Optional effect hooks for mixer tracks.
 
 use crate::{frame::Frame, info::Info};
 

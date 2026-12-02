@@ -1,5 +1,6 @@
 //! Acquire and recycle physical scratch targets under the current frame budget.
 use super::*;
+use reel_core::budget::BudgetCategory;
 
 impl Context<'_> {
     pub(in crate::gpu) fn target(&mut self) -> Result<Target, GpuError> {
@@ -32,6 +33,7 @@ impl Context<'_> {
                 .reserve(cost)
                 .map_err(|_| GpuError::Budget {
                     domain: "targets",
+                    category: Some(BudgetCategory::Offscreen),
                     requested: cost,
                     available: self
                         .gpu

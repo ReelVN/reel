@@ -493,7 +493,10 @@ impl SessionVm {
             Say => self.dispatch_say(session, ticket, locale, budget),
             HistoryRecord => self.record_history(session, ticket, locale, budget),
             ReplayVoice => self.replay_dialogue_voice(ticket),
-            Narrator => self.dispatch_narrator(session, ticket, locale, budget),
+            Narrator => {
+                self.check_story_wait_context(ticket)?;
+                self.publish_narrator(session, ticket, locale, budget)
+            }
             StageTree => {
                 let invoke = match symbol {
                     stage::add::SYMBOL => stage::add::invoke,

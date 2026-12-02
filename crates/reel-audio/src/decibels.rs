@@ -3,8 +3,6 @@ use std::ops::{Add, AddAssign, Sub, SubAssign};
 use crate::{Value, tween::Tweenable};
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
 /// Represents a change in volume.
 ///
 /// Higher values increase the volume and lower values decrease it.

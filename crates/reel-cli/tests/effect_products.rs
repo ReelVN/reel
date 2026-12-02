@@ -78,6 +78,7 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
             resources: vec![],
             catalogs: BTreeMap::new(),
             loose: Some(package::distribution::LooseResources::Project),
+            vita_script_memory_mib: None,
         };
         let rebound = package::encode(
             &package.program().encode(Default::default()).unwrap(),

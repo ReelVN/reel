@@ -1,5 +1,6 @@
 //! Plan physical storage and assemble one native replay work owner.
 use super::*;
+use reel_core::budget::BudgetCategory;
 #[expect(
     clippy::too_many_arguments,
     reason = "one immutable frame and its native preparation owners"
@@ -193,6 +194,7 @@ pub(in crate::gxm) fn prepare(
         if bytes > scratch_capacity {
             return Err(GpuError::Budget {
                 domain: "offscreen targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: bytes
                     .checked_add(history_bytes)
                     .ok_or(GpuError::InvalidSize)?,

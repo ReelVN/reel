@@ -152,7 +152,7 @@ impl Binder<'_> {
                 NULL
             }
             H::Children => {
-                let mut c = ctx.clone();
+                let mut c = *ctx;
                 c.no_wait = true;
                 for child in children {
                     self.visit(child, &c);
@@ -282,7 +282,7 @@ impl Binder<'_> {
         object: TypeId,
         ctx: &Context,
     ) -> TypeId {
-        let mut index_ctx = ctx.clone();
+        let mut index_ctx = *ctx;
         let optional = matches!(
             self.out.hir.node(n).form,
             Form::Index { optional: true, .. } | Form::Index { chain: true, .. }
@@ -457,7 +457,7 @@ impl Binder<'_> {
         ctx: &Context,
     ) -> TypeId {
         let op = self.tokens(n).first().map(|t| t.kind);
-        let mut right_ctx = ctx.clone();
+        let mut right_ctx = *ctx;
         right_ctx.conditional |= match op {
             Some(K::AndAnd) => children.first().and_then(|&n| self.constant_bool(n)) != Some(true),
             Some(K::OrOr) => children.first().and_then(|&n| self.constant_bool(n)) != Some(false),

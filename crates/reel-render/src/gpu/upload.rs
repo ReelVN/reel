@@ -358,6 +358,7 @@ pub(super) fn reserve(gpu: &Gpu, budgets: &Budgets, bytes: u64) -> Result<Budget
         .reserve(bytes)
         .map_err(|_| GpuError::Pressure {
             domain: "image upload",
+            category: Some(budgets.resources.category()),
             requested: bytes,
             available: gpu
                 .limits

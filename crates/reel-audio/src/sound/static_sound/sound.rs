@@ -73,7 +73,7 @@ impl StaticSound {
 		);
 		let starting_frame_index = transport.position;
 		let position = starting_frame_index as f64 / data.sample_rate as f64;
-		let playback_rate = Parameter::new(settings.playback_rate, PlaybackRate(1.0));
+		let playback_rate = Parameter::new(settings.playback_rate);
 		let initial_rate = playback_rate.value().0.to_bits();
 		let mut sound = Self {
 			command_readers,
@@ -87,12 +87,12 @@ impl StaticSound {
 			resampler: Resampler::for_source(starting_frame_index, 0, data.sample_rate),
 			transport,
 			fractional_position: 0.0,
-			volume: Parameter::new(settings.volume, Decibels::IDENTITY),
+			volume: Parameter::new(settings.volume),
 			ducking: None,
 			playback_rate,
 			rate_sequence: 0,
 			pending_rate: None,
-			panning: Parameter::new(settings.panning, Panning::CENTER),
+			panning: Parameter::new(settings.panning),
 			shared: Arc::new(Shared {
 				state: AtomicU8::new(PlaybackState::Playing as u8),
 				position: AtomicU64::new(position.to_bits()),
@@ -415,9 +415,7 @@ impl StaticSound {
 		read_commands_into_parameters!(self, volume, panning);
 		if let Some(command) = self.command_readers.set_ducking.read() {
 			self.ducking
-				.get_or_insert_with(|| {
-					Parameter::new(Decibels::IDENTITY.into(), Decibels::IDENTITY)
-				})
+				.get_or_insert_with(|| Parameter::new(Decibels::IDENTITY.into()))
 				.set(command.target, command.tween);
 		}
 		if let Some(command) = self.command_readers.set_playback_rate.read() {
@@ -542,7 +540,7 @@ impl Sound for StaticSound {
 			self.update_shared_playback_state();
 		}
 
-		let will_never_start = self.start_time.update(dt * out.len() as f64, info);
+		self.start_time.update(dt * out.len() as f64);
 		let advancing = self.start_time == StartTime::Immediate
 			&& self.playback_state_manager.playback_state().is_advancing()
 			&& self
@@ -576,10 +574,6 @@ impl Sound for StaticSound {
 		);
 		if let Some(command) = rate_command {
 			self.rate_sequence = command.sequence;
-		}
-		if will_never_start {
-			self.playback_state_manager.mark_as_stopped();
-			self.update_shared_playback_state();
 		}
 		if self.start_time != StartTime::Immediate {
 			out.fill(Frame::ZERO);

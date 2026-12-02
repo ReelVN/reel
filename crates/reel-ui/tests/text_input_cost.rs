@@ -17,7 +17,11 @@ static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 #[ignore = "isolated text editor allocation probe; no window or graphics device"]
 fn text_input_storage_and_stable_layout_cost() {
     let font = Blob::new(Arc::new(
-        include_bytes!("../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .to_vec(),
     ));
     println!(
         "sizes,editor={},kind={},props={},node={}",

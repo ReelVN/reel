@@ -113,8 +113,7 @@ pub fn resolve_effect_function(
     }
 }
 
-/// Compile a pure function with a fragment first parameter and typed live parameters.
-/// This entry does not register author APIs, execute a VM, or prepare a GPU program.
+/// Compile a pure effect function with a fragment first parameter and typed live parameters.
 pub fn compile_effect(
     modules: &[h::AnalyzedModule],
     entry: EffectFunction,

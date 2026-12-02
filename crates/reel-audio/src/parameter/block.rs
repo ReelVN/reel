@@ -78,7 +78,7 @@ mod tests {
 			(f32::INFINITY, f32::INFINITY),
 			(f32::NAN, 0.),
 		] {
-			let mut parameter = Parameter::new(Value::Fixed(Decibels(current)), Decibels::IDENTITY);
+			let mut parameter = Parameter::new(Value::Fixed(Decibels(current)));
 			parameter.previous_raw_value = Decibels(previous);
 			let block = parameter.amplitude_block();
 			for amount in [0., 0.003, 0.5, 1.] {
@@ -102,7 +102,7 @@ mod tests {
 			(f32::INFINITY, f32::INFINITY),
 			(f32::NAN, 0.),
 		] {
-			let mut parameter = Parameter::new(Value::Fixed(Panning(current)), Panning::CENTER);
+			let mut parameter = Parameter::new(Value::Fixed(Panning(current)));
 			parameter.previous_raw_value = Panning(previous);
 			let block = parameter.panning_block();
 			for frame in [

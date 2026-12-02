@@ -1,5 +1,5 @@
-//! Prove pure mask constructions without executing the story or changing VM calls.
-//! Unknown values/control flow retain the ordinary dynamic mask implementation.
+//! Static mask lowering for pure Aside mask functions (dynamic inputs fall back
+//! to runtime mask evaluation).
 use super::*;
 use aside_compiler::strings::{StringLiteral, StringPart};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};

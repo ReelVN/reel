@@ -71,8 +71,13 @@ mod tests {
 
     #[test]
     fn missing_vertical_alternate_uses_sideways_grapheme_and_preserves_byte_ranges() {
-        let (mut fonts, family) =
-            fonts(include_bytes!("../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec());
+        let (mut fonts, family) = fonts(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/font-weight/400.ttf"
+            ))
+            .to_vec(),
+        );
         let source = "Aー\u{301}B";
         let horizontal = layout(&mut fonts, &family, source, WritingMode::HorizontalTb);
         let vertical = layout(&mut fonts, &family, source, WritingMode::VerticalRl);

@@ -195,7 +195,12 @@ impl Binder<'_> {
         self.scope = previous;
         self.set_ty(n, ty)
     }
-    pub(super) fn function_context(&self, f: FunctionId, n: NodeId, receiver: Receiver) -> Context {
+    pub(super) fn function_context(
+        &self,
+        f: FunctionId,
+        n: NodeId,
+        receiver: Receiver,
+    ) -> Context<'static> {
         let kind = self.out.functions[f.0 as usize].kind;
         let method_name = self.name(n).map(|t| self.out.hir.name(t.name.unwrap()));
         let restricted_method = receiver == Receiver::ExplicitSelf
@@ -248,7 +253,7 @@ impl Binder<'_> {
                 (parameter.symbol, parameter.default, parameter.annotation);
             if let Some(default) = default {
                 self.default_boundaries.push((f, symbol));
-                let mut default_ctx = inner.clone();
+                let mut default_ctx = inner;
                 default_ctx.default = true;
                 default_ctx.default_return_boundary = Some(default);
                 default_ctx.no_wait = true;

@@ -3,7 +3,6 @@ mod rate;
 
 use crate::{
 	Decibels, Panning, StartTime, Tween,
-	clock::ClockTime,
 	frame::Frame,
 	info::MockInfoBuilder,
 	sound::{
@@ -594,158 +593,16 @@ fn stops_with_fade_out() {
 	}
 }
 
-/// Tests that a `StaticSound` will wait for its start clock time
-/// when appropriate.
-#[test]
-#[allow(clippy::float_cmp)]
-fn waits_for_start_time() {
-	let mut info_builder = MockInfoBuilder::new();
-	let clock_id_1 = info_builder.add_clock(true, 0, 0.0);
-	let info = info_builder.build();
-
-	let data = StaticSoundData {
-		sample_rate: 1,
-		frames: (1..100).map(|i| Frame::from_mono(i as f32)).collect(),
-		settings: StaticSoundSettings::new().start_time(ClockTime {
-			clock: clock_id_1,
-			ticks: 2,
-			fraction: 0.0,
-		}),
-		slice: None,
-	};
-	let (mut sound, _) = data.split();
-
-	// the sound should not be playing yet
-	for _ in 0..3 {
-		assert_eq!(sound.process_one(1.0, &info), Frame::from_mono(0.0));
-	}
-
-	let info = {
-		let mut builder = MockInfoBuilder::new();
-		builder.add_clock(true, 1, 0.0);
-		builder.add_clock(true, 0, 0.0);
-		builder.build()
-	};
-
-	// the sound is set to start at tick 2, so it should not
-	// play yet
-	for _ in 0..3 {
-		assert_eq!(sound.process_one(1.0, &info), Frame::from_mono(0.0));
-	}
-
-	let info = {
-		let mut builder = MockInfoBuilder::new();
-		builder.add_clock(true, 1, 0.0);
-		builder.add_clock(true, 2, 0.0);
-		builder.build()
-	};
-
-	// a different clock reached tick 2, so the sound should
-	// not play yet
-	for _ in 0..3 {
-		assert_eq!(sound.process_one(1.0, &info), Frame::from_mono(0.0));
-	}
-
-	let info = {
-		let mut builder = MockInfoBuilder::new();
-		builder.add_clock(true, 2, 0.0);
-		builder.add_clock(true, 2, 0.0);
-		builder.build()
-	};
-
-	// the sound should start playing now
-	for i in 1..10 {
-		assert_eq!(
-			sound.process_one(1.0, &info),
-			Frame::from_mono(i as f32).panned(Panning::CENTER)
-		);
-	}
-}
-
-/// Tests that a `StaticSound` will stop (allowing it to be removed)
-/// if it's waiting on a clock that no longer exists before it can
-/// start.
-///
-/// Without this behavior, a sound in this situation would be in limbo
-/// forever with no way to free up its resources.
-#[test]
-fn stops_if_waiting_on_missing_clock() {
-	let mut info_builder = MockInfoBuilder::new();
-	let clock_id = info_builder.add_clock(true, 0, 0.0);
-	let info = info_builder.build();
-
-	let data = StaticSoundData {
-		sample_rate: 1,
-		frames: (1..100).map(|i| Frame::from_mono(i as f32)).collect(),
-		settings: StaticSoundSettings::new().start_time(ClockTime {
-			clock: clock_id,
-			ticks: 2,
-			fraction: 0.0,
-		}),
-		slice: None,
-	};
-	let (mut sound, handle) = data.split();
-
-	sound.process_one(1.0, &info);
-	sound.on_start_processing();
-	assert_eq!(handle.state(), PlaybackState::Playing);
-
-	// the clock is removed
-	let info = MockInfoBuilder::new().build();
-
-	sound.process_one(1.0, &info);
-	sound.on_start_processing();
-	assert_eq!(handle.state(), PlaybackState::Stopped);
-	assert!(sound.finished());
-}
-
-/// Tests that a `StaticSound` that had its start time set to a clock time and already
-/// started will not stop if the clock stops.
-#[test]
-fn continues_when_clock_stops() {
-	let mut info_builder = MockInfoBuilder::new();
-	let clock_id = info_builder.add_clock(true, 0, 0.0);
-	let info = info_builder.build();
-
-	let data = StaticSoundData {
-		sample_rate: 1,
-		frames: (1..100).map(|_| Frame::from_mono(1.0)).collect(),
-		settings: StaticSoundSettings::new().start_time(ClockTime {
-			clock: clock_id,
-			ticks: 0,
-			fraction: 0.0,
-		}),
-		slice: None,
-	};
-	let (mut sound, _) = data.split();
-
-	assert_eq!(sound.process_one(1.0, &info), Frame::from_mono(1.0),);
-
-	let info = {
-		let mut builder = MockInfoBuilder::new();
-		builder.add_clock(false, 0, 0.0);
-		builder.build()
-	};
-
-	assert_eq!(sound.process_one(1.0, &info), Frame::from_mono(1.0),);
-}
-
 /// Tests that a `StaticSound` can be paused, resumed, and stopped immediately
 /// even if it's waiting for its start time.
 #[test]
 fn immediate_playback_state_change_with_start_time() {
-	let mut info_builder = MockInfoBuilder::new();
-	let clock_id = info_builder.add_clock(true, 0, 0.0);
-	let info = info_builder.build();
+	let info = MockInfoBuilder::new().build();
 
 	let data = StaticSoundData {
 		sample_rate: 1,
 		frames: (1..100).map(|_| Frame::from_mono(1.0)).collect(),
-		settings: StaticSoundSettings::new().start_time(ClockTime {
-			clock: clock_id,
-			ticks: 1,
-			fraction: 0.0,
-		}),
+		settings: StaticSoundSettings::new().start_time(Duration::from_secs(10)),
 		slice: None,
 	};
 	let (mut sound, mut handle) = data.split();
@@ -781,9 +638,7 @@ fn immediate_playback_state_change_with_start_time() {
 /// Tests that a `StaticSound` can be set to resume at a certain start time.
 #[test]
 fn resume_at() {
-	let mut info_builder = MockInfoBuilder::new();
-	let clock_id = info_builder.add_clock(true, 0, 0.0);
-	let info = info_builder.build();
+	let info = MockInfoBuilder::new().build();
 
 	let data = StaticSoundData {
 		sample_rate: 1,
@@ -803,11 +658,7 @@ fn resume_at() {
 	assert_eq!(handle.state(), PlaybackState::Paused);
 
 	handle.resume_at(
-		StartTime::ClockTime(ClockTime {
-			clock: clock_id,
-			ticks: 1,
-			fraction: 0.0,
-		}),
+		StartTime::Delayed(Duration::from_secs(2)),
 		Tween {
 			duration: Duration::from_secs(1),
 			..Default::default()
@@ -818,11 +669,6 @@ fn resume_at() {
 	sound.on_start_processing();
 	assert_eq!(handle.state(), PlaybackState::WaitingToResume);
 
-	let info = {
-		let mut builder = MockInfoBuilder::new();
-		builder.add_clock(true, 1, 0.0);
-		builder.build()
-	};
 	sound.process_one(1.0, &info);
 	sound.on_start_processing();
 	assert_eq!(handle.state(), PlaybackState::Resuming);

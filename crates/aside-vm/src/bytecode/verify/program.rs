@@ -5,11 +5,12 @@ pub(crate) fn validate(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     limits: Limits,
 ) -> Result<PackageStats, Error> {
-    validate_program(p, limits).map(|(stats, _)| stats)
+    validate_program(p, limits, None).map(|(stats, _)| stats)
 }
 pub(super) fn validate_program(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     limits: Limits,
+    source_extent: Option<usize>,
 ) -> Result<(PackageStats, DerivedLayouts), Error> {
     version(p)?;
     if let Some(store) = p.functions.first().and_then(|f| f.code.runtime_store()) {
@@ -36,7 +37,8 @@ pub(super) fn validate_program(
             "shared function code extent",
         )?;
     }
-    let (encoded, owned, records) = super::super::codec::measure(p, limits)?;
+    let (encoded, owned, records) =
+        super::super::codec::measure_with_source_extent(p, limits, source_extent)?;
     check(
         records <= limits.max_records as u64 && owned <= limits.max_allocation_bytes,
         ErrorKind::Limit,
@@ -450,6 +452,8 @@ pub(super) fn validate_program(
             validation_work: b.work,
             validation_scratch_peak: b.peak.max(if p.sources.is_empty() {
                 0
+            } else if source_extent.is_some() {
+                super::super::code_residency::INFLATE_WORKSPACE_BYTES
             } else {
                 super::super::codec::SOURCE_COMPRESSION_SCRATCH
             }),

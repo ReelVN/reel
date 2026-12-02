@@ -5,8 +5,6 @@ use std::ops::{
 use crate::{Value, tween::Tweenable};
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
 /// How quickly a sound should be played, where `1.0` is the default
 /// playback rate.
 ///

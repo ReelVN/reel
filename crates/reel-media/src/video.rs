@@ -1,7 +1,11 @@
 //! Worker-owned video decoding and bounded playback using portable frames.
 #[cfg(any(test, all(feature = "vita", target_os = "vita")))]
 mod native_budget;
-#[cfg(any(test, all(feature = "vita", target_os = "vita")))]
+#[cfg(any(
+    test,
+    feature = "video-software",
+    all(feature = "vita", target_os = "vita")
+))]
 mod pcm_pool;
 mod playback;
 pub use playback::*;
@@ -64,6 +68,14 @@ pub struct VideoFrame {
     pub row_strides: [u32; 3],
     pub planes: [Vec<u8>; 3],
     pub color: YuvColor,
+}
+impl VideoFrame {
+    /// Borrow a complete plane, including any padding implied by its stride.
+    pub fn plane(&self, index: usize) -> &[u8] {
+        self.storage
+            .as_ref()
+            .map_or(&self.planes[index], |storage| storage.plane(index))
+    }
 }
 /// A decoded PCM packet and the reservation for its vector capacity.
 #[derive(Debug)]

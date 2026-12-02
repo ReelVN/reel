@@ -59,7 +59,7 @@ fn counts(renderer: &Renderer, sets: usize) {
     assert_eq!(renderer.pipelines.initialized_count(), sets);
     let coverage = renderer.pipelines.coverage_count();
     let bounded = renderer.pipelines.bounded_count();
-    let programs = 21 * sets + coverage + bounded;
+    let programs = 17 * sets + coverage + bounded + renderer.pipelines.optional_composite_count();
     let shaders = 2 * sets + 2 * (bounded / 10);
     assert_eq!(
         renderer.pipelines.creations.snapshot(),
@@ -1698,6 +1698,7 @@ fn mask_expression_math_edges_and_budget_admission() {
             ),
         Err(GpuError::Budget {
             domain: "mask texture bindings",
+            category: None,
             requested,
             available,
         }) if requested == too_many as u64 + 3 && available == too_many as u64

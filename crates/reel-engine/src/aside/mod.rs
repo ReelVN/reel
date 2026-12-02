@@ -70,128 +70,8 @@ use aside_vm::{
     executor::{Completion as VmCompletion, HostResponse, NativeInput, Vm, WaitId},
 };
 
-#[derive(Debug)]
-pub enum AdapterError {
-    Source(source::SourceError),
-    Declaration(aside_host::DeclarationError),
-    Vm(VmError),
-    Heap(HeapError),
-    Session(SessionError),
-    Input(&'static str),
-    Asset(String),
-    InputQueue(reel_core::result::RejectReason),
-    Markup(reel_core::text::MarkupError),
-    Allocation,
-    Stage(reel_ui::stage::StageError),
-    State(aside_vm::typed_data::SchemaError),
-    Resume(aside_vm::resume::ResumeError),
-}
-impl From<aside_vm::resume::ResumeError> for AdapterError {
-    fn from(error: aside_vm::resume::ResumeError) -> Self {
-        Self::Resume(error)
-    }
-}
-impl From<aside_vm::typed_data::SchemaError> for AdapterError {
-    fn from(error: aside_vm::typed_data::SchemaError) -> Self {
-        match error {
-            aside_vm::typed_data::SchemaError::Heap(error) => Self::Heap(error),
-            aside_vm::typed_data::SchemaError::Allocation => Self::Allocation,
-            error => Self::State(error),
-        }
-    }
-}
-impl From<reel_ui::stage::StageError> for AdapterError {
-    fn from(error: reel_ui::stage::StageError) -> Self {
-        Self::Stage(error)
-    }
-}
-impl From<VmError> for AdapterError {
-    fn from(e: VmError) -> Self {
-        Self::Vm(e)
-    }
-}
-impl From<HeapError> for AdapterError {
-    fn from(e: HeapError) -> Self {
-        Self::Heap(e)
-    }
-}
-impl From<aside_host::DeclarationError> for AdapterError {
-    fn from(error: aside_host::DeclarationError) -> Self {
-        Self::Declaration(error)
-    }
-}
-impl From<aside_host::Error> for AdapterError {
-    fn from(error: aside_host::Error) -> Self {
-        match error {
-            aside_host::Error::Heap(error) => Self::Heap(error),
-            aside_host::Error::Vm(error) => Self::Vm(error),
-            aside_host::Error::Allocation => Self::Allocation,
-            aside_host::Error::Arguments => {
-                Self::Input("native argument count differs from declaration")
-            }
-        }
-    }
-}
-impl From<SessionError> for AdapterError {
-    fn from(e: SessionError) -> Self {
-        Self::Session(e)
-    }
-}
-impl std::fmt::Display for AdapterError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Input(message) => f.write_str(message),
-            Self::Declaration(error) => write!(f, "{error}"),
-            Self::Asset(message) => f.write_str(message),
-            Self::State(error) => write!(f, "{error}"),
-            Self::Resume(error) => write!(f, "{error}"),
-            _ => write!(f, "{self:?}"),
-        }
-    }
-}
-impl std::error::Error for AdapterError {}
-impl AdapterError {
-    /// Language failures at the pending native's source location. Identity or
-    /// internal ownership failures remain host errors and are not disguised.
-    pub fn native_fault_kind(&self) -> Option<FaultKind> {
-        match self {
-            Self::Vm(VmError::Effect) => Some(FaultKind::Effect),
-            Self::Vm(VmError::Limit) => Some(FaultKind::Resource),
-            Self::InputQueue(_) => Some(FaultKind::Resource),
-            Self::Input(_) | Self::Declaration(_) | Self::Markup(_) | Self::State(_) => {
-                Some(FaultKind::Type)
-            }
-            Self::Stage(_) => Some(FaultKind::Type),
-            Self::Allocation | Self::Session(SessionError::AllocationFailed) => {
-                Some(FaultKind::Resource)
-            }
-            Self::Session(
-                SessionError::EmptyChoiceKey
-                | SessionError::EmptyChoices
-                | SessionError::DuplicateChoiceKey
-                | SessionError::SingleDialogueLineRequired
-                | SessionError::InvalidTextComposition,
-            ) => Some(FaultKind::Type),
-            Self::Session(SessionError::InvalidDialogueHandle) => Some(FaultKind::InvalidState),
-            Self::Heap(HeapError::ConcurrentModification) => {
-                Some(FaultKind::ConcurrentModification)
-            }
-            Self::Heap(HeapError::WrongKind | HeapError::TypeMismatch) => Some(FaultKind::Type),
-            Self::Heap(HeapError::RetiredHost | HeapError::BindingCycle) => {
-                Some(FaultKind::InvalidState)
-            }
-            Self::Heap(HeapError::ReadOnly) => Some(FaultKind::ReadOnly),
-            Self::Heap(HeapError::OutOfBounds) => Some(FaultKind::OutOfBounds),
-            Self::Heap(
-                HeapError::ObjectCapacity
-                | HeapError::RootCapacity
-                | HeapError::ResourceLimit { .. }
-                | HeapError::OperationLimit { .. },
-            ) => Some(FaultKind::Resource),
-            _ => None,
-        }
-    }
-}
+mod error;
+pub use error::AdapterError;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RetainedKey {
@@ -777,6 +657,10 @@ impl SessionVm {
 
     fn check_wait(&self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
         self.check_ticket(session, ticket)?;
+        Self::check_wait_context(ticket)
+    }
+
+    fn check_wait_context(ticket: HostTicket) -> Result<(), AdapterError> {
         // Vm::respond(Pending) may return Ok after installing an effect fault.
         // Perform the same check BEFORE publishing an interaction/history row.
         if ticket.context.no_wait
@@ -790,7 +674,12 @@ impl SessionVm {
     }
 
     fn check_story_wait(&self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
-        self.check_wait(session, ticket)?;
+        self.check_ticket(session, ticket)?;
+        self.check_story_wait_context(ticket)
+    }
+
+    fn check_story_wait_context(&self, ticket: HostTicket) -> Result<(), AdapterError> {
+        Self::check_wait_context(ticket)?;
         if self.task != Some(ticket.task) {
             return Err(AdapterError::Vm(VmError::Effect));
         }
@@ -846,6 +735,16 @@ impl SessionVm {
         if p.symbols[native.symbol.index()] != "reel::narrator" {
             return Err(AdapterError::Input("not narrator"));
         }
+        self.publish_narrator(session, ticket, locale, budget)
+    }
+
+    fn publish_narrator(
+        &mut self,
+        session: &mut Session,
+        ticket: HostTicket,
+        locale: &str,
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
         let (content_id, work) = match self.prepare_content_id(ticket, budget)? {
             content_identity::Preparation::Ready { id, work } => (id, work),
             content_identity::Preparation::BudgetYield { required_work } => {
@@ -915,7 +814,6 @@ impl SessionVm {
             mut voice,
             portrait,
         } = options;
-        self.check_story_wait(session, ticket)?;
         let selected_locale = self.locale();
         let locale = selected_locale.as_deref().unwrap_or(locale);
         let voice_owner = if !voice.is_empty() {
@@ -1110,7 +1008,6 @@ impl SessionVm {
                     }
                 }
             }
-            let next: Box<[Box<str>]> = merged.into_iter().map(Box::from).collect();
             let prediction = self.predicted_images.get_or_insert_with(Default::default);
             prediction.revision = revision;
             prediction.prefetch_revision = prefetch_revision;
@@ -1118,8 +1015,13 @@ impl SessionVm {
             prediction.newest_activity = newest_activity;
             prediction.page = page;
             prediction.skipping = skipping;
-            if prediction.sources != next {
-                prediction.sources = next;
+            if !prediction
+                .sources
+                .iter()
+                .map(AsRef::as_ref)
+                .eq(merged.iter().copied())
+            {
+                prediction.sources = merged.into_iter().map(Box::from).collect();
             }
         }
         &self.predicted_images.as_ref().unwrap().sources

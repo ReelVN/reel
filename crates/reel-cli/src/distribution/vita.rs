@@ -1,22 +1,36 @@
 //! Package a Vita application and publish its game data alongside it.
 use super::{
     ExportOptions, Exported, MAIN_PACKAGE, Runtime, copy, export_directory, publish_directory,
-    relative_path, stage_export,
+    read_config, relative_path, stage_export,
 };
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
     env,
     fs::{self, OpenOptions},
     io::{self, Read},
+    num::NonZeroU32,
     path::{Path, PathBuf},
     process::Command,
 };
 
 #[derive(Deserialize)]
-struct Config {
-    vita: Vita,
+struct Config<T> {
+    vita: Option<T>,
+}
+
+fn read_vita_config<T: DeserializeOwned>(project: &Path) -> io::Result<Option<T>> {
+    Ok(read_config::<Config<T>>(project)?.and_then(|config| config.vita))
+}
+
+pub(super) fn script_memory_mib(project: &Path) -> io::Result<Option<NonZeroU32>> {
+    #[derive(Deserialize)]
+    struct ScriptMemory {
+        script_memory_mib: Option<NonZeroU32>,
+    }
+
+    Ok(read_vita_config::<ScriptMemory>(project)?.and_then(|config| config.script_memory_mib))
 }
 
 #[derive(Deserialize)]
@@ -26,16 +40,14 @@ struct Vita {
     title: String,
     version: String,
     assets: Option<String>,
+    /// Requested script memory limit in MiB, applied at game startup.
+    script_memory_mib: Option<NonZeroU32>,
 }
 
 impl Vita {
     fn read(project: &Path) -> io::Result<Self> {
-        let path = project.join("distribution.toml");
-        let source = fs::read_to_string(&path).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?;
-        let Config { vita } = toml::from_str(&source)
-            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
+        let vita: Self = read_vita_config(project)?
+            .ok_or_else(|| invalid("distribution.toml [vita] is required for a VPK export"))?;
         if vita.title_id.len() != 9
             || !vita
                 .title_id
@@ -167,6 +179,7 @@ pub fn export_vita(
         None,
         &output,
         &staging.join(data),
+        metadata.script_memory_mib,
     )?;
     result.bytes += runtime_bytes;
     publish_directory(staging, &output, &manifest, options.overwrite)?;

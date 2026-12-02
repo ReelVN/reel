@@ -225,6 +225,45 @@ fn saved_enum_payload_keeps_named_fields_across_declaration_reorder() {
 }
 
 #[test]
+fn restored_history_rows_expose_media_for_games() {
+    let script = program(
+        r#"
+        game.record("Unvoiced line");
+        game.record("Two voices", voice: ["first.ogg", "second.ogg"], portrait: {pose: "smile"});
+        let speech = narrator("Custom replay note", wait: false);
+        speech.note_history({path: "fragment.ogg", volume: 0.75});
+        point("saved"); speech.wait();
+        let groups = game.history();
+        let plain = groups[0].lines.top();
+        if plain.voices.len() != 0 || plain.notes.len() != 0 || plain.portrait != null {
+            throw "unvoiced history media";
+        }
+        let recorded = groups[1].lines.top();
+        if recorded.voice != "first.ogg" || recorded.voices.len() != 2
+            || recorded.voices[0] != "first.ogg" || recorded.voices[1] != "second.ogg"
+            || recorded.portrait.pose != "smile" {
+            throw "restored history tracks and portrait";
+        }
+        let notes = groups[2].lines.top().notes;
+        if notes.len() != 1 || notes[0].path != "fragment.ogg" || notes[0].volume != 0.75 {
+            throw "restored note payload";
+        }
+        42
+        "#,
+        "",
+    );
+    let (session, mut vm) = started(&script, true);
+    let record = capture(&mut vm, &session);
+    let (mut session, mut vm) = restore(&script, true, record).unwrap();
+    advance(&mut session);
+    let outcome = settle(&mut vm, &mut session);
+    let RunOutcome::Returned(delivery) = outcome else {
+        panic!("restored history was unreadable: {outcome:?}");
+    };
+    assert_eq!(vm.vm().delivery_value(delivery).unwrap().as_int(), Some(42));
+}
+
+#[test]
 fn current_root_keeps_old_page_pruned_history_and_partial_reveal_source_asb() {
     let a = program(
         r#"

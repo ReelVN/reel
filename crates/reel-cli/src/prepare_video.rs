@@ -78,7 +78,7 @@ pub fn prepare(
             "video preparation estimates {workspace} workspace bytes; limit is {memory_bytes}"
         )));
     }
-    original = probe(tools, source, true, memory_bytes)?;
+    original.read_timeline(tools, source, memory_bytes)?;
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -317,6 +317,25 @@ struct Video {
     timeline: Option<Timeline>,
 }
 
+impl Video {
+    fn read_timeline(&mut self, tools: &Tools, source: &Path, memory_bytes: u64) -> io::Result<()> {
+        let timeline = timeline(tools, source, memory_bytes)?;
+        if self.duration <= 0.
+            || timeline.frames == 0
+            || self.rate <= 0.
+            || rational(&self.stream.time_base).is_none_or(|value| value <= 0.)
+        {
+            return Err(invalid(format!(
+                "video needs finite dimensions, duration, frame count and rate: {}",
+                source.display()
+            )));
+        }
+        self.frames = timeline.frames;
+        self.timeline = Some(timeline);
+        Ok(())
+    }
+}
+
 struct Timeline {
     file: File,
     frames: u64,
@@ -406,35 +425,29 @@ fn probe(tools: &Tools, source: &Path, count_frames: bool, memory_bytes: u64) ->
     let duration = number(stream.duration.as_deref())
         .or_else(|| number(container.duration.as_deref()))
         .unwrap_or(0.);
-    let timeline = count_frames
-        .then(|| timeline(tools, source, memory_bytes))
-        .transpose()?;
-    let frames = timeline.as_ref().map_or(0, |timeline| timeline.frames);
     let rate = rational(&stream.avg_frame_rate)
         .filter(|rate| *rate > 0.)
         .or_else(|| rational(&stream.r_frame_rate))
         .unwrap_or(0.);
-    if size.contains(&0)
-        || (count_frames
-            && (duration <= 0.
-                || frames == 0
-                || rate <= 0.
-                || rational(&stream.time_base).is_none_or(|value| value <= 0.)))
-    {
+    if size.contains(&0) {
         return Err(invalid(format!(
             "video needs finite dimensions, duration, frame count and rate: {}",
             source.display()
         )));
     }
-    Ok(Video {
+    let mut video = Video {
         stream,
         audio: probe_stream("a:0")?.0,
         size,
-        frames,
+        frames: 0,
         rate,
         duration,
-        timeline,
-    })
+        timeline: None,
+    };
+    if count_frames {
+        video.read_timeline(tools, source, memory_bytes)?;
+    }
+    Ok(video)
 }
 
 fn number(value: Option<&str>) -> Option<f64> {
@@ -553,7 +566,6 @@ fn compare_timestamps(source: &Video, output: &Video) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn fitting_preserves_density_and_chroma_alignment() {
@@ -581,10 +593,10 @@ mod tests {
     fn external_conversion_preserves_timing_and_packed_layout() {
         let tools = Tools::discover().unwrap();
         assert!(external_tools_identity().unwrap().contains(tools.encoder));
-        let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/reel-artifacts/video-tests");
-        fs::create_dir_all(&root).unwrap();
-        let directory = tempfile::tempdir_in(root).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix("reel-prepare-video-")
+            .tempdir()
+            .unwrap();
         let source = directory.path().join("source.mkv");
         run(
             command(&tools.ffmpeg)

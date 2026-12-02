@@ -5,7 +5,7 @@ use std::sync::{
 
 use crate::Frame;
 
-use super::resources::Resources;
+use super::resources::mixer::Mixer;
 
 #[derive(Debug)]
 pub(crate) struct RendererShared {
@@ -29,7 +29,7 @@ impl RendererShared {
 pub struct Renderer {
 	dt: f64,
 	shared: Arc<RendererShared>,
-	resources: Resources,
+	mixer: Mixer,
 	internal_buffer_size: usize,
 	temp_buffer: Vec<Frame>,
 }
@@ -39,12 +39,12 @@ impl Renderer {
 	pub(crate) fn new(
 		shared: Arc<RendererShared>,
 		internal_buffer_size: usize,
-		resources: Resources,
+		mixer: Mixer,
 	) -> Self {
 		Self {
 			dt: 1.0 / shared.sample_rate.load(Ordering::SeqCst) as f64,
 			shared,
-			resources,
+			mixer,
 			internal_buffer_size,
 			temp_buffer: vec![Frame::ZERO; internal_buffer_size],
 		}
@@ -55,16 +55,13 @@ impl Renderer {
 	pub fn on_change_sample_rate(&mut self, sample_rate: u32) {
 		self.dt = 1.0 / sample_rate as f64;
 		self.shared.sample_rate.store(sample_rate, Ordering::SeqCst);
-		self.resources.mixer.on_change_sample_rate(sample_rate);
+		self.mixer.on_change_sample_rate(sample_rate);
 	}
 
 	/// Called by the backend when it's time to process
 	/// a new batch of samples.
 	pub fn on_start_processing(&mut self) {
-		self.resources.mixer.on_start_processing();
-		self.resources.clocks.on_start_processing();
-		self.resources.listeners.on_start_processing();
-		self.resources.modulators.on_start_processing();
+		self.mixer.on_start_processing();
 	}
 
 	/// Produces the next [`Frame`]s of audio.
@@ -77,29 +74,8 @@ impl Renderer {
 	fn process_chunk(&mut self, chunk: &mut [f32], num_channels: u16) {
 		let num_frames = chunk.len() / num_channels as usize;
 
-		self.resources.modulators.process(
-			self.dt * num_frames as f64,
-			&self.resources.clocks,
-			&self.resources.listeners,
-		);
-		self.resources.clocks.update(
-			self.dt * num_frames as f64,
-			&self.resources.modulators,
-			&self.resources.listeners,
-		);
-		self.resources.listeners.update(
-			self.dt * num_frames as f64,
-			&self.resources.clocks,
-			&self.resources.modulators,
-		);
-
-		self.resources.mixer.process(
-			&mut self.temp_buffer[..num_frames],
-			self.dt,
-			&self.resources.clocks,
-			&self.resources.modulators,
-			&self.resources.listeners,
-		);
+		self.mixer
+			.process(&mut self.temp_buffer[..num_frames], self.dt);
 
 		// convert from frames to requested number of channels
 		for (i, channels) in chunk.chunks_mut(num_channels.into()).enumerate() {

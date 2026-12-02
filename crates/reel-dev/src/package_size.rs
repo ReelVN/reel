@@ -19,17 +19,14 @@ struct ModuleSize {
     max_register_count: u32,
 }
 
-/// Read an ASB through the distribution loader and report host-side capacities.
-/// This does not measure total process memory or target-device performance.
+/// Read an ASB through the distribution loader and report static bytecode capacities.
 pub fn report(input: &Path, output: &Path) -> Result<()> {
     report_with_resources(input, output, None)
 }
 
-/// Optionally inspect exported archive indexes through the production loader.
-/// Existing bytecode measurements keep their host-native interpretation.
-/// Register counts are declared per-function windows, not measured stack or RAM
-/// usage. Each module reports its maximum; `largest_frames` identifies the top
-/// 20 functions by register count, with package function indices breaking ties.
+/// Inspect ASB capacities and optionally exported archive index reservations.
+/// `largest_frames` lists the top 20 functions by declared register count, breaking
+/// ties by package function index.
 pub fn report_with_resources(input: &Path, output: &Path, resources: Option<&Path>) -> Result<()> {
     let distribution = reel_player::distribution::load(input, None)
         .with_context(|| format!("load {}", input.display()))?;

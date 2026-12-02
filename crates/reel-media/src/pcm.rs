@@ -1,4 +1,4 @@
-use crate::{AudioFormat, ChannelMap, SampleFormat};
+use crate::SampleFormat;
 
 mod sealed {
     pub trait Sealed {}
@@ -37,43 +37,3 @@ sample!(i32, I32, |v: f32| if v <= -1.0 {
 } else {
     (f64::from(v.clamp(-1.0, 1.0)) * f64::from(i32::MAX)).round() as i32
 });
-
-pub(crate) struct Converter {
-    pub format: AudioFormat,
-    scratch: Vec<f32>,
-}
-impl Converter {
-    pub fn new(format: AudioFormat) -> Self {
-        Self {
-            scratch: vec![0.0; format.max_pull_frames as usize * 2],
-            format,
-        }
-    }
-    pub fn render<T: DeviceSample>(&mut self, out: &mut [T], fill: &mut crate::PcmFill) {
-        let channels = self.format.channel_map.len();
-        for device_chunk in out.chunks_mut(self.format.max_pull_frames as usize * channels) {
-            let frames = device_chunk.len() / channels;
-            let stereo = &mut self.scratch[..frames * 2];
-            stereo.fill(0.0);
-            fill(stereo);
-            for (input, output) in stereo
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(device_chunk.chunks_exact_mut(channels))
-            {
-                let left = if input[0].is_finite() { input[0] } else { 0.0 };
-                let right = if input[1].is_finite() { input[1] } else { 0.0 };
-                for (sample, map) in output.iter_mut().zip(&self.format.channel_map) {
-                    *sample = T::from_pcm(match map {
-                        // Multiply before adding to avoid overflow of finite f32 samples.
-                        ChannelMap::MonoAverage => 0.5 * left + 0.5 * right,
-                        ChannelMap::Left => left,
-                        ChannelMap::Right => right,
-                        ChannelMap::Silence => 0.0,
-                    });
-                }
-            }
-        }
-    }
-}

@@ -33,32 +33,27 @@ impl Balance {
     }
 }
 
-fn geometry(value: &Geometry) -> bool {
+// The shallow fields have already been checked by validate_op.
+fn path_elements(value: &Geometry) -> bool {
     match value {
         Geometry::Path(path) => path.elements().iter().copied().all(valid_path_element),
-        _ => valid_geometry(value),
+        _ => true,
     }
 }
-fn stroke(value: &Stroke) -> bool {
-    valid_stroke(value) && value.dash_pattern.iter().copied().all(valid_dash)
+fn dash_pattern(value: &Stroke) -> bool {
+    value.dash_pattern.iter().copied().all(valid_dash)
 }
-fn clip(value: &Clip) -> bool {
-    valid_clip(value)
-        && match value {
-            Clip::Fill { shape, .. } => geometry(shape),
-            Clip::Stroke {
-                shape,
-                stroke: value,
-                ..
-            } => geometry(shape) && stroke(value),
-        }
+fn clip_contents(value: &Clip) -> bool {
+    match value {
+        Clip::Fill { shape, .. } => path_elements(shape),
+        Clip::Stroke { shape, stroke, .. } => path_elements(shape) && dash_pattern(stroke),
+    }
 }
-fn brush(value: &FrameBrush) -> bool {
-    valid_brush(value)
-        && match value {
-            Brush::Gradient(gradient) => gradient.stops.iter().copied().all(valid_stop),
-            _ => true,
-        }
+fn gradient_stops(value: &FrameBrush) -> bool {
+    match value {
+        Brush::Gradient(gradient) => gradient.stops.iter().copied().all(valid_stop),
+        _ => true,
+    }
 }
 fn text(value: &OwnedText) -> bool {
     std::str::from_utf8(&value.0).is_ok()
@@ -75,9 +70,9 @@ pub(super) fn command(
 ) -> Result<(), RetainError> {
     validate_op(&command.op).map_err(retained::error)?;
     let valid = match &command.op {
-        FrameOp::PushClip(value) => clip(value),
+        FrameOp::PushClip(value) => clip_contents(value),
         FrameOp::PushGroup(value) => {
-            value.clip.as_ref().is_none_or(clip)
+            value.clip.as_ref().is_none_or(clip_contents)
                 && value.filters.iter().copied().all(valid_filter)
                 && value.invert.is_finite()
                 && (0. ..=1.).contains(&value.invert)
@@ -99,22 +94,20 @@ pub(super) fn command(
         FrameOp::Draw(draw) => {
             validate_draw(draw).map_err(retained::error)?;
             match draw {
-                FrameDraw::Fill {
-                    shape,
-                    brush: value,
-                    ..
-                } => geometry(shape) && brush(value),
+                FrameDraw::Fill { shape, brush, .. } => {
+                    path_elements(shape) && gradient_stops(brush)
+                }
                 FrameDraw::Stroke {
                     shape,
-                    stroke: style,
-                    brush: value,
+                    stroke,
+                    brush,
                     ..
-                } => geometry(shape) && stroke(style) && brush(value),
+                } => path_elements(shape) && dash_pattern(stroke) && gradient_stops(brush),
                 FrameDraw::GlyphRun(value) => {
-                    brush(&value.brush)
+                    gradient_stops(&value.brush)
                         && value.glyphs.iter().copied().all(valid_glyph)
                         && match &value.style {
-                            Style::Stroke(value) => stroke(value),
+                            Style::Stroke(value) => dash_pattern(value),
                             _ => true,
                         }
                 }

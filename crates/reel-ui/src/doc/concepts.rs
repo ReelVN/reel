@@ -158,16 +158,6 @@
 //! This behavior exists so that when the user clicks somewhere and then presses `Tab`, the focused widget is more likely to be close to whatever the user clicked.
 //!
 //!
-//! ## Widget tags
-//!
-//! A [`WidgetTag`] is a unique id that can be associated with a widget.
-//! Multiple tags can point to the same widget, but a tag can only point to a single widget.
-//!
-//! Tags are usually associated to a widget by creating the widget with a copy of the tag, though [`RenderRoot`] can also create a tag dynamically in some cases.
-//!
-//! Code that tries to access a specific widget, especially in tests, should use methods that take a [`WidgetTag`] as parameter.
-//!
-//!
 //! ## Properties
 //!
 //! All widgets have associated data of arbitrary types called "properties" (sometimes called "props" in internal code).
@@ -325,4 +315,3 @@
 //! [`UsesProperty`]: crate::core::UsesProperty
 //! [`Selector`]: crate::core::Selector
 //! [`RenderRoot`]: crate::app::RenderRoot
-//! [`WidgetTag`]: crate::core::WidgetTag

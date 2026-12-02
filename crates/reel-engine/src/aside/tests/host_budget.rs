@@ -16,6 +16,65 @@ fn wide_source(body: &str) -> String {
 }
 
 #[test]
+fn native_heap_failures_keep_their_kind_through_vm_calls() {
+    for (error, expected) in [
+        (
+            HeapError::ConcurrentModification,
+            Some(FaultKind::ConcurrentModification),
+        ),
+        (HeapError::WrongKind, Some(FaultKind::Type)),
+        (HeapError::TypeMismatch, Some(FaultKind::Type)),
+        (HeapError::RetiredHost, Some(FaultKind::InvalidState)),
+        (HeapError::BindingCycle, Some(FaultKind::InvalidState)),
+        (HeapError::ReadOnly, Some(FaultKind::ReadOnly)),
+        (HeapError::OutOfBounds, Some(FaultKind::OutOfBounds)),
+        (HeapError::WrongHeap, None),
+    ] {
+        assert_eq!(
+            AdapterError::Heap(error.clone()).native_fault_kind(),
+            expected
+        );
+        assert_eq!(
+            AdapterError::Vm(VmError::Heap(error)).native_fault_kind(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn derive_allocation_failure_reaches_script_catch() {
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() {
+            try {
+                derive(|| [88][0]);
+                return 0;
+            } catch error {
+                return 42;
+            }
+        }"#,
+        false,
+    );
+    let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+        panic!("expected derive native call");
+    };
+    let usage = vm.vm.heap().budget_usage();
+    let pressure = usage.reserve(usage.remaining_bytes()).unwrap();
+    let error = vm
+        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AdapterError::Vm(VmError::Heap(HeapError::ResourceLimit { .. }))
+    ));
+    vm.reject_native(&mut session, ticket, error).unwrap();
+    drop(pressure);
+    let RunOutcome::Returned(delivery) = next(&mut vm, &mut session) else {
+        panic!("expected the catch branch to return");
+    };
+    assert_eq!(vm.vm.delivery_value(delivery).unwrap().as_int(), Some(42));
+}
+
+#[test]
 fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb() {
     for (kind, body) in [
         ("main", "wide(85);"),

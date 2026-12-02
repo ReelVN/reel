@@ -5,8 +5,6 @@ use std::ops::{
 use crate::{Value, tween::Tweenable};
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
 /// The stereo positioning of a sound.
 ///
 /// Valid panning values range from `-1.0` to `1.0`. A value of `-1.0`

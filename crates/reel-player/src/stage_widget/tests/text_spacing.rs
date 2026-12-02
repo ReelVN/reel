@@ -3,7 +3,11 @@ use reel_ui::imaging::record::{Command, Draw};
 
 fn fixture(kind: NodeKind) -> Fixture {
     let font = reel_ui::peniko::Blob::new(Arc::new(
-        include_bytes!("../../../tests/fixtures/font-weight/400.ttf").to_vec(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .to_vec(),
     ));
     let mut f = Fixture::new(Some(font));
     f.edit(f.root, |props| {

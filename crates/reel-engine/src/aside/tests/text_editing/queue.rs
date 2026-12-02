@@ -53,8 +53,11 @@ impl Editor {
                 size: PhysicalSize::new(400, 50),
                 scale_factor: 1.,
                 default_font: Some(reel_ui::peniko::Blob::new(Arc::new(
-                    include_bytes!("../../../../../reel-player/tests/fixtures/font-weight/400.ttf")
-                        .to_vec(),
+                    include_bytes!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../tests/fixtures/font-weight/400.ttf"
+                    ))
+                    .to_vec(),
                 ))),
             },
         );

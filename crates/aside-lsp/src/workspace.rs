@@ -25,29 +25,21 @@ use std::{
 mod module_paths;
 pub(crate) use module_paths::import_path_at;
 
-pub(crate) type ReferenceKey = (String, String, Option<String>);
 // Bound retained disk inputs across project-root and import-graph changes.
 // Active semantic snapshots retain their own shared sources independently.
 const MAX_CACHED_DISK_SOURCES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 const MAX_CACHED_DISK_BYTES: usize = 32 * 1024 * 1024;
-pub(crate) fn reference_key(reference: &SymbolReference) -> ReferenceKey {
-    (
-        reference.module.clone(),
-        reference.version.clone(),
-        reference.export.clone(),
-    )
-}
 
 #[derive(Debug)]
 pub(crate) struct HostIndex {
     pub globals: Vec<ExternalSymbol>,
     pub modules: MemoryResolver,
     pub types: BTreeMap<String, BTreeMap<String, Arc<HostMember>>>,
-    pub members: BTreeMap<ReferenceKey, Arc<HostMember>>,
+    pub members: BTreeMap<Arc<SymbolReference>, Arc<HostMember>>,
     pub bases: BTreeMap<String, Vec<String>>,
     pub calls: BTreeMap<String, ExternalSymbol>,
     pub awaits: BTreeMap<String, TypeHint>,
-    pub declarations: BTreeMap<ReferenceKey, Vec<HostDeclaration>>,
+    pub declarations: BTreeMap<SymbolReference, Vec<HostDeclaration>>,
     pub documents: BTreeMap<String, IndexedHostDocument>,
 }
 
@@ -133,7 +125,7 @@ impl From<HostContext> for HostIndex {
                     let member = Arc::new(member);
                     if let Some(reference) = &member.symbol.reference {
                         members
-                            .entry(reference_key(reference))
+                            .entry(reference.clone())
                             .or_insert_with(|| member.clone());
                     }
                     (name, member)
@@ -148,7 +140,7 @@ impl From<HostContext> for HostIndex {
         let mut declarations: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for declaration in host.declarations {
             declarations
-                .entry(reference_key(&declaration.reference))
+                .entry(declaration.reference.clone())
                 .or_default()
                 .push(declaration);
         }
@@ -177,9 +169,7 @@ impl From<HostContext> for HostIndex {
 }
 impl HostIndex {
     pub fn declaration(&self, symbol: &ExternalSymbol) -> Option<&HostDeclaration> {
-        let candidates = self
-            .declarations
-            .get(&reference_key(symbol.reference.as_deref()?))?;
+        let candidates = self.declarations.get(symbol.reference.as_deref()?)?;
         candidates
             .iter()
             .find(|declaration| declaration.signature == symbol.signature)
@@ -346,9 +336,8 @@ impl DiagnosticWarmup {
     }
 }
 
-/// Owns open text buffers. Every query for an unchanged dependency graph reuses
-/// the same lossless trees and semantic snapshot; no game session is started.
-/// Recent disk parses retain at most 1,024 inputs and 32 MiB of source text.
+/// Owns open text buffers and caches lossless trees and semantic snapshots for
+/// unchanged dependency graphs (up to 1,024 disk inputs and 32 MiB of source).
 pub(crate) struct Workspace {
     pub host: Arc<HostIndex>,
     source_root: Option<SourceRootQuery>,

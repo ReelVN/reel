@@ -120,8 +120,7 @@ impl StoryRuntime {
             #[cfg(feature = "profiling")]
             progress_profile: None,
             #[cfg(feature = "profiling")]
-            trace_progress: cfg!(target_os = "vita")
-                || std::env::var_os("REEL_DIAGNOSTIC_TRACE").is_some(),
+            trace_progress: cfg!(target_os = "vita") || crate::player::diagnostic_trace(),
             #[cfg(feature = "profiling")]
             stage_profile: None,
             #[cfg(feature = "profiling")]

@@ -180,6 +180,7 @@ impl<T> Entries<T> {
     fn reserve_slot(&mut self, pool: &BudgetPool) -> Result<Slot, GpuError> {
         let pressure = |bytes| GpuError::Pressure {
             domain: "feedback metadata",
+            category: Some(pool.category()),
             requested: bytes,
             available: pool.available_bytes(),
         };
@@ -334,6 +335,7 @@ impl<T: Clone> Cache<T> {
             .ok_or(GpuError::InvalidSize)?;
         let _index = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
             domain: "feedback metadata",
+            category: Some(pool.category()),
             requested: bytes,
             available: pool.available_bytes(),
         })?;
@@ -392,6 +394,7 @@ impl<T: Clone> Cache<T> {
         let bytes = (2 * size_of::<Entry<T>>() + size_of::<Pending<T>>()) as u64;
         let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
             domain: "feedback metadata",
+            category: Some(pool.category()),
             requested: bytes,
             available: pool.available_bytes(),
         })?;

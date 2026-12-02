@@ -18,7 +18,6 @@ pub enum RetainedAssetKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RetainedAsset {
-    #[serde(with = "wire::version")]
     pub version: ResourceVersion,
     pub kind: RetainedAssetKind,
 }
@@ -38,7 +37,7 @@ enum InlineResource {
         encoding: ColorEncoding,
     },
     Font(peniko::Blob<u8>),
-    Yuv(#[serde(with = "wire::yuv")] reel_core::image::Yuv420Image),
+    Yuv(reel_core::image::Yuv420Image),
 }
 impl InlineResource {
     fn metadata_bytes(&self) -> usize {

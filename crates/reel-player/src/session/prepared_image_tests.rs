@@ -7,7 +7,6 @@ use reel_ui::{
 };
 use std::{
     fs,
-    path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -17,38 +16,29 @@ use std::{
 mod gpu_tests;
 
 pub(super) fn fixture() -> (
+    tempfile::TempDir,
     SessionUi,
     PresentationBridge,
     WidgetId,
     Stage,
     reel_ui::stage::NodeId,
     mpsc::Receiver<()>,
-    PathBuf,
 ) {
     fixture_with_encoding(TileEncoding::Png)
 }
 fn fixture_with_encoding(
     encoding: TileEncoding,
 ) -> (
+    tempfile::TempDir,
     SessionUi,
     PresentationBridge,
     WidgetId,
     Stage,
     reel_ui::stage::NodeId,
     mpsc::Receiver<()>,
-    PathBuf,
 ) {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/prepared-image-runtime")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-    fs::create_dir_all(&directory).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path();
     let source = if encoding == TileEncoding::ReelTexture {
         "long.png"
     } else {
@@ -134,7 +124,7 @@ fn fixture_with_encoding(
     let mut ui = SessionUi::new(super::tests::session())
         .unwrap()
         .with_asset_options(AssetOptions {
-            root: directory.clone(),
+            root: directory.to_owned(),
             resident_bytes: 230_000,
             metadata_bytes: 32 << 20,
             decode_bytes: 2 << 20,
@@ -146,7 +136,7 @@ fn fixture_with_encoding(
     }));
     ui.set_stage(&stage);
     let (bridge, widget) = super::tests::mount(&ui);
-    (ui, bridge, widget, stage, image, wake, directory)
+    (temporary, ui, bridge, widget, stage, image, wake)
 }
 
 #[test]
@@ -160,7 +150,7 @@ fn bc_tiles_load_as_blocks_and_bind_each_visible_draw() {
         peniko::Brush,
         resources::ResourceSnapshot,
     };
-    let (mut ui, mut bridge, widget, _, _, wake, _) =
+    let (_directory, mut ui, mut bridge, widget, _, _, wake) =
         fixture_with_encoding(TileEncoding::ReelTexture);
     settle(&mut ui, &mut bridge, widget, &wake);
     assert!(ui.images.loaded.len() >= 2);
@@ -292,7 +282,7 @@ fn prepared_atlas_windows_select_and_paint_only_their_source_region() {
         peniko::Brush,
         resources::ResourceSnapshot,
     };
-    let (mut ui, mut bridge, widget, mut stage, image, wake, _) = fixture();
+    let (_directory, mut ui, mut bridge, widget, mut stage, image, wake) = fixture();
     for (index, crop, columns) in [
         (0, Rect::new(128.5, 0.5, 385.5, 32.5), vec![1, 2, 3]),
         (1, Rect::new(1024.5, 0.5, 1281.5, 32.5), vec![8, 9, 10]),
@@ -412,7 +402,7 @@ fn pan(ui: &mut SessionUi, stage: &mut Stage, image: reel_ui::stage::NodeId, x: 
 
 #[test]
 fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
-    let (mut ui, mut bridge, widget, mut stage, image, wake, _) = fixture();
+    let (_directory, mut ui, mut bridge, widget, mut stage, image, wake) = fixture();
     let started = Instant::now();
     settle(&mut ui, &mut bridge, widget, &wake);
     let cold = ui.images.loads;
@@ -580,8 +570,8 @@ fn huge_image_cold_warm_pan_zoom_and_retirement_use_visible_residency() {
 
 #[test]
 fn missing_visible_tile_keeps_constructor_source_diagnostic() {
-    let (mut ui, mut bridge, widget, _, _, wake, directory) = fixture();
-    fs::remove_file(directory.join("long.reel-image.tiles/0/0-0.png")).unwrap();
+    let (directory, mut ui, mut bridge, widget, _, _, wake) = fixture();
+    fs::remove_file(directory.path().join("long.reel-image.tiles/0/0-0.png")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match ui.sync(&mut bridge, widget) {

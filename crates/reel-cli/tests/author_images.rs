@@ -281,11 +281,13 @@ fn source_and_asb_share_real_image_frames_with_an_independent_asset_root() {
         .canonicalize()
         .unwrap();
     let mut expected = None;
-    let relocated = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/relocated-author-assets");
-    std::fs::create_dir_all(relocated.join("assets")).unwrap();
+    let relocated = tempfile::Builder::new()
+        .prefix("reel-author-assets-")
+        .tempdir()
+        .unwrap();
+    std::fs::create_dir_all(relocated.path().join("assets")).unwrap();
     for file in ["assets/panels.png", "assets/sun.jpg"] {
-        std::fs::copy(assets.join(file), relocated.join(file)).unwrap();
+        std::fs::copy(assets.join(file), relocated.path().join(file)).unwrap();
     }
     // These diagnostic paths intentionally have no relation to the actual assets.
     for source_path in [
@@ -301,7 +303,7 @@ fn source_and_asb_share_real_image_frames_with_an_independent_asset_root() {
             source_path
         );
         let direct = reel_cli::into_story(checked, "main::main").unwrap();
-        for (story, root) in [(direct, &assets), (packaged, &relocated)] {
+        for (story, root) in [(direct, assets.as_path()), (packaged, relocated.path())] {
             let frame = render(story, root);
             let actual = images(&frame);
             if let Some(expected) = &expected {

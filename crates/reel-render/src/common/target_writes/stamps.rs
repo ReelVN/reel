@@ -50,6 +50,7 @@ impl Stamps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reel_core::budget::BudgetCategory;
     #[test]
     fn reuse_invalidates_only_the_observed_physical_slot() {
         let mut writes = TargetWrites::default();
@@ -82,6 +83,7 @@ mod tests {
             writes
                 .watch(0, |_| Err(GpuError::Budget {
                     domain: "transient",
+                    category: Some(BudgetCategory::Temporary),
                     requested: 16,
                     available: 0
                 }))

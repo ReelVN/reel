@@ -40,8 +40,6 @@ use std::{
     ptr, slice,
 };
 
-use countme::Count;
-
 use crate::{
     Direction, GreenNode, GreenToken, NodeOrToken, SyntaxText, TextRange, TextSize, TokenAtOffset,
     WalkEvent,
@@ -53,11 +51,7 @@ enum Green {
     Token { ptr: ptr::NonNull<GreenTokenData> },
 }
 
-struct _SyntaxElement;
-
 struct NodeData {
-    _c: Count<_SyntaxElement>,
-
     rc: Cell<u32>,
     parent: Option<ptr::NonNull<NodeData>>,
     index: u32,
@@ -146,7 +140,6 @@ impl NodeData {
     ) -> ptr::NonNull<NodeData> {
         let parent = ManuallyDrop::new(parent);
         let res = NodeData {
-            _c: Count::new(),
             rc: Cell::new(1),
             parent: parent.as_ref().map(|it| it.ptr),
             index,

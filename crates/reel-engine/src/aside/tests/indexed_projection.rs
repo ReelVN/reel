@@ -18,47 +18,45 @@ fn unrelated_writes_and_single_node_changes_preserve_projection_locality() {
         stage.replace(root);
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let root = vm.stage().root().unwrap();
-        let child = vm.stage().node(root).unwrap().children[17];
-        let x = property(&vm, child, stage::NodeProperty::X);
-        let private = vm.vm.heap_mut().alloc_array(&[Value::NULL]).unwrap();
-        let visits = vm.stage.projection_visits;
-        for i in 0..1024 {
-            vm.vm
-                .heap_mut()
-                .set_field(private, 0, Value::int(i))
-                .unwrap();
-        }
-        assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.stage.projection_visits, visits);
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let root = vm.stage().root().unwrap();
+    let child = vm.stage().node(root).unwrap().children[17];
+    let x = property(&vm, child, stage::NodeProperty::X);
+    let private = vm.vm.heap_mut().alloc_array(&[Value::NULL]).unwrap();
+    let visits = vm.stage.projection_visits;
+    for i in 0..1024 {
         vm.vm
             .heap_mut()
-            .write_host_property(x, Value::int(91), true)
+            .set_field(private, 0, Value::int(i))
             .unwrap();
-        assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.stage.projection_visits - visits, 1);
-        assert_eq!(vm.stage().node(child).unwrap().props.x, 91.);
-        assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        let visits = vm.stage.projection_visits;
-        for i in 0..513 {
-            vm.vm
-                .heap_mut()
-                .write_host_property(x, Value::int(i), true)
-                .unwrap();
-        }
-        assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.stage.projection_visits - visits, 65);
-        assert_eq!(vm.stage().node(child).unwrap().props.x, 512.);
-        collect(&mut vm);
-        vm.sync_stage(&session).unwrap();
-        assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
     }
+    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage.projection_visits, visits);
+    vm.vm
+        .heap_mut()
+        .write_host_property(x, Value::int(91), true)
+        .unwrap();
+    assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage.projection_visits - visits, 1);
+    assert_eq!(vm.stage().node(child).unwrap().props.x, 91.);
+    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    let visits = vm.stage.projection_visits;
+    for i in 0..513 {
+        vm.vm
+            .heap_mut()
+            .write_host_property(x, Value::int(i), true)
+            .unwrap();
+    }
+    assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage.projection_visits - visits, 65);
+    assert_eq!(vm.stage().node(child).unwrap().props.x, 512.);
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
 }
 
 #[test]

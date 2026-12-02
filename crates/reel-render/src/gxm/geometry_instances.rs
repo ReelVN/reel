@@ -1,6 +1,7 @@
 //! Reuse ordered instance geometry through the ordinary completion-owned pool.
 use super::*;
 use crate::common::quad_instances::{Batch, INDICES, Instance, Template};
+use reel_core::budget::BudgetCategory;
 
 pub(in crate::gxm) fn vertex_attributes() -> [native::VertexAttribute; 3] {
     crate::common::quad_instances::VERTEX_ATTRIBUTES.map(|a| native::VertexAttribute {
@@ -57,6 +58,7 @@ pub(in crate::gxm) fn upload(
         .reserve(bytes)
         .map_err(|_| GpuError::Budget {
             domain: "geometry",
+            category: Some(BudgetCategory::Temporary),
             requested: bytes,
             available: limits
                 .transient_bytes

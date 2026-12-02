@@ -672,6 +672,7 @@ fn embedded_distribution_roundtrips_and_seek_reader_skips_code_payloads() {
         resources: vec!["resources.rpk".into(), "resources-002.rpk".into()],
         catalogs: BTreeMap::new(),
         loose: Some(LooseResources::Directory("resources/序章".into())),
+        vita_script_memory_mib: None,
     };
     let bytes = rp::encode(
         &package.program().encode(Default::default()).unwrap(),

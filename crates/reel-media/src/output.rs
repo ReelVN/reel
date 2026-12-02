@@ -1,6 +1,7 @@
-use crate::{pcm::Converter, *};
+use crate::*;
 use atomic_refcell::AtomicRefCell;
 use reel_core::{
+    clock::MonoTime,
     result::{RejectCode, RejectReason, Rejected},
     wake::WakeSignal,
 };
@@ -244,6 +245,111 @@ impl FillSlot {
         let fill = self.0.borrow_mut().get_mut().take();
         drop(fill);
     }
+}
+
+struct Converter {
+    format: AudioFormat,
+    scratch: Vec<f32>,
+}
+impl Converter {
+    fn new(format: AudioFormat) -> Self {
+        Self {
+            scratch: vec![0.0; format.max_pull_frames as usize * 2],
+            format,
+        }
+    }
+    fn render<T: DeviceSample>(&mut self, out: &mut [T], fill: &mut crate::PcmFill) {
+        let channels = self.format.channel_map.len();
+        for device_chunk in out.chunks_mut(self.format.max_pull_frames as usize * channels) {
+            let frames = device_chunk.len() / channels;
+            let stereo = &mut self.scratch[..frames * 2];
+            stereo.fill(0.0);
+            fill(stereo);
+            for (input, output) in stereo
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(device_chunk.chunks_exact_mut(channels))
+            {
+                let left = if input[0].is_finite() { input[0] } else { 0.0 };
+                let right = if input[1].is_finite() { input[1] } else { 0.0 };
+                for (sample, map) in output.iter_mut().zip(&self.format.channel_map) {
+                    *sample = T::from_pcm(match map {
+                        // Multiply before adding to avoid overflow of finite f32 samples.
+                        ChannelMap::MonoAverage => 0.5 * left + 0.5 * right,
+                        ChannelMap::Left => left,
+                        ChannelMap::Right => right,
+                        ChannelMap::Silence => 0.0,
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl AudioClockObservation {
+    pub(crate) fn unavailable(epoch: OutputEpoch, rate: u32) -> Self {
+        Self {
+            output_epoch: epoch,
+            generated_frames: 0,
+            submitted_frames: 0,
+            estimated_presented_frames: 0,
+            monotonic_time: MonoTime(0),
+            sample_rate_hz: rate,
+            latency_frames: None,
+            uncertainty_frames: None,
+            precision: ClockPrecision::Unavailable,
+        }
+    }
+}
+
+pub(crate) fn negotiate(
+    caps: &AudioCaps,
+    request: &AudioRequest,
+) -> Result<AudioFormat, AudioError> {
+    if request.preferred_sample_rate_hz == 0
+        || !(caps.min_pull_frames..=caps.max_pull_frames).contains(&request.max_pull_frames)
+    {
+        return Err(AudioError::new(
+            AudioErrorKind::InvalidRequest,
+            "invalid rate or pull bound",
+        ));
+    }
+    let mut candidates = caps
+        .configurations
+        .iter()
+        .filter(|c| {
+            request.allowed_layouts.contains(&c.layout)
+                && request.allowed_sample_formats.contains(&c.sample_format)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|c| {
+        let rate = request
+            .preferred_sample_rate_hz
+            .clamp(c.min_sample_rate_hz, c.max_sample_rate_hz);
+        (
+            rate.abs_diff(request.preferred_sample_rate_hz),
+            request.allowed_layouts.iter().position(|l| *l == c.layout),
+            request
+                .allowed_sample_formats
+                .iter()
+                .position(|f| *f == c.sample_format),
+        )
+    });
+    let c = candidates.first().ok_or_else(|| {
+        AudioError::new(
+            AudioErrorKind::Unsupported,
+            "no known device format/layout matches request",
+        )
+    })?;
+    AudioFormat::new(
+        request
+            .preferred_sample_rate_hz
+            .clamp(c.min_sample_rate_hz, c.max_sample_rate_hz),
+        c.sample_format,
+        c.layout,
+        request.max_pull_frames,
+    )
 }
 
 pub(crate) struct Callback {
@@ -758,9 +864,11 @@ impl<D: Driver> Drop for DrivenOutput<D> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct OfflineDriver {
     pub device: AudioDeviceConfig,
 }
+#[cfg(any(test, feature = "test-support"))]
 impl Driver for OfflineDriver {
     type Stream = Callback;
     fn close(&mut self, stream: Self::Stream) -> Result<(), AudioError> {
@@ -813,11 +921,13 @@ impl Driver for OfflineDriver {
     }
 }
 
-/// Injectable output: the caller drives the same callback used by the desktop backend.
-/// Does not claim hardware presentation; supplied timing is always an estimate.
+/// Test output whose caller drives the same callback as the desktop backend.
+/// Timing supplied by the caller is treated as an estimate.
+#[cfg(any(test, feature = "test-support"))]
 pub struct OfflineOutput {
     inner: DrivenOutput<OfflineDriver>,
 }
+#[cfg(any(test, feature = "test-support"))]
 impl OfflineOutput {
     pub fn new(device: AudioDeviceConfig, wake: WakeSignal) -> Result<Self, AudioError> {
         if device.sample_rate_hz == 0 {
@@ -901,6 +1011,7 @@ macro_rules! output_methods {
     )
 ))]
 pub(crate) use output_methods;
+#[cfg(any(test, feature = "test-support"))]
 impl AudioOutput for OfflineOutput {
     output_methods!();
 }
@@ -908,6 +1019,14 @@ impl AudioOutput for OfflineOutput {
 /// Attach a bounded PCM queue's shortage accounting to one output.
 #[derive(Clone)]
 pub struct UnderrunSignal(Arc<Telemetry>);
+#[cfg(any(
+    test,
+    feature = "test-support",
+    all(
+        feature = "cpal-output",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    )
+))]
 impl UnderrunSignal {
     pub(crate) fn from_shared(shared: Arc<Shared>) -> Self {
         Self(shared.metrics.clone())

@@ -1,4 +1,4 @@
-//! Same-task transitions retain accepted drawing, never script nodes or input.
+//! Same-task stage transitions over frozen accepted drawings.
 use super::*;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {

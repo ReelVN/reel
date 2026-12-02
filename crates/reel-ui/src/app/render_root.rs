@@ -16,10 +16,10 @@ use tracing::{debug, info_span, warn};
 use crate::app::VisualLayerPlan;
 use crate::app::layer_stack::LayerStack;
 use crate::core::{
-    AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, ErasedAction, FromDynWidget,
-    Handled, Ime, LayerType, NewWidget, PointerEvent, PropertiesRef, PropertyArena, PropertyStack,
-    PropertyStackId, QueryCtx, ResizeDirection, TextEvent, Widget, WidgetArena, WidgetArenaNode,
-    WidgetId, WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
+    AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, ErasedAction, Handled, Ime,
+    LayerType, NewWidget, PointerEvent, PropertiesRef, QueryCtx, ResizeDirection, TextEvent,
+    Widget, WidgetArena, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef, WidgetState,
+    WindowEvent,
 };
 use crate::passes::accessibility::run_accessibility_pass;
 use crate::passes::action::run_action_pass;
@@ -57,8 +57,8 @@ pub struct RenderRoot {
     /// `WidgetPod` handle for the layer stack, which holds the root widget of each layer.
     pub(crate) layer_stack: WidgetPod<LayerStack>,
 
-    /// Property data, including property stacks and per-widget-type default properties.
-    pub(crate) property_arena: PropertyArena,
+    /// Theme and fallback properties shared by the widget tree.
+    pub(crate) default_properties: Arc<DefaultProperties>,
 
     /// State passed to context types.
     pub(crate) global_state: RenderRootState,
@@ -171,8 +171,6 @@ pub(crate) struct RenderRootState {
             crate::core::recorded_paint::CachedPaint,
         ),
     >,
-
-    pub(crate) widget_tags: HashMap<WidgetTagInner, WidgetId>,
 
     /// Map of layers attached to widgets, keyed by the attached widget id, then the type of the layer root.
     pub(crate) attached_layers: HashMap<WidgetId, HashMap<TypeId, WidgetId>>,
@@ -417,7 +415,6 @@ impl RenderRoot {
                 last_sent_ime_area: INVALID_IME_AREA,
                 registered_widgets: 0,
                 scene_cache: HashMap::new(),
-                widget_tags: HashMap::new(),
                 attached_layers: HashMap::new(),
                 needs_pointer_pass: false,
                 trace: PassTracing::from_env(),
@@ -429,7 +426,7 @@ impl RenderRoot {
                 scale_factor,
                 debug_paint,
             },
-            property_arena: PropertyArena::new(default_properties),
+            default_properties,
             widget_arena: WidgetArena {
                 nodes: TreeArena::new(),
             },
@@ -463,11 +460,6 @@ impl RenderRoot {
         root
     }
 
-    /// Returns a mutable reference to the `PropertyArena`.
-    pub fn property_arena(&mut self) -> &mut PropertyArena {
-        &mut self.property_arena
-    }
-
     /// Replace the tree-wide default properties at runtime.
     ///
     /// The default property set is normally fixed at construction. This lets
@@ -478,7 +470,7 @@ impl RenderRoot {
     /// and calls [`Widget::property_changed`] for every property previously
     /// resolved by each widget.
     pub fn set_default_properties(&mut self, default_properties: Arc<DefaultProperties>) {
-        self.property_arena.default_properties = default_properties;
+        self.default_properties = default_properties;
 
         // Mark the whole tree for the update-properties pass: `needs_update_props`
         // so the pass descends to every node, `request_update_props` to enter the
@@ -738,9 +730,7 @@ impl RenderRoot {
         let state = &node_ref.item.state;
         let properties = &node_ref.item.properties;
         let class_set = &node_ref.item.class_set;
-        let stack = self
-            .property_arena
-            .get(state.property_stack_id, widget.type_id());
+        let stack = self.default_properties.stack_for_widget(widget.type_id());
 
         let ctx = QueryCtx {
             geometry: crate::app::ContextGeometry::Live,
@@ -748,28 +738,14 @@ impl RenderRoot {
             widget_state: state,
             properties: PropertiesRef {
                 local: properties,
-                default_map: self
-                    .property_arena
-                    .default_properties
-                    .for_widget(widget.type_id()),
+                default_map: self.default_properties.for_widget(widget.type_id()),
                 stack,
                 class_set,
             },
             children,
-            property_arena: &self.property_arena,
+            default_properties: &self.default_properties,
         };
         Some(WidgetRef { ctx, widget })
-    }
-
-    /// Returns a [`WidgetRef`] to the widget with the given tag.
-    pub fn get_widget_with_tag<W: Widget + FromDynWidget + ?Sized>(
-        &self,
-        tag: WidgetTag<W>,
-    ) -> Option<WidgetRef<'_, W>> {
-        let id = self.global_state.widget_tags.get(&tag.inner)?;
-        let widget_ref = self.get_widget(*id)?;
-        let widget_ref = widget_ref.downcast().expect("wrong tag type");
-        Some(widget_ref)
     }
 
     /// Checks if a widget with the given id is in the tree.
@@ -827,26 +803,6 @@ impl RenderRoot {
         }
 
         let res = mutate_widget(self, id, f);
-
-        self.run_rewrite_passes();
-
-        res
-    }
-
-    /// Returns a [`WidgetMut`] to the widget with the given tag.
-    ///
-    /// Because of how `WidgetMut` works, it can only be passed to a user-provided callback.
-    #[track_caller]
-    pub fn edit_widget_with_tag<R, W: Widget + FromDynWidget + ?Sized>(
-        &mut self,
-        tag: WidgetTag<W>,
-        f: impl FnOnce(WidgetMut<'_, W>) -> R,
-    ) -> R {
-        let Some(id) = self.global_state.widget_tags.get(&tag.inner).copied() else {
-            panic!("Could not find widget with tag '{tag}' in widget tree.");
-        };
-
-        let res = mutate_widget(self, id, |mut widget_mut| f(widget_mut.downcast()));
 
         self.run_rewrite_passes();
 
@@ -1133,89 +1089,10 @@ impl RenderRoot {
 }
 
 // --- MARK: PROPERTY STACK EDITS
-impl RenderRoot {
-    /// Replace a [`PropertyStack`] to a new one stack.
-    ///
-    /// # Panics
-    ///
-    /// Panics if there is no property stack with the given id in the [`PropertyArena`].
-    pub fn replace_property_stack(
-        &mut self,
-        property_stack_id: PropertyStackId,
-        stack: PropertyStack,
-    ) {
-        let _ = self.property_arena.arena.insert(property_stack_id, stack);
-
-        self.invalidate_property_stack_resolution(property_stack_id);
-
-        self.run_rewrite_passes();
-    }
-
-    /// Checks if a property stack with the given id is in the property arena.
-    pub fn has_property_stack(&self, property_stack_id: PropertyStackId) -> bool {
-        self.property_arena.arena.contains_key(&property_stack_id)
-    }
-
-    /// Remove a property stack with the given id in the property arena.
-    ///
-    /// This also invalidate the computed properties of any widget in the entire tree that is linked to that property stack,
-    /// and calls [`Widget::property_changed`] for every property previously
-    /// resolved by each widget.
-    pub fn remove_property_stack(&mut self, stack_id: PropertyStackId) {
-        // Don't proceed any further if nothing has been removed
-        if self.property_arena.arena.remove(&stack_id).is_none() {
-            return;
-        }
-
-        self.invalidate_property_stack_resolution(stack_id);
-
-        self.run_rewrite_passes();
-    }
-
-    /// Add a property stack to the [`PropertyArena`] and returns its id.
-    pub fn insert_property_stack(&mut self, property_stack: PropertyStack) -> PropertyStackId {
-        self.property_arena.insert(property_stack)
-    }
-
-    /// Mark the node that is linked to this property stack for the update-properties pass: `need_update_props`
-    fn invalidate_property_stack_resolution(&mut self, stack_id: PropertyStackId) {
-        // Only mark the node that is linked to this property stack for the update-properties pass: `need_update_props`
-        fn invalidate_properties_resolution(
-            node: ArenaMut<'_, WidgetArenaNode>,
-            stack_id: PropertyStackId,
-        ) {
-            let children = node.children;
-            let widget = &mut *node.item.widget;
-            let state = &mut node.item.state;
-
-            // We tell the node state there some props update that needs to be done,
-            // since we can't tell in advance if its child has the property stack id.
-            // If not, the property changes will be not visible when we run the rewrite passes.
-            state.needs_update_props = true;
-
-            let is_linked_to_p_stack = state.property_stack_id == Some(stack_id);
-
-            if is_linked_to_p_stack {
-                state.request_update_props = true;
-                state.property_cache.invalidated = true;
-            }
-
-            let id = state.id;
-            recurse_on_children(id, widget, children, |node| {
-                invalidate_properties_resolution(node, stack_id);
-            });
-        }
-
-        let root_node = self.widget_arena.get_node_mut(self.root_id());
-
-        invalidate_properties_resolution(root_node, stack_id);
-    }
-}
-
 impl std::fmt::Debug for RenderRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RenderRoot")
-            .field("property_arena", &self.property_arena)
+            .field("default_properties", &self.default_properties)
             .field(
                 "widget_arena",
                 &format!("<{} widgets>", self.global_state.registered_widgets),

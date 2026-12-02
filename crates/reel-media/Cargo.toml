@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [features]
 default = ["cpal-output"]
+test-support = []
 profiling = ["reel-core/profiling"]
 cpal-output = ["dep:cpal"]
 opus = ["dep:opus", "dep:symphonia", "reel-audio/ogg"]
@@ -37,6 +38,11 @@ cpal = { version = "=0.18.2", default-features = false, features = ["realtime"],
 
 [target.'cfg(target_os = "vita")'.dependencies]
 vita-native = { workspace = true, features = ["app"] }
+
+[dev-dependencies]
+# Cargo builds the library for integration tests without cfg(test).
+reel-media = { path = ".", default-features = false, features = ["test-support"] }
+tempfile = "=3.27.0"
 
 [lints]
 workspace = true

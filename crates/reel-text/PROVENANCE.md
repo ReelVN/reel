@@ -12,4 +12,5 @@ ICU word/line segmentation, public ICU bidi classes, shared HarfRust font
 instances and shaping buffers, baseline-aware inline boxes, style-run line
 metrics, logical writing axes with Unicode vertical orientation and HarfRust
 vertical shaping, and editor wrapping/alignment/overflow geometry. UI paragraph markup
-and controls compose these layouts in `reel-ui`.
+and controls compose these layouts in `reel-ui`. Layout construction uses the
+ranged-style builder. The unused upstream tree and indexed-run builders were removed.

@@ -1,4 +1,4 @@
-//! Public V03 slice, rooted delivery and native response contract.
+//! Public VM execution slice, rooted delivery, and native response contract.
 use crate::bytecode::{self, *};
 use crate::{
     FrameSlotsLimits, FrameSlotsStats, HeapError, HeapId, HeapLimits, HeapStats, RootOwner,
@@ -341,8 +341,6 @@ pub struct VmStats {
     /// Script binding misses or GC-unconfirmed values recreated; reset on restore.
     pub script_binding_misses: u64,
     pub native_resumes: u64,
-    /// Redundant whole-native-window initialization writes (removed in V03).
-    pub native_null_publications: u64,
     pub slices: u64,
     /// Instructions admitted by completed run_slice calls; reset on restore.
     pub cumulative_instructions: u64,
@@ -358,10 +356,10 @@ pub struct VmStats {
     /// Registered standard outputs admitted to compact recomputation; reset on restore.
     pub compact_derived_outputs: u64,
     /// Complete Value parameter transactions admitted by an opted-in validation build.
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
+    #[cfg(test)]
     pub value_entry_transactions: u64,
     /// Those transactions using a receiver already rooted by the original call push.
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
+    #[cfg(test)]
     pub value_entry_receivers: u64,
     pub usage: SliceUsage,
     pub heap: HeapStats,
@@ -370,7 +368,7 @@ pub struct VmStats {
     pub control_bytes: u64,
 }
 
-/// This is the dispatcher support list, never a claim about source compilation.
+/// Opcodes supported by the VM executor.
 pub const SUPPORTED_OPCODES: &[Opcode] = &[
     Opcode::LoadConst,
     Opcode::Move,

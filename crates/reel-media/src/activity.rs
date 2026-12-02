@@ -1,12 +1,12 @@
-//! Bounded control-side audio activities (design 1.1).
+//! Bounded control-side audio activities.
 //!
 //! The host revokes waits before cancellation, acknowledges its shared WakeSignal
 //! before servicing ALL sources, and rechecks pending before sleeping. Use the
 //! same signal for this ledger, output and AudioReclaimService: Kira retirement
-//! wakes through the existing non-RT reclaimer. Never call these methods on PCM.
+//! wakes through the existing non-RT reclaimer (never call these from PCM).
 //!
 //! IDs are unique within one service lifetime; the host supplies a fresh epoch
-//! when replacing a service. Positions describe content, not hardware presentation.
+//! when replacing a service. Positions reflect content time.
 use crate::retirement::{ActivityState, DescriptorRelease, OwnerState, PhysicalRelease};
 use std::sync::{Arc, Weak, atomic::Ordering};
 use std::time::Duration;

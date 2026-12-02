@@ -230,8 +230,8 @@ fn with_media(
 
 #[test]
 fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     let saved_trace = Rc::new(RefCell::new(Trace::default()));
     let mut old = with_media(
         &media_source(false, false),
@@ -329,5 +329,5 @@ fn candidate_media_is_gated_through_prepare_and_failure_keeps_live_output() {
         close(&mut current);
     }
     storage.delete("slot").unwrap();
-    std::fs::remove_dir(folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }

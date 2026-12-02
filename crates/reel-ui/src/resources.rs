@@ -1,7 +1,7 @@
 // Copyright 2026 Reel contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Prepared resource identities. Blob IDs are lookup hints, never content digests.
+//! Prepared resource identities. Blob IDs act as lookup keys for uploaded data.
 mod effect;
 use crate::peniko::{Blob, FontData, ImageAlphaType, ImageData, ImageFormat};
 pub use effect::{
@@ -1157,7 +1157,7 @@ impl ResourceSnapshot {
     /// Capture prepared leases from independent resource producers. Existing
     /// snapshots survive retirement; a new snapshot cannot admit retired data.
     pub fn capture(
-        resources: impl ExactSizeIterator<Item = Result<ResourceLease, ResourceError>>,
+        mut resources: impl ExactSizeIterator<Item = Result<ResourceLease, ResourceError>>,
         pool: &BudgetPool,
     ) -> Result<Self, ResourceError> {
         let bytes = resources
@@ -1169,34 +1169,38 @@ impl ResourceSnapshot {
             .map_err(|_| ResourceError::Bytes)?;
         let indexed = resources.len() >= INDEXED_SNAPSHOT_LEN;
         let mut leases = Vec::with_capacity(resources.len());
-        for lease in resources {
+        let collected = resources.try_for_each(|lease| {
             let lease = lease?;
             if lease.is_retired() {
                 return Err(ResourceError::RetiredOrForeign);
             }
-            if indexed {
-                let key = lease.snapshot_source_key();
-                let start = leases
-                    .partition_point(|other: &ResourceLease| other.snapshot_source_key() < key);
-                let end = start
-                    + leases[start..].partition_point(|other| other.snapshot_source_key() == key);
-                // A handle belongs to one immutable Resource, so the same handle
-                // necessarily has the same source key. Blob IDs remain hints.
-                if leases[start..end].iter().any(|other| {
+            if !indexed
+                && leases.iter().any(|other: &ResourceLease| {
                     other.handle() == lease.handle() || other.lookup_same_source(&lease)
+                })
+            {
+                return Err(ResourceError::ConflictingVersion);
+            }
+            leases.push(lease);
+            Ok(())
+        });
+        if indexed {
+            // Check the prefix even after an input error. A source conflict
+            // within that prefix occurred before the rejected input.
+            leases.sort_unstable_by_key(ResourceLease::snapshot_source_key);
+            for group in leases.chunk_by(|a, b| a.snapshot_source_key() == b.snapshot_source_key())
+            {
+                // Different leases may share a source key, such as views of one atlas.
+                if group.iter().enumerate().any(|(index, lease)| {
+                    group[..index].iter().any(|prior| {
+                        prior.handle() == lease.handle() || prior.lookup_same_source(lease)
+                    })
                 }) {
                     return Err(ResourceError::ConflictingVersion);
                 }
-                leases.insert(end, lease);
-            } else {
-                if leases.iter().any(|other: &ResourceLease| {
-                    other.handle() == lease.handle() || other.lookup_same_source(&lease)
-                }) {
-                    return Err(ResourceError::ConflictingVersion);
-                }
-                leases.push(lease);
             }
         }
+        collected?;
         Ok(Self::sort(leases, ticket))
     }
 

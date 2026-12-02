@@ -7,7 +7,6 @@ use std::sync::{
 };
 
 /// Handle-free identity of one immutable drawing's completed feedback sample.
-/// Native adapters attach pixels; this value never stores a GPU resource.
 #[derive(Debug)]
 pub struct FeedbackSnapshot {
     owner: WidgetId,

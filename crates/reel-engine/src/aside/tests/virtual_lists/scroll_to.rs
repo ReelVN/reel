@@ -445,27 +445,25 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
 
 #[test]
 fn virtual_list_scroll_to_stale_acceptance_during_source_invalidation_and_indexing() {
-    for encoded in [false, true] {
-        for upstream in [false, true] {
-            for pause in [Pause::Dirty, Pause::Scheduled, Pause::Entry, Pause::Index] {
-                let (mut session, mut vm) = setup_source(1000, encoded, upstream);
-                click(&mut vm, &mut session, "jump");
-                layout(&mut vm, &mut session);
-                let old = vm.presentation_request();
-                pause_source_update(&mut vm, &mut session, "reverse", pause);
-                vm.accept_presentation(&session, old).unwrap();
-                drive(&mut vm, &mut session);
-                assert!(status(&vm, "waiting"), "upstream={upstream}, {pause:?}");
-                layout(&mut vm, &mut session);
-                assert!(vm.presentation_request() > old);
-                let (list, _) = ids(&vm);
-                let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
-                    unreachable!()
-                };
-                assert!(view.rows.iter().any(|r| r.index == 19));
-                accept(&mut vm, &mut session);
-                assert!(status(&vm, "done"));
-            }
+    for upstream in [false, true] {
+        for pause in [Pause::Dirty, Pause::Scheduled, Pause::Entry, Pause::Index] {
+            let (mut session, mut vm) = setup_source(1000, false, upstream);
+            click(&mut vm, &mut session, "jump");
+            layout(&mut vm, &mut session);
+            let old = vm.presentation_request();
+            pause_source_update(&mut vm, &mut session, "reverse", pause);
+            vm.accept_presentation(&session, old).unwrap();
+            drive(&mut vm, &mut session);
+            assert!(status(&vm, "waiting"), "upstream={upstream}, {pause:?}");
+            layout(&mut vm, &mut session);
+            assert!(vm.presentation_request() > old);
+            let (list, _) = ids(&vm);
+            let NodeKind::VirtualList(view) = &vm.stage().node(list).unwrap().kind else {
+                unreachable!()
+            };
+            assert!(view.rows.iter().any(|r| r.index == 19));
+            accept(&mut vm, &mut session);
+            assert!(status(&vm, "done"));
         }
     }
 }

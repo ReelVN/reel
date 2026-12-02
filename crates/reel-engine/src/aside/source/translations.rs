@@ -35,7 +35,8 @@ pub struct TranslationSite {
     pub span: TextRange,
     pub source_span: Option<TextRange>,
     pub source: Option<String>,
-    pub table_span: Option<TextRange>,
+    /// The bound translation object, with parentheses removed.
+    pub table_node: Option<h::NodeId>,
     pub locales: Vec<String>,
     pub variants: Vec<TranslationVariant>,
     pub holes: Vec<TranslationHole>,
@@ -72,7 +73,7 @@ fn translation_site(
         span: node.span,
         source_span: None,
         source: None,
-        table_span: None,
+        table_node: None,
         locales: Vec::new(),
         variants: Vec::new(),
         holes: Vec::new(),
@@ -113,12 +114,14 @@ fn translation_site(
             }
             "translations" => {
                 table = Some(context.ungroup(value));
-                site.table_span = Some(module.hir().node(value).span);
             }
             _ => {}
         }
     }
     if let Some(table) = table {
+        if module.hir().node(table).kind == H::Object {
+            site.table_node = Some(table);
+        }
         for field in module.hir().children(table) {
             let Form::Field { key, value } = module.hir().node(field).form else {
                 continue;

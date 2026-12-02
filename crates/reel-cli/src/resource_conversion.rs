@@ -46,7 +46,7 @@ mod qoi;
 mod raster;
 mod repack;
 mod webp;
-use crate::{prepare_texture, resource_files};
+use crate::{input::hash_file, prepare_texture, resource_files};
 use globset::{GlobBuilder, GlobMatcher};
 use reel_package::resource_target::ResourceTarget;
 use serde::{Deserialize, Serialize};
@@ -98,41 +98,87 @@ struct Configuration {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RuleInput {
-    #[serde(rename = "match")]
-    pattern: String,
-    convert: Convert,
-    scale: Option<f64>,
-    size: Option<[u32; 2]>,
-    format: Option<prepare_texture::Format>,
-    dither: Option<prepare_texture::Dither>,
-    mipmaps: Option<bool>,
-    fallback: Option<prepare_texture::Fallback>,
-    power_of_two: Option<bool>,
-    repack: Option<bool>,
-    page_size: Option<[u32; 2]>,
-    bitrate: Option<u32>,
-    tile_size: Option<u32>,
-    first_level: Option<u32>,
-    alpha_layout: Option<crate::prepare_video::AlphaLayout>,
-    unicode: Option<Vec<String>>,
-    text: Option<Vec<String>>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Convert {
-    Copy,
-    Webp,
-    Qoi,
-    Raster,
-    Texture,
-    Atlas,
-    Tiles,
-    Opus,
-    Video,
-    Font,
+#[serde(tag = "convert", rename_all = "lowercase", deny_unknown_fields)]
+enum RuleInput {
+    Copy {
+        #[serde(rename = "match")]
+        pattern: String,
+    },
+    Webp {
+        #[serde(rename = "match")]
+        pattern: String,
+    },
+    Qoi {
+        #[serde(rename = "match")]
+        pattern: String,
+    },
+    Raster {
+        #[serde(rename = "match")]
+        pattern: String,
+    },
+    Texture {
+        #[serde(rename = "match")]
+        pattern: String,
+        scale: Option<f64>,
+        size: Option<[u32; 2]>,
+        #[serde(default)]
+        format: prepare_texture::Format,
+        #[serde(default)]
+        dither: prepare_texture::Dither,
+        #[serde(default)]
+        mipmaps: bool,
+        fallback: Option<prepare_texture::Fallback>,
+        #[serde(default)]
+        power_of_two: bool,
+        repack: Option<bool>,
+    },
+    Atlas {
+        #[serde(rename = "match")]
+        pattern: String,
+        scale: Option<f64>,
+        #[serde(default)]
+        format: prepare_texture::Format,
+        #[serde(default)]
+        dither: prepare_texture::Dither,
+        page_size: Option<[u32; 2]>,
+        fallback: Option<prepare_texture::Fallback>,
+        // Explicit false was already accepted for single-level atlas pages.
+        #[serde(default)]
+        mipmaps: bool,
+    },
+    Tiles {
+        #[serde(rename = "match")]
+        pattern: String,
+        tile_size: Option<u32>,
+        #[serde(default)]
+        first_level: u32,
+        #[serde(default)]
+        format: prepare_texture::Format,
+        #[serde(default)]
+        power_of_two: bool,
+        fallback: Option<prepare_texture::Fallback>,
+    },
+    Opus {
+        #[serde(rename = "match")]
+        pattern: String,
+        bitrate: Option<u32>,
+    },
+    Video {
+        #[serde(rename = "match")]
+        pattern: String,
+        size: [u32; 2],
+        bitrate: Option<u32>,
+        #[serde(default)]
+        alpha_layout: crate::prepare_video::AlphaLayout,
+    },
+    Font {
+        #[serde(rename = "match")]
+        pattern: String,
+        #[serde(default)]
+        unicode: Vec<String>,
+        #[serde(default)]
+        text: Vec<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -186,102 +232,60 @@ enum Recipe {
 struct Rule {
     matcher: GlobMatcher,
     recipe: Recipe,
+    encoded_recipe: Vec<u8>,
 }
 
 impl RuleInput {
+    fn pattern(&self) -> &str {
+        match self {
+            Self::Copy { pattern }
+            | Self::Webp { pattern }
+            | Self::Qoi { pattern }
+            | Self::Raster { pattern }
+            | Self::Texture { pattern, .. }
+            | Self::Atlas { pattern, .. }
+            | Self::Tiles { pattern, .. }
+            | Self::Opus { pattern, .. }
+            | Self::Video { pattern, .. }
+            | Self::Font { pattern, .. } => pattern,
+        }
+    }
+
     fn compile(self, root: &Path, target: &ResourceTarget) -> io::Result<Rule> {
-        if self.pattern.is_empty() || self.pattern.contains('\\') || self.pattern.starts_with('/') {
+        let pattern = self.pattern();
+        if pattern.is_empty() || pattern.contains('\\') || pattern.starts_with('/') {
             return Err(invalid(
                 "match must be a nonempty relative glob using '/' separators",
             ));
         }
-        let matcher = GlobBuilder::new(&self.pattern)
+        let matcher = GlobBuilder::new(pattern)
             .literal_separator(true)
             .backslash_escape(false)
             .build()
             .map_err(invalid)?
             .compile_matcher();
-        if self.mipmaps.is_some()
-            && !matches!(self.convert, Convert::Texture)
-            && (!matches!(self.convert, Convert::Atlas) || self.mipmaps == Some(true))
-        {
-            return Err(invalid(
-                "atlas pages have one level; mipmaps belongs to texture rules",
-            ));
-        }
-        if self.dither.is_some() && !matches!(self.convert, Convert::Texture | Convert::Atlas) {
-            return Err(invalid("dither belongs to texture rules"));
-        }
-        if self.fallback.is_some()
-            && !matches!(
-                self.convert,
-                Convert::Texture | Convert::Tiles | Convert::Atlas
-            )
-        {
-            return Err(invalid(
-                "fallback belongs to texture, tiles and atlas rules",
-            ));
-        }
-        if !matches!(self.convert, Convert::Tiles)
-            && (self.tile_size.is_some() || self.first_level.is_some())
-        {
-            return Err(invalid("tile_size and first_level belong to tiles rules"));
-        }
-        if !matches!(self.convert, Convert::Video) && self.alpha_layout.is_some() {
-            return Err(invalid("alpha_layout belongs to video rules"));
-        }
-        if !matches!(self.convert, Convert::Font) && (self.unicode.is_some() || self.text.is_some())
-        {
-            return Err(invalid("unicode and text belong to font rules"));
-        }
-        if self.page_size.is_some() && !matches!(self.convert, Convert::Atlas) {
-            return Err(invalid("page_size belongs to atlas rules"));
-        }
-        if self.repack.is_some()
-            && (target.as_str() != "vita" || !matches!(self.convert, Convert::Texture))
-        {
-            return Err(invalid("repack belongs to Vita texture rules"));
-        }
-        if self.repack == Some(true)
-            && (self.mipmaps == Some(true) || self.power_of_two == Some(true))
-        {
-            return Err(invalid(
-                "repack requires a single level and ordinary Vita row alignment",
-            ));
-        }
-        let format = self.format.unwrap_or_default();
-        let fallback = self.fallback.or_else(|| {
-            (target.as_str() == "vita" && matches!(format, prepare_texture::Format::Auto))
-                .then_some(prepare_texture::Fallback::Rgba8)
-        });
-        let recipe = match self.convert {
-            Convert::Font => {
-                if self.scale.is_some()
-                    || self.size.is_some()
-                    || self.format.is_some()
-                    || self.power_of_two.is_some()
-                    || self.bitrate.is_some()
-                {
-                    return Err(invalid(
-                        "font rules accept unicode ranges and text file globs",
-                    ));
-                }
-                Recipe::Font {
-                    characters: font_characters(
-                        root,
-                        self.unicode.unwrap_or_default(),
-                        self.text.unwrap_or_default(),
-                    )?,
-                }
-            }
-            Convert::Video => {
-                if self.scale.is_some() || self.format.is_some() || self.power_of_two.is_some() {
-                    return Err(invalid("video rules accept size, bitrate and alpha_layout"));
-                }
-                let size = self
-                    .size
-                    .ok_or_else(|| invalid("video rules require size"))?;
-                let bitrate = self.bitrate.unwrap_or(4_000_000);
+        let vita = target.as_str() == "vita";
+        let texture_fallback = |format, explicit: Option<_>| {
+            explicit.or_else(|| {
+                (vita && matches!(format, prepare_texture::Format::Auto))
+                    .then_some(prepare_texture::Fallback::Rgba8)
+            })
+        };
+        let recipe = match self {
+            Self::Copy { .. } => Recipe::Copy,
+            Self::Webp { .. } => Recipe::Webp,
+            Self::Qoi { .. } => Recipe::Qoi,
+            Self::Raster { .. } => Recipe::Raster,
+            Self::Font { unicode, text, .. } => Recipe::Font {
+                characters: font_characters(root, unicode, text)?,
+            },
+            Self::Video {
+                size,
+                bitrate,
+                alpha_layout,
+                ..
+            } => {
+                let bitrate = bitrate.unwrap_or(4_000_000);
                 if size.iter().any(|&value| value < 2) || !(16_000..=100_000_000).contains(&bitrate)
                 {
                     return Err(invalid(
@@ -291,17 +295,18 @@ impl RuleInput {
                 Recipe::Video {
                     size,
                     bitrate,
-                    alpha_layout: self.alpha_layout.unwrap_or_default(),
+                    alpha_layout,
                 }
             }
-            Convert::Tiles => {
-                if self.scale.is_some() || self.size.is_some() || self.bitrate.is_some() {
-                    return Err(invalid(
-                        "tiles rules use first_level for density and tile_size for each tile",
-                    ));
-                }
-                let tile_size = self.tile_size.unwrap_or(510);
-                let first_level = self.first_level.unwrap_or(0);
+            Self::Tiles {
+                tile_size,
+                first_level,
+                format,
+                power_of_two,
+                fallback,
+                ..
+            } => {
+                let tile_size = tile_size.unwrap_or(510);
                 if tile_size == 0 || first_level > 31 {
                     return Err(invalid(
                         "tile_size must be positive and first_level must be between 0 and 31",
@@ -311,41 +316,31 @@ impl RuleInput {
                     tile_size,
                     first_level,
                     format,
-                    power_of_two: self.power_of_two.unwrap_or(false),
-                    fallback,
+                    power_of_two,
+                    fallback: texture_fallback(format, fallback),
                 }
             }
-            Convert::Copy | Convert::Webp | Convert::Qoi | Convert::Raster => {
-                if self.scale.is_some()
-                    || self.size.is_some()
-                    || self.format.is_some()
-                    || self.power_of_two.is_some()
-                    || self.bitrate.is_some()
-                {
+            Self::Atlas {
+                scale,
+                format,
+                dither,
+                page_size,
+                fallback,
+                mipmaps,
+                ..
+            } => {
+                if mipmaps {
                     return Err(invalid(
-                        "copy, webp, qoi and raster rules only accept match and convert",
+                        "atlas pages have one level; mipmaps belongs to texture rules",
                     ));
                 }
-                match self.convert {
-                    Convert::Webp => Recipe::Webp,
-                    Convert::Qoi => Recipe::Qoi,
-                    Convert::Raster => Recipe::Raster,
-                    _ => Recipe::Copy,
-                }
-            }
-            Convert::Atlas => {
-                if self.size.is_some() || self.power_of_two.is_some() || self.bitrate.is_some() {
-                    return Err(invalid(
-                        "atlas rules accept scale, format, dither, page_size and fallback",
-                    ));
-                }
-                let scale = self.scale.unwrap_or(1.);
+                let scale = scale.unwrap_or(1.);
                 if !scale.is_finite() || scale <= 0. || scale > 1. {
                     return Err(invalid(
                         "atlas scale must be finite and greater than zero up to one",
                     ));
                 }
-                let page_size = self.page_size.unwrap_or([1024, 1024]);
+                let page_size = page_size.unwrap_or([1024, 1024]);
                 if page_size
                     .iter()
                     .any(|&n| !(8..=4096).contains(&n) || !n.is_multiple_of(4))
@@ -354,7 +349,6 @@ impl RuleInput {
                         "atlas page dimensions must be multiples of four from 8 to 4096",
                     ));
                 }
-                let dither = self.dither.unwrap_or_default();
                 prepare_texture::Options {
                     format,
                     dither,
@@ -367,11 +361,29 @@ impl RuleInput {
                     format,
                     dither,
                     page_size,
-                    fallback,
+                    fallback: texture_fallback(format, fallback),
                 }
             }
-            Convert::Texture => {
-                let dither = self.dither.unwrap_or_default();
+            Self::Texture {
+                scale,
+                size,
+                format,
+                dither,
+                mipmaps,
+                fallback,
+                power_of_two,
+                repack,
+                ..
+            } => {
+                if repack.is_some() && !vita {
+                    return Err(invalid("repack belongs to Vita texture rules"));
+                }
+                let repack = repack.unwrap_or(false);
+                if repack && (mipmaps || power_of_two) {
+                    return Err(invalid(
+                        "repack requires a single level and ordinary Vita row alignment",
+                    ));
+                }
                 prepare_texture::Options {
                     format,
                     dither,
@@ -379,41 +391,31 @@ impl RuleInput {
                 }
                 .validate()
                 .map_err(invalid)?;
-                if self.bitrate.is_some() {
-                    return Err(invalid("bitrate belongs to opus or video rules"));
-                }
-                if self.scale.is_some() && self.size.is_some() {
+                if scale.is_some() && size.is_some() {
                     return Err(invalid("texture rules select either scale or size"));
                 }
-                let scale = self.scale.unwrap_or(1.);
+                let scale = scale.unwrap_or(1.);
                 if !scale.is_finite() || scale <= 0. || scale > 1. {
                     return Err(invalid(
                         "texture scale must be finite and greater than zero up to one",
                     ));
                 }
-                if self.size.is_some_and(|size| size.contains(&0)) {
+                if size.is_some_and(|size| size.contains(&0)) {
                     return Err(invalid("texture size must contain two positive dimensions"));
                 }
                 Recipe::Texture {
                     scale,
-                    size: self.size,
+                    size,
                     format,
                     dither,
-                    mipmaps: self.mipmaps.unwrap_or(false),
-                    repack: self.repack.unwrap_or(false),
-                    fallback,
-                    power_of_two: self.power_of_two.unwrap_or(false),
+                    mipmaps,
+                    repack,
+                    fallback: texture_fallback(format, fallback),
+                    power_of_two,
                 }
             }
-            Convert::Opus => {
-                if self.scale.is_some()
-                    || self.size.is_some()
-                    || self.format.is_some()
-                    || self.power_of_two.is_some()
-                {
-                    return Err(invalid("opus rules accept match, convert and bitrate"));
-                }
-                let bitrate = self.bitrate.unwrap_or(96_000);
+            Self::Opus { bitrate, .. } => {
+                let bitrate = bitrate.unwrap_or(96_000);
                 if !(6_000..=512_000).contains(&bitrate) {
                     return Err(invalid(
                         "opus bitrate must be between 6000 and 512000 bits per second",
@@ -422,7 +424,12 @@ impl RuleInput {
                 Recipe::Opus { bitrate }
             }
         };
-        Ok(Rule { matcher, recipe })
+        let encoded_recipe = serde_json::to_vec(&recipe).map_err(io::Error::other)?;
+        Ok(Rule {
+            matcher,
+            recipe,
+            encoded_recipe,
+        })
     }
 }
 
@@ -476,16 +483,13 @@ fn font_characters(
             }
             base.push(part);
         }
-        let mut pending = vec![base];
         let mut matched = false;
-        while let Some(path) = pending.pop() {
-            let metadata = fs::symlink_metadata(&path)?;
-            if metadata.is_dir() {
-                for entry in fs::read_dir(path)? {
-                    pending.push(entry?.path());
-                }
-            } else if metadata.is_file() && matcher.is_match(path.strip_prefix(root).unwrap()) {
-                files.insert(path);
+        for entry in walkdir::WalkDir::new(base).follow_root_links(false) {
+            let entry = entry?;
+            if entry.file_type().is_file()
+                && matcher.is_match(entry.path().strip_prefix(root).unwrap())
+            {
+                files.insert(entry.into_path());
                 matched = true;
             }
         }
@@ -643,13 +647,6 @@ pub fn prepare_selected(
     prepare_with_identity(root, target, selected, MEMORY_BYTES, converter_identity)
 }
 
-fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    hash.update_reader(&mut file)?;
-    Ok(hash.finalize())
-}
-
 fn converter_identity(recipe: &Recipe) -> &'static str {
     use crate::conversion_identity as identity;
     match recipe {
@@ -720,11 +717,7 @@ fn prepare_with_rules<'a>(
         {
             groups.entry(index).or_default().push((name, source));
         } else {
-            ordinary.push((
-                name,
-                source,
-                selected_rule.map(|index| &rules[index].recipe),
-            ));
+            ordinary.push((name, source, selected_rule.map(|index| &rules[index])));
         }
     }
     for (index, members) in groups {
@@ -738,9 +731,10 @@ fn prepare_with_rules<'a>(
             &mut prepared,
         )?;
     }
-    for (name, source, recipe) in ordinary {
+    for (name, source, rule) in ordinary {
         let source_bytes = fs::metadata(&source)?.len();
         prepared.report.source_bytes += source_bytes;
+        let recipe = rule.map(|rule| &rule.recipe);
         if matches!(recipe, None | Some(Recipe::Copy)) && has_mp4_extension(&source) {
             let mut file = io::BufReader::new(File::open(&source)?);
             let validation = if target.is_desktop() {
@@ -757,25 +751,27 @@ fn prepare_with_rules<'a>(
                 ))
             })?;
         }
-        let path = match recipe {
-            Some(
-                recipe @ (Recipe::Texture { .. }
-                | Recipe::Webp
-                | Recipe::Qoi
-                | Recipe::Raster
-                | Recipe::Tiles { .. }
-                | Recipe::Opus { .. }
-                | Recipe::Video { .. }
-                | Recipe::Font { .. }),
-            ) => {
-                let source_hash = hash_file(&source)?;
+        let path = match rule {
+            Some(Rule {
+                recipe:
+                    recipe @ (Recipe::Texture { .. }
+                    | Recipe::Webp
+                    | Recipe::Qoi
+                    | Recipe::Raster
+                    | Recipe::Tiles { .. }
+                    | Recipe::Opus { .. }
+                    | Recipe::Video { .. }
+                    | Recipe::Font { .. }),
+                encoded_recipe,
+                ..
+            }) => {
                 let mut hash = blake3::Hasher::new();
                 hash.update(b"Reel resource conversion v1\0");
                 hash.update(identity(recipe).as_bytes());
-                hash.update(source_hash.as_bytes());
+                hash.update(hash_file(&source)?.as_bytes());
                 let repack = matches!(recipe, Recipe::Texture { repack: true, .. });
                 let objects = root.join("build/resources/objects");
-                hash.update(&serde_json::to_vec(recipe).map_err(io::Error::other)?);
+                hash.update(encoded_recipe);
                 if matches!(recipe, Recipe::Texture { .. } | Recipe::Tiles { .. }) {
                     hash.update(&[u8::from(gxm_layout)]);
                 }
@@ -833,30 +829,18 @@ fn prepare_with_rules<'a>(
                         .prefix(".prepare-")
                         .tempdir_in(&objects)?;
                     let staged_output = staging.path().join(output_name);
-                    let workspace =
-                        if let Some(ordinary) = ordinary_texture.filter(|path| path.is_file()) {
-                            fs::copy(ordinary, &staged_output).map_err(conversion_error)?;
-                            0
-                        } else {
-                            convert(&source, &staged_output, recipe, memory_bytes, gxm_layout)
-                                .map_err(conversion_error)?
-                        };
-                    let repack_workspace = if repack {
-                        repack::prepare(&staged_output, &key, memory_bytes)
-                            .map_err(conversion_error)?
-                    } else {
-                        0
-                    };
-                    prepared.report.workspace_bytes = prepared
-                        .report
-                        .workspace_bytes
-                        .max(workspace.max(repack_workspace));
-                    if hash_file(&source)? != source_hash {
-                        return Err(io::Error::other(format!(
-                            "resource changed during preparation: {}",
-                            source.display()
-                        )));
-                    }
+                    let workspace = convert(
+                        &source,
+                        &staged_output,
+                        recipe,
+                        memory_bytes,
+                        gxm_layout,
+                        ordinary_texture.as_deref(),
+                        &key,
+                    )
+                    .map_err(conversion_error)?;
+                    prepared.report.workspace_bytes =
+                        prepared.report.workspace_bytes.max(workspace);
                     match fs::rename(staging.path(), &object) {
                         Ok(()) => {}
                         Err(_) if output.is_file() => {}
@@ -931,6 +915,8 @@ fn convert(
     recipe: &Recipe,
     memory_bytes: u64,
     gxm_layout: bool,
+    ordinary_texture: Option<&Path>,
+    key: &str,
 ) -> io::Result<u64> {
     match recipe {
         Recipe::Webp => webp::prepare(source, output, memory_bytes),
@@ -985,9 +971,12 @@ fn convert(
             power_of_two,
             dither,
             mipmaps,
+            repack,
             fallback,
-            ..
         } => {
+            if let Some(cached) = ordinary_texture.filter(|path| path.is_file()) {
+                return repack::prepare_cached(cached, output, key, memory_bytes);
+            }
             let options = prepare_texture::Options {
                 max_size: *size,
                 gxm_layout,
@@ -997,9 +986,24 @@ fn convert(
                 mipmaps: *mipmaps,
                 fallback: *fallback,
             };
-            prepare_texture::prepare_scaled_bounded(source, output, options, *scale, memory_bytes)
+            if *repack {
+                let (header, payload, workspace) =
+                    prepare_texture::encode_scaled_bounded(source, options, *scale, memory_bytes)
+                        .map_err(io::Error::other)?;
+                let repack_workspace =
+                    repack::prepare_encoded(output, key, header, &payload, memory_bytes)?;
+                Ok(workspace.max(repack_workspace))
+            } else {
+                prepare_texture::prepare_scaled_bounded(
+                    source,
+                    output,
+                    options,
+                    *scale,
+                    memory_bytes,
+                )
                 .map(|(_, workspace)| workspace)
                 .map_err(io::Error::other)
+            }
         }
         Recipe::Opus { bitrate } => {
             crate::prepare_audio::prepare(source, output, *bitrate, memory_bytes)

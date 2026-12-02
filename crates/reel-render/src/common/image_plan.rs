@@ -1,5 +1,6 @@
 //! CPU-only image and mask demand for the commands that a preparation replays.
 use super::{GpuError, scopes::push_stack};
+use reel_core::budget::BudgetCategory;
 use reel_ui::{
     frame::{FrameDraw, FrameImageMask, FrameOp, RecordLocation, RenderFrame},
     peniko::{Brush, ImageFormat},
@@ -263,6 +264,7 @@ fn pixel_demand<'a>(
         .ok_or(GpuError::InvalidSize)?;
     let mut storage = pool.reserve(bytes as u64).map_err(|_| GpuError::Pressure {
         domain: "pixel demand metadata",
+        category: Some(pool.category()),
         requested: bytes as u64,
         available: limit.saturating_sub(pool.usage().bytes),
     })?;
@@ -274,6 +276,7 @@ fn pixel_demand<'a>(
         .resize((resources.capacity() * size_of::<ResourceLease>()) as u64)
         .map_err(|_| GpuError::Pressure {
             domain: "pixel demand metadata",
+            category: Some(pool.category()),
             requested: (resources.capacity() * size_of::<ResourceLease>()) as u64,
             available: limit.saturating_sub(pool.usage().bytes),
         })?;
@@ -306,7 +309,11 @@ pub(crate) fn required_pixels(
 }
 
 /// Every demanded image coexists; only the largest indivisible upload overlaps.
-pub(crate) fn peak(images: impl Iterator<Item = (u64, u64)>, limit: u64) -> Result<u64, GpuError> {
+pub(crate) fn peak(
+    images: impl Iterator<Item = (u64, u64)>,
+    limit: u64,
+    category: Option<BudgetCategory>,
+) -> Result<u64, GpuError> {
     let mut resident = 0u64;
     let mut staging = 0u64;
     for (bytes, upload) in images {
@@ -316,6 +323,7 @@ pub(crate) fn peak(images: impl Iterator<Item = (u64, u64)>, limit: u64) -> Resu
     if resident > limit {
         return Err(GpuError::Budget {
             domain: "image residency",
+            category: category,
             requested: resident,
             available: limit,
         });
@@ -324,6 +332,7 @@ pub(crate) fn peak(images: impl Iterator<Item = (u64, u64)>, limit: u64) -> Resu
     if peak > limit {
         return Err(GpuError::Budget {
             domain: "image residency and upload",
+            category: category,
             requested: peak,
             available: limit,
         });

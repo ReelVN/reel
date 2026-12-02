@@ -789,6 +789,7 @@ impl TargetCache {
             );
             GpuError::Pressure {
                 domain: "targets",
+                category: Some(pool.category()),
                 requested: cost,
                 available: gpu.limits.target_bytes.saturating_sub(pool.usage().bytes),
             }

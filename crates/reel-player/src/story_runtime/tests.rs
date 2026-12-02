@@ -25,10 +25,8 @@ fn background_save_wakes_a_parked_story_and_persists_through_close() {
     use std::{sync::Arc, sync::mpsc, time::Duration};
 
     for closing in [false, true] {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/save-tests")
-            .join(format!("save-wake-{}-{closing}", std::process::id()));
-        let storage = Arc::new(DirectorySaves::new(root, 1 << 20));
+        let root = tempfile::tempdir().unwrap();
+        let storage = Arc::new(DirectorySaves::new(root.path(), 1 << 20));
         let (wake, wakes) = mpsc::channel();
         let service = SaveService::new(
             storage.clone(),

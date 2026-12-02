@@ -427,6 +427,7 @@ impl<T> Scopes<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reel_core::budget::BudgetCategory;
     use reel_ui::core::Widget;
     fn at(command: usize) -> RecordLocation {
         // One stable owner is needed to compare locations across calls.
@@ -895,6 +896,7 @@ mod tests {
             stack.push(Kind::Clip, at(128), (), |bytes| {
                 Err(GpuError::Budget {
                     domain: "transient",
+                    category: Some(BudgetCategory::Temporary),
                     requested: bytes,
                     available: 0,
                 })

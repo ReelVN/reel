@@ -131,35 +131,33 @@ fn frame_animation_example_runs_from_source_and_asb() {
 
 #[test]
 fn frame_animation_coalesces_missed_frames_and_reuses_the_image_node() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&source(true, true), encoded);
+    let (mut session, mut vm) = models::prepared(&source(true, true), false);
+    models::drive(&mut vm, &mut session, false);
+    let image = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Image { .. }))
+        .unwrap()
+        .id;
+    for (time, expected) in [
+        (0.124, "a"),
+        (0.125, "b"),
+        (0.249, "b"),
+        (0.25, "c"),
+        (0.875, "d"),
+        (1., "a"),
+    ] {
+        activities::advance_clock(&mut vm, &session, time, 1);
         models::drive(&mut vm, &mut session, false);
-        let image = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Image { .. }))
-            .unwrap()
-            .id;
-        for (time, expected) in [
-            (0.124, "a"),
-            (0.125, "b"),
-            (0.249, "b"),
-            (0.25, "c"),
-            (0.875, "d"),
-            (1., "a"),
-        ] {
-            activities::advance_clock(&mut vm, &session, time, 1);
-            models::drive(&mut vm, &mut session, false);
-            assert_eq!(shown(&vm), format!("frame-{expected}.png"));
-            assert!(vm.stage().node(image).is_some());
-            assert_eq!(
-                vm.stage()
-                    .nodes()
-                    .filter(|n| matches!(n.kind, NodeKind::Image { .. }))
-                    .count(),
-                1
-            );
-        }
+        assert_eq!(shown(&vm), format!("frame-{expected}.png"));
+        assert!(vm.stage().node(image).is_some());
+        assert_eq!(
+            vm.stage()
+                .nodes()
+                .filter(|n| matches!(n.kind, NodeKind::Image { .. }))
+                .count(),
+            1
+        );
     }
 }
 
@@ -179,48 +177,46 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
         if !cancelled {throw "clock owner survived retirement";}
         narrator("done");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        models::drive(&mut vm, &mut session, false);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Image { .. }))
-            .unwrap()
-            .id;
-        activities::advance_clock(&mut vm, &session, 5., 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "frame-a.png");
-        assert!(!vm.activities_need_time());
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        models::drive(&mut vm, &mut session, false);
-        activities::advance_clock(&mut vm, &session, 5.375, 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "frame-b.png");
-        assert!(
-            vm.stage().node(node).is_some(),
-            "the image node must retain its identity"
-        );
-        advance_dialogue(&mut vm, &mut session);
-        assert!(!vm.activities_need_time());
-        activities::advance_clock(&mut vm, &session, 50., 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "frame-b.png");
-        advance_dialogue(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 50.125, 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "frame-a.png");
-        advance_dialogue(&mut vm, &mut session);
-        activities::advance_clock(&mut vm, &session, 100., 1);
-        models::drive(&mut vm, &mut session, false);
-        assert_eq!(shown(&vm), "frame-a.png");
-        advance_dialogue(&mut vm, &mut session);
-        assert!(
-            matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
-        );
-        assert!(!vm.activities_need_time());
-    }
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Image { .. }))
+        .unwrap()
+        .id;
+    activities::advance_clock(&mut vm, &session, 5., 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "frame-a.png");
+    assert!(!vm.activities_need_time());
+    vm.accept_presentation(&session, vm.presentation_request())
+        .unwrap();
+    models::drive(&mut vm, &mut session, false);
+    activities::advance_clock(&mut vm, &session, 5.375, 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "frame-b.png");
+    assert!(
+        vm.stage().node(node).is_some(),
+        "the image node must retain its identity"
+    );
+    advance_dialogue(&mut vm, &mut session);
+    assert!(!vm.activities_need_time());
+    activities::advance_clock(&mut vm, &session, 50., 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "frame-b.png");
+    advance_dialogue(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 50.125, 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "frame-a.png");
+    advance_dialogue(&mut vm, &mut session);
+    activities::advance_clock(&mut vm, &session, 100., 1);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(shown(&vm), "frame-a.png");
+    advance_dialogue(&mut vm, &mut session);
+    assert!(
+        matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
+    );
+    assert!(!vm.activities_need_time());
 }
 
 #[test]

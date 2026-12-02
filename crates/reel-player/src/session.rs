@@ -1,7 +1,8 @@
-//! Real Rust session projection into Reel's maintained UI and presented input path.
-//!
-//! This layer never executes Aside. The optional native diagnostic below drives
-//! explicit host requests and must not be described as a source story runner.
+//! Rust session projection into Reel's UI and presented input path.
+#[cfg(feature = "window")]
+mod diagnostic;
+#[cfg(feature = "window")]
+pub(crate) use diagnostic::SessionHostDiagnostic;
 mod geometry;
 mod node_events;
 mod playback;
@@ -24,7 +25,7 @@ mod text_editing_tests;
 use reel_engine::{
     ChoiceId, InputAction, InputRejection, InteractionId, InteractionView, OwnerHandle, Session,
 };
-#[cfg(any(test, feature = "window"))]
+#[cfg(test)]
 use reel_engine::{ChoiceInput, CompletionOutcome, DialogueLineInput, Epoch, SessionId};
 #[cfg(test)]
 use reel_engine::{InputEvent, InputSequence};
@@ -279,7 +280,7 @@ impl SessionWidget {
             ),
             custom_dialogue: !ui.preview,
         };
-        widget.make_children(&ui.choice_owners);
+        widget.make_children(ui.choice_owner);
         widget
     }
     fn current_stamp(&self) -> ProjectionStamp {
@@ -288,7 +289,7 @@ impl SessionWidget {
             ..self.stamp
         }
     }
-    fn make_children(&mut self, owners: &[OwnerHandle]) {
+    fn make_children(&mut self, choice_owner: Option<OwnerHandle>) {
         self.lines = self
             .projection
             .lines
@@ -300,17 +301,15 @@ impl SessionWidget {
                 ),
             })
             .collect();
-        self.choices = self
-            .projection
-            .choices
-            .iter()
-            .zip(owners.iter().cycle())
-            .map(|(row, owner)| ChoiceWidget {
-                id: row.id.clone(),
-                owner: *owner,
-                button: WidgetPod::new(Button::with_text(row.label.clone())),
-            })
-            .collect();
+        self.choices.clear();
+        if let Some(owner) = choice_owner {
+            self.choices
+                .extend(self.projection.choices.iter().map(|row| ChoiceWidget {
+                    id: row.id.clone(),
+                    owner,
+                    button: WidgetPod::new(Button::with_text(row.label.clone())),
+                }));
+        }
     }
     fn sync(this: &mut WidgetMut<'_, Self>, ui: &SessionUi) {
         if this.widget.source_owner != ui.source_owner {
@@ -383,7 +382,7 @@ impl SessionWidget {
                 this.ctx.remove_child(choice.button);
             }
             this.widget.projection = ui.projection.clone();
-            this.widget.make_children(&ui.choice_owners);
+            this.widget.make_children(ui.choice_owner);
             this.ctx.children_changed();
         }
         if status_changed
@@ -795,22 +794,17 @@ impl Widget for DialogueBackdrop {
     }
 }
 
-fn allocate_choice_owners(session: &mut Session, count: usize) -> Result<Vec<OwnerHandle>, Error> {
-    // A choice projection shares one lifetime. ChoiceId still identifies each row.
-    let count = usize::from(count != 0);
-    let mut owners = Vec::with_capacity(count);
-    for _ in 0..count {
-        match session.create_owner() {
-            Ok(owner) => owners.push(owner),
-            Err(error) => {
-                for owner in owners {
-                    session.revoke_owner(owner)?;
-                }
-                return Err(format!("UI choice source owner capacity: {error}").into());
-            }
-        }
+fn allocate_choice_owner(
+    session: &mut Session,
+    projection: &Projection,
+) -> Result<Option<OwnerHandle>, Error> {
+    if projection.choices.is_empty() {
+        return Ok(None);
     }
-    Ok(owners)
+    session
+        .create_owner()
+        .map(Some)
+        .map_err(|error| format!("UI choice source owner capacity: {error}").into())
 }
 
 /// Owns a real Session and maps accepted UI events to its public host boundary.
@@ -822,7 +816,8 @@ pub struct SessionUi {
     projection: Projection,
     stamp: ProjectionStamp,
     source_owner: OwnerHandle,
-    choice_owners: Vec<OwnerHandle>,
+    // The visible choice group shares one lifetime. ChoiceId identifies each row.
+    choice_owner: Option<OwnerHandle>,
     binding: Rc<RefCell<InputBinding>>,
     inputs: Rc<RefCell<Option<UiInput>>>,
     events: Rc<RefCell<Vec<reel_ui::stage::NodeEvent>>>,
@@ -860,7 +855,7 @@ impl SessionUi {
     fn create(mut session: Session, preview: bool) -> Result<Self, Error> {
         let source_owner = session.create_owner()?;
         let projection = Projection::from_session(&session, preview)?;
-        let choice_owners = allocate_choice_owners(&mut session, projection.choices.len())?;
+        let choice_owner = allocate_choice_owner(&mut session, &projection)?;
         let stamp = ProjectionStamp {
             presentation_request: 0,
             dialogue_complete: dialogue_complete(&session),
@@ -876,7 +871,7 @@ impl SessionUi {
             projection,
             stamp,
             source_owner,
-            choice_owners,
+            choice_owner,
             binding: Rc::new(RefCell::new(InputBinding::default())),
             inputs: Rc::new(RefCell::new(None)),
             events: Rc::new(RefCell::new(Vec::new())),
@@ -1237,15 +1232,14 @@ impl SessionUi {
             || dialogue_revision != self.stamp.dialogue_revision
         {
             let projection = Projection::from_session(&self.session, self.preview)?;
-            let replacement =
-                match allocate_choice_owners(&mut self.session, projection.choices.len()) {
-                    Ok(owners) => owners,
-                    Err(error) => {
-                        self.clear_presented();
-                        return Err(error);
-                    }
-                };
-            for owner in std::mem::replace(&mut self.choice_owners, replacement) {
+            let replacement = match allocate_choice_owner(&mut self.session, &projection) {
+                Ok(owner) => owner,
+                Err(error) => {
+                    self.clear_presented();
+                    return Err(error);
+                }
+            };
+            if let Some(owner) = std::mem::replace(&mut self.choice_owner, replacement) {
                 self.session.revoke_owner(owner)?;
             }
             self.projection = projection;
@@ -1312,89 +1306,6 @@ impl SessionUi {
         self.close_resources();
         self.clear_presented();
         self.session.cancel()
-    }
-}
-
-/// A small explicit Rust caller, exercising host/UI contracts without running a
-/// language program, copied executor, bytecode, save system or VM interface.
-#[cfg(feature = "window")]
-pub(crate) struct SessionHostDiagnostic {
-    pub(crate) ui: SessionUi,
-    step: u8,
-}
-#[cfg(feature = "window")]
-impl SessionHostDiagnostic {
-    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
-    pub(crate) fn diagnostic_step(&self) -> u8 {
-        self.step
-    }
-    pub(crate) fn new() -> Result<Self, Error> {
-        let mut session = Session::new(SessionId(1), Epoch(1))?;
-        session.begin_say(
-            session.root_owner(),
-            &[DialogueLineInput {
-                history: Default::default(),
-                speaker_id: Some("host"),
-                speaker_name: "Host",
-                content_id: "host-diagnostic/first",
-                text: ("This window displays a real Rust session through the existing Reel UI.")
-                    .into(),
-            }],
-            "en",
-            true,
-        )?;
-        Ok(Self {
-            ui: SessionUi::preview(session)?,
-            step: 0,
-        })
-    }
-    pub(crate) fn after_input(
-        &mut self,
-        bridge: &mut PresentationBridge,
-        root_id: WidgetId,
-    ) -> Result<(), Error> {
-        if let Some(completion) = self.ui.session.take_completion() {
-            match (self.step, completion.outcome()) {
-                (0, CompletionOutcome::Advanced) => {
-                    self.ui.session.begin_say(self.ui.session.root_owner(), &[DialogueLineInput {
-                        history: Default::default(),
-                        speaker_id: Some("host"), speaker_name: "Host", content_id: "host-diagnostic/second",
-                        text: ("The first click reveals the full line. The next click settles this interaction once.").into(),
-                    }], "en", true)?;
-                    self.step = 1;
-                }
-                (1, CompletionOutcome::Advanced) => {
-                    self.ui.session.begin_choice(
-                        self.ui.session.root_owner(),
-                        &[
-                            ChoiceInput {
-                                key: "window",
-                                label: "Walk to the window",
-                            },
-                            ChoiceInput {
-                                key: "door",
-                                label: "Stay by the door",
-                            },
-                        ],
-                    )?;
-                    self.step = 2;
-                }
-                (2, CompletionOutcome::Selected(key)) => {
-                    self.ui.background = if key == "window" {
-                        Color::from_rgb8(57, 105, 94)
-                    } else {
-                        Color::from_rgb8(104, 77, 91)
-                    };
-                    self.ui.session.end()?;
-                    self.step = 3;
-                }
-                (_, CompletionOutcome::Cancelled(_)) => {
-                    self.step = 3;
-                }
-                _ => return Err("unexpected Rust host diagnostic completion".into()),
-            }
-        }
-        self.ui.sync(bridge, root_id)
     }
 }
 

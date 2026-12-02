@@ -591,6 +591,8 @@ fn history_owns_the_portrait_and_all_voice_tracks_through_restore_and_replay() {
         if history[0].lines[0].portrait.parts[0].source != "eye.png" { throw "portrait alias"; }
         let current = history[1].lines[0];
         if current.portrait.parts[0].source != "changed.png" { throw "portrait restore"; }
+        let portrait = derive(|| current.portrait.parts[0].source);
+        if portrait.value != "changed.png" { throw "portrait in a reactive view"; }
         if current.voice != "a.ogg" || current.voices[1] != "b.ogg" { throw "history tracks"; }
         if game.dialogue().voices.len() != 2 { throw "live tracks"; }
         game.replay_voice(current.voices);
@@ -644,6 +646,8 @@ fn voiced_append_and_custom_notes_update_a_retained_row_before_and_after_save() 
         let row = game.history()[0].lines[0];
         if row.notes[0].source != "custom.ogg" || row.notes[0].channel != 21
             || row.notes[1].source != "second.ogg" { throw "saved notes"; }
+        let source = derive(|| row.notes[0].source);
+        if source.value != "custom.ogg" { throw "note in a reactive view"; }
         if row.voices[0] != "tail.ogg" || game.dialogue().voice == null { throw "saved append voice"; }
         42
     "#,

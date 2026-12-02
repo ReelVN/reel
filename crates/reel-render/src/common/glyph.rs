@@ -358,6 +358,7 @@ fn raster_mask(
     if cost > available {
         return Err(GpuError::Budget {
             domain: "glyph raster",
+            category: Some(budget.category()),
             requested: cost,
             available,
         });
@@ -365,6 +366,7 @@ fn raster_mask(
     let bytes = u64::from(size[0]) * u64::from(size[1]);
     let storage = budget.reserve(bytes).map_err(|_| GpuError::Budget {
         domain: "glyph coverage",
+        category: Some(budget.category()),
         requested: bytes,
         available,
     })?;

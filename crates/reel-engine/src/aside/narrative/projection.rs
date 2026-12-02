@@ -89,13 +89,9 @@ impl ReadingProjection {
         match self.phase {
             1 => {
                 if let Some(line) = model.page.lines.get(self.row) {
-                    if let Some(row) = project_row(
-                        &mut self.builder,
-                        heap,
-                        scratch,
-                        RowInput::Dialogue(line),
-                        chunk,
-                    )? {
+                    if let Some(row) =
+                        project_dialogue_row(&mut self.builder, heap, scratch, line, chunk)?
+                    {
                         if self.last_interaction != Some(line.id.interaction_id) {
                             self.last_interaction = Some(line.id.interaction_id);
                             self.last_group_first = self.row as u32;
@@ -123,13 +119,9 @@ impl ReadingProjection {
                     if self.row < heap.sequence_len(rows)? as usize {
                         self.ready &= line.playback_complete();
                         self.row += 1;
-                    } else if let Some(row) = project_row(
-                        &mut self.builder,
-                        heap,
-                        scratch,
-                        RowInput::Dialogue(line),
-                        chunk,
-                    )? {
+                    } else if let Some(row) =
+                        project_dialogue_row(&mut self.builder, heap, scratch, line, chunk)?
+                    {
                         heap.array_push(rows, row)?;
                         self.ready &= line.playback_complete();
                         self.row += 1;
@@ -190,10 +182,10 @@ impl ReadingProjection {
                 }
             }
             5 => {
-                if model.history.is_none() {
+                let Some(history) = &mut model.history else {
                     self.phase = 6;
                     return Ok(());
-                }
+                };
                 if let Some(group) = session.view().history.get(self.group) {
                     if heap.sequence_len(scratch)? == 2 {
                         let lines = array(heap)?;
@@ -201,11 +193,12 @@ impl ReadingProjection {
                     }
                     let lines = heap.sequence_get(scratch, 2)?;
                     if let Some(line) = group.lines().get(self.row) {
-                        if let Some(row) = project_row(
+                        if let Some(row) = project_history_row(
                             &mut self.builder,
                             heap,
                             scratch,
-                            RowInput::History(line),
+                            line,
+                            history,
                             chunk,
                         )? {
                             heap.array_push(lines, row)?;
@@ -217,12 +210,7 @@ impl ReadingProjection {
                         }
                         let locale = self.locale.as_mut().unwrap();
                         if locale.step(heap, group.page_locale(), chunk)? {
-                            model.history.as_mut().unwrap().project_group(
-                                heap,
-                                group,
-                                lines,
-                                locale.value,
-                            )?;
+                            history.project_group(heap, group, lines, locale.value)?;
                             heap.array_pop(scratch)?;
                             self.locale = None;
                             heap.array_pop(scratch)?;
@@ -372,13 +360,6 @@ impl RowInput<'_> {
             Self::History(l) => l.speaker_id.as_deref(),
         }
     }
-
-    fn voice(&self) -> Option<&str> {
-        match self {
-            Self::Dialogue(_) => None,
-            Self::History(line) => line.voice(),
-        }
-    }
 }
 struct StringBuilder {
     value: Value,
@@ -413,6 +394,7 @@ struct RowBuilder {
     values: Value,
     field: u8,
     string: Option<StringBuilder>,
+    media: Option<history::LineMedia>,
 }
 impl RowBuilder {
     fn new(heap: &mut Heap, roots: Value) -> Result<Self, AdapterError> {
@@ -422,6 +404,7 @@ impl RowBuilder {
             values,
             field: 0,
             string: None,
+            media: None,
         })
     }
     fn field(&mut self, heap: &mut Heap, text: &str, chunk: usize) -> Result<bool, AdapterError> {
@@ -450,12 +433,12 @@ impl RowBuilder {
         self.field(heap, value, chunk)?;
         Ok(self.field == 2)
     }
-    fn row(
+    fn step_fields(
         &mut self,
         heap: &mut Heap,
         input: &RowInput<'_>,
         chunk: usize,
-    ) -> Result<Option<Value>, AdapterError> {
+    ) -> Result<bool, AdapterError> {
         match self.field {
             0 => {
                 self.field(
@@ -499,79 +482,97 @@ impl RowBuilder {
             5 => {
                 self.field(heap, input.content().styled(), chunk)?;
             }
-            6 if let Some(voice) = input.voice() => {
-                self.field(heap, voice, chunk)?;
-            }
-            _ => {
-                let id = heap.sequence_get(self.values, 0)?;
-                let name = heap.sequence_get(self.values, 1)?;
-                let speaker = heap.sequence_get(self.values, 2)?;
-                let content = heap.sequence_get(self.values, 3)?;
-                let source = heap.sequence_get(self.values, 4)?;
-                let text = if input.content().styled().markup().is_some() {
-                    {
-                        let plain = heap.sequence_get(self.values, 5)?;
-                        super::super::rich_text::assemble(heap, source, plain)?
-                    }
-                } else {
-                    source
-                };
-                let row = match input {
-                    RowInput::Dialogue(line) => record(
-                        heap,
-                        &[
-                            ("id", id),
-                            ("speaker_name", name),
-                            ("text", text),
-                            ("reveal", Value::int(line.reveal().visible_bytes.end as i64)),
-                            ("speaker_id", speaker),
-                            ("content_id", content),
-                            ("ready", Value::bool(line.playback_complete())),
-                            ("read", Value::bool(line.previously_read())),
-                            ("advance_requested", Value::bool(line.advance_requested())),
-                        ],
-                        &[],
-                    )?,
-                    RowInput::History(line) => {
-                        let voice = if line.voice().is_some() {
-                            heap.sequence_get(self.values, heap.sequence_len(self.values)? - 1)?
-                        } else {
-                            Value::NULL
-                        };
-                        record(
-                            heap,
-                            &[
-                                ("id", id),
-                                ("speaker_id", speaker),
-                                ("speaker_name", name),
-                                ("content_id", content),
-                                ("text", text),
-                                ("voice", voice),
-                            ],
-                            &[],
-                        )?
-                    }
-                };
-                return Ok(Some(row));
-            }
+            _ => return Ok(true),
         }
-        Ok(None)
+        Ok(false)
+    }
+
+    fn line_fields(
+        &self,
+        heap: &mut Heap,
+        input: &RowInput<'_>,
+    ) -> Result<[Value; 5], AdapterError> {
+        let id = heap.sequence_get(self.values, 0)?;
+        let name = heap.sequence_get(self.values, 1)?;
+        let speaker = heap.sequence_get(self.values, 2)?;
+        let content = heap.sequence_get(self.values, 3)?;
+        let source = heap.sequence_get(self.values, 4)?;
+        let text = if input.content().styled().markup().is_some() {
+            let plain = heap.sequence_get(self.values, 5)?;
+            super::super::rich_text::assemble(heap, source, plain)?
+        } else {
+            source
+        };
+        Ok([id, speaker, name, content, text])
     }
 }
-fn project_row(
+
+fn project_dialogue_row(
     builder: &mut Option<RowBuilder>,
     heap: &mut Heap,
     roots: Value,
-    input: RowInput<'_>,
+    line: &crate::DialogueLine,
     chunk: usize,
 ) -> Result<Option<Value>, AdapterError> {
     if builder.is_none() {
         *builder = Some(RowBuilder::new(heap, roots)?);
     }
-    let row = builder.as_mut().unwrap().row(heap, &input, chunk)?;
-    if row.is_some() {
-        heap.array_pop(roots)?;
-        *builder = None;
+    let row_builder = builder.as_mut().unwrap();
+    let input = RowInput::Dialogue(line);
+    if !row_builder.step_fields(heap, &input, chunk)? {
+        return Ok(None);
     }
-    Ok(row)
+    let [id, speaker, name, content, text] = row_builder.line_fields(heap, &input)?;
+    let row = record(
+        heap,
+        &[
+            ("id", id),
+            ("speaker_name", name),
+            ("text", text),
+            ("reveal", Value::int(line.reveal().visible_bytes.end as i64)),
+            ("speaker_id", speaker),
+            ("content_id", content),
+            ("ready", Value::bool(line.playback_complete())),
+            ("read", Value::bool(line.previously_read())),
+            ("advance_requested", Value::bool(line.advance_requested())),
+        ],
+        &[],
+    )?;
+    heap.array_pop(roots)?;
+    *builder = None;
+    Ok(Some(row))
+}
+
+fn project_history_row(
+    builder: &mut Option<RowBuilder>,
+    heap: &mut Heap,
+    roots: Value,
+    line: &crate::HistoryLine,
+    history: &mut history::History,
+    chunk: usize,
+) -> Result<Option<Value>, AdapterError> {
+    if builder.is_none() {
+        *builder = Some(RowBuilder::new(heap, roots)?);
+    }
+    let row_builder = builder.as_mut().unwrap();
+    let input = RowInput::History(line);
+    if !row_builder.step_fields(heap, &input, chunk)? {
+        return Ok(None);
+    }
+    if row_builder.media.is_none() {
+        let media = history.prepare_line_media(heap, line, chunk)?;
+        for value in media.roots() {
+            heap.array_push(row_builder.values, value)?;
+        }
+        row_builder.media = Some(media);
+    }
+    let media = row_builder.media.as_ref().unwrap();
+    if !media.step(heap, line, chunk)? {
+        return Ok(None);
+    }
+    let fields = row_builder.line_fields(heap, &input)?;
+    let row = history.line_record(heap, fields, media)?;
+    heap.array_pop(roots)?;
+    *builder = None;
+    Ok(Some(row))
 }

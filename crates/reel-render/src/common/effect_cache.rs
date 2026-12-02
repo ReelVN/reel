@@ -34,6 +34,7 @@ pub(crate) fn reserve(
 ) -> Result<BudgetTicket, GpuError> {
     pool.reserve(bytes as u64).map_err(|_| GpuError::Budget {
         domain: "effect pipeline metadata",
+        category: Some(pool.category()),
         requested: bytes as u64,
         available: limit.saturating_sub(pool.usage().bytes),
     })
@@ -42,8 +43,9 @@ fn grow<T>(values: &mut Vec<T>, pool: &BudgetPool, limit: u64) -> Result<BudgetT
     let capacity = values.capacity().saturating_mul(2).max(values.len() + 1);
     let bytes = capacity
         .checked_mul(size_of::<T>())
-        .ok_or(GpuError::Budget {
+        .ok_or_else(|| GpuError::Budget {
             domain: "effect pipeline metadata",
+            category: Some(pool.category()),
             requested: u64::MAX,
             available: limit.saturating_sub(pool.usage().bytes),
         })?;
@@ -55,6 +57,7 @@ fn grow<T>(values: &mut Vec<T>, pool: &BudgetPool, limit: u64) -> Result<BudgetT
         .resize((replacement.capacity() * size_of::<T>()) as u64)
         .map_err(|_| GpuError::Budget {
             domain: "effect pipeline metadata",
+            category: Some(pool.category()),
             requested: (replacement.capacity() * size_of::<T>()) as u64,
             available: limit.saturating_sub(pool.usage().bytes),
         })?;
@@ -119,6 +122,7 @@ impl<T: Clone> Cache<T> {
         )
         .map_err(|_| GpuError::Budget {
             domain: "effect pipeline metadata",
+            category: Some(pool.category()),
             requested: size_of::<Entry<T>>() as u64,
             available: limit.saturating_sub(pool.usage().bytes),
         })?;

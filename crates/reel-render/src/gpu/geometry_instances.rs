@@ -1,6 +1,7 @@
 //! Instance streams use the ordinary bounded pool and completion/remap lifecycle.
 use super::*;
 use crate::common::quad_instances::{Batch, INDICES, Template};
+use reel_core::budget::BudgetCategory;
 use wgpu::util::DeviceExt;
 
 impl Cache {
@@ -52,6 +53,7 @@ impl Cache {
             .reserve(bytes)
             .map_err(|_| GpuError::Budget {
                 domain: "geometry",
+                category: Some(BudgetCategory::Temporary),
                 requested: bytes,
                 available: limit.saturating_sub(local.transient.usage().bytes),
             })?;
@@ -63,6 +65,7 @@ impl Cache {
             .reserve(bytes)
             .map_err(|_| GpuError::Pressure {
                 domain: "geometry",
+                category: Some(BudgetCategory::Temporary),
                 requested: bytes,
                 available: limit.saturating_sub(budgets.transient.usage().bytes),
             })?;

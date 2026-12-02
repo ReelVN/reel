@@ -125,7 +125,7 @@ impl Context<'_> {
             self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
             self.ensure_sampled(&target.view);
             self.pipelines.composite(
-                &self.gpu.device,
+                self.gpu,
                 &mut self.encoder,
                 &backdrop,
                 super::super::pipeline::CompositeInputs {
@@ -143,11 +143,11 @@ impl Context<'_> {
                     source_origin: view.origin().map(|coordinate| -coordinate),
                     backdrop_origin: [0; 2],
                 },
-            );
+            )?;
         }
         self.ensure_sampled(&source.view);
         self.pipelines.composite(
-            &self.gpu.device,
+            self.gpu,
             &mut self.encoder,
             target,
             super::super::pipeline::CompositeInputs {
@@ -165,7 +165,7 @@ impl Context<'_> {
                 source_origin: view.origin(),
                 backdrop_origin: view.origin(),
             },
-        );
+        )?;
         self.recycle_target(backdrop)
     }
 }

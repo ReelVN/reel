@@ -89,7 +89,8 @@ struct Header {
     next_id: u64,
     native_entries: u64,
     native_resumes: u64,
-    native_null_publications: u64,
+    // Preserve the position of the retired diagnostic counter in snapshot v1.
+    _reserved_native_null_publications: u64,
     slices: u64,
     last_usage: SliceUsage,
     reactive_capture: Option<Value>,
@@ -298,7 +299,7 @@ impl VmCapture<'_> {
                         next_id: vm.next_id,
                         native_entries: vm.native_entries,
                         native_resumes: vm.native_resumes,
-                        native_null_publications: vm.native_null_publications,
+                        _reserved_native_null_publications: 0,
                         slices: vm.slices,
                         last_usage: vm.last_usage,
                         reactive_capture: vm.heap.snapshot_reactive_state().0,
@@ -596,7 +597,6 @@ impl VmRestore<'_> {
                 self.vm.next_id = header.next_id;
                 self.vm.native_entries = header.native_entries;
                 self.vm.native_resumes = header.native_resumes;
-                self.vm.native_null_publications = header.native_null_publications;
                 self.vm.slices = header.slices;
                 self.vm.last_usage = header.last_usage;
                 self.vm.heap.restore_reactive_state(

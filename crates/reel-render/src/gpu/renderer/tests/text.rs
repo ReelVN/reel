@@ -557,9 +557,9 @@ fn long_text_single_channel_atlas_submits_and_reuses_coverage() {
         .unwrap();
     renderer.poll().unwrap();
     let (shaders, variants) = if pipelines.bounded.is_some() {
-        (4, 31)
+        (4, 27)
     } else {
-        (2, 21)
+        (2, 17)
     };
     assert_eq!(
         renderer.pipelines.creations.snapshot(),

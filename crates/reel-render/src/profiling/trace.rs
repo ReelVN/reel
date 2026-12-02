@@ -24,9 +24,9 @@ pub const KNOWN_SOURCE_EXTENT: u32 = 1 << 2;
 pub const KNOWN_OUTPUT_EXTENT: u32 = 1 << 3;
 /// `scissor` is observed, including an explicitly empty rectangle.
 pub const KNOWN_SCISSOR: u32 = 1 << 4;
-/// `write_region` is observed; its area describes allowed writes, not shading.
+/// `write_region` is observed (allowed write bounds).
 pub const KNOWN_WRITE_REGION: u32 = 1 << 5;
-/// `store_region` is observed; it bounds allowed stores, not actual PBE traffic.
+/// `store_region` is observed (allowed store bounds).
 pub const KNOWN_STORE_REGION: u32 = 1 << 6;
 /// `valid_region` is observed as the scene's exclusive right/bottom limit.
 pub const KNOWN_VALID_REGION: u32 = 1 << 7;
@@ -40,7 +40,7 @@ pub const KNOWN_STRIDE: u32 = 1 << 10;
 pub const KNOWN_TARGET_FORMAT: u32 = 1 << 11;
 /// `storage_kind` is observed (1 linear, 2 tiled).
 pub const KNOWN_STORAGE_KIND: u32 = 1 << 12;
-/// `texture_bindings` is the issued texture-unit count, not fetch instructions.
+/// `texture_bindings` is the bound texture-unit count.
 pub const KNOWN_TEXTURE_BINDINGS: u32 = 1 << 13;
 
 /// Stable event categories in the version-1 diagnostic report.
@@ -125,9 +125,8 @@ impl TraceStatus {
     }
 }
 
-/// Fixed-size payload. Rectangles use x/y/width/height; unknown domains are
-/// identified by `known`, rather than interpreting zero as measured coverage.
-/// Target identities are opaque run-local owners, never SDK handles.
+/// Fixed-size payload. Rectangles use x/y/width/height; `known` marks populated
+/// fields and target identities are run-local opaque IDs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TraceData {
     /// Static operation/outcome label, written outside the measured operation.

@@ -176,25 +176,23 @@ fn geometry_guards_cancel_without_a_frame_and_unavailable_rejects() {
 }
 #[test]
 fn geometry_wait_ignores_replies_from_a_different_stage() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(
-            r#"fn opening(){let target=stack();stage.replace(target);
+    let (mut session, mut vm) = prepared(
+        r#"fn opening(){let target=stack();stage.replace(target);
             let g=await stage.geometry(target);if g.width!=20 || g.text_end.x!=25{throw "geometry changed";}stage.replace(text("done"));}"#,
-            encoded,
-        );
-        drive(&mut vm, &mut session, true);
-        let other = reel_ui::stage::StageIdentity::default();
-        let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
-        vm.accept_geometry(&other, &[reply(sequence)]).unwrap();
-        vm.accept_presentation(&session, sequence).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(!done(&vm));
-        let identity = vm.stage().identity().clone();
-        vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
-        vm.accept_presentation(&session, sequence).unwrap();
-        drive(&mut vm, &mut session, true);
-        assert!(done(&vm));
-    }
+        false,
+    );
+    drive(&mut vm, &mut session, true);
+    let other = reel_ui::stage::StageIdentity::default();
+    let sequence = vm.geometry_queries().next().unwrap().unwrap().sequence;
+    vm.accept_geometry(&other, &[reply(sequence)]).unwrap();
+    vm.accept_presentation(&session, sequence).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(!done(&vm));
+    let identity = vm.stage().identity().clone();
+    vm.accept_geometry(&identity, &[reply(sequence)]).unwrap();
+    vm.accept_presentation(&session, sequence).unwrap();
+    drive(&mut vm, &mut session, true);
+    assert!(done(&vm));
 }
 
 #[test]

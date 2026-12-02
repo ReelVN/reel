@@ -464,13 +464,6 @@ enum ReferenceTarget {
     Registered(Arc<SymbolReference>),
 }
 type PendingReferences = Vec<(TextRange, ReferenceTarget)>;
-fn reference_key(reference: &SymbolReference) -> (String, String, Option<String>) {
-    (
-        reference.module.clone(),
-        reference.version.clone(),
-        reference.export.clone(),
-    )
-}
 
 impl Api {
     /// Resolve a member from the same complete schema used by editor clients.
@@ -772,7 +765,7 @@ impl Api {
             .enumerate()
             .map(|(index, location)| {
                 (
-                    reference_key(location.declaration.symbol.reference.as_ref().unwrap()),
+                    location.declaration.symbol.reference.as_deref().unwrap(),
                     index,
                 )
             })
@@ -799,7 +792,7 @@ impl Api {
                     };
                     Some(Reference {
                         range,
-                        declaration: *targets.get(&reference_key(reference))?,
+                        declaration: *targets.get(reference.as_ref())?,
                     })
                 })
                 .collect();

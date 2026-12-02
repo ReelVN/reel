@@ -6,10 +6,10 @@ use std::{
 };
 
 fn temporary() -> tempfile::TempDir {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/reel-artifacts/format-tests");
-    fs::create_dir_all(&root).unwrap();
-    tempfile::tempdir_in(root).unwrap()
+    tempfile::Builder::new()
+        .prefix("reel-format-")
+        .tempdir()
+        .unwrap()
 }
 
 fn write(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {

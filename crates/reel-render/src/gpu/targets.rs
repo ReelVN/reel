@@ -115,6 +115,7 @@ impl Target {
         let bytes = (size_of::<EffectPin>() + 2 * size_of::<usize>()) as u64;
         let metadata = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
             domain: "feedback metadata",
+            category: Some(pool.category()),
             requested: bytes,
             available: pool.available_bytes(),
         })?;

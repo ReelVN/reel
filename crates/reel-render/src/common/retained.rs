@@ -411,6 +411,7 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
             if slots.storage.is_none() {
                 slots.storage = Some(pool.reserve(0).map_err(|_| GpuError::Pressure {
                     domain: "retained cache",
+                    category: Some(pool.category()),
                     requested: bytes as u64,
                     available: limit.saturating_sub(pool.usage().bytes),
                 })?);
@@ -422,6 +423,7 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
                 .resize((old + bytes) as u64)
                 .map_err(|_| GpuError::Pressure {
                     domain: "retained cache",
+                    category: Some(pool.category()),
                     requested: bytes as u64,
                     available: limit.saturating_sub(pool.usage().bytes),
                 })?;

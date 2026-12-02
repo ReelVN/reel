@@ -4,7 +4,7 @@ use super::{
     source_key, uri_path,
 };
 use crate::position::{Encoding, LineIndex};
-use aside_compiler::{SyntaxKind as K, TextRange, TextSize};
+use aside_compiler::{SyntaxKind as K, TextRange, TextSize, semantic::SymbolReference};
 use lsp_types::{Location, Position, Range, Uri};
 use std::{str::FromStr, sync::Arc};
 
@@ -132,7 +132,11 @@ impl Workspace {
             let declaration = self
                 .host
                 .declarations
-                .get(&(module.canonical_path.clone(), module.version.clone(), None))
+                .get(&SymbolReference {
+                    module: module.canonical_path.clone(),
+                    version: module.version.clone(),
+                    export: None,
+                })
                 .and_then(|declarations| declarations.first());
             return Some(ModuleTarget::Native(declaration));
         }

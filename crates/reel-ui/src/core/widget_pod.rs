@@ -1,11 +1,11 @@
 // Copyright 2018 the Xilem Authors and the Druid Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{any::TypeId, collections::HashSet};
+use std::any::TypeId;
 
 use kurbo::Affine;
 
-use crate::core::{PropertySet, PropertyStackId, Widget, WidgetId, WidgetTag, WidgetTagInner};
+use crate::core::{PropertySet, Widget, WidgetId};
 
 /// A container for one widget in the hierarchy.
 ///
@@ -38,12 +38,6 @@ pub struct NewWidget<W: ?Sized> {
     pub options: WidgetOptions,
     /// The properties the widget will be created with.
     pub properties: PropertySet,
-    /// The id of the cascading stack of properties that will be applied to this widget, if any.
-    pub property_stack_id: Option<PropertyStackId>,
-    /// The classes the widget will be created with.
-    pub classes: HashSet<String>,
-
-    pub(crate) tag: Option<WidgetTagInner>,
 }
 
 impl<W: Widget + ?Sized> std::fmt::Debug for WidgetPod<W> {
@@ -70,8 +64,6 @@ impl<W: Widget + ?Sized> std::fmt::Debug for NewWidget<W> {
             .field("widget_type", &self.widget.short_type_name())
             .field("id", &self.id)
             .field("options", &self.options)
-            .field("tag", &self.tag)
-            .field("classes", &self.classes)
             .finish_non_exhaustive()
     }
 }
@@ -114,9 +106,6 @@ impl<W: Widget> NewWidget<W> {
             action_type_name: std::any::type_name::<W::Action>(),
             options: WidgetOptions::default(),
             properties: PropertySet::default(),
-            property_stack_id: None,
-            classes: HashSet::new(),
-            tag: None,
         }
     }
 }
@@ -133,25 +122,7 @@ impl<W: Widget + ?Sized> NewWidget<W> {
             action_type_name: self.action_type_name,
             options: self.options,
             properties: self.properties,
-            property_stack_id: self.property_stack_id,
-            tag: self.tag,
-            classes: self.classes,
         }
-    }
-
-    /// Assigns the given [`WidgetTag`] to this widget.
-    ///
-    /// You can only add one widget with a given tag to the entire widget tree.
-    /// Trying to add another widget with the same tag will debug-panic or fail silently.
-    pub fn with_tag(mut self, tag: WidgetTag<W>) -> Self {
-        self.tag = Some(tag.inner);
-        self
-    }
-
-    /// Assigns the given erased [`WidgetTag`] to this widget.
-    pub fn with_erased_tag(mut self, tag: WidgetTag<dyn Widget>) -> Self {
-        self.tag = Some(tag.inner);
-        self
     }
 
     /// Applies the given [properties] to this widget.
@@ -175,28 +146,6 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     /// Sets the [`Affine`] transform for this widget.
     pub fn with_transform(mut self, transform: Affine) -> Self {
         self.options.transform = transform;
-        self
-    }
-
-    /// Assigns a [`PropertyStack`](crate::core::PropertyStack) to this widget.
-    pub fn with_property_stack(mut self, id: PropertyStackId) -> Self {
-        self.property_stack_id = Some(id);
-        self
-    }
-
-    /// Adds [class] to this widget.
-    ///
-    /// [class]: crate::doc::concepts#classes
-    pub fn with_class(mut self, class: &str) -> Self {
-        self.classes.insert(class.to_string());
-        self
-    }
-
-    /// Adds [classes] to this widget.
-    ///
-    /// [classes]: crate::doc::concepts#classes
-    pub fn with_classes(mut self, classes: impl IntoIterator<Item = String>) -> Self {
-        self.classes.extend(classes);
         self
     }
 

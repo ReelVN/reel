@@ -605,11 +605,9 @@ mod tests {
                 playback: RefCell::new(None),
             }))
             .unwrap();
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/reel-artifacts/save-media")
-                .join(format!("{}-{cancel}", std::process::id()));
+            let directory = tempfile::tempdir().unwrap();
             let service = crate::saves::SaveService::new(
-                Arc::new(crate::saves::DirectorySaves::new(path, 8 << 20)),
+                Arc::new(crate::saves::DirectorySaves::new(directory.path(), 8 << 20)),
                 QueueLimits {
                     max_requests: 1,
                     max_bytes: 8 << 20,

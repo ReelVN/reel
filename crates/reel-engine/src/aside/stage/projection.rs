@@ -360,35 +360,29 @@ impl StageBinding {
             first_update.into_iter().chain(remaining_updates)
         {
             let mut kind = kind;
-            let host = heap.import_handle(self.handles[&id].handle)?;
+            let binding = self.handles.get_mut(&id).unwrap();
+            let host = heap.import_handle(binding.handle)?;
+            let fields = heap.host_fields(host)?;
             text_input::project(heap, host, &mut kind)?;
-            text_input::project_queue(self.handles[&id].text_history.as_deref(), &mut kind);
+            text_input::project_queue(binding.text_history.as_deref(), &mut kind);
             if matches!(kind, NodeKind::Radio { .. }) {
-                let value = heap.import_handle(self.handles[&id].handle)?;
-                self.handles.get_mut(&id).unwrap().radio_option = Some(
-                    heap.table_entry(
-                        heap.host_fields(value)?,
-                        controls::RadioField::Option.index() as u32,
-                    )?
-                    .1,
+                binding.radio_option = Some(
+                    heap.table_entry(fields, controls::RadioField::Option.index() as u32)?
+                        .1,
                 );
             }
             if let Some((asset, skin)) = projected_image {
-                let binding = self.handles.get_mut(&id).unwrap();
                 binding.text_source = Some(asset);
                 self.projection_index.invalid |= binding.image_skin != skin;
                 binding.image_skin = skin;
             } else if matches!(kind, NodeKind::Text(_) | NodeKind::TextInput { .. }) {
-                let value = heap.import_handle(self.handles[&id].handle)?;
-                let source = heap.table_entry(heap.host_fields(value)?, 0)?.1;
-                self.handles.get_mut(&id).unwrap().text_source = Some(heap.handle(source)?);
+                let source = heap.table_entry(fields, 0)?.1;
+                binding.text_source = Some(heap.handle(source)?);
                 if matches!(kind, NodeKind::Text(_)) {
-                    self.handles.get_mut(&id).unwrap().text_listening =
-                        heap.table_entry(heap.host_fields(value)?, 1)?.1.tag() != ValueTag::Null;
+                    binding.text_listening = heap.table_entry(fields, 1)?.1.tag() != ValueTag::Null;
                 }
             }
             self.scene.update(id, kind, props)?;
-            let binding = self.handles.get_mut(&id).unwrap();
             self.projection_index.invalid |= binding.mask_source.map(|(handle, _)| handle)
                 != mask_source.map(|(handle, _)| handle)
                 || binding.effect_source.map(|(handle, _)| handle)
@@ -396,11 +390,10 @@ impl StageBinding {
             binding.fields_version = version;
             binding.projection_dirty = false;
             if let Some(cache) = &mut binding.overrides {
-                cache.accept(heap, heap.import_handle(binding.handle)?)?;
+                cache.accept(heap, host)?;
             }
             binding.mask_source = mask_source;
             binding.effect_source = effect_source;
-            let fields = heap.host_fields(heap.import_handle(binding.handle)?)?;
             let selected = overrides::selection(heap, host)?;
             binding.interaction_listening =
                 interaction::listening(heap, fields, binding.interaction_offset, selected)?;

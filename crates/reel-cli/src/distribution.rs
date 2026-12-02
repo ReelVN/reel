@@ -5,11 +5,12 @@ use reel_package::{
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
+use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
 };
 
@@ -19,6 +20,20 @@ pub(crate) mod desktop;
 mod vita;
 
 pub use vita::export_vita;
+
+fn read_config<T: DeserializeOwned>(project: &Path) -> io::Result<Option<T>> {
+    let path = project.join("distribution.toml");
+    crate::input::read_optional(&path)?
+        .map(|source| {
+            toml::from_str(&source).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{}: {error}", path.display()),
+                )
+            })
+        })
+        .transpose()
+}
 
 /// Resolve the content-addressed sidecars for a standalone ASB build.
 pub fn build_manifest(
@@ -39,6 +54,7 @@ pub fn build_manifest(
         resources: effects.map(name).transpose()?.into_iter().collect(),
         catalogs: catalogs.catalogs.clone(),
         loose: Some(LooseResources::Project),
+        vita_script_memory_mib: None,
     }))
 }
 
@@ -240,6 +256,11 @@ pub fn export(
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
 ) -> io::Result<(PathBuf, Exported)> {
+    let vita_script_memory_mib = if options.resource_target.as_str() == "vita" {
+        vita::script_memory_mib(&loaded.project_root)?
+    } else {
+        None
+    };
     let release = if artifact.profile == BuildProfile::Release
         && options.runtime.is_some()
         && let Some(target) = desktop::Target::resolve(options.resource_target.as_str())
@@ -281,6 +302,7 @@ pub fn export(
             .map(|runtime| (runtime, runtime_dir.as_path())),
         &output,
         &staging.join(data),
+        vita_script_memory_mib,
     )?;
     if let Some(release) = release {
         release.write(staging, icon, &mut result)?;
@@ -296,6 +318,7 @@ fn stage_export(
     runtime: Option<(&Runtime, &Path)>,
     output: &Path,
     staging: &Path,
+    vita_script_memory_mib: Option<NonZeroU32>,
 ) -> io::Result<Exported> {
     let target = &options.resource_target;
     let mut runtime_files = BTreeMap::new();
@@ -374,6 +397,7 @@ fn stage_export(
             resources: vec![],
             catalogs: catalogs.catalogs,
             loose: None,
+            vita_script_memory_mib,
         };
         let mut asset_bytes = 0;
         let release = artifact.profile == BuildProfile::Release;

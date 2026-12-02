@@ -262,7 +262,11 @@ fn predicted_fixed_image_survives_intrinsic_layout_before_viewport_demand() {
 #[test]
 fn dialogue_prefetch_reuses_matching_work_and_replaces_unrelated_stage_work() {
     use reel_core::{budget::QueueLimits, test_support::MemoryAssetIo};
-    let assets = Assets::with_adapters(Default::default(), |wake| {
+    let options = AssetOptions {
+        input_bytes: 128,
+        ..Default::default()
+    };
+    let assets = Assets::with_adapters(options, |wake| {
         let limits = QueueLimits {
             max_requests: 8,
             max_bytes: 1 << 20,
@@ -296,6 +300,15 @@ fn dialogue_prefetch_reuses_matching_work_and_replaces_unrelated_stage_work() {
     assert_eq!(images.pending.len(), 1);
     assert_eq!(images.pending[0].source, skin);
     assert_ne!(images.pending[0].id, skin_id);
+
+    images
+        .encoded
+        .insert("too-large".into(), vec![0; 128].into());
+    images.set_image_prediction(&["too-large".into()]);
+    assert!(images.poll().unwrap());
+    assert!(images.skipped.contains("too-large"));
+    assert_eq!(images.pending.len(), 1);
+    assert_eq!(images.pending[0].source, skin);
 }
 
 #[test]

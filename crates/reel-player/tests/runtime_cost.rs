@@ -78,8 +78,12 @@ fn distribution_startup_cost_inner() {
     let started = Instant::now();
     let mut story = reel_player::distribution::story_from_package(loaded.package).unwrap();
     #[cfg(feature = "profiling")]
-    let mut renderer = std::env::var_os("REEL_PROFILE_RENDERER")
-        .map(|_| render::Probe::new(&story.effects, &mut loaded.loose));
+    let render_overlay =
+        std::env::var_os("REEL_PROFILE_RENDERER").map(|_| tempfile::tempdir().unwrap());
+    #[cfg(feature = "profiling")]
+    let mut renderer = render_overlay
+        .as_ref()
+        .map(|directory| render::Probe::new(&story.effects, &mut loaded.loose, directory.path()));
     let assets =
         reel_player::assets::Assets::packaged(Default::default(), loaded.packages, loaded.loose)
             .unwrap();
@@ -147,11 +151,10 @@ fn distribution_startup_cost_inner() {
         started.elapsed().as_millis(),
         session.adapter().vm().heap().budget_usage().charged_bytes(),
     );
+    let save_directory = tempfile::tempdir().unwrap();
     let saves = reel_player::saves::SaveService::new(
         std::sync::Arc::new(reel_player::saves::DirectorySaves::new(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/reel-artifacts/vita-performance/profile-saves")
-                .join(std::process::id().to_string()),
+            save_directory.path(),
             64 << 20,
         )),
         reel_core::budget::QueueLimits {

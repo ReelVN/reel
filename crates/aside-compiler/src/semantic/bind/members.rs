@@ -352,7 +352,7 @@ impl Binder<'_> {
             conditional: ctx.conditional || optional || chain,
             named_callee,
         };
-        let mut actual_ctx = ctx.clone();
+        let mut actual_ctx = *ctx;
         if optional || chain {
             actual_ctx.conditional = true;
         }

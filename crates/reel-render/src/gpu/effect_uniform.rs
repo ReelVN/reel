@@ -2,6 +2,7 @@
 use super::{
     Gpu, GpuError, effect::Compiled, renderer::Budgets, resources::Image, targets::Target,
 };
+use reel_core::budget::BudgetCategory;
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use std::{
     num::NonZeroU64,
@@ -269,6 +270,7 @@ impl Cache {
         if self.1.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(GpuError::Budget {
                 domain: "transient",
+                category: Some(BudgetCategory::Temporary),
                 requested: 0,
                 available: 0,
             });
@@ -309,6 +311,7 @@ impl Cache {
                         .reserve(bytes)
                         .map_err(|_| GpuError::Pressure {
                             domain: "transient",
+                            category: Some(BudgetCategory::Temporary),
                             requested: bytes,
                             available: gpu
                                 .limits
@@ -351,6 +354,7 @@ impl Cache {
                 .reserve(slot._ticket.bytes())
                 .map_err(|_| GpuError::Budget {
                     domain: "transient",
+                    category: Some(BudgetCategory::Temporary),
                     requested: slot._ticket.bytes(),
                     available: gpu
                         .limits

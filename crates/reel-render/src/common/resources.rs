@@ -278,12 +278,14 @@ impl UploadScratch {
             if bytes as u64 > limit {
                 return Err(GpuError::Budget {
                     domain: "image upload scratch",
+                    category: Some(pool.category()),
                     requested: bytes as u64,
                     available: limit,
                 });
             }
             let ticket = pool.reserve(bytes as u64).map_err(|_| GpuError::Pressure {
                 domain: "image upload scratch",
+                category: Some(pool.category()),
                 requested: bytes as u64,
                 available: limit.saturating_sub(pool.usage().bytes),
             })?;
@@ -484,7 +486,7 @@ pub(crate) fn rgba8_linear_u8(
 
 #[cfg(any(feature = "wgpu", test))]
 pub(crate) struct Rgba8LinearF16 {
-    colors: &'static [[u16; 256]; 256],
+    colors: Option<&'static [[u16; 256]; 256]>,
     alpha: &'static [u16; 256],
 }
 
@@ -506,11 +508,6 @@ impl Rgba8LinearF16 {
                         .map(|channel| half::f16::from_f32(channel * normalized[alpha]).to_bits())
                 });
             }
-            if encoding == ColorEncoding::Linear {
-                let mut colors = [*NORMALIZED_F16; 256];
-                colors[0] = [0; 256];
-                return colors;
-            }
             // Encoded premultiplied sRGB has to unpremultiply before the
             // nonlinear transfer, so retain the scalar conversion here.
             std::array::from_fn(|alpha| {
@@ -530,16 +527,15 @@ impl Rgba8LinearF16 {
             LazyLock::new(|| table(ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied));
         static LINEAR: LazyLock<[[u16; 256]; 256]> =
             LazyLock::new(|| table(ColorEncoding::Linear, ImageAlphaType::Alpha));
-        static LINEAR_PREMULTIPLIED: LazyLock<[[u16; 256]; 256]> =
-            LazyLock::new(|| table(ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied));
         Self {
             colors: match (encoding, alpha_type) {
-                (ColorEncoding::Srgb, ImageAlphaType::Alpha) => &SRGB,
-                (ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied) => &SRGB_PREMULTIPLIED,
-                (ColorEncoding::Linear, ImageAlphaType::Alpha) => &LINEAR,
-                (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => {
-                    &LINEAR_PREMULTIPLIED
+                (ColorEncoding::Srgb, ImageAlphaType::Alpha) => Some(&SRGB),
+                (ColorEncoding::Srgb, ImageAlphaType::AlphaPremultiplied) => {
+                    Some(&SRGB_PREMULTIPLIED)
                 }
+                (ColorEncoding::Linear, ImageAlphaType::Alpha) => Some(&LINEAR),
+                // Premultiplied linear channels already contain the alpha.
+                (ColorEncoding::Linear, ImageAlphaType::AlphaPremultiplied) => None,
             },
             alpha: &NORMALIZED_F16,
         }
@@ -547,12 +543,17 @@ impl Rgba8LinearF16 {
 
     #[inline]
     pub(crate) fn convert(&self, rgba: &[u8]) -> [u16; 4] {
-        let colors = &self.colors[rgba[3] as usize];
+        let alpha = rgba[3] as usize;
+        let colors = match self.colors {
+            Some(colors) => &colors[alpha],
+            None if alpha == 0 => return [0; 4],
+            None => self.alpha,
+        };
         [
             colors[rgba[0] as usize],
             colors[rgba[1] as usize],
             colors[rgba[2] as usize],
-            self.alpha[rgba[3] as usize],
+            self.alpha[alpha],
         ]
     }
 }

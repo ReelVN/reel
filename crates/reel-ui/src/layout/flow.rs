@@ -29,7 +29,7 @@ pub fn is_flow(kind: &NodeKind) -> bool {
     )
 }
 
-/// Measure one axis without storing a second tree or per-node algorithm cache.
+/// Measure one axis directly over the stage tree without auxiliary layout caches.
 pub fn measure_flow(
     kind: &NodeKind,
     props: &NodeProps,

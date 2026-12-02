@@ -269,10 +269,8 @@ impl DecodedSound {
         Duration::from_secs_f64(seconds)
     }
     pub(crate) fn volume_db(&self) -> f32 {
-        match self.data.settings.volume {
-            reel_audio::Value::Fixed(value) => value.0,
-            _ => unreachable!("decoded sounds use fixed initial volume"),
-        }
+        let reel_audio::Value::Fixed(value) = self.data.settings.volume;
+        value.0
     }
     /// Loop the decoded region using Kira's transport, without duplicating PCM.
     pub fn looping(mut self) -> Self {
@@ -486,10 +484,6 @@ impl KiraMixer {
             backend_settings: (format.sample_rate_hz, signal.clone(), renderer_credit),
             capacities: reel_audio::Capacities {
                 sub_track_capacity: AudioGroup::ALL.len(),
-                send_track_capacity: 0,
-                clock_capacity: 0,
-                modulator_capacity: 0,
-                listener_capacity: 0,
             },
             main_track_builder: MainTrackBuilder::new().sound_capacity(0),
             internal_buffer_size: limits.internal_buffer_frames,

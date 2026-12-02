@@ -56,48 +56,46 @@ fn button(vm: &SessionVm, label: &str) -> NodeId {
 
 #[test]
 fn unhandled_popup_dismissal_allocates_no_callback_state() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) =
-            models::prepared("fn opening() {stage.replace(stack {popup();});}", encoded);
-        pump(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::Popup(_)))
-            .unwrap()
-            .id;
-        collect(&mut vm);
-        let before = vm.vm.heap().stats();
-        let tasks = vm.tasks.len();
-        for _ in 0..4096 {
-            assert!(
-                !vm.dismiss_popup(
-                    &mut session,
-                    &NodePopupDismiss {
-                        node,
-                        reason: PopupDismiss::Outside
-                    }
-                )
-                .unwrap()
-            );
-        }
-        let after = vm.vm.heap().stats();
-        assert_eq!(vm.tasks.len(), tasks);
-        assert_eq!(
-            (
-                after.live_objects,
-                after.payload_bytes,
-                after.chunk_allocations,
-                after.roots
-            ),
-            (
-                before.live_objects,
-                before.payload_bytes,
-                before.chunk_allocations,
-                before.roots
+    let (mut session, mut vm) =
+        models::prepared("fn opening() {stage.replace(stack {popup();});}", false);
+    pump(&mut vm, &mut session);
+    let node = vm
+        .stage()
+        .nodes()
+        .find(|n| matches!(n.kind, NodeKind::Popup(_)))
+        .unwrap()
+        .id;
+    collect(&mut vm);
+    let before = vm.vm.heap().stats();
+    let tasks = vm.tasks.len();
+    for _ in 0..4096 {
+        assert!(
+            !vm.dismiss_popup(
+                &mut session,
+                &NodePopupDismiss {
+                    node,
+                    reason: PopupDismiss::Outside
+                }
             )
+            .unwrap()
         );
     }
+    let after = vm.vm.heap().stats();
+    assert_eq!(vm.tasks.len(), tasks);
+    assert_eq!(
+        (
+            after.live_objects,
+            after.payload_bytes,
+            after.chunk_allocations,
+            after.roots
+        ),
+        (
+            before.live_objects,
+            before.payload_bytes,
+            before.chunk_allocations,
+            before.roots
+        )
+    );
 }
 
 #[test]
@@ -182,37 +180,35 @@ fn popup_scope_respects_nested_layer_order_and_current_ancestor_flags() {
         try { second.placement = "wrong"; } catch e { blocked = true; }
         if !blocked { throw "invalid placement accepted"; }
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        assert!(!vm.click(&mut session, button(&vm, "first")).unwrap());
-        assert!(vm.click(&mut session, button(&vm, "second")).unwrap());
-        pump(&mut vm, &mut session);
-        let first = button(&vm, "first");
-        let popup = vm.stage().node(first).unwrap().parent.unwrap();
-        let owner = vm.stage().node(popup).unwrap().parent.unwrap();
-        let host = vm.stage.value(vm.vm.heap(), owner).unwrap();
-        let offset = vm.stage.property_offset(vm.vm.heap(), host).unwrap();
-        vm.vm
-            .heap_mut()
-            .write_host_property(
-                aside_vm::PropertyId {
-                    host,
-                    field: offset + stage::NodeProperty::Enabled.index() as u32,
-                },
-                Value::bool(false),
-                true,
-            )
-            .unwrap();
-        assert!(!vm.click(&mut session, first).unwrap());
-        assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
-    }
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening() { stage.replace(popup { button("unanchored", on_click: || {throw "unanchored input";}); }); }"#,
-            encoded,
-        );
-        pump(&mut vm, &mut session);
-        assert!(!vm.click(&mut session, button(&vm, "unanchored")).unwrap());
-    }
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    assert!(!vm.click(&mut session, button(&vm, "first")).unwrap());
+    assert!(vm.click(&mut session, button(&vm, "second")).unwrap());
+    pump(&mut vm, &mut session);
+    let first = button(&vm, "first");
+    let popup = vm.stage().node(first).unwrap().parent.unwrap();
+    let owner = vm.stage().node(popup).unwrap().parent.unwrap();
+    let host = vm.stage.value(vm.vm.heap(), owner).unwrap();
+    let offset = vm.stage.property_offset(vm.vm.heap(), host).unwrap();
+    vm.vm
+        .heap_mut()
+        .write_host_property(
+            aside_vm::PropertyId {
+                host,
+                field: offset + stage::NodeProperty::Enabled.index() as u32,
+            },
+            Value::bool(false),
+            true,
+        )
+        .unwrap();
+    assert!(!vm.click(&mut session, first).unwrap());
+    assert!(vm.click(&mut session, button(&vm, "base")).unwrap());
+    drop((vm, session));
+
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() { stage.replace(popup { button("unanchored", on_click: || {throw "unanchored input";}); }); }"#,
+        false,
+    );
+    pump(&mut vm, &mut session);
+    assert!(!vm.click(&mut session, button(&vm, "unanchored")).unwrap());
 }

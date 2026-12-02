@@ -1,7 +1,6 @@
-//! Bounded effect-work attribution for profiling builds. Counts describe issued
-//! drawing work, including retries, rather than GPU completion or shaded pixels.
-//! Producers never allocate, wait for a lock, or write logs. A full table or a
-//! concurrent drain drops an observation and increments the reported loss count.
+//! Bounded effect-work attribution for profiling builds.
+//! Counts record issued drawing work (including retries) in lock-free fixed
+//! storage; dropped samples increment the reported loss count.
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},

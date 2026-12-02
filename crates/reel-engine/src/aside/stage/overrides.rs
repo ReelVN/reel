@@ -1,4 +1,4 @@
-//! Scope-owned property layers. Selection changes never write the base property.
+//! Scope-owned property override layers applied dynamically over base node properties.
 use super::*;
 use aside_vm::HeapReservation;
 

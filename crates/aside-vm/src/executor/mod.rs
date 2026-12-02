@@ -576,7 +576,7 @@ pub struct Vm {
     init_symbol: Option<SymbolId>,
     globals: RootRangeToken,
     constants: RootRangeToken,
-    constant_cache: ChargedVec<Value>,
+    constant_cache: ChargedVec<Option<crate::slots::HeapKey>>,
     member_hints: member_hints::MemberHints,
     table_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
@@ -591,7 +591,6 @@ pub struct Vm {
     script_binding_hits: u64,
     script_binding_misses: u64,
     native_resumes: u64,
-    native_null_publications: u64,
     slices: u64,
     cumulative_instructions: u64,
     cumulative_work: u64,
@@ -605,9 +604,9 @@ pub struct Vm {
     execution_counts: execution_counts::State,
     #[cfg(feature = "profiling")]
     step_costs: step_costs::State,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
+    #[cfg(test)]
     value_entry_transactions: u64,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
+    #[cfg(test)]
     value_entry_receivers: u64,
 }
 mod body_operations;
@@ -703,7 +702,6 @@ impl Vm {
             script_binding_hits: self.script_binding_hits,
             script_binding_misses: self.script_binding_misses,
             native_resumes: self.native_resumes,
-            native_null_publications: self.native_null_publications,
             slices: self.slices,
             cumulative_instructions: self.cumulative_instructions,
             cumulative_work: self.cumulative_work,
@@ -711,9 +709,9 @@ impl Vm {
             compact_derived_starts: self.compact_derived_starts,
             derived_outputs: self.derived_outputs,
             compact_derived_outputs: self.compact_derived_outputs,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
+            #[cfg(test)]
             value_entry_transactions: self.value_entry_transactions,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
+            #[cfg(test)]
             value_entry_receivers: self.value_entry_receivers,
             usage: self.last_usage,
             heap: self.heap.stats(),
@@ -1129,9 +1127,6 @@ impl Vm {
                 scalars::ScalarStep::Done => continue,
                 scalars::ScalarStep::Budget => return Ok(RunOutcome::BudgetYield(m.usage)),
                 scalars::ScalarStep::General | scalars::ScalarStep::Body(_) => {}
-                scalars::ScalarStep::Preparation | scalars::ScalarStep::NamedRead => {
-                    unreachable!("non-Body Script phases execute in script_execution_block")
-                }
             }
             #[cfg(feature = "profiling")]
             self.step_costs.begin_fallback();

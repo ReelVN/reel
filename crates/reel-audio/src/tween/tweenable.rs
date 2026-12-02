@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use glam::{Quat, Vec3};
-
 /// A trait for types that can be smoothly interpolated.
 pub trait Tweenable: Copy {
 	/// Returns an linearly interpolated value between `a` and `b`.
@@ -22,18 +20,6 @@ impl Tweenable for f32 {
 impl Tweenable for f64 {
 	fn interpolate(a: Self, b: Self, amount: f64) -> Self {
 		a + (b - a) * amount
-	}
-}
-
-impl Tweenable for Vec3 {
-	fn interpolate(a: Self, b: Self, amount: f64) -> Self {
-		a + (b - a) * amount as f32
-	}
-}
-
-impl Tweenable for Quat {
-	fn interpolate(a: Self, b: Self, amount: f64) -> Self {
-		a.slerp(b, amount as f32)
 	}
 }
 

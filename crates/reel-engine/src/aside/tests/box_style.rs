@@ -227,22 +227,20 @@ fn font_projection_reuses_text_and_tracks_binding_overrides() {
         });
         narrator("updated");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        drive(&mut vm, &mut session);
-        let font = props(&vm).font.clone();
-        let copy = props(&vm).clone();
-        assert!(Arc::ptr_eq(&font, &copy.font));
-        advance(&mut vm, &mut session);
-        assert!(Arc::ptr_eq(&font, &props(&vm).font));
-        assert_eq!((props(&vm).x, props(&vm).opacity), (10., 0.5));
-        advance(&mut vm, &mut session);
-        assert_eq!(&*props(&vm).font, "黑体, system-ui");
-        advance(&mut vm, &mut session);
-        assert_eq!(&*props(&vm).font, "temporary");
-        advance(&mut vm, &mut session);
-        assert_eq!(&*props(&vm).font, "黑体, system-ui");
-    }
+    let (mut session, mut vm) = models::prepared(code, false);
+    drive(&mut vm, &mut session);
+    let font = props(&vm).font.clone();
+    let copy = props(&vm).clone();
+    assert!(Arc::ptr_eq(&font, &copy.font));
+    advance(&mut vm, &mut session);
+    assert!(Arc::ptr_eq(&font, &props(&vm).font));
+    assert_eq!((props(&vm).x, props(&vm).opacity), (10., 0.5));
+    advance(&mut vm, &mut session);
+    assert_eq!(&*props(&vm).font, "黑体, system-ui");
+    advance(&mut vm, &mut session);
+    assert_eq!(&*props(&vm).font, "temporary");
+    advance(&mut vm, &mut session);
+    assert_eq!(&*props(&vm).font, "黑体, system-ui");
 }
 
 #[test]

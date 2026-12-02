@@ -20,6 +20,15 @@ pub mod encode;
 mod idle;
 mod maintenance;
 mod mixer;
+#[cfg(any(
+    test,
+    feature = "test-support",
+    all(feature = "vita-output", target_os = "vita"),
+    all(
+        feature = "cpal-output",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    )
+))]
 mod output;
 mod pcm;
 mod worker_event;
@@ -29,7 +38,18 @@ pub use mixer::{
     DecodeLimits, DecodedSound, DecodedSoundRequest, KiraMixer, MixerLimits, Playback,
     ReclaimProgress,
 };
-pub use output::{OfflineOutput, UnderrunSignal, bounded_pcm_queue};
+#[cfg(any(test, feature = "test-support"))]
+pub use output::OfflineOutput;
+#[cfg(any(
+    test,
+    feature = "test-support",
+    all(feature = "vita-output", target_os = "vita"),
+    all(
+        feature = "cpal-output",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    )
+))]
+pub use output::{UnderrunSignal, bounded_pcm_queue};
 pub use pcm::DeviceSample;
 
 #[cfg(all(feature = "vita-output", target_os = "vita"))]

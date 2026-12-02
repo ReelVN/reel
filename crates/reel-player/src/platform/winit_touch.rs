@@ -1,4 +1,4 @@
-//! Native handles stay here; UI receives only portable pointer events.
+//! Winit touch-to-pointer translation.
 use reel_ui::{core::*, dpi::PhysicalPosition};
 use winit::event::{DeviceId, Touch, TouchPhase};
 

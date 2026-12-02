@@ -3,6 +3,7 @@ use super::{GpuError, native, programs, replay::Context, resources::Target};
 #[cfg(feature = "profiling")]
 use crate::common::scissor::Scissor;
 use crate::common::{effect_cache, effect_plan};
+use reel_core::budget::BudgetCategory;
 use reel_core::budget::BudgetPool;
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
@@ -139,6 +140,7 @@ impl Context<'_> {
             .reserve(bytes)
             .map_err(|_| GpuError::Budget {
                 domain: "offscreen targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: bytes,
                 available: self
                     .limits

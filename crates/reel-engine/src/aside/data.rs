@@ -10,8 +10,8 @@ use std::{collections::HashMap, sync::Arc};
 mod bindings;
 mod typed;
 pub use typed::{
-    LogicalReference, LogicalReferences, NoReferences, TypedCapture, TypedDataError, TypedDocument,
-    TypedRestore,
+    GraphInspection, LogicalReference, LogicalReferences, NoReferences, TypedCapture,
+    TypedDataError, TypedDocument, TypedRestore,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

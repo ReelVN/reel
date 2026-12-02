@@ -3,7 +3,7 @@
 use super::*;
 mod scalar_entry;
 #[cfg(test)]
-mod tests;
+mod value_entry_tests;
 
 pub(super) fn is_preparation(phase: &ScriptPhase) -> bool {
     matches!(

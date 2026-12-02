@@ -168,7 +168,7 @@ impl_context_method!(
             fn remove_node(
                 global_state: &mut RenderRootState,
                 parent_state: &mut WidgetState,
-                property_arena: &PropertyArena,
+                default_properties: &DefaultProperties,
                 view: crate::app::GeometryView<'_>,
                 node: ArenaMut<'_, WidgetArenaNode>,
             ) {
@@ -186,12 +186,10 @@ impl_context_method!(
                         && global_state.pointer.pointer_capture_terminal_delivered != Some(state.id)
                     {
                         global_state.pointer.pointer_capture_terminal_delivered = Some(state.id);
-                        let stack = property_arena.get(state.property_stack_id, widget_type_id);
+                        let stack = default_properties.stack_for_widget(widget_type_id);
                         let mut props = PropertiesMut {
                             local: &mut node.item.properties,
-                            default_map: property_arena
-                                .default_properties
-                                .for_widget(widget_type_id),
+                            default_map: default_properties.for_widget(widget_type_id),
                             stack,
                             class_set: &node.item.class_set,
                         };
@@ -202,7 +200,7 @@ impl_context_method!(
                                 global_state,
                                 widget_state: state,
                                 children: children.reborrow_mut(),
-                                property_arena,
+                                default_properties,
                                 target,
                                 allow_pointer_capture: false,
                                 is_handled: false,
@@ -239,7 +237,7 @@ impl_context_method!(
                         );
                     };
 
-                    remove_node(global_state, state, property_arena, view, node);
+                    remove_node(global_state, state, default_properties, view, node);
                 }
 
                 // If we remove the focus anchor, its parent becomes the anchor.
@@ -279,7 +277,7 @@ impl_context_method!(
             remove_node(
                 self.global_state,
                 self.widget_state,
-                self.property_arena,
+                self.default_properties,
                 match self.geometry {
                     crate::app::ContextGeometry::Live => source.borrow(),
                     crate::app::ContextGeometry::Presented { view, .. } => {
@@ -327,28 +325,6 @@ impl_context_method!(
             self.widget_state.transform = transform;
             self.widget_state.transform_changed = true;
             self.widget_state.needs_compose = true;
-        }
-
-        /// Adds a string to this widget's [class set].
-        ///
-        /// Changes will be applied in the next update pass and may affect property resolution.
-        ///
-        /// [class]: crate::doc::concepts#classes
-        pub fn add_class(&mut self, class: &str) {
-            self.widget_state.class_diff.add(class);
-            self.widget_state.request_update_props = true;
-            self.widget_state.needs_update_props = true;
-        }
-
-        /// Removes a string from this widget's [class set].
-        ///
-        /// Changes will be applied in the next update pass and may affect property resolution.
-        ///
-        /// [class]: crate::doc::concepts#classes
-        pub fn remove_class(&mut self, class: &str) {
-            self.widget_state.class_diff.remove(class);
-            self.widget_state.request_update_props = true;
-            self.widget_state.needs_update_props = true;
         }
     }
 );
@@ -419,7 +395,6 @@ impl_context_method!(
         /// The callbacks will be run in the order they were submitted during the mutate pass.
         pub fn mutate_later(
             &mut self,
-            // TODO - Use WidgetTag instead?
             target: WidgetId,
             f: impl FnOnce(WidgetMut<'_, dyn Widget>) + Send + 'static,
         ) {
@@ -443,7 +418,7 @@ impl_context_method!(
                 parent_widget_state: self.widget_state,
                 widget_state: &mut node_mut.item.state,
                 children: node_mut.children,
-                property_arena: self.property_arena,
+                default_properties: self.default_properties,
             };
 
             let widget = Child::from_dyn(&*node_mut.item.widget).unwrap();
@@ -476,7 +451,7 @@ impl_context_method!(
                 parent_widget_state: self.widget_state,
                 widget_state: &mut node_mut.item.state,
                 children: node_mut.children,
-                property_arena: self.property_arena,
+                default_properties: self.default_properties,
             };
 
             let widget = Child::from_dyn_mut(&mut *node_mut.item.widget).unwrap();
@@ -806,9 +781,6 @@ impl RegisterCtx<'_> {
             id,
             options,
             properties,
-            property_stack_id,
-            classes,
-            tag,
             action_type,
             #[cfg(debug_assertions)]
             action_type_name,
@@ -827,30 +799,15 @@ impl RegisterCtx<'_> {
             widget.short_type_name(),
             options,
             action_type,
-            property_stack_id,
             #[cfg(debug_assertions)]
             action_type_name,
         );
-
-        if let Some(tag) = tag {
-            let entry = self.global_state.widget_tags.entry(tag);
-
-            let Entry::Vacant(vacant_entry) = entry else {
-                debug_panic!("Tag '{tag}' already exists in the widget tree");
-                return;
-            };
-
-            vacant_entry.insert(id);
-        }
 
         let node = WidgetArenaNode {
             widget: widget.as_box_dyn(),
             state,
             properties,
-            class_set: ClassSet {
-                classes,
-                ..ClassSet::default()
-            },
+            class_set: ClassSet::default(),
         };
         self.children.insert(id, node);
         self.global_state.registered_widgets += 1;

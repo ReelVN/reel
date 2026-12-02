@@ -30,7 +30,6 @@ use reel_ui::{
     stage::NodeKind,
 };
 use std::{
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -226,7 +225,11 @@ impl Screen {
                 size: PhysicalSize::new(800, 600),
                 scale_factor: 1.,
                 default_font: Some(reel_ui::peniko::Blob::new(Arc::new(
-                    include_bytes!("../../tests/fixtures/font-weight/400.ttf").to_vec(),
+                    include_bytes!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../tests/fixtures/font-weight/400.ttf"
+                    ))
+                    .to_vec(),
                 ))),
             },
         );
@@ -337,18 +340,9 @@ pub(super) fn has_text(runtime: &StoryRuntime, expected: &str) {
 }
 
 fn save_flow(rows: usize, report: bool) {
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/save-flow")
-        .join(format!(
-            "{}-{rows}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    let folder = tempfile::tempdir().unwrap();
     let storage = Arc::new(MeasuredStorage {
-        directory: DirectorySaves::new(&folder, 256 << 20),
+        directory: DirectorySaves::new(folder.path(), 256 << 20),
         spans: Mutex::new(Vec::with_capacity(2)),
         data_writes: AtomicUsize::new(0),
     });
@@ -430,7 +424,7 @@ fn save_flow(rows: usize, report: bool) {
     let save_elapsed = save_start.elapsed();
     has_text(&runtime, "resumes=1 restored=false clicks=0 done=false");
     assert_eq!(storage.data_writes.load(Ordering::Relaxed), 1);
-    let slot_bytes = std::fs::read_dir(&folder)
+    let slot_bytes = std::fs::read_dir(folder.path())
         .unwrap()
         .map(|e| e.unwrap())
         .find(|e| e.path().extension().is_some_and(|s| s == "save"))
@@ -493,7 +487,7 @@ fn save_flow(rows: usize, report: bool) {
     assert_eq!(storage.data_writes.load(Ordering::Relaxed), 1);
     storage.delete("slot").unwrap();
     storage.delete_data("proof").unwrap();
-    std::fs::remove_dir(folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
 #[test]
@@ -533,17 +527,8 @@ fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
     );
     let mut results = Vec::new();
     for with_deadline in [false, true] {
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/save-capture-deadline")
-            .join(format!(
-                "{}-{with_deadline}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+        let folder = tempfile::tempdir().unwrap();
+        let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
         let driver = AsideSessionUi::from_source(
             Session::new(SessionId(92), Epoch(1)).unwrap(),
             &source,
@@ -638,7 +623,7 @@ fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
         }
         assert!(runtime.close_complete());
         storage.delete("slot").unwrap();
-        std::fs::remove_dir(folder).unwrap();
+        assert!(folder.path().read_dir().unwrap().next().is_none());
     }
     assert!(results[0].0 > 20, "exercise a multi-slice persistent graph");
     assert!(

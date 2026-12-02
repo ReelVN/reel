@@ -48,7 +48,7 @@ fn physical_pcm_deallocation_precedes_owner_retirement_evidence() {
 
 #[test]
 fn pcm_controls_and_rate_resampling_remain_allocation_free() {
-    run_probe("pcm_probe", &["--features", "decode"]);
+    run_probe("pcm_probe", &["--features", "decode,test-support"]);
 }
 
 fn run_probe(name: &str, features: &[&str]) {
@@ -58,10 +58,13 @@ fn run_probe(name: &str, features: &[&str]) {
     let _build = BUILD.lock().unwrap();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().unwrap().parent().unwrap();
-    let artifacts = root.join("target/reel-artifacts").join(name);
-    std::fs::create_dir_all(&artifacts).unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    let nested_target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| artifacts.path().join("cargo"));
     let build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .current_dir(root)
+        .env("CARGO_TARGET_DIR", nested_target)
         .args([
             "build",
             "-p",
@@ -83,11 +86,9 @@ fn run_probe(name: &str, features: &[&str]) {
     let messages = String::from_utf8(build.stdout).unwrap();
     let media = rlib(&messages, "reel_media");
     let core = rlib(&messages, "reel_core");
-    let executable = artifacts.join(format!(
-        "{name}-{}{}",
-        std::process::id(),
-        std::env::consts::EXE_SUFFIX
-    ));
+    let executable = artifacts
+        .path()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let compile = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .current_dir(root)
         .args(["--edition", "2024"])
@@ -111,7 +112,6 @@ fn run_probe(name: &str, features: &[&str]) {
         .current_dir(root)
         .output()
         .unwrap();
-    std::fs::write(artifacts.join("latest.log"), &run.stdout).unwrap();
     assert!(
         run.status.success(),
         "allocator probe failed:\n{}\n{}",

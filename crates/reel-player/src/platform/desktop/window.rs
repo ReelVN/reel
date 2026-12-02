@@ -258,11 +258,10 @@ impl State {
             color_encoding: reel_ui::resources::ColorEncoding::Srgb,
             alpha_mode: AlphaMode::Opaque,
         };
-        eprintln!(
-            "adapter={:?}; quality={:?}",
-            gpu.adapter.get_info(),
-            gpu.quality([size.width.max(1), size.height.max(1)])?
-        );
+        let quality = gpu.quality([size.width.max(1), size.height.max(1)])?;
+        if crate::player::diagnostic_trace() {
+            eprintln!("adapter={:?}; quality={quality:?}", gpu.adapter.get_info());
+        }
         let mut backend = WgpuBackend::new(gpu, surface);
         let mut host = WinitHost::new(window.clone()).with_event_wake(wake);
         if let Some(options) = options {

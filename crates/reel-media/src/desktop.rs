@@ -1,5 +1,5 @@
 use crate::{
-    output::{Callback, DrivenOutput, Driver, output_methods},
+    output::{Callback, DrivenOutput, Driver, negotiate, output_methods},
     *,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};

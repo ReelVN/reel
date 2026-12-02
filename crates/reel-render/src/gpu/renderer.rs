@@ -79,30 +79,12 @@ fn pressured_usage(cause: &GpuError, usage: Usage) -> Option<u64> {
         BudgetCategory::Offscreen => Some(usage.targets),
         BudgetCategory::GpuResource => Some(usage.resources),
         BudgetCategory::Temporary => Some(usage.transient),
-        _ => unreachable!("renderer pressure uses its three allocation domains"),
+        _ => None,
     }
 }
 fn pressure_pool(cause: &GpuError) -> Option<BudgetCategory> {
-    let GpuError::Pressure { domain, .. } = cause else {
-        return None;
-    };
-    match *domain {
-        "targets" => Some(BudgetCategory::Offscreen),
-        "resources" | "image upload" | "texture upload" | "glyph atlas" | "glyph upload" => {
-            Some(BudgetCategory::GpuResource)
-        }
-        "transient"
-        | "mesh scratch"
-        | "geometry"
-        | "retained plan"
-        | "source plan"
-        | "retained cache"
-        | "retained dependencies"
-        | "retained submission"
-        | "feedback metadata"
-        | "image plan"
-        | "image upload metadata"
-        | "glyph preparation" => Some(BudgetCategory::Temporary),
+    match cause {
+        GpuError::Pressure { category, .. } => *category,
         _ => None,
     }
 }
@@ -874,6 +856,7 @@ impl Renderer {
                     }
                     return Err(GpuError::Budget {
                         domain: "targets",
+                        category: Some(BudgetCategory::Offscreen),
                         requested: bytes,
                         available: self.gpu.limits.target_bytes,
                     });
@@ -1062,6 +1045,7 @@ impl Renderer {
                         .reserve(size_of::<super::retained::Pending>() as u64)
                         .map_err(|_| GpuError::Budget {
                             domain: "retained submission",
+                            category: Some(ctx.budget_scope.transient.category()),
                             requested: size_of::<super::retained::Pending>() as u64,
                             available: self
                                 .gpu

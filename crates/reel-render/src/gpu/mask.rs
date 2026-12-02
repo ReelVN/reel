@@ -41,6 +41,7 @@ pub(super) struct Prepared {
 fn reserve(budget: &BudgetPool, bytes: usize, gpu: &Gpu) -> Result<BudgetTicket, GpuError> {
     budget.reserve(bytes as u64).map_err(|_| GpuError::Budget {
         domain: "mask pipeline metadata",
+        category: Some(budget.category()),
         requested: bytes as u64,
         available: gpu
             .limits
@@ -56,6 +57,7 @@ fn resize(
 ) -> Result<(), GpuError> {
     ticket.resize(bytes as u64).map_err(|_| GpuError::Budget {
         domain: "mask pipeline metadata",
+        category: Some(ticket.category()),
         requested: bytes as u64,
         available: gpu
             .limits
@@ -169,6 +171,7 @@ impl Cache {
         if textures > texture_limit {
             return Err(GpuError::Budget {
                 domain: "mask texture bindings",
+                category: None,
                 requested: textures as u64,
                 available: texture_limit as u64,
             });

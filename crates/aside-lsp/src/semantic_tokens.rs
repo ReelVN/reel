@@ -1,7 +1,7 @@
 //! Name highlighting uses the same identities and recoverable facts as queries.
 use crate::{
     position::Encoding,
-    workspace::{HostIndex, Snapshot, Workspace, reference_key},
+    workspace::{HostIndex, Snapshot, Workspace},
 };
 use aside_compiler::{
     SyntaxKind as K, TextRange,
@@ -196,7 +196,7 @@ fn external_highlight(
         highlight.modifiers |= DEFAULT_LIBRARY;
     }
     if let Some(reference) = symbol.reference.as_ref()
-        && let Some(member) = host.members.get(&reference_key(reference))
+        && let Some(member) = host.members.get(reference)
         && member.write_type.is_none()
     {
         highlight.modifiers |= READONLY;

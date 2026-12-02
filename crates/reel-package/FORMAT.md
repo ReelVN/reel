@@ -36,9 +36,10 @@ program and validate metadata against that shared program.
 a nonempty catalog index requires `text`. `loose` is `Project` (resolve the
 surrounding project resources) or `Directory(path)` (resolve relative to the ASB).
 Releases reference RTP text and RPK resource volumes; development exports use
-loose assets. Code-only builds can omit the section. Code and its original text
-pool determine execution identity. The JSON schema is declared in
-[distribution.rs](src/distribution.rs).
+loose assets. Optional `vita_script_memory_mib` is a positive integer that
+requests a Vita startup script memory limit in MiB. Code-only builds can omit the
+section. Code and its original text pool determine execution identity. The JSON
+schema is declared in [distribution.rs](src/distribution.rs).
 
 Full decoding verifies section digests, metadata and bytecode. The seekable
 distribution reader checks only header/index/distribution using the same index,

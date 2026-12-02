@@ -1,8 +1,7 @@
 /*!
 Helpers for sending commands from the gameplay thread to the audio thread.
 You'll only need to use this if you're making your own implementation of
-[`Sound`](crate::sound::Sound), [`Effect`](crate::effect::Effect),
-or [`Modulator`](crate::modulator::Modulator).
+[`Sound`](crate::sound::Sound) or [`Effect`](crate::effect::Effect).
 
 This module provides a [`CommandWriter`] and [`CommandReader`] that can
 transfer data from one thread to another without blocking or waiting on either
@@ -80,8 +79,7 @@ pub struct ValueChangeCommand<T> {
 /**
 Creates a set of command writers and readers and a constructor for them.
 You'll only need to use this if you're making your own implementation of
-[`Sound`](crate::sound::Sound), [`Effect`](crate::effect::Effect),
-or [`Modulator`](crate::modulator::Modulator).
+[`Sound`](crate::sound::Sound) or [`Effect`](crate::effect::Effect).
 
 # Example
 

@@ -35,7 +35,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
     SCHEMAS.get_or_init(|| {
         let mut seen = BTreeSet::new();
         std::iter::once(("node", "reel::types::Node"))
-            .chain(registry::NODE_CONSTRUCTORS.iter().copied())
+            .chain(registry::node_constructors())
             .filter_map(|(constructor, type_name)| {
                 if !seen.insert(type_name) {
                     return None;

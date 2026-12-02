@@ -142,9 +142,6 @@ pub(crate) fn analyze(
                 .saturating_add(m.exports.len())
         })
         .fold(0usize, usize::saturating_add);
-    if admitted > limits.max_work {
-        return Err(admitted);
-    }
     // Bound work and the combined inference stack when the host uses
     // unrestricted compiler limits.
     let limits = AnalysisLimits {

@@ -1,7 +1,7 @@
 // Copyright 2026 Reel contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! R01 semantic frame compiler. No backend, native handles, tessellation or shaping.
+//! Portable semantic frame compiler targeting backend-neutral render plans.
 use crate::bridge::{CandidateGuard, CandidateKey, RecordedSource};
 use crate::resources::{ResourceHandle, ResourceSnapshot};
 use crate::{
@@ -925,8 +925,8 @@ fn reserve_slot<T>(values: &mut Vec<T>) -> Result<(), ()> {
 
 mod validation;
 use validation::{
-    finite, inflate_aa, valid_brush, valid_clip, valid_composite, valid_dash, valid_filter,
-    valid_geometry, valid_glyph, valid_path_element, valid_stop, valid_stroke, validate_op,
+    finite, inflate_aa, valid_composite, valid_dash, valid_filter, valid_glyph, valid_path_element,
+    valid_stop, validate_op,
 };
 fn geometry_bytes(g: &Geometry) -> Option<usize> {
     match g {

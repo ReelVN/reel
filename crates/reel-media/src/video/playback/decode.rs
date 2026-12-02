@@ -189,10 +189,13 @@ pub(super) fn decode(
         }
         // Only requested output needs a reservation. A retained partial PCM
         // packet keeps its own ticket while a picture is being decoded.
-        let capacity = if demand.video { plane_bytes } else { 0 };
-        let mut storage = budget.reserve(capacity).map_err(|e| {
-            crate::video::budget_failure(&budget, "picture output", capacity, e).message
-        })?;
+        let mut storage = if demand.video && plane_bytes != 0 {
+            Some(budget.reserve(plane_bytes).map_err(|e| {
+                crate::video::budget_failure(&budget, "picture output", plane_bytes, e).message
+            })?)
+        } else {
+            None
+        };
         let packet = {
             let _profile = reel_core::profile::Scope::new(reel_core::profile::Phase::VideoDecode);
             decoder.poll_packet(demand)?
@@ -217,9 +220,14 @@ pub(super) fn decode(
                 }
                 frame.duration = frame.duration.min(end - frame.pts);
                 let bytes = frame.planes.iter().map(|p| p.capacity() as u64).sum();
-                storage.resize(bytes).map_err(|e| {
+                let resize_error = |e| {
                     crate::video::budget_failure(&budget, "picture output resize", bytes, e).message
-                })?;
+                };
+                if let Some(ticket) = &mut storage {
+                    ticket.resize(bytes).map_err(resize_error)?;
+                } else if bytes != 0 {
+                    storage = Some(budget.reserve(bytes).map_err(resize_error)?);
+                }
                 let mut state = shared.state.lock().unwrap();
                 state.frames.push_back(Arc::new(ResidentFrame {
                     frame,

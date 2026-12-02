@@ -1,5 +1,6 @@
 use super::{Gpu, GpuError, Renderer, SurfacePass, device::SurfaceFailure, surface::negotiate};
 use crate::*;
+use reel_core::result::{RejectCode, RejectReason};
 
 /// WGPU presentation adapter. The host supplies a surface; no window system is required.
 pub struct WgpuBackend {

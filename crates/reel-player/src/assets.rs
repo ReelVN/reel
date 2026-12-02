@@ -1353,12 +1353,8 @@ fn register(load: &Load, data: OwnedBytes) -> Result<ResourceLease, String> {
             data.as_slice().len(),
         )
         .map_err(|e| format!("effect shader: {e}"))?;
-        let (mut bytes, ticket) = data.into_parts();
-        let len = raw.len();
-        bytes.copy_within(raw, 0);
-        bytes.truncate(len);
         (
-            OwnedBytes::new(bytes, ticket).map_err(|e| e.reason.message)?,
+            data.into_slice(raw).map_err(|e| e.reason.message)?,
             Some(descriptor),
         )
     } else {

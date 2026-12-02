@@ -3,14 +3,12 @@
 
 use crate::core::{PaintCtx, PropertiesRef, PropertyCache};
 use crate::imaging::Painter;
-use crate::kurbo::{Affine, Rect};
-use crate::properties::{Background, BorderColor, BorderWidth, BoxShadow, CornerRadius};
+use crate::kurbo::Rect;
+use crate::properties::{Background, BorderColor, BorderWidth, CornerRadius};
 
 /// References to common pre-paint properties.
 #[derive(Debug)]
 pub struct PrePaintProps<'a> {
-    /// Box shadow.
-    pub box_shadow: &'a BoxShadow,
     /// Background.
     ///
     /// Considers disabled and active state.
@@ -28,14 +26,12 @@ pub struct PrePaintProps<'a> {
 impl<'a> PrePaintProps<'a> {
     /// Returns common pre-paint properties based on widget state.
     pub fn fetch(props: &'a PropertiesRef<'_>, cache: &mut PropertyCache) -> Self {
-        let box_shadow = props.get::<BoxShadow>(cache);
         let background = props.get::<Background>(cache);
         let border_color = props.get::<BorderColor>(cache);
         let border_width = props.get::<BorderWidth>(cache);
         let corner_radius = props.get::<CornerRadius>(cache);
 
         Self {
-            box_shadow,
             background,
             border_width,
             border_color,
@@ -44,13 +40,12 @@ impl<'a> PrePaintProps<'a> {
     }
 }
 
-/// Paints the widget's box shadow, background, and border.
+/// Paints the widget's background and border.
 pub fn pre_paint(ctx: &mut PaintCtx<'_>, props: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
     let bbox = ctx.border_box();
     let cache = ctx.property_cache();
     let p = PrePaintProps::fetch(props, cache);
 
-    paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
     paint_background(painter, bbox, p.background, p.corner_radius);
     paint_border(
         painter,
@@ -59,20 +54,6 @@ pub fn pre_paint(ctx: &mut PaintCtx<'_>, props: &PropertiesRef<'_>, painter: &mu
         p.border_width,
         p.corner_radius,
     );
-}
-
-/// Paints the widget's box shadow.
-pub fn paint_box_shadow(
-    painter: &mut Painter<'_>,
-    border_box: Rect,
-    box_shadow: &BoxShadow,
-    corner_radius: &CornerRadius,
-) {
-    if !box_shadow.is_visible() {
-        return;
-    }
-    let box_shadow_rect = border_box.to_rounded_rect(corner_radius.radius.get());
-    box_shadow.paint(painter, Affine::IDENTITY, box_shadow_rect);
 }
 
 /// Paints the widget's background.

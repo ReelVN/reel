@@ -1,5 +1,6 @@
 use super::{Budgets, GpuError, native, resources};
 use crate::common::geometry::{Allocation, Capacity, Pool};
+use reel_core::budget::BudgetCategory;
 use reel_core::budget::BudgetTicket;
 
 pub(super) struct Buffers {
@@ -250,6 +251,7 @@ pub(super) fn acquire(
         .reserve(bytes)
         .map_err(|_| GpuError::Budget {
             domain: "geometry",
+            category: Some(BudgetCategory::Temporary),
             requested: bytes,
             available: limits
                 .transient_bytes

@@ -6,9 +6,8 @@ use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
 use reel_engine::{Epoch, InputAction, InteractionView, Session, SessionId};
 use std::{
-    path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const OLD_LINE: &str =
@@ -114,18 +113,6 @@ fn source(current: bool) -> String {
     )
 }
 
-fn folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/logical-player-checkpoints")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-}
 fn runtime(source: &str, version: u64, storage: Arc<DirectorySaves>) -> StoryRuntime {
     let driver = AsideSessionUi::from_source(
         Session::new(SessionId(510), Epoch(1)).unwrap(),
@@ -230,8 +217,8 @@ fn saved_with(code: &str, storage: Arc<DirectorySaves>) -> (String, usize, Strin
 #[test]
 fn starting_a_new_session_inherits_history_policy_and_allows_entry_override() {
     for override_limit in [None, Some(5)] {
-        let folder = folder();
-        let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+        let folder = tempfile::tempdir().unwrap();
+        let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
         let configure = override_limit.map_or(String::new(), |limit| {
             format!("game.configure(history_limit:{limit},history_bytes:32768);")
         });
@@ -269,8 +256,8 @@ fn starting_a_new_session_inherits_history_policy_and_allows_entry_override() {
 
 #[test]
 fn loading_a_checkpoint_uses_current_history_policy_and_allows_root_override() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     let old_code = source(false).replace(
         "flow(\"chapter\");",
         r#"flow("chapter"); for i in 0..8 { game.record(f"Earlier {i}"); }"#,
@@ -326,13 +313,13 @@ fn loading_a_checkpoint_uses_current_history_policy_and_allows_root_override() {
         close(&mut current);
     }
     storage.delete("slot").unwrap();
-    std::fs::remove_dir(folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
 #[test]
 fn disk_checkpoint_rebuilds_current_root_and_resumes_saved_page_into_new_suffix() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     let automatic = |code: String| {
         code.replace("state(World,\"world\");", "")
             .replace("point(\"line\");", "")
@@ -406,13 +393,13 @@ fn disk_checkpoint_rebuilds_current_root_and_resumes_saved_page_into_new_suffix(
     );
     close(&mut current);
     storage.delete("slot").unwrap();
-    std::fs::remove_dir(folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
 #[test]
 fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcript() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     let code = r#"
         use std::resume::{state, root, flow};
         class World { let mut score: int = 0; }
@@ -469,8 +456,8 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
 
 #[test]
 fn incompatible_saved_point_keeps_live_session_and_committed_slot() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     saved(storage.clone());
     let mut stored = Vec::new();
     storage.read("slot").unwrap().write_to(&mut stored).unwrap();
@@ -507,13 +494,13 @@ fn incompatible_saved_point_keeps_live_session_and_committed_slot() {
         close(&mut current);
     }
     storage.delete("slot").unwrap();
-    std::fs::remove_dir(folder).unwrap();
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
 #[test]
 fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
-    let folder = folder();
-    let storage = Arc::new(DirectorySaves::new(&folder, 64 << 20));
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
     let mut story = runtime(&source(false), 1, storage.clone());
     drain(&mut story);
     let identity = story.driver().ui().session().identity();
@@ -537,7 +524,5 @@ fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
     has_text(&story, "save failed");
     assert!(storage.list().unwrap().is_empty());
     close(&mut story);
-    if folder.exists() {
-        std::fs::remove_dir(folder).unwrap();
-    }
+    assert!(folder.path().read_dir().unwrap().next().is_none());
 }

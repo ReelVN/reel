@@ -30,13 +30,11 @@ fn actual_cursor_window_routes_leave_and_clears_presented_appearance() {
             let font = std::env::var("REEL_SESSION_FONT")
                 .expect("set REEL_SESSION_FONT to a real font")
                 .replace('\\', "/");
-            let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/reel-artifacts/cursor-native");
-            std::fs::create_dir_all(&assets).unwrap();
-            std::fs::copy(&font, assets.join("body.ttf")).unwrap();
+            let assets = tempfile::tempdir().unwrap();
+            std::fs::copy(&font, assets.path().join("body.ttf")).unwrap();
             let options = PlayerOptions {
                 assets: crate::assets::AssetOptions {
-                    root: assets,
+                    root: assets.path().to_owned(),
                     ..Default::default()
                 },
                 ..Default::default()

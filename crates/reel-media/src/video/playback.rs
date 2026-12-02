@@ -62,7 +62,7 @@ pub enum VideoTerminal {
 #[derive(Debug)]
 pub struct ResidentFrame {
     pub frame: VideoFrame,
-    _ticket: BudgetTicket,
+    _ticket: Option<BudgetTicket>,
 }
 impl reel_core::image::Yuv420Storage for ResidentFrame {
     fn native_storage(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
@@ -72,10 +72,7 @@ impl reel_core::image::Yuv420Storage for ResidentFrame {
             .and_then(|storage| storage.native_storage())
     }
     fn plane(&self, index: usize) -> &[u8] {
-        self.frame
-            .storage
-            .as_ref()
-            .map_or(&self.frame.planes[index], |storage| storage.plane(index))
+        self.frame.plane(index)
     }
 }
 pub type VideoFrameLease = Arc<ResidentFrame>;

@@ -435,10 +435,8 @@ mod tests {
             mut bridge,
             root,
         } = Candidate::new(driver).unwrap();
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/save-tests")
-            .join(format!("hover-{}", std::process::id()));
-        let storage = Arc::new(DirectorySaves::new(&folder, 16 << 20));
+        let folder = tempfile::tempdir().unwrap();
+        let storage = Arc::new(DirectorySaves::new(folder.path(), 16 << 20));
         let wake = WakeSignal::new(|| {});
         let service = SaveService::new(
             storage.clone(),
@@ -512,7 +510,7 @@ mod tests {
         assert_eq!(storage.list().unwrap().len(), 1);
         window.close().unwrap();
         storage.delete("hover").unwrap();
-        std::fs::remove_dir(folder).unwrap();
+        assert!(folder.path().read_dir().unwrap().next().is_none());
     }
 
     #[test]

@@ -25,7 +25,10 @@ use super::{Options, native, native_error};
 use crate::common::GpuError;
 use crate::common::renderer::Budgets;
 use crate::*;
-use reel_core::budget::BudgetGroup;
+use reel_core::{
+    budget::{BudgetCategory, BudgetGroup, BudgetPool},
+    result::{RejectCode, RejectReason},
+};
 use resources::{Image, Images, UploadImage};
 use std::{
     collections::{HashMap, VecDeque},
@@ -35,27 +38,6 @@ use std::{
 struct CacheRetry {
     cause: GpuError,
     released: bool,
-}
-
-/// These errors name the shared temporary ledger that owns cache metadata.
-/// Native MAIN/CDRAM and target capacity failures retain dependency evidence.
-fn effect_metadata_pressure(error: &GpuError) -> bool {
-    match error {
-        GpuError::Shader { source, .. } => effect_metadata_pressure(source),
-        GpuError::Budget { domain, .. } | GpuError::Pressure { domain, .. } => matches!(
-            *domain,
-            "transient"
-                | "retained plan"
-                | "image plan"
-                | "target capacities"
-                | "geometry packing"
-                | "geometry"
-                | "mesh scratch"
-                | "feedback metadata"
-                | "feedback target metadata"
-        ),
-        _ => false,
-    }
 }
 
 /// Device references and their shared resource admission limits.
@@ -109,9 +91,7 @@ pub struct Backend {
     drain_failed: bool,
 }
 impl Backend {
-    /// Clear immutable effect results for a controlled fixed-frame replay.
-    /// The probe drains submissions first; ordinary target and image pools stay
-    /// resident. This diagnostic changes cache reuse and is not a gameplay mode.
+    /// Clear cached effect results after draining submissions for fixed-frame replay.
     #[cfg(feature = "profiling")]
     pub fn clear_effect_results_for_probe(&mut self) -> Result<(), GpuError> {
         self.check_native()?;
@@ -339,7 +319,7 @@ impl Backend {
         {
             let cause = result.err().unwrap();
             let resident = self._group.usage().bytes;
-            let metadata_pressure = effect_metadata_pressure(&cause);
+            let metadata_pressure = cause.budget_category() == Some(BudgetCategory::Temporary);
             if metadata_pressure {
                 self.effect_results.clear();
                 self.targets.groups.disable();

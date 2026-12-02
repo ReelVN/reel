@@ -117,13 +117,13 @@ pub struct FrameSlots {
     closed: bool,
     #[cfg(feature = "execution-counts")]
     execution_counts: SlotState,
-    #[cfg(any(test, feature = "vm-validation-oracle"))]
+    #[cfg(test)]
     pub(crate) checked_vm_access: bool,
     // Keep the bounded inline control metadata charged until this owner drops.
     control_charge: Reservation,
 }
 
-/// A short-lived read-only provider. There is no public implementation/registration escape hatch.
+/// Short-lived read-only provider over live frame slot ranges.
 #[derive(Clone, Copy)]
 pub struct RootRanges<'a> {
     slots: &'a FrameSlots,
@@ -211,7 +211,7 @@ impl FrameSlots {
             closed: false,
             #[cfg(feature = "execution-counts")]
             execution_counts: SlotState::default(),
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
+            #[cfg(test)]
             checked_vm_access: vm_access::checked_oracle(),
             control_charge,
         })

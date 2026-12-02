@@ -338,6 +338,7 @@ impl GlyphCache {
                 .reserve(bytes)
                 .map_err(|_| GpuError::Pressure {
                     domain: "glyph atlas",
+                    category: Some(budgets.resources.category()),
                     requested: bytes,
                     available: gpu
                         .limits

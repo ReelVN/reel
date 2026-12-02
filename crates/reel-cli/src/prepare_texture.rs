@@ -129,7 +129,6 @@ pub(crate) fn prepare_scaled_bounded(
     scale: f64,
     memory_bytes: u64,
 ) -> Result<(TextureHeader, u64), String> {
-    options.validate()?;
     if output
         .extension()
         .is_none_or(|extension| extension != "reel-texture")
@@ -139,6 +138,18 @@ pub(crate) fn prepare_scaled_bounded(
     if output.exists() {
         return Err("output already exists; choose a new output path".into());
     }
+    let (header, blocks, workspace) = encode_scaled_bounded(source, options, scale, memory_bytes)?;
+    publish_encoded(output, header, &blocks)?;
+    Ok((header, workspace))
+}
+
+pub(crate) fn encode_scaled_bounded(
+    source: &Path,
+    options: Options,
+    scale: f64,
+    memory_bytes: u64,
+) -> Result<(TextureHeader, Vec<u8>, u64), String> {
+    options.validate()?;
     let (decoder, codec_workspace) = reel_player::artwork::open(source, memory_bytes)?;
     let dimensions = decoder.dimensions();
     let logical = [dimensions.0, dimensions.1];
@@ -229,7 +240,8 @@ pub(crate) fn prepare_scaled_bounded(
     let pixels = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (descriptor, linear) = prepare_linear(pixels, options, scale)?;
     let (descriptor, blocks) = encode_texture(&linear, descriptor, options, &yuv_candidates)?;
-    publish_texture(output, descriptor, &blocks).map(|header| (header, workspace))
+    let header = TextureHeader::new(descriptor, blocks.len() as u64).map_err(|e| e.to_string())?;
+    Ok((header, blocks, workspace))
 }
 
 /// Peak BC fitting, quality measurement and envelope storage after source decode.
@@ -277,9 +289,10 @@ fn encode_texture(
             .map(|(pixels, _)| (descriptor, pixels));
     }
     let automatic = options.checks_vita_auto_quality();
+    let linear_rgba8 = !automatic || quality::rgba8_acceptable(linear, false);
     // Linear eight-bit storage cannot recover missing shadow levels by fitting
     // BC endpoints harder. Start with the same-sized sRGB candidate in that case.
-    if automatic && !quality::rgba8_acceptable(linear, false) {
+    if !linear_rgba8 {
         descriptor.format = if descriptor.format == TextureFormat::Bc1Rgb {
             TextureFormat::SrgbBc1Rgb
         } else {
@@ -316,7 +329,14 @@ fn encode_texture(
         return Ok((descriptor, blocks));
     }
     drop(blocks);
-    encode_fallback(linear, descriptor.layout, options, true, yuv_candidates)
+    encode_checked_fallback(
+        linear,
+        descriptor.layout,
+        options,
+        true,
+        yuv_candidates,
+        linear_rgba8,
+    )
 }
 
 pub(crate) fn encode_fallback(
@@ -326,16 +346,32 @@ pub(crate) fn encode_fallback(
     allow_lossy_palette: bool,
     yuv_candidates: &[TextureDescriptor],
 ) -> Result<(TextureDescriptor, Vec<u8>), String> {
+    let linear_rgba8 =
+        !options.checks_vita_auto_quality() || quality::rgba8_acceptable(linear, false);
+    encode_checked_fallback(
+        linear,
+        layout,
+        options,
+        allow_lossy_palette,
+        yuv_candidates,
+        linear_rgba8,
+    )
+}
+
+fn encode_checked_fallback(
+    linear: &image::Rgba32FImage,
+    layout: TextureLayout,
+    options: Options,
+    allow_lossy_palette: bool,
+    yuv_candidates: &[TextureDescriptor],
+    linear_rgba8: bool,
+) -> Result<(TextureDescriptor, Vec<u8>), String> {
     let opaque = options.gxm_layout
         && !options.mipmaps
         && linear
             .pixels()
             .all(|pixel| (pixel[3] * 255.).round() >= 255.);
-    let format = if options.gxm_layout
-        && matches!(options.format, Format::Auto)
-        && options.fallback.is_some()
-        && !quality::rgba8_acceptable(linear, false)
-    {
+    let format = if !linear_rgba8 {
         if quality::rgba8_acceptable(linear, true) {
             if opaque {
                 TextureFormat::SrgbRgb8
@@ -473,6 +509,15 @@ fn publish_texture(
     blocks: &[u8],
 ) -> Result<TextureHeader, String> {
     let header = TextureHeader::new(descriptor, blocks.len() as u64).map_err(|e| e.to_string())?;
+    publish_encoded(output, header, blocks)?;
+    Ok(header)
+}
+
+pub(crate) fn publish_encoded(
+    output: &Path,
+    header: TextureHeader,
+    blocks: &[u8],
+) -> Result<(), String> {
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -486,7 +531,7 @@ fn publish_texture(
     if let Some(warning) = published.cleanup_warning {
         eprintln!("{warning}");
     }
-    Ok(header)
+    Ok(())
 }
 
 fn content_size(original: [u32; 2], bounds: Option<[u32; 2]>) -> Result<[u32; 2], String> {

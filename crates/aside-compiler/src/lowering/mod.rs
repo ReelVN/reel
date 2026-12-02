@@ -1,4 +1,4 @@
-//! Bounded IR v1 lowering through B01 verification. No VM execution occurs here.
+//! Lowering from analyzed HIR to verified Aside bytecode.
 mod budget;
 mod build;
 mod constants;

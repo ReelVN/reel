@@ -13,7 +13,11 @@ use crate::{
 // Share the immutable font fixture used by the stage's input geometry tests.
 fn font() -> Blob<u8> {
     Blob::new(Arc::new(
-        include_bytes!("../../../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .to_vec(),
     ))
 }
 

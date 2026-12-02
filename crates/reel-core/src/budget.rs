@@ -83,7 +83,7 @@ struct Account {
     group: Option<BudgetGroup>,
 }
 
-/// Clones share accounting, never duplicate tickets. Uses no 64-bit atomics.
+/// Reference-counted handle sharing one budget account. Uses 32-bit counters internally.
 #[derive(Clone, Debug)]
 pub struct BudgetPool(Arc<Mutex<Account>>);
 
@@ -107,6 +107,11 @@ impl BudgetPool {
 
     pub fn usage(&self) -> BudgetUsage {
         self.0.lock().expect("budget account poisoned").usage
+    }
+
+    /// Category charged by reservations from this pool.
+    pub fn category(&self) -> BudgetCategory {
+        self.0.lock().expect("budget account poisoned").category
     }
 
     /// Capture the local limit, usage and optional group under their accounting locks.

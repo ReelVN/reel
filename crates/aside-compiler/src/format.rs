@@ -29,7 +29,10 @@ impl std::error::Error for FormatError {}
 /// diagnostics instead of a replacement. Nonempty output ends with one LF.
 pub fn format(source: &str) -> Result<String, FormatError> {
     let parsed = parse(source).map_err(FormatError::SourceTooLarge)?;
-    format_parsed(&parsed).map_err(FormatError::Syntax)
+    if !parsed.is_ok() {
+        return Err(FormatError::Syntax(parsed.diagnostics().to_vec()));
+    }
+    Ok(print(parsed.syntax(), source))
 }
 
 /// Format an existing successful parse without parsing its source again.
@@ -42,9 +45,13 @@ pub fn format_parsed(parsed: &Parse) -> Result<String, Vec<Diagnostic>> {
     }
     let root = parsed.syntax();
     let source = root.text().to_string();
-    let mut builder = Builder::new(&source);
+    Ok(print(root, &source))
+}
+
+fn print(root: SyntaxNode, source: &str) -> String {
+    let mut builder = Builder::new(source);
     let document = builder.build(root);
-    Ok(builder.print(document))
+    builder.print(document)
 }
 
 const WIDTH: usize = 100;

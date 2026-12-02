@@ -125,10 +125,10 @@ impl Vm {
             - std::mem::size_of::<FrameSlots>();
         let control_charge = Reservation::new(&usage, control_bytes as u64)?;
         let mut native_values = ChargedVec::new(&usage, native_count)?;
-        // Non-owning full-generation handles: reuse live literals without
-        // making the entire story a permanent GC root.
+        // The cache belongs to this heap, so each weak entry only needs its
+        // full-generation object key.
         let mut constant_cache = ChargedVec::new(&usage, p.constants.len())?;
-        constant_cache.data.resize(p.constants.len(), Value::NULL);
+        constant_cache.data.resize(p.constants.len(), None);
         let active = TaskState::new(&usage, &mut heap, &mut slots, limits, false)?;
         let mut tasks = ChargedVec::new(&usage, 1)?;
         tasks.data.push(TaskState::new(
@@ -306,7 +306,6 @@ impl Vm {
             script_binding_hits: 0,
             script_binding_misses: 0,
             native_resumes: 0,
-            native_null_publications: 0,
             slices: 0,
             cumulative_instructions: 0,
             cumulative_work: 0,
@@ -320,9 +319,9 @@ impl Vm {
             execution_counts: execution_counts::State::default(),
             #[cfg(feature = "profiling")]
             step_costs,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
+            #[cfg(test)]
             value_entry_transactions: 0,
-            #[cfg(any(test, feature = "vm-validation-oracle"))]
+            #[cfg(test)]
             value_entry_receivers: 0,
         })
     }

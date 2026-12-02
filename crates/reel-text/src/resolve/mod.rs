@@ -4,7 +4,6 @@
 //! Resolution of dynamic properties within a context.
 
 pub(crate) mod range;
-pub(crate) mod tree;
 
 pub(crate) use range::RangedStyleBuilder;
 

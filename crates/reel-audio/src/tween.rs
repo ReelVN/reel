@@ -9,9 +9,7 @@ use std::time::Duration;
 use crate::start_time::StartTime;
 
 /// Curves the motion of a [`Tween`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Easing {
 	/// Maintains a constant speed for the duration of the [`Tween`].
 	#[default]

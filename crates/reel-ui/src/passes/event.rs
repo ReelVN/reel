@@ -126,15 +126,13 @@ pub(super) fn run_event_pass<E>(
         if !is_handled && !propagation_stopped && !outside_scope {
             let _span = enter_span(&node.item.state);
             let widget_type_id = node.item.widget.type_id();
-            let stack = root
-                .property_arena
-                .get(node.item.state.property_stack_id, widget_type_id);
+            let stack = root.default_properties.stack_for_widget(widget_type_id);
             let mut ctx = EventCtx {
                 geometry,
                 global_state: &mut root.global_state,
                 widget_state: &mut node.item.state,
                 children: node.children.reborrow_mut(),
-                property_arena: &root.property_arena,
+                default_properties: &root.default_properties,
                 target: original_target.unwrap(),
                 allow_pointer_capture,
                 is_handled: false,
@@ -151,10 +149,7 @@ pub(super) fn run_event_pass<E>(
 
             let mut props = PropertiesMut {
                 local: &mut node.item.properties,
-                default_map: root
-                    .property_arena
-                    .default_properties
-                    .for_widget(widget.type_id()),
+                default_map: root.default_properties.for_widget(widget.type_id()),
                 stack,
                 class_set: &node.item.class_set,
             };
@@ -268,15 +263,13 @@ pub(crate) fn run_on_pointer_event_with_view(
         let mut layer_root = root.widget_arena.get_node_mut(layer_id);
         let layer_type_id = layer_root.item.widget.type_id();
         if let Some(layer) = layer_root.item.widget.as_layer() {
-            let stack = root
-                .property_arena
-                .get(layer_root.item.state.property_stack_id, layer_type_id);
+            let stack = root.default_properties.stack_for_widget(layer_type_id);
             let mut ctx = EventCtx {
                 geometry,
                 global_state: &mut root.global_state,
                 widget_state: &mut layer_root.item.state,
                 children: layer_root.children.reborrow_mut(),
-                property_arena: &root.property_arena,
+                default_properties: &root.default_properties,
                 target: layer_id,
                 allow_pointer_capture: false,
                 is_handled: false,
@@ -284,10 +277,7 @@ pub(crate) fn run_on_pointer_event_with_view(
             };
             let mut props = PropertiesMut {
                 local: &mut layer_root.item.properties,
-                default_map: root
-                    .property_arena
-                    .default_properties
-                    .for_widget(layer.type_id()),
+                default_map: root.default_properties.for_widget(layer.type_id()),
                 stack,
                 class_set: &layer_root.item.class_set,
             };
@@ -647,6 +637,7 @@ pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -
             handled = Handled::Yes;
         }
 
+        #[cfg(debug_assertions)]
         if key.key == Key::Named(NamedKey::F11)
             && key.state == KeyState::Down
             && handled == Handled::No
@@ -658,6 +649,7 @@ pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -
             handled = Handled::Yes;
         }
 
+        #[cfg(debug_assertions)]
         if key.key == Key::Named(NamedKey::F12)
             && key.state == KeyState::Down
             && handled == Handled::No

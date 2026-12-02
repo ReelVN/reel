@@ -119,7 +119,11 @@ fn present(
 }
 fn mount(driver: &AsideSessionUi, canvas: bool) -> (PresentationBridge, WidgetId) {
     let font = Some(reel_ui::peniko::Blob::new(Arc::new(
-        include_bytes!("../../tests/fixtures/font-weight/400.ttf").to_vec(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .to_vec(),
     )));
     if !canvas {
         return mount_with_font(driver.ui(), font);
@@ -963,11 +967,12 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
     use reel_ui::frame::{FrameDraw, FrameOp};
     use reel_ui::stage::{ImageSource, NodeProps, Stage};
     for prepared in [false, true] {
-        let (mut ui, mut bridge, root, mut stage, kind) = if prepared {
-            let (ui, bridge, root, mut stage, image, _, _) = super::prepared_image_tests::fixture();
+        let (_directory, mut ui, mut bridge, root, mut stage, kind) = if prepared {
+            let (directory, ui, bridge, root, mut stage, image, _) =
+                super::prepared_image_tests::fixture();
             let kind = stage.node(image).unwrap().kind.clone();
             stage.clear();
-            (ui, bridge, root, stage, kind)
+            (Some(directory), ui, bridge, root, stage, kind)
         } else {
             let ui = SessionUi::new(session()).unwrap().with_asset_options(
                 crate::assets::AssetOptions {
@@ -978,6 +983,7 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
             );
             let (bridge, root) = mount_with_font(&ui, None);
             (
+                None,
                 ui,
                 bridge,
                 root,

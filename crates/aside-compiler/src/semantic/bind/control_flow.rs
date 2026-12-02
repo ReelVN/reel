@@ -18,12 +18,14 @@ impl Binder<'_> {
         else {
             return ANY;
         };
-        let mut inner = ctx.clone();
-        if is_loop && inner.loops.last().is_none_or(|(node, _, _)| *node != n) {
-            // The condition is inside its loop's control boundary as well.
-            // Labelled while already installed this exact target in loop_node.
-            inner.loops.push((n, None, ctx.finally.len()));
-        }
+        // The condition is inside its loop's control boundary as well.
+        // Labelled while already installed this exact target in loop_node.
+        let new_loop = (is_loop && ctx.loops.is_none_or(|frame| frame.value.node != n))
+            .then(|| ctx.loop_frame(n, None));
+        let mut inner = Context {
+            loops: new_loop.as_ref().or(ctx.loops),
+            ..*ctx
+        };
         if is_loop {
             // Both the condition and body are reentered through the loop head.
             inner.iteration = true;
@@ -47,7 +49,7 @@ impl Binder<'_> {
         let yes = self.visit_expected(body, &inner, expected);
         self.restore_refinements(refinement_mark);
         self.scope = previous;
-        let mut otherwise_ctx = ctx.clone();
+        let mut otherwise_ctx = *ctx;
         otherwise_ctx.conditional |= constant != Some(false);
         if pattern.is_none() {
             self.refine_condition(condition, false);
@@ -63,21 +65,23 @@ impl Binder<'_> {
         }
     }
     pub(super) fn loop_node(&mut self, n: NodeId, label: Option<NameId>, ctx: &Context) -> TypeId {
+        let frame = ctx.loop_frame(n, label);
+        let mut inner = Context {
+            loops: Some(&frame),
+            ..*ctx
+        };
         if self.kind(n) == HirKind::While {
-            let mut c = ctx.clone();
-            c.loops.push((n, label, ctx.finally.len()));
-            self.condition(n, &c, true, ANY);
+            self.condition(n, &inner, true, ANY);
             return NULL;
         }
-        let mut inner = ctx.clone();
-        if label.is_some_and(|label| ctx.loops.iter().any(|(_, old, _)| *old == Some(label))) {
+        if label.is_some() && ControlFrame::iter(ctx.loops).any(|frame| frame.value.label == label)
+        {
             self.error(
                 D::InvalidControl,
                 self.span(n),
                 "duplicate active loop label",
             );
         }
-        inner.loops.push((n, label, ctx.finally.len()));
         inner.iteration = true;
         inner.conditional |= self.kind(n) == HirKind::For;
         let (index, pattern, source, body, asynchronous) = match self.out.hir.node(n).form {
@@ -149,13 +153,13 @@ impl Binder<'_> {
             if self.token(arm, K::If).is_some()
                 && let Some(&guard) = parts.get(1)
             {
-                let mut c = ctx.clone();
+                let mut c = *ctx;
                 c.no_wait = true;
                 c.conditional = true;
                 let t = self.visit(guard, &c);
                 self.require(guard, t, BOOL, "match guard");
             }
-            let mut branch = ctx.clone();
+            let mut branch = *ctx;
             branch.conditional = true;
             let t = parts
                 .last()
@@ -175,18 +179,19 @@ impl Binder<'_> {
         let finally = children
             .iter()
             .copied()
-            .find(|&c| self.kind(c) == HirKind::Finally);
-        let mut protected = ctx.clone();
-        if let Some(f) = finally {
-            protected.finally.push(f);
-        }
+            .find(|&c| self.kind(c) == HirKind::Finally)
+            .map(|node| ControlFrame::new(ctx.finally, node));
+        let protected = Context {
+            finally: finally.as_ref().or(ctx.finally),
+            ..*ctx
+        };
         if let Some(&body) = children.first() {
             self.visit(body, &protected);
         }
         for &handler in children.iter().skip(1) {
             let previous = self.scope;
             self.scope = self.new_scope(Some(previous), ctx.function, self.span(handler));
-            let mut c = protected.clone();
+            let mut c = protected;
             if self.kind(handler) == HirKind::Catch {
                 c.catch = true;
                 if let Some(t) = self.name(handler)
@@ -204,9 +209,9 @@ impl Binder<'_> {
                     self.out.facts[handler.0 as usize].symbol = Some(s);
                 }
             } else {
-                c = ctx.clone();
+                c = *ctx;
                 c.no_wait = true;
-                c.cleanup_boundary = Some(c.loops.len());
+                c.cleanup_boundary = Some(c.loops.map_or(0, |frame| frame.depth));
             }
             for body in self.children(handler) {
                 self.visit(body, &c);
@@ -217,7 +222,7 @@ impl Binder<'_> {
     }
     pub(super) fn jump(&mut self, n: NodeId, children: &[NodeId], ctx: &Context) {
         let mut target = None;
-        let mut cleanup = ctx.finally.iter().rev().copied().collect::<Vec<_>>();
+        let mut finally_depth = 0;
         match self.kind(n) {
             HirKind::Return => {
                 if let Some(default) = ctx.default_return_boundary {
@@ -246,7 +251,7 @@ impl Binder<'_> {
                     // function or get checked against its return contract.
                     self.out.facts[n.0 as usize].control = Some(ControlTransfer {
                         target: None,
-                        finally: cleanup,
+                        finally: ctx.cleanup_from(0),
                     });
                     return;
                 }
@@ -284,18 +289,14 @@ impl Binder<'_> {
             }
             HirKind::Break | HirKind::Continue => {
                 let label = self.name(n).and_then(|t| t.name);
-                let found = ctx
-                    .loops
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, (_, l, _))| label.is_none() || *l == label);
-                if let Some((index, (node, _, depth))) = found {
-                    target = Some(*node);
-                    cleanup = ctx.finally[*depth..].iter().rev().copied().collect();
+                let found = ControlFrame::iter(ctx.loops)
+                    .find(|frame| label.is_none() || frame.value.label == label);
+                if let Some(frame) = found {
+                    target = Some(frame.value.node);
+                    finally_depth = frame.value.finally_depth;
                     if ctx
                         .cleanup_boundary
-                        .is_some_and(|boundary| index < boundary)
+                        .is_some_and(|boundary| frame.depth <= boundary)
                     {
                         self.error(D::InvalidControl, self.span(n), "jump cannot leave finally");
                     }
@@ -323,7 +324,7 @@ impl Binder<'_> {
         }
         self.out.facts[n.0 as usize].control = Some(ControlTransfer {
             target,
-            finally: cleanup,
+            finally: ctx.cleanup_from(finally_depth),
         });
     }
     pub(super) fn root_symbol(&self, n: NodeId) -> Option<SymbolId> {

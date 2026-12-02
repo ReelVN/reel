@@ -1,4 +1,4 @@
-//! Workspace audio regressions and PCM probes; no device execution claims.
+//! Workspace audio regressions and PCM allocation probes.
 use crate::{maintenance::artifacts, process, root};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -72,10 +72,9 @@ pub fn regression(release: bool) -> Result<()> {
 }
 fn library(build: &[u8], manifest: &Path, target: &str) -> Result<PathBuf> {
     let mut selected = BTreeSet::new();
-    for line in std::str::from_utf8(build)?.lines() {
-        let row: serde_json::Value = serde_json::from_str(line)?;
-        if row["reason"] == "compiler-artifact"
-            && row["target"]["name"] == target
+    for row in crate::cargo_artifacts(std::str::from_utf8(build)?) {
+        let row = row?;
+        if row["target"]["name"] == target
             && row["manifest_path"].as_str().map(Path::new) == Some(manifest)
             && let Some(filenames) = row["filenames"].as_array()
         {
@@ -105,7 +104,7 @@ pub fn probes() -> Result<()> {
                 "reel-media",
                 "--no-default-features",
                 "--features",
-                "decode",
+                "decode,test-support",
                 "--locked",
                 "--message-format=json",
             ])

@@ -153,14 +153,11 @@ mod tests {
         Epoch, Session, SessionId,
         aside::{SliceBudget, VmLimits},
     };
-    use std::{fs, path::Path, sync::Arc};
+    use std::{fs, sync::Arc};
 
     #[test]
     fn indexed_archives_select_exact_and_base_catalogs_across_new_sessions() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/indexed-catalog-player");
-        fs::create_dir_all(&root).unwrap();
-        let temporary = tempfile_directory(&root);
+        let temporary = tempfile::tempdir().unwrap();
         let script = r#"
             fn greeting(){tr("source",{en:"Base English",["en-US"]:"US English",fr:"Français"})}
             fn common(){tr("common",{en:"Base fallback"})}
@@ -181,7 +178,7 @@ mod tests {
         "#;
         let mut story =
             reel_engine::aside::source::compile_story(script, "indexed", 1, "main").unwrap();
-        let archive = temporary.join("languages.rtp");
+        let archive = temporary.path().join("languages.rtp");
         let mut writer = reel_package::archive::ArchiveWriter::new(
             fs::File::create(&archive).unwrap(),
             reel_package::archive::ArchiveKind::Text,
@@ -202,7 +199,7 @@ mod tests {
         story.catalogs = Default::default();
         let assets = Assets::packaged(
             AssetOptions {
-                root: temporary.clone(),
+                root: temporary.path().to_owned(),
                 ..Default::default()
             },
             [archive],
@@ -241,18 +238,7 @@ mod tests {
         assert_eq!(runtime.driver().ui().session().identity().epoch, Epoch(2));
         assert!(Arc::ptr_eq(&catalogs, &runtime.driver().catalogs()));
         drop(runtime);
-        fs::remove_dir_all(temporary).unwrap();
-    }
-
-    fn tempfile_directory(root: &Path) -> std::path::PathBuf {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let directory = root.join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir(&directory).unwrap();
-        directory
+        temporary.close().unwrap();
     }
 
     #[test]
@@ -385,10 +371,7 @@ mod tests {
 
     #[test]
     fn localization_resource_wait_wakes_runtime_and_then_becomes_idle() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/source-catalog-player");
-        fs::create_dir_all(&root).unwrap();
-        let temporary = tempfile_directory(&root);
+        let temporary = tempfile::tempdir().unwrap();
         let script = r#"
         fn phrase(){tr("雨停了。",{en:"The rain stopped."})}
         fn main() {
@@ -400,7 +383,11 @@ mod tests {
         }"#;
         let mut story =
             reel_engine::aside::source::compile_story(script, "localized", 1, "main").unwrap();
-        fs::write(temporary.join("en.ftl"), &story.catalogs.catalogs["en"]).unwrap();
+        fs::write(
+            temporary.path().join("en.ftl"),
+            &story.catalogs.catalogs["en"],
+        )
+        .unwrap();
         story.catalogs = Default::default();
         let driver = AsideSessionUi::from_compiled(
             Session::new(SessionId(72), Epoch(1)).unwrap(),
@@ -410,7 +397,7 @@ mod tests {
         )
         .unwrap()
         .with_asset_options(AssetOptions {
-            root: temporary.clone(),
+            root: temporary.path().to_owned(),
             ..Default::default()
         });
         let mut runtime = StoryRuntime::new(driver);
@@ -435,6 +422,6 @@ mod tests {
         assert!(waited);
         assert!(!runtime.needs_tick());
         drop(runtime);
-        fs::remove_dir_all(temporary).unwrap();
+        temporary.close().unwrap();
     }
 }

@@ -60,6 +60,7 @@ impl PendingQueue {
         let bytes = capacity * size_of::<Pending>();
         let pressure = || super::GpuError::Pressure {
             domain: "retained submission",
+            category: Some(pool.category()),
             requested: bytes as u64,
             available: limit.saturating_sub(pool.usage().bytes),
         };

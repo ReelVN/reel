@@ -12,7 +12,7 @@
 //! by `REEL_PSP2CGC` or `SCE_PSP2_SDK_DIR`.
 //! `cargo-vita` builds the executable reused by the standalone game distributor.
 //! Graphics uses the system GXM API.
-use super::vita_signals::Signals;
+use super::{vita_memory::script_memory_limit, vita_signals::Signals};
 use crate::{
     hal::{DisplayMetrics, Host, PlatformHost, WindowControl},
     player::{Player, PlayerOptions},
@@ -25,7 +25,7 @@ use reel_core::{
 };
 use reel_render::gxm::{GxmBackend, GxmOptions};
 use reel_ui::app::RenderRootSignal;
-use std::{path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{num::NonZeroU32, path::Path, rc::Rc, sync::Arc, time::Duration};
 use vita_native::app::{
     self as native,
     power::{PowerEvents, PowerKind},
@@ -235,7 +235,7 @@ impl Runtime {
     ) -> Result<(), Error> {
         self.backend.reset_session()?;
         self.native.begin_session(&self.backend);
-        let result = run_story_on(story, options, &mut self.native, &mut self.backend);
+        let result = run_story_on(story, options, None, &mut self.native, &mut self.backend);
         reset_after_session(&mut self.backend, &result)?;
         result
     }
@@ -277,14 +277,19 @@ fn run_package_on(
         contiguous_budget: Some(native.video_contiguous.clone()),
         ..Default::default()
     }));
+    let script_memory_mib = loaded
+        .package
+        .distribution()
+        .and_then(|config| config.vita_script_memory_mib);
     let story = crate::distribution::story_from_package(loaded.package)?;
     drop(loading);
-    run_story_on(story, options, native, backend)
+    run_story_on(story, options, script_memory_mib, native, backend)
 }
 
 fn run_story_on(
     story: reel_engine::aside::source::CompiledStory,
     mut options: PlayerOptions,
+    script_memory_mib: Option<NonZeroU32>,
     native: &mut NativeLoop,
     backend: &mut GxmBackend,
 ) -> Result<(), Error> {
@@ -324,6 +329,38 @@ fn run_story_on(
     limits.heap.max_bytes = (80u64 << 20)
         .saturating_sub(visual_plan_bytes)
         .max(code_bytes.saturating_add(24 << 20));
+    if let Some(request) = script_memory_mib {
+        let requested_bytes = u64::from(request.get()) << 20;
+        let default_bytes = limits.heap.max_bytes;
+        let (resident_program, available_main) = if requested_bytes > default_bytes {
+            let ledger = vita_native::allocator::main_usage();
+            let kernel_free = native::memory::free_memory().map_or(0, |free| free.main_bytes);
+            (
+                story.program.stats().owned_capacity_bytes as u64,
+                ledger.available_bytes().min(kernel_free),
+            )
+        } else {
+            (0, 0)
+        };
+        limits.heap.max_bytes = script_memory_limit(
+            default_bytes,
+            requested_bytes,
+            code_bytes.saturating_add(1 << 20),
+            resident_program,
+            available_main,
+        );
+        if limits.heap.max_bytes < requested_bytes {
+            eprintln!(
+                "Vita script memory: requested {} MiB, limited to {} bytes by available MAIN",
+                request, limits.heap.max_bytes
+            );
+        } else if limits.heap.max_bytes > requested_bytes {
+            eprintln!(
+                "Vita script memory: requested {} MiB, raised to {} bytes for code and VM startup",
+                request, limits.heap.max_bytes
+            );
+        }
+    }
     limits.slots.initial_capacity = 4096;
     limits.slots.max_capacity = 65_536;
     limits.max_tasks = 256;

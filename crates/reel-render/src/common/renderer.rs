@@ -38,11 +38,13 @@ pub(crate) fn reserve(
     // hide a request which already exceeds this preparation's own quota.
     let local = local.reserve(bytes).map_err(|_| GpuError::Budget {
         domain,
+        category: Some(local.category()),
         requested: bytes,
         available: limit.saturating_sub(local.usage().bytes),
     })?;
     let shared = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
         domain,
+        category: Some(pool.category()),
         requested: bytes,
         available: limit.saturating_sub(pool.usage().bytes),
     })?;

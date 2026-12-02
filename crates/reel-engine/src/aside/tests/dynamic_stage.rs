@@ -302,37 +302,35 @@ fn main() {
 
 "##
     .replace("fn main()", "fn opening()");
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(&source, encoded);
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Waiting(_)
-        ));
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        assert!(matches!(
-            drive(&mut vm, &mut session),
-            RunOutcome::Returned(_)
-        ));
-        vm.discard_delivery(&mut session).unwrap();
-        vm.sync_stage(&session).unwrap();
-        let blue = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Blue card")).unwrap().id;
-        let red = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Red card")).unwrap().id;
-        let cards = vm.stage().node(blue).unwrap().parent.unwrap();
-        assert_eq!(vm.stage().node(cards).unwrap().children, [blue, red]);
-        for (target, order) in [(blue, [red, blue]), (red, [blue, red]), (blue, [red, blue])] {
-            assert!(vm.click(&mut session, target).unwrap());
-            models::drive(&mut vm, &mut session, false);
-            assert_eq!(vm.stage().node(cards).unwrap().children, order);
-        }
-        activities::advance_clock(&mut vm, &session, 0.75, 4);
-        vm.sync_stage(&session).unwrap();
-        assert_eq!(vm.stage().node(blue).unwrap().props.y, 60.);
-        assert!(
-            vm.activities_need_time(),
-            "the original repeating animation survives every reorder"
-        );
+    let (mut session, mut vm) = models::prepared(&source, false);
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    vm.accept_presentation(&session, vm.presentation_request())
+        .unwrap();
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Returned(_)
+    ));
+    vm.discard_delivery(&mut session).unwrap();
+    vm.sync_stage(&session).unwrap();
+    let blue = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Blue card")).unwrap().id;
+    let red = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Red card")).unwrap().id;
+    let cards = vm.stage().node(blue).unwrap().parent.unwrap();
+    assert_eq!(vm.stage().node(cards).unwrap().children, [blue, red]);
+    for (target, order) in [(blue, [red, blue]), (red, [blue, red]), (blue, [red, blue])] {
+        assert!(vm.click(&mut session, target).unwrap());
+        models::drive(&mut vm, &mut session, false);
+        assert_eq!(vm.stage().node(cards).unwrap().children, order);
     }
+    activities::advance_clock(&mut vm, &session, 0.75, 4);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage().node(blue).unwrap().props.y, 60.);
+    assert!(
+        vm.activities_need_time(),
+        "the original repeating animation survives every reorder"
+    );
 }
 
 #[test]

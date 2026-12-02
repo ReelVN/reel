@@ -160,19 +160,20 @@ fn validate_ui_metadata(metadata: &serde_json::Value) -> Result<()> {
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        if matches!(
+    let entries = walkdir::WalkDir::new(source).min_depth(1);
+    for entry in entries.into_iter().filter_entry(|entry| {
+        !matches!(
             entry.file_name().to_str(),
             Some(".git" | "target" | "__pycache__" | "experiment")
-        ) {
-            continue;
-        }
-        ensure!(!entry.file_type()?.is_symlink(), "unexpected symlink");
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
+        )
+    }) {
+        let entry = entry?;
+        ensure!(!entry.file_type().is_symlink(), "unexpected symlink");
+        let destination = target.join(entry.path().strip_prefix(source)?);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(destination)?;
         } else {
-            fs::copy(entry.path(), target.join(entry.file_name()))?;
+            fs::copy(entry.path(), destination)?;
         }
     }
     Ok(())
@@ -373,10 +374,9 @@ fn measurement_executable(
     )
     .join("release/deps");
     let mut executable = None;
-    for line in build.lines() {
-        let row: serde_json::Value = serde_json::from_str(line)?;
-        if row["reason"] == "compiler-artifact"
-            && row["target"]["name"] == target
+    for row in crate::cargo_artifacts(build) {
+        let row = row?;
+        if row["target"]["name"] == target
             && let Some(path) = row["executable"].as_str()
         {
             ensure!(
@@ -572,7 +572,7 @@ fn save_compiler_sample(
     Ok((String::from_utf8(result.stdout)?, rejected))
 }
 
-/// Measure already built Rust compiler probes. No bytecode dispatch or host calls.
+/// Run and measure prebuilt Rust compiler probe binaries.
 pub fn compiler_probe(probe: &str, selected: Option<&str>) -> Result<()> {
     use serde_json::json;
     let workloads: Vec<(&str, Vec<usize>)> = match probe {

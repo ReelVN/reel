@@ -148,7 +148,7 @@ pub fn opus_decoded(
         )
         .map_err(error)?;
     let mut encoded = 0_u64;
-    let mut pending = Vec::with_capacity(PACKET_BYTES);
+    let mut pending = Vec::new();
     let mut packet = [0_u8; PACKET_BYTES];
     loop {
         checkpoint(cancelled)?;

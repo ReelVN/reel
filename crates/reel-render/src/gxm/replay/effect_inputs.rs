@@ -5,6 +5,7 @@ use crate::common::{
     effect_result::Token,
     target_plan,
 };
+use reel_core::budget::BudgetCategory;
 
 #[derive(Default)]
 pub(super) struct Inputs {
@@ -133,6 +134,7 @@ impl Context<'_> {
                 .reserve(bytes)
                 .map_err(|_| GpuError::Budget {
                     domain: "offscreen targets",
+                    category: Some(BudgetCategory::Offscreen),
                     requested: bytes,
                     available: self
                         .limits

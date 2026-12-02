@@ -148,10 +148,10 @@ impl ModuleResolver for Overlay<'_> {
         true
     }
     fn resolve_type_member(&mut self, type_name: &str, member: &str) -> Option<ExternalMember> {
-        let mut pending = VecDeque::from([type_name.to_owned()]);
+        let mut pending = VecDeque::from([type_name]);
         let mut visited = BTreeSet::new();
         while let Some(name) = pending.pop_front() {
-            if !visited.insert(name.clone()) {
+            if !visited.insert(name) {
                 continue;
             }
             let class =
@@ -170,8 +170,8 @@ impl ModuleResolver for Overlay<'_> {
                 {
                     return Some(found.clone());
                 }
-                pending.extend(class.bases.iter().cloned());
-            } else if let Some(member) = self.fallback.resolve_type_member(&name, member) {
+                pending.extend(class.bases.iter().map(String::as_str));
+            } else if let Some(member) = self.fallback.resolve_type_member(name, member) {
                 return Some(member);
             }
         }

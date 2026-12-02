@@ -1,6 +1,5 @@
-//! Offline summaries of version-1 presentation-submission samples. Optional
-//! phase limits are engineering targets supplied with the workload, not hardware
-//! guarantees. Nested phase percentiles must be assessed separately, not summed.
+//! Offline summaries of version-1 presentation-submission samples against
+//! optional workload phase budgets (nested phases are reported individually).
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, fs, path::Path};
@@ -167,13 +166,17 @@ fn parse(text: &str) -> Result<Trace> {
     );
     Ok(trace)
 }
+fn percentiles(sorted: &[u64]) -> [u64; 3] {
+    [50, 95, 99].map(|percent| sorted[(sorted.len() * percent).div_ceil(100) - 1])
+}
+
 fn statistics(mut values: Vec<u64>, limit: Option<u64>) -> Value {
     values.sort_unstable();
     if values.is_empty() {
         return json!({"samples":0});
     }
-    let percentile = |p: usize| values[(values.len() * p).div_ceil(100) - 1];
-    json!({"samples":values.len(),"p50_us":percentile(50),"p95_us":percentile(95),"p99_us":percentile(99),"max_us":values.last(),"limit_us":limit,"over_limit":limit.map(|limit|values.iter().filter(|&&value|value>limit).count())})
+    let [p50, p95, p99] = percentiles(&values);
+    json!({"samples":values.len(),"p50_us":p50,"p95_us":p95,"p99_us":p99,"max_us":values.last(),"limit_us":limit,"over_limit":limit.map(|limit|values.iter().filter(|&&value|value>limit).count())})
 }
 
 fn opcode_accounting_valid(values: &BTreeMap<String, u64>) -> bool {
@@ -191,9 +194,9 @@ fn counter_statistics(mut values: Vec<u64>) -> Value {
     if values.is_empty() {
         return json!({"samples":0});
     }
-    let percentile = |p: usize| values[(values.len() * p).div_ceil(100) - 1];
+    let [p50, p95, p99] = percentiles(&values);
     json!({"samples":values.len(), "total":values.iter().sum::<u64>(),
-        "p50":percentile(50),"p95":percentile(95),"p99":percentile(99),"max":values.last()})
+        "p50":p50,"p95":p95,"p99":p99,"max":values.last()})
 }
 
 fn quantities(rows: &[&Frame], columns: &BTreeMap<String, u64>) -> Value {

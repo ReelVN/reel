@@ -1,13 +1,8 @@
 //! Retain an eligible scratch output only after its last frame-local lease.
 use super::*;
-use crate::common::{effect_result::Token, target_writes::Stamp};
+use crate::common::effect_result::Token;
 
-pub(super) struct Tail {
-    pending: usize,
-    stamp: Stamp,
-    token: Token,
-    target: Target,
-}
+pub(super) type Tail = crate::common::replay::effect_tail::Tail<Target>;
 
 impl Context<'_> {
     /// These ordinary effect outputs are read-only after production. Their
@@ -20,22 +15,17 @@ impl Context<'_> {
         token: Token,
     ) {
         let mut writes = std::mem::take(&mut self.target_writes);
-        let stamp = writes.watch(target.slot, |bytes| self.transient(bytes));
-        self.target_writes = writes;
-        let Ok(stamp) = stamp else {
-            return;
-        };
         let mut tails = std::mem::take(&mut self.effect_tails);
-        let _ = push_stack(
+        Tail::watch(
+            &mut writes,
             &mut tails,
-            Tail {
-                pending,
-                stamp,
-                token,
-                target: target.clone(),
-            },
+            target.slot,
+            pending,
+            target,
+            token,
             |bytes| self.transient(bytes),
         );
+        self.target_writes = writes;
         self.effect_tails = tails;
     }
 
@@ -47,7 +37,7 @@ impl Context<'_> {
             if !self.target_writes.is_current(tail.stamp) {
                 continue;
             }
-            let Some(pinned) = tail.target.pin_effect(tail.token, &self.budgets.transient) else {
+            let Some(pinned) = tail.output.pin_effect(tail.token, &self.budgets.transient) else {
                 continue;
             };
             let mut pins = std::mem::take(&mut self.effect_pins);

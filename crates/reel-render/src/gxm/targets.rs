@@ -1,6 +1,7 @@
 //! Queue-ordered scratch allocation and initialization for GXM replay.
 use super::{GpuError, native, replay::Context, resources::Target};
 use crate::common::renderer::Reservation;
+use reel_core::budget::BudgetCategory;
 #[path = "targets/warming.rs"]
 mod warming;
 pub(super) use warming::{Replacement, Replacements};
@@ -209,6 +210,7 @@ impl Context<'_> {
             }
             GpuError::Budget {
                 domain: "offscreen targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: bytes,
                 available: self
                     .limits

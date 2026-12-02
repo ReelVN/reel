@@ -1,5 +1,4 @@
-//! Hand-authored packages shared by lowering and runtime contract tests.
-//! No source compiler or semantic execution is claimed by these constructors.
+//! Hand-authored bytecode packages shared by lowering and runtime contract tests.
 use super::*;
 
 pub const ENTRY: FunctionId = FunctionId(0);

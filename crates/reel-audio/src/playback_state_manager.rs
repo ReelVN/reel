@@ -13,14 +13,11 @@ impl PlaybackStateManager {
 			state: State::Playing,
 			volume_fade: fade_in_tween
 				.map(|tween| {
-					let mut parameter =
-						Parameter::new(Value::Fixed(Decibels::SILENCE), Decibels::SILENCE);
+					let mut parameter = Parameter::new(Value::Fixed(Decibels::SILENCE));
 					parameter.set(Value::Fixed(Decibels::IDENTITY), tween);
 					parameter
 				})
-				.unwrap_or_else(|| {
-					Parameter::new(Value::Fixed(Decibels::IDENTITY), Decibels::IDENTITY)
-				}),
+				.unwrap_or_else(|| Parameter::new(Value::Fixed(Decibels::IDENTITY))),
 		}
 	}
 
@@ -93,11 +90,7 @@ impl PlaybackStateManager {
 				start_time,
 				fade_in_tween,
 			} => {
-				let will_never_start = start_time.update(dt, info);
-				if will_never_start {
-					self.state = State::Stopped;
-					return true;
-				}
+				start_time.update(dt);
 				if *start_time == StartTime::Immediate {
 					let fade_in_tween = *fade_in_tween;
 					self.resume(StartTime::Immediate, fade_in_tween);

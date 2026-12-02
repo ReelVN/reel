@@ -11,8 +11,6 @@ pub(super) enum ScalarStep {
     Done,
     General,
     Body(Opcode),
-    Preparation,
-    NamedRead,
     Budget,
 }
 
@@ -189,20 +187,7 @@ impl Vm {
             );
         };
         if !matches!(frame.phase, ScriptPhase::Body) {
-            let preparation = script_preparation::is_preparation(&frame.phase);
-            let named = !preparation && named_reads::eligible(frame, meter);
-            return step_cost!(
-                self.step_costs,
-                Scalar,
-                self.step_profile_point(),
-                Ok(if preparation {
-                    ScalarStep::Preparation
-                } else if named {
-                    ScalarStep::NamedRead
-                } else {
-                    ScalarStep::General
-                })
-            );
+            unreachable!("non-Body Script phases execute in script_execution_block");
         }
         let mut cursor = Cursor::capture(frame);
         let result = self.scalar_body(&mut cursor, None, meter, now);

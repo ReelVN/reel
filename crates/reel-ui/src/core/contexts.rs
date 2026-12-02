@@ -9,7 +9,6 @@
 )]
 
 use std::any::{Any, TypeId};
-use std::collections::hash_map::Entry;
 
 use crate::tree_arena::{ArenaMut, ArenaMutList, ArenaRefList};
 use accesskit::{NodeId, TreeUpdate};
@@ -20,10 +19,10 @@ use tracing::{trace, warn};
 
 use crate::app::{MutateCallback, RenderRootSignal, RenderRootState};
 use crate::core::{
-    AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, LayerType, NewWidget,
-    PaintImageMask, PaintLayerMode, PropertiesMut, PropertiesRef, PropertyArena, PropertyCache,
-    PropertyStackId, ResizeDirection, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod,
-    WidgetRef, WidgetState,
+    AllowRawMut, BrushIndex, ClassSet, DefaultProperties, ErasedAction, FromDynWidget, LayerType,
+    NewWidget, PaintImageMask, PaintLayerMode, PropertiesMut, PropertiesRef, PropertyCache,
+    ResizeDirection, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef,
+    WidgetState,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, SizeDef};
@@ -62,7 +61,7 @@ pub struct MutateCtx<'a> {
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) properties: PropertiesMut<'a>,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context provided to the [`Widget::on_action`] method.
@@ -71,7 +70,7 @@ pub struct ActionCtx<'a> {
     pub(crate) global_state: &'a mut RenderRootState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
     pub(crate) is_handled: bool,
 }
 
@@ -85,7 +84,7 @@ pub struct QueryCtx<'a> {
     pub(crate) widget_state: &'a WidgetState,
     pub(crate) properties: PropertiesRef<'a>,
     pub(crate) children: ArenaRefList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context given when calling another context's `get_raw_mut()` method.
@@ -95,7 +94,7 @@ pub struct RawCtx<'a> {
     pub(crate) parent_widget_state: &'a mut WidgetState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context provided to event-handling [`Widget`] methods.
@@ -104,7 +103,7 @@ pub struct EventCtx<'a> {
     pub(crate) global_state: &'a mut RenderRootState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
     pub(crate) target: WidgetId,
     pub(crate) allow_pointer_capture: bool,
     pub(crate) is_handled: bool,
@@ -126,7 +125,7 @@ pub struct UpdateCtx<'a> {
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
     pub(crate) ancestors: Option<&'a ParentLinkedList<'a>>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context provided to [`Widget::measure`] methods.
@@ -135,7 +134,7 @@ pub struct MeasureCtx<'a> {
     pub(crate) global_state: &'a mut RenderRootState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
     pub(crate) auto_length: LenDef,
     pub(crate) context_size: LayoutSize,
     pub(crate) cache_result: bool,
@@ -147,7 +146,7 @@ pub struct LayoutCtx<'a> {
     pub(crate) global_state: &'a mut RenderRootState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context provided to the [`Widget::compose`] method.
@@ -156,7 +155,7 @@ pub struct ComposeCtx<'a> {
     pub(crate) global_state: &'a mut RenderRootState,
     pub(crate) widget_state: &'a mut WidgetState,
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
-    pub(crate) property_arena: &'a PropertyArena,
+    pub(crate) default_properties: &'a DefaultProperties,
 }
 
 /// A context passed to [`Widget::paint`] method.
@@ -329,9 +328,8 @@ impl MutateCtx<'_> {
         child: &'c mut WidgetPod<Child>,
     ) -> Option<WidgetMut<'c, Child>> {
         let node_mut = self.children.item_mut(child.id())?;
-        let child_stack_id = node_mut.item.state.property_stack_id;
         let child_type_id = (*node_mut.item.widget).type_id();
-        let child_stack = self.property_arena.get(child_stack_id, child_type_id);
+        let child_stack = self.default_properties.stack_for_widget(child_type_id);
         let child_ctx = MutateCtx {
             geometry: crate::app::ContextGeometry::Live,
             global_state: self.global_state,
@@ -344,7 +342,7 @@ impl MutateCtx<'_> {
                 class_set: &node_mut.item.class_set,
             },
             children: node_mut.children,
-            property_arena: self.property_arena,
+            default_properties: self.default_properties,
         };
         Some(WidgetMut {
             ctx: child_ctx,
@@ -368,7 +366,7 @@ impl MutateCtx<'_> {
                 class_set: self.properties.class_set,
             },
             children: self.children.reborrow_mut(),
-            property_arena: self.property_arena,
+            default_properties: self.default_properties,
         }
     }
 
@@ -379,16 +377,8 @@ impl MutateCtx<'_> {
             widget_state: self.widget_state,
             children: self.children.reborrow_mut(),
             ancestors: None,
-            property_arena: self.property_arena,
+            default_properties: self.default_properties,
         }
-    }
-
-    /// Sets which property stack this widget uses for property resolution.
-    pub fn set_property_stack(&mut self, stack_id: PropertyStackId) {
-        self.widget_state.request_update_props = true;
-        self.widget_state.needs_update_props = true;
-        self.widget_state.property_cache.invalidated = true;
-        self.widget_state.property_stack_id = Some(stack_id);
     }
 }
 
@@ -400,9 +390,7 @@ impl<'w> QueryCtx<'w> {
         let geometry = self.geometry.child(child)?;
         let child_node = self.children.into_item(child)?;
         let child_type_id = (*child_node.item.widget).type_id();
-        let child_stack = self
-            .property_arena
-            .get(child_node.item.state.property_stack_id, child_type_id);
+        let child_stack = self.default_properties.stack_for_widget(child_type_id);
         let child_ctx = QueryCtx {
             geometry,
             global_state: self.global_state,
@@ -414,7 +402,7 @@ impl<'w> QueryCtx<'w> {
                 class_set: &child_node.item.class_set,
             },
             children: child_node.children,
-            property_arena: self.property_arena,
+            default_properties: self.default_properties,
         };
         Some(WidgetRef {
             ctx: child_ctx,

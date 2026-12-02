@@ -1,9 +1,6 @@
 //! Replay the selected color effect while retaining its original output path.
 use super::*;
-use crate::common::{
-    effect_plan,
-    source_plan::{self, SourceFreeOutput, SourceFreeParent},
-};
+use crate::common::{effect_plan, replay::source_free, source_plan::SourceFreeOutput};
 use reel_ui::frame::FrameGroup;
 
 impl Context<'_> {
@@ -14,47 +11,28 @@ impl Context<'_> {
         at: RecordLocation,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
-        let parent = current.scopes.last();
-        let (source_size, output_path) = source_plan::source_free(
+        let plan = source_free::prepare(
+            current,
             group,
-            SourceFreeParent {
-                group: parent.group,
-                source_transform: parent.source_effect_transform,
-                accepts_forwarded_source: current.groups.is_source_child(current.next - 1)
-                    && parent.isolated,
-                shared_source: parent.shared_source,
-            },
-            current.transform,
             self.size,
+            self.scissor,
             self.gpu.capabilities().max_texture_size,
             1,
             at,
         )?;
-        let effect = group.effect.as_ref().expect("planned color effect");
-        let transform = effect_plan::output_transform(
-            group,
-            parent.group.zip(parent.source_effect_transform),
-            current.transform,
-        );
-        let target = parent.target().clone();
-        let parent_scissor = self.scissor;
-        self.scissor = Scissor::group_bounds(group, current.transform, self.size, false)
-            .map_or(self.scissor, |bounds| self.scissor.intersect(bounds));
+        let target = current.scopes.last().target().clone();
+        let parent_scissor = std::mem::replace(&mut self.scissor, plan.scissor);
         let output = self.effect_draw(
             current.drawing,
-            effect,
-            transform,
-            effect_plan::Source::unused(source_size),
+            plan.effect,
+            plan.transform,
+            effect_plan::Source::unused(plan.source_size),
             None,
-            (output_path == SourceFreeOutput::Direct).then_some(effect_plan::Terminal {
-                target: &target,
-                opacity: group.composite.alpha,
-                coverage: None,
-            }),
+            plan.terminal(&target, group.composite.alpha),
             None,
             at,
         )?;
-        if output_path == SourceFreeOutput::Forward {
+        if plan.output == SourceFreeOutput::Forward {
             let previous = current
                 .scopes
                 .last_mut()
@@ -62,7 +40,7 @@ impl Context<'_> {
                 .replace(output)
                 .expect("source-free parent target");
             self.recycle_target(previous)?;
-        } else if output_path == SourceFreeOutput::Composite {
+        } else if plan.output == SourceFreeOutput::Composite {
             let processed = output;
             self.combine(
                 &target,

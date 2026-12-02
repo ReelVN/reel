@@ -31,33 +31,7 @@ fn schema<T: PropertySchema>() -> Vec<PropertyDocumentation> {
 }
 
 pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
-    let mut properties = match symbol {
-        "reel::page_stack" => schema::<super::super::pages::PageField>(),
-        "reel::tab_bar" => schema::<super::super::pages::TabField>(),
-        "reel::scrollbar" => schema::<scrollbar::ScrollBarField>(),
-        "reel::image" | "reel::video" => schema::<appearance::ImageField>(),
-        "reel::text" => schema::<appearance::TextField>(),
-        "reel::button" => schema::<appearance::ButtonField>(),
-        "reel::row" | "reel::column" => schema::<flow::FlowField>(),
-        "reel::grid" => schema::<flow::GridField>(),
-        "reel::camera" => schema::<camera::CameraField>(),
-        "reel::camera_plane" => schema::<camera::PlaneField>(),
-        "reel::scroll" => schema::<scroll::ScrollField>(),
-        "reel::popup" => schema::<popup::PopupField>(),
-        "reel::tooltip" => {
-            let mut properties = schema::<popup::PopupField>();
-            properties.truncate(popup::TOOLTIP_PROPERTIES.len());
-            properties
-        }
-        "reel::input" => schema::<input::InputField>(),
-        "reel::slider" => schema::<controls::SliderField>(),
-        "reel::progress_bar" => schema::<controls::ProgressField>(),
-        "reel::toggle" | "reel::checkbox" => schema::<controls::ToggleField>(),
-        "reel::radio" => schema::<controls::RadioField>(),
-        "reel::text_input" | "reel::text_area" => schema::<text_input::TextInputField>(),
-        "reel::particles" => schema::<super::super::particles::ParticleField>(),
-        _ => Vec::new(),
-    };
+    let mut properties = registry::node_properties(symbol);
     if symbol == "reel::video" {
         properties[appearance::ImageField::Source.index()].markdown =
             "The video asset path. The property is read-only after construction.";
@@ -129,7 +103,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         members,
     );
     api.types.push(base.clone());
-    for &(constructor, type_name) in registry::NODE_CONSTRUCTORS {
+    for (constructor, type_name) in registry::node_constructors() {
         let symbol = format!("reel::{constructor}");
         let property_docs = properties(&symbol);
         let prefix = registry::node_prefix(&symbol);

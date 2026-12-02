@@ -6,6 +6,12 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Restore voice tracks, portraits, and custom history notes when loading a saved game.
+- Allow history views to read fields in portrait and note data without a type error.
+- Reduce memory used by large game packages and report script memory exhaustion in native calls as a catchable resource error.
+- Let Vita games request a script memory limit using `[vita].script_memory_mib` in `distribution.toml`.
+- Restrict the F11 widget picker and F12 paint diagnostics to debug builds.
+
 ## 0.4.12 — 2026-12-02
 
 - Add `assets.prefetch` and `scope.prefetch` so creators, data-driven engines, and 2D minigames can supply explicit image prefetch hints, automatically cleared on scope exit and suspended during fast-forward.

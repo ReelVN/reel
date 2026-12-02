@@ -264,22 +264,20 @@ fn downsample(pixels: RgbaImage, width: u32, height: u32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("reel-prepared-image-")
+            .tempdir()
+            .unwrap()
+    }
+
     #[test]
     fn compressed_tiles_preserve_gutters_and_store_native_bc_payloads() {
         use reel_core::texture::{ColorEncoding, TextureFormat, TextureHeader};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/prepared-image-tool")
-            .join(format!(
-                "bc-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&root).unwrap();
-        let original = root.join("original.png");
-        let output = root.join("blocks.reel-image");
+        let directory = fixture();
+        let original = directory.path().join("original.png");
+        let output = directory.path().join("blocks.reel-image");
         RgbaImage::from_fn(17, 9, |x, _| {
             image::Rgba([90, 60, 30, if x < 9 { 255 } else { 128 }])
         })
@@ -395,10 +393,7 @@ mod tests {
     #[test]
     fn bounded_pyramid_skips_levels_preserves_tile_size_and_checks_budget_before_decode() {
         use reel_core::texture::{TextureFormat, TextureHeader};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/prepared-image-tool");
-        fs::create_dir_all(&root).unwrap();
-        let temp = tempfile::tempdir_in(root).unwrap();
+        let temp = fixture();
         let original = temp.path().join("original.png");
         let output = temp.path().join("atlas.reel-image");
         RgbaImage::from_fn(17, 9, |x, y| {
@@ -478,19 +473,9 @@ mod tests {
     }
     #[test]
     fn original_larger_than_texture_limit_prepares_exact_neighbor_gutters() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/prepared-image-tool");
-        fs::create_dir_all(&root).unwrap();
-        let unique = format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let original = root.join(format!("original-{unique}.png"));
-        let output = root.join(format!("prepared-{unique}.reel-image"));
+        let directory = fixture();
+        let original = directory.path().join("original.png");
+        let output = directory.path().join("prepared.reel-image");
         let pixels = RgbaImage::from_fn(40001, 17, |x, y| {
             image::Rgba([(x % 251) as u8, (y % 251) as u8, 117, 255])
         });

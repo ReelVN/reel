@@ -3,9 +3,21 @@ use reel_ui::imaging::record::{Command, Draw};
 
 fn fonts() -> [reel_ui::peniko::Blob<u8>; 3] {
     [
-        include_bytes!("../../../tests/fixtures/font-weight/400.ttf").as_slice(),
-        include_bytes!("../../../tests/fixtures/font-weight/600.ttf").as_slice(),
-        include_bytes!("../../../tests/fixtures/font-weight/700.ttf").as_slice(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .as_slice(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/600.ttf"
+        ))
+        .as_slice(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/700.ttf"
+        ))
+        .as_slice(),
     ]
     .map(|bytes| reel_ui::peniko::Blob::new(Arc::new(bytes.to_vec())))
 }

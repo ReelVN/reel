@@ -53,7 +53,7 @@ pub struct AnalysisOptions {
     pub version: String,
     pub context: AnalysisContext,
     pub limits: AnalysisLimits,
-    /// Explicitly supplied host/prelude environment, never an allow-all fallback.
+    /// Host-provided ambient symbols and prelude bindings.
     pub hosts: Vec<ExternalSymbol>,
     pub enclosing: Vec<EnclosingBinding>,
 }

@@ -7,8 +7,7 @@ use kurbo::{Affine, Insets, Point, Rect, Size, Vec2};
 use tracing::Span;
 
 use crate::core::{
-    ClassSetDiff, PaintImageMask, PaintLayerMode, PropertyCache, PropertyStackId, WidgetId,
-    WidgetOptions,
+    ClassSetDiff, PaintImageMask, PaintLayerMode, PropertyCache, WidgetId, WidgetOptions,
 };
 use crate::layout::MeasurementCache;
 
@@ -281,8 +280,6 @@ pub(crate) struct WidgetState {
     pub(crate) has_focus_target: bool,
 
     // --- PROPERTIES ---
-    /// The `PropertyStack` assigned to this widget, if any.
-    pub(crate) property_stack_id: Option<PropertyStackId>,
     /// Pending class changes to apply during `run_update_props_pass`.
     pub(crate) class_diff: ClassSetDiff,
     /// Cached property stack resolutions for this widget.
@@ -307,7 +304,6 @@ impl WidgetState {
         _widget_name: &'static str,
         options: WidgetOptions,
         action_type: TypeId,
-        property_stack_id: Option<PropertyStackId>,
         #[cfg(debug_assertions)] action_type_name: &'static str,
     ) -> Self {
         Self {
@@ -385,7 +381,6 @@ impl WidgetState {
             is_active: false,
             has_focus_target: false,
 
-            property_stack_id,
             class_diff: ClassSetDiff::default(),
             property_cache: PropertyCache::default(),
 

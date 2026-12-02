@@ -1,9 +1,7 @@
 // Reel modification (2026-10-08): bounded retirement/control reclamation.
 // See PROVENANCE.md for the original source and maintained behavior.
-pub(crate) mod clocks;
-pub(crate) mod listeners;
+
 pub(crate) mod mixer;
-pub(crate) mod modulators;
 
 #[cfg(test)]
 mod test;
@@ -15,16 +13,12 @@ use std::{
 
 use crate::{
 	ResourceLimitReached,
-	listener::Listener,
-	track::{MainTrackBuilder, MainTrackHandle, SendTrack, Track},
+	manager::Capacities,
+	track::{MainTrackBuilder, MainTrackHandle, Track},
 };
 use atomic_arena::{Arena, Controller, Key};
-use listeners::Listeners;
+use mixer::Mixer;
 use rtrb::{Consumer, Producer, RingBuffer};
-
-use crate::{clock::Clock, manager::Capacities, modulator::Modulator};
-
-use self::{clocks::Clocks, mixer::Mixer, modulators::Modulators};
 
 pub(crate) struct ResourceStorage<T> {
 	pub(crate) resources: Arena<T>,
@@ -74,6 +68,7 @@ impl<T> ResourceStorage<T> {
 		}
 	}
 
+	#[cfg(test)]
 	#[must_use]
 	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
 		self.resources.get_mut(key)
@@ -96,96 +91,6 @@ impl<T> ResourceStorage<T> {
 }
 
 impl<'a, T> IntoIterator for &'a mut ResourceStorage<T> {
-	type Item = (Key, &'a mut T);
-
-	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
-
-	fn into_iter(self) -> Self::IntoIter {
-		self.iter_mut()
-	}
-}
-
-pub(crate) struct SelfReferentialResourceStorage<T> {
-	pub(crate) resources: Arena<T>,
-	keys: Vec<Key>,
-	new_resource_consumer: Consumer<(Key, T)>,
-	unused_resource_producer: Producer<T>,
-	dummy: T,
-}
-
-impl<T> SelfReferentialResourceStorage<T> {
-	pub fn new(capacity: usize) -> (Self, ResourceController<T>)
-	where
-		T: Default,
-	{
-		let (new_resource_producer, new_resource_consumer) = RingBuffer::new(capacity);
-		let (unused_resource_producer, unused_resource_consumer) = RingBuffer::new(capacity);
-		let resources = Arena::new(capacity);
-		let arena_controller = resources.controller();
-		(
-			Self {
-				resources,
-				keys: Vec::with_capacity(capacity),
-				new_resource_consumer,
-				unused_resource_producer,
-				dummy: T::default(),
-			},
-			ResourceController {
-				arena_controller,
-				new_resource_producer: Mutex::new(new_resource_producer),
-				unused_resource_consumer: Mutex::new(unused_resource_consumer),
-			},
-		)
-	}
-
-	pub fn remove_and_add(&mut self, remove_test: impl FnMut(&T) -> bool) {
-		self.remove_unused(remove_test);
-		while let Ok((key, resource)) = self.new_resource_consumer.pop() {
-			self.resources
-				.insert_with_key(key, resource)
-				.expect("error inserting resource");
-			self.keys.push(key);
-		}
-	}
-
-	#[cfg(test)]
-	#[must_use]
-	pub fn get_mut(&mut self, key: Key) -> Option<&mut T> {
-		self.resources.get_mut(key)
-	}
-
-	#[must_use]
-	pub fn iter_mut(&mut self) -> atomic_arena::iter::IterMut<'_, T> {
-		self.resources.iter_mut()
-	}
-
-	pub fn for_each(&mut self, mut f: impl FnMut(&mut T, &mut Arena<T>)) {
-		for key in &self.keys {
-			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
-			f(&mut self.dummy, &mut self.resources);
-			std::mem::swap(&mut self.resources[*key], &mut self.dummy);
-		}
-	}
-
-	fn remove_unused(&mut self, mut remove_test: impl FnMut(&T) -> bool) {
-		let mut i = 0;
-		while i < self.keys.len() && !self.unused_resource_producer.is_full() {
-			let key = self.keys[i];
-			let resource = &mut self.resources[key];
-			if remove_test(resource) {
-				let resource = self.resources.remove(key).unwrap();
-				self.unused_resource_producer
-					.push(resource)
-					.unwrap_or_else(|_| panic!("unused resource producer is full"));
-				self.keys.remove(i);
-			} else {
-				i += 1;
-			}
-		}
-	}
-}
-
-impl<'a, T> IntoIterator for &'a mut SelfReferentialResourceStorage<T> {
 	type Item = (Key, &'a mut T);
 
 	type IntoIter = atomic_arena::iter::IterMut<'a, T>;
@@ -309,19 +214,8 @@ impl Debug for ConsumerDebug {
 	}
 }
 
-pub(crate) struct Resources {
-	pub mixer: Mixer,
-	pub clocks: Clocks,
-	pub modulators: Modulators,
-	pub listeners: Listeners,
-}
-
 pub(crate) struct ResourceControllers {
 	pub sub_track_controller: ResourceController<Track>,
-	pub send_track_controller: ResourceController<SendTrack>,
-	pub clock_controller: ResourceController<Clock>,
-	pub modulator_controller: ResourceController<Box<dyn Modulator>>,
-	pub listener_controller: ResourceController<Listener>,
 	pub main_track_handle: MainTrackHandle,
 }
 
@@ -330,30 +224,17 @@ pub(crate) fn create_resources(
 	main_track_builder: MainTrackBuilder,
 	sample_rate: u32,
 	internal_buffer_size: usize,
-) -> (Resources, ResourceControllers) {
-	let (mixer, sub_track_controller, send_track_controller, main_track_handle) = Mixer::new(
+) -> (Mixer, ResourceControllers) {
+	let (mixer, sub_track_controller, main_track_handle) = Mixer::new(
 		capacities.sub_track_capacity,
-		capacities.send_track_capacity,
 		sample_rate,
 		internal_buffer_size,
 		main_track_builder,
 	);
-	let (clocks, clock_controller) = Clocks::new(capacities.clock_capacity);
-	let (modulators, modulator_controller) = Modulators::new(capacities.modulator_capacity);
-	let (listeners, listener_controller) = Listeners::new(capacities.listener_capacity);
 	(
-		Resources {
-			mixer,
-			clocks,
-			modulators,
-			listeners,
-		},
+		mixer,
 		ResourceControllers {
 			sub_track_controller,
-			send_track_controller,
-			clock_controller,
-			modulator_controller,
-			listener_controller,
 			main_track_handle,
 		},
 	)

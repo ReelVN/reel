@@ -31,8 +31,7 @@ impl EditorProjectAnalysis {
     }
 }
 
-/// Partial facts retained for editor queries, including after source errors.
-/// Its private module is deliberately never exposed as a runnable `AnalyzedModule`.
+/// Partial semantic facts retained for editor queries, including after source errors.
 #[derive(Debug, Clone)]
 pub struct EditorAnalysis {
     pub(crate) module: Option<AnalyzedModule>,
@@ -61,7 +60,7 @@ impl<'a> EditorModule<'a> {
     pub fn source_types(self) -> &'a SourceTypes {
         self.0.source_types()
     }
-    /// Use the compiler's type spelling without exposing a runnable module.
+    /// Format a resolved `TypeId` for editor display.
     pub fn display_type(self, ty: TypeId) -> impl std::fmt::Display + 'a {
         self.0.display_type(ty)
     }
@@ -98,7 +97,7 @@ impl<'a> EditorModule<'a> {
     pub fn external_bindings(self) -> &'a [ExternalBinding] {
         self.0.external_bindings()
     }
-    /// Query external identity without admitting this recoverable view to lowering.
+    /// Resolve the external host symbol reference for a CST/HIR node, if any.
     pub fn canonical_reference(self, node: NodeId) -> Option<&'a SymbolReference> {
         self.0.canonical_reference(node)
     }

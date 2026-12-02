@@ -14,8 +14,8 @@ use crate::app::{
 };
 use crate::core::recorded_paint::{CachedPaint, RecordingSink, record_owner_range};
 use crate::core::{
-    DefaultProperties, PaintCtx, PaintLayerMode, PropertiesRef, PropertyArena, WidgetArenaNode,
-    WidgetId, WidgetState,
+    DefaultProperties, PaintCtx, PaintLayerMode, PropertiesRef, WidgetArenaNode, WidgetId,
+    WidgetState,
 };
 use crate::imaging::record::{Clip, Geometry, Group, Scene};
 use crate::imaging::{Composite, PaintSink, Painter};
@@ -198,12 +198,11 @@ impl LayerCollector {
     }
 
     fn finish_current_layer(&mut self, allow_empty: bool) {
-        let empty_scene = Scene::new();
-        if !allow_empty && self.current_scene == empty_scene {
+        if !allow_empty && self.current_scene.is_empty() {
             return;
         }
 
-        let scene = std::mem::replace(&mut self.current_scene, empty_scene);
+        let scene = std::mem::take(&mut self.current_scene);
         self.commands_before_layer += scene.commands().len();
         self.layers.push(VisualLayer {
             kind: VisualLayerKind::Scene(scene.into()),
@@ -271,7 +270,6 @@ fn paint_viewport(
 fn paint_widget(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     layer_collector: &mut LayerCollector,
     scene_cache: &mut HashMap<WidgetId, (CachedPaint, CachedPaint, CachedPaint)>,
     cursor_layers: &mut Vec<CursorPaint>,
@@ -296,7 +294,6 @@ fn paint_widget(
         paint_widget(
             global_state,
             default_properties,
-            property_arena,
             &mut collector,
             scene_cache,
             cursor_layers,
@@ -369,7 +366,7 @@ fn paint_widget(
             trace!("Painting widget '{}' {}", widget.short_type_name(), id);
         }
 
-        let stack = property_arena.get(state.property_stack_id, widget.type_id());
+        let stack = default_properties.stack_for_widget(widget.type_id());
         let props = PropertiesRef {
             local: properties,
             default_map: default_properties.for_widget(widget.type_id()),
@@ -559,7 +556,6 @@ fn paint_widget(
         paint_widget(
             global_state,
             default_properties,
-            property_arena,
             layer_collector,
             scene_cache,
             cursor_layers,
@@ -793,8 +789,7 @@ fn paint_layer(
         .to_logical::<f64>(root.global_state.scale_factor);
     paint_widget(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         layer_collector,
         scene_cache,
         cursor_layers,

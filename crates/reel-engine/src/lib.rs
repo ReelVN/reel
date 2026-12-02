@@ -5,13 +5,20 @@
 //! rooted waits and the shared stage. Completion delivery validates the session,
 //! epoch, live owner and actual wait; owner reuse follows completed retirement.
 
-use std::{collections::HashSet, ops::Range};
+use std::collections::HashSet;
 
 pub mod aside;
 pub mod assets;
 pub mod audio;
 mod dialogue_stream;
 mod input;
+mod interaction;
+use interaction::Interaction;
+pub use interaction::{
+    ChoiceInput, ChoiceInteraction, ChoiceOption, DialogueInteraction, DialogueLine,
+    DialogueLineInput, DialogueMode, HistoryGroup, HistoryInput, HistoryLine, Reveal, TextContent,
+    TextInput,
+};
 pub mod localization;
 pub mod media;
 mod owners;
@@ -89,8 +96,7 @@ impl DialogueLineId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct HistoryGroupId(InteractionId);
 
-/// A choice row's stable identity combines its interaction with its business key.
-/// Only submitted rows create these IDs; they cannot be forged from an index.
+/// Stable identity of a submitted choice row (interaction ID plus business key).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ChoiceId {
     interaction_id: InteractionId,
@@ -104,355 +110,6 @@ impl ChoiceId {
 
     pub fn key(&self) -> &str {
         &self.key
-    }
-}
-
-/// Borrowed text; submission retains an immutable snapshot before committing.
-#[derive(Clone, Copy, Debug)]
-pub struct DialogueLineInput<'a> {
-    pub speaker_id: Option<&'a str>,
-    pub speaker_name: &'a str,
-    pub content_id: &'a str,
-    pub text: TextInput<'a>,
-    pub history: HistoryInput<'a>,
-}
-
-/// History content is chosen at submission; display and read identity stay unchanged.
-#[derive(Clone, Copy, Debug, Default)]
-pub enum HistoryInput<'a> {
-    #[default]
-    Display,
-    Omit,
-    Text(TextInput<'a>),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum TextInput<'a> {
-    Plain(&'a str),
-    Styled(&'a reel_core::text::Text),
-}
-impl<'a> From<&'a str> for TextInput<'a> {
-    fn from(text: &'a str) -> Self {
-        Self::Plain(text)
-    }
-}
-impl<'a> From<&'a String> for TextInput<'a> {
-    fn from(text: &'a String) -> Self {
-        Self::Plain(text)
-    }
-}
-impl<'a> From<&'a reel_core::text::Text> for TextInput<'a> {
-    fn from(text: &'a reel_core::text::Text) -> Self {
-        Self::Styled(text)
-    }
-}
-impl std::ops::Deref for TextInput<'_> {
-    type Target = str;
-    fn deref(&self) -> &str {
-        match self {
-            Self::Plain(text) => text,
-            Self::Styled(text) => text,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ChoiceInput<'a> {
-    pub key: &'a str,
-    pub label: &'a str,
-}
-
-/// Submitted text preserves its content identity, styles and resolved locale snapshot.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TextContent {
-    id: String,
-    fallback: reel_core::text::Text,
-}
-
-impl TextContent {
-    pub fn styled(&self) -> &reel_core::text::Text {
-        &self.fallback
-    }
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub fn fallback(&self) -> &str {
-        &self.fallback
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reveal {
-    pub revealed_count: usize,
-    pub total_count: usize,
-    /// UTF-8 range of the visible prefix in the fixed full text.
-    pub visible_bytes: Range<usize>,
-}
-
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct DialogueLine {
-    id: DialogueLineId,
-    previously_read: bool,
-    speaker_id: Option<String>,
-    speaker_name: String,
-    content: TextContent,
-    /// Every grapheme endpoint, including the initial zero boundary.
-    grapheme_boundaries: std::sync::Arc<[usize]>,
-    revealed_count: usize,
-    advance_requested: bool,
-    timing: reveal::RevealTiming,
-}
-
-impl DialogueLine {
-    /// Whether an accepted manual Advance requested completion of this segment.
-    pub fn advance_requested(&self) -> bool {
-        self.advance_requested
-    }
-
-    /// Whether this content was completed before this group was submitted.
-    pub fn previously_read(&self) -> bool {
-        self.previously_read
-    }
-
-    pub fn id(&self) -> DialogueLineId {
-        self.id
-    }
-
-    pub fn speaker_id(&self) -> Option<&str> {
-        self.speaker_id.as_deref()
-    }
-
-    pub fn speaker_name(&self) -> &str {
-        &self.speaker_name
-    }
-
-    pub fn content(&self) -> &TextContent {
-        &self.content
-    }
-
-    pub fn content_id(&self) -> &str {
-        self.content.id()
-    }
-
-    pub fn fallback_text(&self) -> &str {
-        self.content.fallback()
-    }
-
-    pub fn resolved_text(&self) -> &str {
-        // Styling and timing retain the same immutable, already resolved body.
-        self.content.fallback()
-    }
-
-    pub fn reveal(&self) -> Reveal {
-        Reveal {
-            revealed_count: self.revealed_count,
-            total_count: self.grapheme_boundaries.len() - 1,
-            visible_bytes: 0..self.grapheme_boundaries[self.revealed_count],
-        }
-    }
-
-    pub fn grapheme_boundaries(&self) -> &[usize] {
-        &self.grapheme_boundaries
-    }
-
-    pub fn visible_text(&self) -> &str {
-        &self.resolved_text()[self.reveal().visible_bytes]
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DialogueMode {
-    Adv,
-}
-
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct DialogueInteraction {
-    previously_read: bool,
-    reveal_skippable: bool,
-    id: InteractionId,
-    mode: DialogueMode,
-    current_line_ids: Vec<DialogueLineId>,
-    lines: Vec<DialogueLine>,
-    page_locale: String,
-    open: bool,
-    awaiting_advance: bool,
-    revision: u64,
-    text_revision: u64,
-    pending_read_ids: Vec<String>,
-}
-
-impl DialogueInteraction {
-    pub fn advance_requested(&self) -> bool {
-        self.lines.iter().any(DialogueLine::advance_requested)
-    }
-
-    pub fn awaiting_advance(&self) -> bool {
-        self.awaiting_advance
-    }
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-    /// Whether advance may complete the group's text and timing immediately.
-    pub fn reveal_skippable(&self) -> bool {
-        self.reveal_skippable
-    }
-
-    /// All content IDs were completed before this group was submitted.
-    pub fn previously_read(&self) -> bool {
-        self.previously_read
-    }
-
-    pub fn id(&self) -> InteractionId {
-        self.id
-    }
-
-    pub fn mode(&self) -> DialogueMode {
-        self.mode
-    }
-
-    pub fn current_line_ids(&self) -> &[DialogueLineId] {
-        &self.current_line_ids
-    }
-
-    pub fn lines(&self) -> &[DialogueLine] {
-        &self.lines
-    }
-
-    pub fn page_locale(&self) -> &str {
-        &self.page_locale
-    }
-
-    pub fn speaker_name(&self) -> &str {
-        self.lines.first().map_or("", DialogueLine::speaker_name)
-    }
-
-    pub fn text(&self) -> &str {
-        self.lines.first().map_or("", DialogueLine::resolved_text)
-    }
-
-    pub fn reveal(&self) -> Reveal {
-        self.lines.first().map_or(
-            Reveal {
-                revealed_count: 0,
-                total_count: 0,
-                visible_bytes: 0..0,
-            },
-            DialogueLine::reveal,
-        )
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct ChoiceOption {
-    id: ChoiceId,
-    label: String,
-}
-
-impl ChoiceOption {
-    pub fn id(&self) -> &ChoiceId {
-        &self.id
-    }
-
-    pub fn key(&self) -> &str {
-        self.id.key()
-    }
-
-    pub fn label(&self) -> &str {
-        &self.label
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct ChoiceInteraction {
-    id: InteractionId,
-    options: Vec<ChoiceOption>,
-}
-
-impl ChoiceInteraction {
-    pub fn id(&self) -> InteractionId {
-        self.id
-    }
-
-    pub fn options(&self) -> &[ChoiceOption] {
-        &self.options
-    }
-}
-
-/// History owns its submitted content independently of reveal and view lifetime.
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct HistoryLine {
-    id: DialogueLineId,
-    speaker_id: Option<String>,
-    speaker_name: String,
-    content: TextContent,
-    #[serde(skip)]
-    media: Option<std::sync::Arc<reading::HistoryMedia>>,
-}
-
-impl HistoryLine {
-    /// Original voice asset, even when fast-forward omitted its playback.
-    pub fn voice(&self) -> Option<&str> {
-        self.voices().first().map(String::as_str)
-    }
-
-    /// Voice assets in playback order, including tracks omitted by fast-forward.
-    pub fn voices(&self) -> &[String] {
-        self.media.as_ref().map_or(&[], |media| &media.voices)
-    }
-
-    pub fn id(&self) -> DialogueLineId {
-        self.id
-    }
-
-    pub fn speaker_id(&self) -> Option<&str> {
-        self.speaker_id.as_deref()
-    }
-
-    pub fn speaker_name(&self) -> &str {
-        &self.speaker_name
-    }
-
-    pub fn content(&self) -> &TextContent {
-        &self.content
-    }
-
-    pub fn resolved_text(&self) -> &str {
-        self.content.fallback()
-    }
-}
-
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, Clone)]
-pub struct HistoryGroup {
-    group_id: HistoryGroupId,
-    interaction_id: InteractionId,
-    lines: Vec<HistoryLine>,
-    page_locale: String,
-}
-
-impl HistoryGroup {
-    pub fn group_id(&self) -> HistoryGroupId {
-        self.group_id
-    }
-
-    pub fn interaction_id(&self) -> InteractionId {
-        self.interaction_id
-    }
-
-    pub fn lines(&self) -> &[HistoryLine] {
-        &self.lines
-    }
-
-    pub fn page_locale(&self) -> &str {
-        &self.page_locale
-    }
-
-    pub fn speaker_name(&self) -> &str {
-        self.lines.first().map_or("", HistoryLine::speaker_name)
-    }
-
-    pub fn text(&self) -> &str {
-        self.lines.first().map_or("", HistoryLine::resolved_text)
     }
 }
 
@@ -704,28 +361,11 @@ impl OwnerEntry {
     }
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
-enum Interaction {
-    Dialogue(DialogueInteraction),
-    Choice(ChoiceInteraction),
-}
-
-impl Interaction {
-    fn id(&self) -> InteractionId {
-        match self {
-            Self::Dialogue(dialogue) => dialogue.id,
-            Self::Choice(choice) => choice.id,
-        }
-    }
-}
-
-/// One host selects one reading context and its reserved terminal slot.
+/// Runtime story session managing reading contexts, interactions, and saved state.
 ///
-/// Suspended parents retain their original data without copying history.
-/// Owner and history storage grows with its contents. An interaction
-/// prepares all copied data and grapheme boundaries before publication. Its
-/// completion is moved into a single in-struct slot without allocation; the
-/// next interaction cannot start until that slot is claimed.
+/// Suspended parent contexts keep their own state. Each interaction prepares its
+/// data and grapheme boundaries before publication and moves its completion into
+/// an inline slot that must be claimed before the next interaction begins.
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Session {
     identity: SessionIdentity,
@@ -1250,16 +890,7 @@ impl Session {
         owner: OwnerHandle,
         id: InteractionId,
     ) -> Result<&mut DialogueInteraction, SessionError> {
-        self.ensure_running()?;
-        if owner.identity != self.identity {
-            return Err(SessionError::ForeignOwner);
-        }
-        if !self.is_owner_live(owner) {
-            return Err(SessionError::OwnerNotLive);
-        }
-        if owner != self.root_owner() {
-            return Err(SessionError::MainOwnerRequired);
-        }
+        self.validate_main_owner(owner)?;
         let active = self
             .reading_data
             .active
@@ -1326,7 +957,7 @@ impl Session {
         }
     }
 
-    fn prepare_interaction(&self, owner: OwnerHandle) -> Result<InteractionId, SessionError> {
+    fn validate_main_owner(&self, owner: OwnerHandle) -> Result<(), SessionError> {
         self.ensure_running()?;
         if owner.identity != self.identity {
             return Err(SessionError::ForeignOwner);
@@ -1337,6 +968,11 @@ impl Session {
         if owner != self.root_owner() {
             return Err(SessionError::MainOwnerRequired);
         }
+        Ok(())
+    }
+
+    fn prepare_interaction(&self, owner: OwnerHandle) -> Result<InteractionId, SessionError> {
+        self.validate_main_owner(owner)?;
         if self.reading_data.active.as_ref().is_some_and(|active| {
             !matches!(active,
             Interaction::Dialogue(d) if d.open && !d.awaiting_advance)

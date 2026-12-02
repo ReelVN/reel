@@ -928,21 +928,12 @@ fn prepared_versions_share_only_live_matching_kinds_and_respect_explicit_retirem
 
 #[test]
 fn loose_resources_share_within_a_launch_and_reopen_on_the_next_launch() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/asset-version-tests")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-    std::fs::create_dir_all(&root).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let path = root.join("current.png");
     std::fs::write(&path, PNG).unwrap();
     let assets = Assets::directory(AssetOptions {
-        root: root.clone(),
+        root: root.to_owned(),
         ..Default::default()
     });
     let first = load_until_done(&assets, assets.request("current.png", AssetKind::Image)).unwrap();
@@ -955,7 +946,7 @@ fn loose_resources_share_within_a_launch_and_reopen_on_the_next_launch() {
     drop(assets);
     std::fs::write(&path, JPEG).unwrap();
     let assets = Assets::directory(AssetOptions {
-        root: root.clone(),
+        root: root.to_owned(),
         ..Default::default()
     });
     let changed = load_until_done(
@@ -968,8 +959,6 @@ fn loose_resources_share_within_a_launch_and_reopen_on_the_next_launch() {
     drop(changed);
     assert_eq!(assets.output_pool().usage().bytes, 0);
     drop(assets);
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }
 
 pub(crate) fn memory_assets() -> Assets {

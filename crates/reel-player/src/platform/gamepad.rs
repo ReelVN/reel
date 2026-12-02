@@ -1,4 +1,4 @@
-//! Gilrs desktop adapter. Portable input and UI never depend on this module.
+//! Gilrs desktop gamepad input adapter.
 use reel_ui::input::{Control, GamepadAxis, GamepadButton, InputDeviceId, InputEvent};
 use std::{
     collections::HashMap,

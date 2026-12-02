@@ -154,6 +154,7 @@ fn native_error(error: native::Error) -> GxmError {
             limit,
         } => GxmError::Pressure {
             domain,
+            category: None,
             requested,
             available: limit,
         },
@@ -163,6 +164,7 @@ fn native_error(error: native::Error) -> GxmError {
             limit,
         } => GxmError::Budget {
             domain,
+            category: None,
             requested,
             available: limit,
         },

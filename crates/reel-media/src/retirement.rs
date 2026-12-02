@@ -1,4 +1,4 @@
-//! Physical lifetime evidence; no destruction queue or PCM callback work.
+//! Physical lifetime receipts for non-realtime media cleanup.
 use crate::{MediaEpoch, MediaId};
 use reel_core::identity::Scope;
 use std::sync::{

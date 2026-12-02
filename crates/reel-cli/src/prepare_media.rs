@@ -1,6 +1,6 @@
 //! Shared offline FFmpeg discovery and bounded metadata/error capture.
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -23,13 +23,13 @@ impl Tools {
         let ffprobe = executable("ffprobe")?;
         let mut identity = String::new();
         for path in [&ffmpeg, &ffprobe] {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update_reader(File::open(path)?)?;
+            let metadata = fs::metadata(path)?;
             let version = run(command(path).arg("-version"), "media tool version")?;
             identity.push_str(&format!(
-                "{}\n{}\n{}\n",
+                "{}\n{}\n{:?}\n{}\n",
                 path.display(),
-                hasher.finalize(),
+                metadata.len(),
+                metadata.modified()?,
                 String::from_utf8_lossy(&version)
             ));
         }

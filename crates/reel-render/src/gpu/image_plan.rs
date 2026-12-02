@@ -93,6 +93,9 @@ pub(super) fn collect<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reel_core::budget::BudgetCategory;
+
+    const CATEGORY: Option<BudgetCategory> = Some(BudgetCategory::GpuResource);
 
     #[test]
     fn cold_images_fit_with_row_staging_and_residency_excess_is_permanent() {
@@ -101,16 +104,16 @@ mod tests {
         let limit = 128 << 20;
         assert!(5 * (resident + staging) > limit);
         assert_eq!(
-            peak(std::iter::repeat_n((resident, staging), 5), limit).unwrap(),
+            peak(std::iter::repeat_n((resident, staging), 5), limit, CATEGORY).unwrap(),
             5 * resident
         );
         let row = resources::row_bytes(1920);
         assert_eq!(
-            peak(std::iter::repeat_n((resident, row), 8), limit).unwrap(),
+            peak(std::iter::repeat_n((resident, row), 8), limit, CATEGORY).unwrap(),
             8 * resident
         );
         assert!(matches!(
-            peak(std::iter::repeat_n((resident, row), 9), limit),
+            peak(std::iter::repeat_n((resident, row), 9), limit, CATEGORY),
             Err(GpuError::Budget {
                 domain: "image residency",
                 ..
@@ -118,7 +121,7 @@ mod tests {
         ));
         // A warm frame needs residency only, independent of the original upload peak.
         assert_eq!(
-            peak(std::iter::repeat_n((resident, 0), 8), limit).unwrap(),
+            peak(std::iter::repeat_n((resident, 0), 8), limit, CATEGORY).unwrap(),
             8 * resident
         );
     }
@@ -131,7 +134,7 @@ mod tests {
         let limit = resident + row;
         assert!(resources::upload_cost(size).unwrap() > limit);
         assert_eq!(
-            peak(std::iter::once((resident, row)), limit).unwrap(),
+            peak(std::iter::once((resident, row)), limit, CATEGORY).unwrap(),
             resident
         );
         let mut next = 0;
@@ -149,7 +152,7 @@ mod tests {
             1
         );
         assert!(matches!(
-            peak(std::iter::once((resident, row)), limit - 1),
+            peak(std::iter::once((resident, row)), limit - 1, CATEGORY),
             Err(GpuError::Budget {
                 domain: "image residency and upload",
                 ..

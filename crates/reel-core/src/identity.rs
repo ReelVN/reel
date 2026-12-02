@@ -1,5 +1,7 @@
 //! Owned resource names and fixed-width identities. No native handles or pointers.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 macro_rules! id {
     ($($name:ident),+ $(,)?) => {$ (
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -49,6 +51,23 @@ pub struct ContentVersion(pub [u8; 32]);
 pub struct ResourceVersion {
     pub key: AssetKey,
     pub version: ContentVersion,
+}
+
+impl Serialize for ResourceVersion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Retained drawings store the asset key and digest as a pair.
+        (&self.key.0, self.version.0).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ResourceVersion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (key, version) = Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            key: AssetKey(key),
+            version: ContentVersion(version),
+        })
+    }
 }
 
 /// Resolve a named asset, optionally selecting its retained source identity.

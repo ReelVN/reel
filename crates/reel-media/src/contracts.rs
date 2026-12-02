@@ -252,19 +252,6 @@ impl AudioClockObservation {
     pub fn presented_frames(&self) -> Option<u64> {
         (self.precision != ClockPrecision::Unavailable).then_some(self.estimated_presented_frames)
     }
-    pub(crate) fn unavailable(epoch: OutputEpoch, rate: u32) -> Self {
-        Self {
-            output_epoch: epoch,
-            generated_frames: 0,
-            submitted_frames: 0,
-            estimated_presented_frames: 0,
-            monotonic_time: MonoTime(0),
-            sample_rate_hz: rate,
-            latency_frames: None,
-            uncertainty_frames: None,
-            precision: ClockPrecision::Unavailable,
-        }
-    }
 }
 /// Driver timing in the host MonoTime domain. Latency alone proves no submission
 /// or presentation. Capability is declared separately; CPAL values are diagnostic.
@@ -302,53 +289,4 @@ pub trait AudioOutput {
     /// may remain pending: retain the output until close_complete, or transfer it
     /// to the platform's bounded retirement owner. Never call inside fill.
     fn stop(&mut self) -> Result<(), AudioError>;
-}
-
-pub(crate) fn negotiate(
-    caps: &AudioCaps,
-    request: &AudioRequest,
-) -> Result<AudioFormat, AudioError> {
-    if request.preferred_sample_rate_hz == 0
-        || !(caps.min_pull_frames..=caps.max_pull_frames).contains(&request.max_pull_frames)
-    {
-        return Err(AudioError::new(
-            AudioErrorKind::InvalidRequest,
-            "invalid rate or pull bound",
-        ));
-    }
-    let mut candidates = caps
-        .configurations
-        .iter()
-        .filter(|c| {
-            request.allowed_layouts.contains(&c.layout)
-                && request.allowed_sample_formats.contains(&c.sample_format)
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|c| {
-        let rate = request
-            .preferred_sample_rate_hz
-            .clamp(c.min_sample_rate_hz, c.max_sample_rate_hz);
-        (
-            rate.abs_diff(request.preferred_sample_rate_hz),
-            request.allowed_layouts.iter().position(|l| *l == c.layout),
-            request
-                .allowed_sample_formats
-                .iter()
-                .position(|f| *f == c.sample_format),
-        )
-    });
-    let c = candidates.first().ok_or_else(|| {
-        AudioError::new(
-            AudioErrorKind::Unsupported,
-            "no known device format/layout matches request",
-        )
-    })?;
-    AudioFormat::new(
-        request
-            .preferred_sample_rate_hz
-            .clamp(c.min_sample_rate_hz, c.max_sample_rate_hz),
-        c.sample_format,
-        c.layout,
-        request.max_pull_frames,
-    )
 }

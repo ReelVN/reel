@@ -1,7 +1,6 @@
 //! Reuse a forwarded effect before its otherwise redundant source draw.
 use super::*;
-use crate::common::effect_plan;
-use crate::common::effect_result::{Grid, Probe};
+use crate::common::replay::effect_source;
 
 impl Context<'_> {
     /// The common group proof established that this effect is its isolated
@@ -22,98 +21,28 @@ impl Context<'_> {
         {
             return Ok(lookup);
         }
-        let Some(offset) = current.offset else {
-            return Ok(lookup);
-        };
-        let Some(end) =
-            crate::common::effect_result::source_end(current.commands, current.next - 1)
+        let quality = [0, 1];
+        let Some(query) = effect_source::query(
+            current,
+            group,
+            parent,
+            region,
+            crop,
+            effect_source::CacheContext {
+                cache: self.effect_results,
+                offscreen: &self.offscreen,
+                transient: &self.budgets.transient,
+                size: self.size,
+                quality,
+            },
+            &mut lookup,
+        )?
         else {
             return Ok(lookup);
         };
-        let effect = group.effect.as_ref().expect("forwarded effect");
-        let effect_transform = effect_plan::output_transform(
-            group,
-            current
-                .scopes
-                .last()
-                .group
-                .zip(current.scopes.last().source_effect_transform),
-            parent.0,
-        );
-        let output_scissor = current.scopes.last().scissor.intersect(parent.2);
-        if output_scissor.empty()
-            || effect_plan::context(effect, effect_transform, parent.1, self.size).is_none()
-        {
-            return Ok(lookup);
-        }
-        let (source_transform, effect_transform) =
-            Grid::transforms(current.transform, effect_transform);
-        let mut grid = Grid {
-            source_transform,
-            effect_transform,
-            effect_context: None,
-            source_size: self.size,
-            source_storage: self.offscreen.storage_size(self.size),
-            source_scissor: [region.x, region.y, region.width, region.height],
-            output_size: parent.1,
-            output_storage: self.offscreen.storage_size(parent.1),
-            scissor: [
-                output_scissor.x,
-                output_scissor.y,
-                output_scissor.width,
-                output_scissor.height,
-            ],
-            quality: [0, 1],
-        };
-        if let Some(crop) = crop {
-            grid = crop.original_grid(grid);
-        }
-        let canonical_source = crop.is_none_or(|crop| crop.original_coordinates());
-        if canonical_source
-            && effect_plan::shader(
-                current.drawing,
-                effect,
-                current.commands[current.next - 1].origin.at,
-            )?
-            .descriptor
-            .output
-                == reel_ui::stage::effect::EffectType::Vec4
-        {
-            grid = grid.color_context(effect);
-        }
-        // The complete source proof includes neutral wrappers and their actual
-        // scissors; additional draws, masks and effect dependencies keep replay.
-        let range = offset + current.next - 1..offset + end;
-        let probe = if canonical_source {
-            let Some(source) = crate::common::effect_result::chain::source(
-                current.drawing,
-                range,
-                grid,
-                &current.groups,
-                &|size| self.offscreen.storage_size(size),
-                &self.budgets.transient,
-            ) else {
-                return Ok(lookup);
-            };
-            lookup.early_reusable = true;
-            source.resolve(self.effect_results)
-        } else {
-            Probe::new(current.drawing, range, effect, grid, false)
-        };
-        let Some(probe) = probe else {
+        let Some(hit) = self.cached_effect(&query.probe)? else {
             return Ok(lookup);
         };
-        let Some(hit) = self.cached_effect(&probe)? else {
-            return Ok(lookup);
-        };
-        #[cfg(feature = "profiling")]
-        crate::profiling::record_effect(crate::profiling::EffectSample {
-            definition: effect.definition,
-            variant: 3,
-            hits: 1,
-            early_hits: 1,
-            ..Default::default()
-        });
         let unused = current
             .scopes
             .last_mut()
@@ -125,11 +54,9 @@ impl Context<'_> {
         if crop.is_none() {
             self.recycle_target(unused)?;
         }
-        current.next = end;
-        current.transform = parent.0;
-        current.size = parent.1;
+        query.advance(current, parent.0, parent.1);
         self.size = parent.1;
-        self.scissor = output_scissor;
+        self.scissor = query.scissor;
         self.mesh_clip = current.scopes.last().mesh_clip;
         lookup.hit = true;
         Ok(lookup)

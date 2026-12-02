@@ -1,6 +1,7 @@
 //! Lazy literal materialization. The weak cache never participates in tracing;
 //! all builders and parent cursors are ordinary rooted, snapshotable values.
 use super::*;
+use slotmap::Key;
 #[cfg(test)]
 mod tests;
 
@@ -59,13 +60,12 @@ impl Vm {
             Const::Tuple(_) => ConstantLoad::Tuple(id),
             _ => unreachable!("immediate constants return above"),
         };
-        let value = self.constant_cache.data[id.index()];
-        // Resolve the full handle, including liveness after the collection cutoff.
-        if value.tag() == ValueTag::Object && self.heap.read_object(value).is_ok() {
-            ConstantLoad::Ready(value)
-        } else {
-            missing
-        }
+        // Object lookup checks both generation and liveness after the GC cutoff.
+        self.constant_cache.data[id.index()]
+            .filter(|&key| self.heap.object(key).is_ok())
+            .map_or(missing, |key| {
+                ConstantLoad::Ready(Value::object(self.heap.id(), key.data().as_ffi()))
+            })
     }
 
     fn materialize_constant(&mut self, load: ConstantLoad) -> Result<Option<Value>, HeapError> {
@@ -75,7 +75,7 @@ impl Vm {
                 let value = self
                     .heap
                     .alloc_constant_bytes(kind, self.program.clone(), id)?;
-                self.constant_cache.data[id.index()] = value;
+                self.constant_cache.data[id.index()] = Some(self.heap.key(value)?);
                 Ok(Some(value))
             }
             ConstantLoad::Tuple(_) => Ok(None),
@@ -160,7 +160,7 @@ impl Vm {
             return Ok(None);
         }
         self.heap.seal_tuple(builder).map_err(heap_fault)?;
-        self.constant_cache.data[id.index()] = builder;
+        self.constant_cache.data[id.index()] = Some(self.heap.key(builder).map_err(heap_fault)?);
         if self.heap.info(parents).map_err(heap_fault)?.len == 0 {
             return Ok(Some(builder));
         } else {

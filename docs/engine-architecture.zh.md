@@ -84,7 +84,7 @@ VM 按指令、工作量、分配额度与软时钟限制推进。`BudgetYield` 
 
 可重载图片与纹理将资源身份、元数据与 CPU 像素载荷解耦。上传与存档持有载荷读取租约；当 GPU 后端拥有同版本资源后，无读取者的可重载载荷可被回收，需要时再由 `Assets` 按精确版本异步重载，期间保留上一帧已接受画面。后台 IO、解码与完成队列采用有界容量，接收请求前预留结果槽位，过期结果沿原所有权路径释放。
 
-独立账本分别约束 VM 堆、CPU 输入/解码/输出、元数据、GPU 驻留与离屏/临时目标。桌面 WGPU 默认分别为 GPU 资源与离屏目标提供 1 GiB、临时渲染数据 64 MiB、CPU 已解码资源 512 MiB；Vita 由平台组装依据内核实测 MAIN/CDRAM 空闲量及连续视频内存配置额度。详情见 [reel-core](../crates/reel-core/src/lib.rs) 与 [aside-vm](../crates/aside-vm/src/lib.rs)。
+独立账本分别约束 VM 堆、CPU 输入/解码/输出、元数据、GPU 驻留与离屏/临时目标。桌面 WGPU 默认分别为 GPU 资源与离屏目标提供 1 GiB、临时渲染数据 64 MiB、CPU 已解码资源 512 MiB；Vita 由平台组装依据内核实测 MAIN/CDRAM 空闲量及连续视频内存配置额度。Vita 发行包可在启动时申请 VM 堆上限（`[vita].script_memory_mib`），按可用 MAIN 内存限制增量（计入读档时可能并存的当前与替换 VM 及其共用代码），该上限仅规定记账额度而不预留 MAIN。详情见 [reel-core](../crates/reel-core/src/lib.rs) 与 [aside-vm](../crates/aside-vm/src/lib.rs)。
 
 ## 5. 舞台、布局、响应式与文字
 

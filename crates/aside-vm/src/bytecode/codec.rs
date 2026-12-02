@@ -1,6 +1,9 @@
 //! Explicit little-endian wire codec. The first pass materializes no payloads.
+mod package_reader;
 use super::code_residency::{CodeBlock, CodeStore, CodeStoreBuilder, CodeWindow, PAGE_WORDS};
 use super::*;
+pub use package_reader::decode;
+pub(super) use package_reader::decode_with_source_extent;
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -85,14 +88,18 @@ impl Writer {
         }
         Ok(())
     }
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn advance(&mut self, bytes: usize) -> Result<(), Error> {
         self.len = self
             .len
-            .checked_add(bytes.len())
+            .checked_add(bytes)
             .ok_or_else(|| Error::new(ErrorKind::Limit, "encoded length overflow"))?;
         if self.len > self.max || self.len as u64 > self.limits.max_work {
             return Err(Error::new(ErrorKind::Limit, "encoded byte/work limit"));
         }
+        Ok(())
+    }
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.advance(bytes.len())?;
         if let Some(digest) = &mut self.digest {
             digest.update(bytes);
         }
@@ -153,7 +160,7 @@ impl<'a> Reader<'a> {
         e.offset = Some(self.pos);
         e
     }
-    fn take(&mut self, len: usize) -> Result<&[u8], Error> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
         let end = self
             .pos
             .checked_add(len)
@@ -1040,7 +1047,7 @@ pub(super) fn shared_descriptor_capacity(
     Ok(retained)
 }
 
-fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequence>(
+fn put_package_prefix<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequence>(
     code: &BytecodePackage<C, S, D>,
     w: &mut Writer,
 ) -> Result<(), Error> {
@@ -1080,6 +1087,14 @@ fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequen
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "source capacity"))
         })?,
     )?;
+    Ok(())
+}
+
+fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequence>(
+    code: &BytecodePackage<C, S, D>,
+    w: &mut Writer,
+) -> Result<(), Error> {
+    put_package_prefix(code, w)?;
     u32::try_from(code.sources.len())
         .map_err(|_| Error::new(ErrorKind::Limit, "source count"))?
         .put(w)?;
@@ -1087,34 +1102,6 @@ fn put_package<C: InstructionSequence, S: SourceMapSequence, D: DescriptorSequen
         source.put(w)?;
     }
     Ok(())
-}
-
-impl Wire for RuntimePackage {
-    fn put(&self, w: &mut Writer) -> Result<(), Error> {
-        put_package(self, w)
-    }
-    fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            text_pool: Wire::get(r)?,
-            symbols: r.expected(r.counts[0])?,
-            types: r.expected(r.counts[1])?,
-            constants: r.expected(r.counts[2])?,
-            signatures: r.expected(r.counts[3])?,
-            natives: r.expected(r.counts[4])?,
-            modules: r.expected(r.counts[5])?,
-            functions: {
-                get_code_store(r)?;
-                let functions = r.expected(r.counts[6])?;
-                if r.function_word != r.code_store.as_ref().expect("code store").words_len() {
-                    return Err(r.error(ErrorKind::Encoding, "unreferenced execution words"));
-                }
-                functions
-            },
-            capabilities: r.expected(r.counts[7])?,
-            sources: r.expected(r.counts[8])?,
-            ..Self::default()
-        })
-    }
 }
 
 fn counts(
@@ -1168,12 +1155,13 @@ pub(super) fn encode_verified(program: &VerifiedProgram, limits: Limits) -> Resu
     }
     let stats = program.stats();
     let package = program.package();
-    // The shared store is already in canonical wire order. Its final
-    // measurement includes the compressed code and all encoded records.
+    // The shared store is already in canonical wire order. Loaded debug
+    // sources may have used a different compression, so measure their output.
     let measured = package
         .functions
         .first()
         .and_then(|f| f.code.runtime_store())
+        .filter(|_| program.has_canonical_encoded_size())
         .map(|_| (stats.encoded_bytes, stats.records));
     encode_fields(package, limits, stats.owned_capacity_bytes, measured)
 }
@@ -1301,76 +1289,6 @@ fn encode_fields_impl(
     put_package(package, &mut w)?;
     Ok(w.bytes.expect("output writer"))
 }
-/// Complete allocation-bounded shape/index scan, then fallible materialization.
-/// Semantic verification and runtime capability checks are explicit next steps.
-pub fn decode(input: &[u8], limits: Limits) -> Result<RuntimePackage, Error> {
-    if input.len() > limits.max_bytes {
-        return Err(Error::new(ErrorKind::Limit, "input bytes"));
-    }
-    let mut r = Reader::new(input, limits);
-    if r.take(8)? != MAGIC {
-        return Err(r.error(ErrorKind::Encoding, "magic"));
-    }
-    let format = u32::get(&mut r)?;
-    let language = u32::get(&mut r)?;
-    let abi = u32::get(&mut r)?;
-    let content = u64::get(&mut r)?;
-    let len = u32::get(&mut r)?;
-    if (format, language, abi) != (FORMAT_VERSION, LANGUAGE_VERSION, HOST_ABI_VERSION) {
-        return Err(r.error(ErrorKind::Version, "unsupported package/language/host ABI"));
-    }
-    if len as usize != input.len() {
-        return Err(r.error(ErrorKind::Encoding, "declared total byte length"));
-    }
-    for i in 0..9 {
-        r.counts[i] = u32::get(&mut r)?;
-    }
-    let records = r
-        .counts
-        .iter()
-        .try_fold(0u32, |a, b| a.checked_add(*b))
-        .ok_or_else(|| r.error(ErrorKind::Limit, "section count overflow"))?;
-    if records > limits.max_records {
-        return Err(r.error(ErrorKind::Limit, "section counts"));
-    }
-    if records as usize > input.len() - HEADER_BYTES {
-        return Err(r.error(ErrorKind::Truncated, "section counts exceed input"));
-    }
-    let directory = (r.counts[5] as usize)
-        .checked_mul(size_of::<u32>())
-        .ok_or_else(|| r.error(ErrorKind::Limit, "module directory size"))?;
-    if directory > limits.max_allocation_bytes {
-        return Err(r.error(ErrorKind::Limit, "module directory allocation"));
-    }
-    r.globals
-        .try_reserve_exact(r.counts[5] as usize)
-        .map_err(|_| r.error(ErrorKind::Allocation, "module count directory"))?;
-    r.charge(0, r.globals.capacity() * size_of::<u32>())?;
-    let allocation_base = r.allocation;
-    let _scan = RuntimePackage::get(&mut r)?;
-    if r.pos != input.len() {
-        return Err(r.error(ErrorKind::Encoding, "trailing bytes"));
-    }
-    // Reuse the count directory; materialization admits each unique payload.
-    let scanned_work = r.work;
-    r.pos = HEADER_BYTES;
-    r.materialize = true;
-    r.records = 0;
-    r.allocation = allocation_base;
-    r.work = scanned_work;
-    r.globals.clear();
-    r.function_word = 0;
-    let mut package = RuntimePackage::get(&mut r)?;
-    if counts(&package)? != r.counts {
-        return Err(r.error(ErrorKind::Encoding, "section count mismatch"));
-    }
-    package.format_version = format;
-    package.language_version = language;
-    package.host_abi_version = abi;
-    package.content_version = content;
-    Ok(package)
-}
-
 pub(crate) fn measure(
     package: &BytecodePackage<
         impl InstructionSequence,
@@ -1378,6 +1296,18 @@ pub(crate) fn measure(
         impl DescriptorSequence,
     >,
     limits: Limits,
+) -> Result<(usize, usize, u64), Error> {
+    measure_with_source_extent(package, limits, None)
+}
+
+pub(super) fn measure_with_source_extent(
+    package: &BytecodePackage<
+        impl InstructionSequence,
+        impl SourceMapSequence,
+        impl DescriptorSequence,
+    >,
+    limits: Limits,
+    source_extent: Option<usize>,
 ) -> Result<(usize, usize, u64), Error> {
     let mut w = Writer {
         digest: None,
@@ -1402,7 +1332,12 @@ pub(crate) fn measure(
         function_word: 0,
         limits,
     };
-    put_package(package, &mut w)?;
+    if let Some(bytes) = source_extent {
+        put_package_prefix(package, &mut w)?;
+        w.advance(bytes)?;
+    } else {
+        put_package(package, &mut w)?;
+    }
     Ok((w.len, w.capacity, w.records))
 }
 #[cfg(test)]

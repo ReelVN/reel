@@ -77,6 +77,7 @@ impl<T> Batch<T> {
             let bytes = (capacity * size_of::<Patch<T>>()) as u64;
             let ticket = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
                 domain: "glyph batch",
+                category: Some(pool.category()),
                 requested: bytes,
                 available: limit.saturating_sub(pool.usage().bytes),
             })?;

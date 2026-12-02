@@ -23,10 +23,10 @@ fn command(root: &Path, args: &[&str]) -> Output {
 }
 
 fn temporary() -> tempfile::TempDir {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/project-workflow-tests");
-    fs::create_dir_all(&root).unwrap();
-    tempfile::tempdir_in(root).unwrap()
+    tempfile::Builder::new()
+        .prefix("reel-project-workflow-")
+        .tempdir()
+        .unwrap()
 }
 
 fn success(output: Output) -> Value {

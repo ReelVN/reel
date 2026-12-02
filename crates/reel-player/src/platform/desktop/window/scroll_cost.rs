@@ -52,13 +52,11 @@ fn exercise(event_loop: &ActiveEventLoop, wake: WakeSignal) {
     )
     .unwrap()
     .with_asset_options(assets.clone());
+    let save_directory = tempfile::tempdir().unwrap();
     let options = PlayerOptions {
         assets,
         logical_size: Some([1280, 720]),
-        save_directory: Some(
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/reel-artifacts/native-scroll-cost-saves"),
-        ),
+        save_directory: Some(save_directory.path().to_owned()),
         ..Default::default()
     };
     let mut state = State::new_story(event_loop, wake, 1, driver, options).unwrap();

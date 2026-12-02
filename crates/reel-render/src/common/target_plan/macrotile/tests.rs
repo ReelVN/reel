@@ -245,6 +245,7 @@ fn failed_preparation_releases_new_owners_and_tickets_before_ordinary_acquisitio
             assert_eq!(state.physical.usage().bytes, 70);
             Err(GpuError::Pressure {
                 domain: "offscreen targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: 40,
                 available: 30,
             })

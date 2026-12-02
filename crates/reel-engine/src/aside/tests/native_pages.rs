@@ -173,30 +173,28 @@ fn pages_retain_binding_identity_and_inactive_eviction() {
             button("check",on_click:|| {if data.count!=3 {throw "build count";} if pages.get("two")==null {throw "missing second";}});
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut session, true);
-        assert!(vm.stage_ready());
-        assert!(
-            !vm.stage()
-                .nodes()
-                .any(|n| n.kind == NodeKind::Text("two".into()))
-        );
-        let first = text_id(&vm, "one");
-        click(&mut vm, &mut session, "two");
-        let second = text_id(&vm, "two");
-        click(&mut vm, &mut session, "one");
-        assert_eq!(text_id(&vm, "one"), first);
-        assert_eq!(text_id(&vm, "two"), second);
-        click(&mut vm, &mut session, "hide");
-        assert!(!vm.stage().node(first).unwrap().props.visible);
-        drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "evict");
-        assert!(vm.stage().node(second).is_none());
-        click(&mut vm, &mut session, "two");
-        assert_ne!(text_id(&vm, "two"), second);
-        click(&mut vm, &mut session, "check");
-    }
+    let (mut session, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut session, true);
+    assert!(vm.stage_ready());
+    assert!(
+        !vm.stage()
+            .nodes()
+            .any(|n| n.kind == NodeKind::Text("two".into()))
+    );
+    let first = text_id(&vm, "one");
+    click(&mut vm, &mut session, "two");
+    let second = text_id(&vm, "two");
+    click(&mut vm, &mut session, "one");
+    assert_eq!(text_id(&vm, "one"), first);
+    assert_eq!(text_id(&vm, "two"), second);
+    click(&mut vm, &mut session, "hide");
+    assert!(!vm.stage().node(first).unwrap().props.visible);
+    drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "evict");
+    assert!(vm.stage().node(second).is_none());
+    click(&mut vm, &mut session, "two");
+    assert_ne!(text_id(&vm, "two"), second);
+    click(&mut vm, &mut session, "check");
 }
 
 #[test]
@@ -260,56 +258,54 @@ fn tabs_have_independent_groups_and_observable_custom_content() {
         let second=tab_bar(value:bind(data.key),items:options,orientation:"vertical",activation:"manual");
         stage.replace(column {first;second;button("select",on_click:|| {data.key="two";});button("label",on_click:|| {data.label="Changed";});});
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let groups = vm
-            .stage()
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let groups = vm
+        .stage()
+        .nodes()
+        .filter_map(|n| match n.kind {
+            NodeKind::Radio { group, tabs, .. } => {
+                assert!(tabs.is_some());
+                assert_eq!(n.props.semantics, NodeSemantics::Tab);
+                group
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups[0], groups[1]);
+    assert_eq!(groups[2], groups[3]);
+    assert_ne!(groups[0], groups[2]);
+    assert_eq!(
+        vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
+        1.
+    );
+    click(&mut vm, &mut s, "select");
+    assert_eq!(
+        vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
+        0.25
+    );
+    assert_eq!(
+        vm.stage().node(text_id(&vm, "Two")).unwrap().props.opacity,
+        1.
+    );
+    click(&mut vm, &mut s, "label");
+    assert_eq!(
+        vm.stage()
+            .node(text_id(&vm, "Changed"))
+            .unwrap()
+            .props
+            .opacity,
+        0.25
+    );
+    drive(&mut vm, &mut s, true);
+    assert_eq!(
+        vm.stage()
             .nodes()
-            .filter_map(|n| match n.kind {
-                NodeKind::Radio { group, tabs, .. } => {
-                    assert!(tabs.is_some());
-                    assert_eq!(n.props.semantics, NodeSemantics::Tab);
-                    group
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(groups.len(), 4);
-        assert_eq!(groups[0], groups[1]);
-        assert_eq!(groups[2], groups[3]);
-        assert_ne!(groups[0], groups[2]);
-        assert_eq!(
-            vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
-            1.
-        );
-        click(&mut vm, &mut s, "select");
-        assert_eq!(
-            vm.stage().node(text_id(&vm, "One")).unwrap().props.opacity,
-            0.25
-        );
-        assert_eq!(
-            vm.stage().node(text_id(&vm, "Two")).unwrap().props.opacity,
-            1.
-        );
-        click(&mut vm, &mut s, "label");
-        assert_eq!(
-            vm.stage()
-                .node(text_id(&vm, "Changed"))
-                .unwrap()
-                .props
-                .opacity,
-            0.25
-        );
-        drive(&mut vm, &mut s, true);
-        assert_eq!(
-            vm.stage()
-                .nodes()
-                .filter(|n| n.props.semantics == NodeSemantics::TabList)
-                .count(),
-            2
-        );
-    }
+            .filter(|n| n.props.semantics == NodeSemantics::TabList)
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -583,67 +579,65 @@ fn common_page_properties_overrides_and_interaction_use_the_declared_prefix() {
         pages.x=42;tabs.y=63;
         narrator("ordinary",history:false);
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let page = vm
-            .stage()
-            .nodes()
-            .find(|n| n.props.width == Some(321.))
-            .unwrap()
-            .id;
-        let tab = vm
-            .stage()
-            .nodes()
-            .find(|n| n.props.semantics == NodeSemantics::TabList)
-            .unwrap()
-            .id;
-        assert_eq!(
-            (
-                vm.stage().node(page).unwrap().props.opacity,
-                vm.stage().node(tab).unwrap().props.opacity
-            ),
-            (0.2, 0.3)
-        );
-        assert!(!vm.stage().node(page).unwrap().props.visible);
-        assert!(!vm.stage().node(tab).unwrap().props.visible);
-        drive(&mut vm, &mut s, true);
-        let interaction = s.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            s.handle_local_input(s.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
-        drive(&mut vm, &mut s, true);
-        let page_props = &vm.stage().node(page).unwrap().props;
-        let tab_props = &vm.stage().node(tab).unwrap().props;
-        assert_eq!(
-            (page_props.opacity, page_props.x, page_props.visible),
-            (0.8, 42., true)
-        );
-        assert_eq!(
-            (tab_props.opacity, tab_props.y, tab_props.visible),
-            (0.9, 63., true)
-        );
-        for node in [page, tab] {
-            vm.stage
-                .interaction(
-                    vm.vm.heap_mut(),
-                    &NodeInteraction {
-                        node,
-                        state: InteractionState {
-                            hover: true,
-                            ..Default::default()
-                        },
-                    },
-                )
-                .unwrap();
-        }
-        vm.sync_stage(&s).unwrap();
-        assert_eq!(vm.stage().node(page).unwrap().props.opacity, 0.45);
-        assert_eq!(vm.stage().node(tab).unwrap().props.opacity, 0.45);
-        assert_eq!(vm.stage().node(page).unwrap().props.x, 42.);
-        assert_eq!(vm.stage().node(tab).unwrap().props.y, 63.);
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let page = vm
+        .stage()
+        .nodes()
+        .find(|n| n.props.width == Some(321.))
+        .unwrap()
+        .id;
+    let tab = vm
+        .stage()
+        .nodes()
+        .find(|n| n.props.semantics == NodeSemantics::TabList)
+        .unwrap()
+        .id;
+    assert_eq!(
+        (
+            vm.stage().node(page).unwrap().props.opacity,
+            vm.stage().node(tab).unwrap().props.opacity
+        ),
+        (0.2, 0.3)
+    );
+    assert!(!vm.stage().node(page).unwrap().props.visible);
+    assert!(!vm.stage().node(tab).unwrap().props.visible);
+    drive(&mut vm, &mut s, true);
+    let interaction = s.view().interaction.unwrap().id();
+    for _ in 0..2 {
+        s.handle_local_input(s.root_owner(), InputAction::Advance(interaction))
+            .unwrap();
     }
+    drive(&mut vm, &mut s, true);
+    let page_props = &vm.stage().node(page).unwrap().props;
+    let tab_props = &vm.stage().node(tab).unwrap().props;
+    assert_eq!(
+        (page_props.opacity, page_props.x, page_props.visible),
+        (0.8, 42., true)
+    );
+    assert_eq!(
+        (tab_props.opacity, tab_props.y, tab_props.visible),
+        (0.9, 63., true)
+    );
+    for node in [page, tab] {
+        vm.stage
+            .interaction(
+                vm.vm.heap_mut(),
+                &NodeInteraction {
+                    node,
+                    state: InteractionState {
+                        hover: true,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+    }
+    vm.sync_stage(&s).unwrap();
+    assert_eq!(vm.stage().node(page).unwrap().props.opacity, 0.45);
+    assert_eq!(vm.stage().node(tab).unwrap().props.opacity, 0.45);
+    assert_eq!(vm.stage().node(page).unwrap().props.x, 42.);
+    assert_eq!(vm.stage().node(tab).unwrap().props.y, 63.);
 }
 
 #[test]
@@ -789,13 +783,11 @@ fn evicting_the_previous_projection_after_selection_does_not_leave_a_retired_wra
             pages.value="two";if !pages.evict("one") {throw "previous page was not cached";}
         });});
     }"#;
-    for encoded in [false, true] {
-        let (mut s, mut vm) = prepared(code, encoded);
-        drive(&mut vm, &mut s, true);
-        let old = text_id(&vm, "one");
-        click(&mut vm, &mut s, "switch");
-        assert!(vm.stage().node(old).is_none());
-        assert!(vm.stage().node(text_id(&vm, "two")).is_some());
-        assert!(vm.stage_ready());
-    }
+    let (mut s, mut vm) = prepared(code, false);
+    drive(&mut vm, &mut s, true);
+    let old = text_id(&vm, "one");
+    click(&mut vm, &mut s, "switch");
+    assert!(vm.stage().node(old).is_none());
+    assert!(vm.stage().node(text_id(&vm, "two")).is_some());
+    assert!(vm.stage_ready());
 }

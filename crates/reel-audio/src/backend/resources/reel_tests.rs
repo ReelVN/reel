@@ -88,10 +88,6 @@ fn reel_retirement_interleaving_retains_pcm_and_explicit_reclaim_has_quota() {
 		backend_settings: (),
 		capacities: crate::Capacities {
 			sub_track_capacity: 0,
-			send_track_capacity: 0,
-			clock_capacity: 0,
-			modulator_capacity: 0,
-			listener_capacity: 0,
 		},
 		main_track_builder: MainTrackBuilder::new().sound_capacity(1),
 		internal_buffer_size: 64,

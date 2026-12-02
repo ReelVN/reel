@@ -169,6 +169,7 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
             resources: vec![],
             catalogs: BTreeMap::new(),
             loose: Some(LooseResources::Project),
+            vita_script_memory_mib: None,
         });
     if let Some(text) = &manifest.text {
         let path = root.join(text);

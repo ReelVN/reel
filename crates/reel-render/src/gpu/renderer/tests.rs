@@ -2,6 +2,7 @@
 use super::*;
 use crate::test_support::r01_fixture;
 use r01_fixture::*;
+use reel_core::budget::BudgetCategory;
 use reel_core::identity::FrameId;
 use reel_ui::frame::{FrameBuild, FrameInfo};
 use reel_ui::{
@@ -806,6 +807,7 @@ fn white_texture_survives_cancelled_preparations_and_preserves_budget_limits() {
         small.prepare(&good),
         Err(GpuError::Budget {
             domain: "resources",
+            category: Some(BudgetCategory::GpuResource),
             requested: 8,
             available: 7
         })

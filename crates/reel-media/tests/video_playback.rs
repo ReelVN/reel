@@ -212,7 +212,7 @@ fn silent_movie_uses_session_time_and_stop_remains_terminal() {
 }
 
 mod video_decode {
-    use reel_media::video::{DecodeDemand, DecodedPacket, MovieDecoder};
+    use reel_media::video::{DecodeDemand, DecodedPacket, MovieDecoder, VideoDecoder};
     fn next(decoder: &mut MovieDecoder) -> Option<DecodedPacket> {
         let std::task::Poll::Ready(packet) = decoder.poll_packet(DecodeDemand::ALL).unwrap() else {
             panic!("software decode has ready samples or ends");
@@ -234,28 +234,34 @@ mod video_decode {
         let mut times = Vec::new();
         let mut audio_frames = 0;
         let mut energy = 0.;
-        let mut first = None;
+        let mut first: Option<Vec<u8>> = None;
         let mut changed = false;
+        let mut pcm_storage = None;
         while let Some(packet) = next(&mut decoder) {
             match packet {
                 DecodedPacket::Video(frame) => {
-                    assert_eq!(
-                        frame.planes.iter().map(Vec::len).sum::<usize>(),
-                        64 * 48 * 3 / 2
-                    );
+                    let [y, u, v] = [0, 1, 2].map(|index| frame.plane(index));
+                    assert_eq!([y.len(), u.len(), v.len()], [64 * 48, 32 * 24, 32 * 24]);
+                    assert_eq!(y.as_ptr().wrapping_add(y.len()), u.as_ptr());
+                    assert_eq!(u.as_ptr().wrapping_add(u.len()), v.as_ptr());
                     assert!((frame.duration - 1. / 12.).abs() < 0.00001);
-                    changed |= first.as_ref().is_some_and(|v| v != &frame.planes[0]);
-                    first.get_or_insert_with(|| frame.planes[0].clone());
+                    changed |= first.as_deref().is_some_and(|v| v != y);
+                    first.get_or_insert_with(|| y.to_vec());
                     times.push(frame.pts);
                 }
                 DecodedPacket::Audio(audio) => {
                     assert_eq!(audio.sample_rate, 48000);
+                    assert_eq!(
+                        *pcm_storage.get_or_insert(audio.frames.as_ptr()),
+                        audio.frames.as_ptr()
+                    );
                     audio_frames += audio.frames.len();
                     energy += audio
                         .frames
                         .iter()
                         .map(|[a, b]| f64::from(a * a + b * b))
                         .sum::<f64>();
+                    decoder.recycle_audio(audio);
                 }
             }
         }
@@ -269,28 +275,48 @@ mod video_decode {
 
     #[test]
     fn seek_decodes_from_idr_and_trims_audio_to_requested_sample() {
+        let budget = super::pool();
         let mut decoder = MovieDecoder::new(
             Box::new(std::io::Cursor::new(
                 include_bytes!("fixtures/baseline-aac.mp4").as_slice(),
             )),
-            super::pool(),
+            budget.clone(),
         )
         .unwrap();
-        decoder.seek(0.625).unwrap();
-        let mut video = Vec::new();
-        let mut audio = 0;
-        while let Some(packet) = next(&mut decoder) {
-            match packet {
-                DecodedPacket::Video(frame) => video.push(frame.pts),
-                DecodedPacket::Audio(frame) => {
-                    assert!(frame.pts >= 0.625 - 1e-9);
-                    audio += frame.frames.len();
+        let mut retained = None;
+        for (position, first_picture, pictures, samples) in
+            [(0.625, 7. / 12., 5, 18000), (0.25, 0.25, 9, 36000)]
+        {
+            decoder.seek(position).unwrap();
+            let mut video = Vec::new();
+            let mut audio = 0;
+            while let Some(packet) = next(&mut decoder) {
+                match packet {
+                    DecodedPacket::Video(frame) => {
+                        video.push(frame.pts);
+                        retained.get_or_insert_with(|| {
+                            let luma = frame.plane(0).to_vec();
+                            (frame, luma)
+                        });
+                    }
+                    DecodedPacket::Audio(frame) => {
+                        assert!(frame.pts >= position - 1e-9);
+                        audio += frame.frames.len();
+                        decoder.recycle_audio(frame);
+                    }
                 }
             }
+            assert!((video[0] - first_picture).abs() < 1e-9);
+            assert_eq!(video.len(), pictures);
+            assert_eq!(audio, samples);
         }
-        assert!((video[0] - 7. / 12.).abs() < 1e-9);
-        assert_eq!(video.len(), 5);
-        assert_eq!(audio, 18000);
+        drop(decoder);
+        let (frame, luma) = retained.unwrap();
+        assert_eq!(frame.plane(0), luma);
+        assert_eq!(budget.usage().bytes, 64 * 48 * 3 / 2);
+        assert_eq!(budget.usage().tickets, 1);
+        drop(frame);
+        assert_eq!(budget.usage().bytes, 0);
     }
 
     #[test]

@@ -2,12 +2,13 @@ use super::*;
 use super::{programs::Values, resources::Target};
 use crate::common::{
     renderer::{Budgets, Reservation, reserve},
+    replay::{self, schedule::ParentReplay},
     scissor::Scissor,
-    scopes::{Kind, Scopes, push_stack},
+    scopes::{Kind, push_stack},
 };
 use reel_ui::{
     frame::{FrameCommand, FrameDrawing, FrameOp, RecordLocation, SceneTransition},
-    imaging::{Composite, MaskMode, record::Clip},
+    imaging::{Composite, MaskMode},
     kurbo::Affine,
 };
 #[derive(Clone, Copy)]
@@ -161,92 +162,11 @@ mod prepare;
 mod stream;
 pub(super) use prepare::prepare;
 
-struct Scope<'a> {
-    feedback_checkpoint: usize,
-    source_input: Option<(usize, Affine, Scissor)>,
-    clip_child: Option<&'a reel_ui::frame::FrameGroup>,
-    delayed: Option<(&'a reel_ui::frame::FrameEffect, Affine, RecordLocation, f32)>,
-    group: Option<&'a reel_ui::frame::FrameGroup>,
-    source_effect_transform: Option<Affine>,
-    scheduled: Option<bool>,
-    shared_source: bool,
-    target: Option<Target>,
-    effect_input: Option<usize>,
-    clip: Option<&'a Clip>,
-    mask: Option<reel_ui::frame::MaskUse>,
-    image_mask: Option<(&'a reel_ui::frame::FrameImageMask, Affine)>,
-    effect: Option<(&'a reel_ui::frame::FrameEffect, Affine)>,
-    mask_effect: Option<(&'a reel_ui::frame::FrameEffect, Affine)>,
-    direct_mask_projection: bool,
-    source_parent: Option<(Affine, [u32; 2], Scissor)>,
-    source_view: Option<crate::common::source_view::SourceView>,
-    opacity: f32,
-    invert: f32,
-    blend: reel_ui::frame::BlendMode,
-    scissor: Scissor,
-    mesh_clip: Option<crate::common::mesh::RectClip>,
-    isolated: bool,
-    forward_source: bool,
-    early_reusable: bool,
-}
-impl Scope<'_> {
-    fn target(&self) -> &Target {
-        self.target.as_ref().expect("materialized replay scope")
-    }
-}
-struct MaskComposition<'a> {
-    terminal_effect: Option<(&'a reel_ui::frame::FrameEffect, Affine, RecordLocation)>,
-    image_mask: Option<(&'a reel_ui::frame::FrameImageMask, Affine)>,
-    source: Target,
-    opacity: f32,
-    invert: f32,
-    blend: reel_ui::frame::BlendMode,
-    operation: CompositeOperation,
-    scissor: Scissor,
-}
-enum Pending<'a> {
-    Mask(MaskComposition<'a>),
-    Transition {
-        definition: &'a SceneTransition,
-        previous: Option<Target>,
-        entry: Option<usize>,
-        cached: bool,
-    },
-}
-#[derive(Clone)]
-struct DeferredComposite<'a> {
-    push: usize,
-    source: Target,
-    effect: Option<(&'a reel_ui::frame::FrameEffect, Affine, RecordLocation)>,
-    view: Option<crate::common::source_view::SourceView>,
-    blend: reel_ui::frame::BlendMode,
-    opacity: f32,
-    invert: f32,
-    scissor: Scissor,
-    size: [u32; 2],
-    mesh_clip: Option<crate::common::mesh::RectClip>,
-}
-struct Stream<'a> {
-    feedback_checkpoint: usize,
-    feedback_live: bool,
-    feedback_depth: usize,
-    source_crop: Option<crate::common::source_crop::Planned>,
-    retained_context: usize,
-    scheduled: bool,
-    deferred: Vec<DeferredComposite<'a>>,
-    drawing: &'a FrameDrawing,
-    // Masks have their own command space; frame exclusions apply to drawing ranges.
-    offset: Option<usize>,
-    transition_next: usize,
-    transitions_enabled: bool,
-    commands: &'a [FrameCommand],
-    groups: crate::common::scopes::Proof,
-    next: usize,
-    size: [u32; 2],
-    transform: Affine,
-    scopes: Scopes<Scope<'a>>,
-    pending: Option<Pending<'a>>,
-}
+type Scope<'a> = replay::Scope<'a, Target>;
+type MaskComposition<'a> = replay::MaskComposition<'a, Target, CompositeOperation>;
+type Pending<'a> = replay::Pending<'a, Target, CompositeOperation>;
+type DeferredComposite<'a> = replay::DeferredComposite<'a, Target, reel_ui::frame::BlendMode>;
+type Stream<'a> = replay::Stream<'a, Target, CompositeOperation, reel_ui::frame::BlendMode>;
 impl Context<'_> {
     pub(super) fn stream(
         &mut self,
@@ -945,7 +865,12 @@ impl Context<'_> {
                     let has_feedback = group
                         .group
                         .is_some_and(|definition| definition.feedback.is_some());
-                    let source_commands = current.source_commands(&group, self.capture);
+                    let source_commands = current.source_commands(
+                        &group,
+                        !self.capture
+                            && current.drawing.transitions().is_empty()
+                            && current.drawing.capture_exclusions().is_empty(),
+                    );
                     if group.isolated {
                         self.flush_draws()?;
                     }

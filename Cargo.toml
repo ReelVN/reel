@@ -20,7 +20,6 @@ kurbo = "=0.13.1"
 reel-text = { path = "crates/reel-text", default-features = false, features = ["accesskit"] }
 peniko = "=0.6.1"
 tracing = { version = "=0.1.44", default-features = false }
-tracing-wasm = "=0.2.1"
 console_error_panic_hook = "=0.1.7"
 ui-events = { version = "=0.3.0", default-features = false, features = ["kurbo"] }
 smallvec = "=1.16.3"
@@ -29,7 +28,6 @@ dpi = "=0.1.2"
 image = { version = "=0.25.10", default-features = false }
 web-time = "=1.1.0"
 accesskit = "=0.25.1"
-time = "=0.3.55"
 
 [profile.build-perf]
 inherits = "dev"

@@ -279,7 +279,7 @@ fn ordered_dither_is_validated_and_part_of_the_texture_cache_recipe() {
         ("texture", "auto", "requires format rgba8"),
         ("texture", "bc1", "requires format rgba8"),
         ("texture", "bc3", "requires format rgba8"),
-        ("tiles", "rgba8", "belongs to texture rules"),
+        ("tiles", "rgba8", "unknown field `dither`"),
     ] {
         fs::write(root.join("resources.toml"), format!(
             "[[targets.vita]]\nmatch = 'images/**'\nconvert = '{convert}'\nformat = '{format}'\ndither = 'ordered'\n"
@@ -313,10 +313,10 @@ fn font_coverage_combines_input_ranges_translations_and_escaped_story_characters
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, ResourceTarget) {
-    let artifacts = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/resource-conversion");
-    fs::create_dir_all(&artifacts).unwrap();
-    let directory = tempfile::tempdir_in(artifacts).unwrap();
+    let directory = tempfile::Builder::new()
+        .prefix("reel-resource-conversion-")
+        .tempdir()
+        .unwrap();
     let root = directory.path();
     fs::create_dir_all(root.join("resources/images")).unwrap();
     fs::create_dir_all(root.join("resources/@vita/images")).unwrap();
@@ -790,7 +790,7 @@ fn mip_opt_in_changes_recipe_and_default_remains_single_level() {
             .err()
             .unwrap()
             .to_string()
-            .contains("mipmaps belongs to texture rules")
+            .contains("unknown field `mipmaps`")
     );
 }
 

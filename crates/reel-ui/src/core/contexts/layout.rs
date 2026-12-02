@@ -46,7 +46,7 @@ impl_context_method!(MeasureCtx<'_>, LayoutCtx<'_>, {
         let node = self.children.item_mut(id).unwrap();
         resolve_length(
             self.global_state,
-            self.property_arena,
+            self.default_properties,
             node,
             auto_length,
             context_size,
@@ -68,7 +68,7 @@ impl MeasureCtx<'_> {
         let node = self.children.item_mut(child.id()).unwrap();
         resolve_size(
             self.global_state,
-            self.property_arena,
+            self.default_properties,
             node,
             auto_size,
             context_size,
@@ -256,7 +256,7 @@ impl LayoutCtx<'_> {
         let node = self.children.item_mut(id).unwrap();
         resolve_size(
             self.global_state,
-            self.property_arena,
+            self.default_properties,
             node,
             auto_size,
             context_size,
@@ -287,7 +287,12 @@ impl LayoutCtx<'_> {
         let id = child.id();
         let node = self.children.item_mut(id).unwrap();
 
-        run_layout_on(self.global_state, self.property_arena, node, chosen_size);
+        run_layout_on(
+            self.global_state,
+            self.default_properties,
+            node,
+            chosen_size,
+        );
 
         let state_mut = &mut self.children.item_mut(id).unwrap().item.state;
         self.widget_state.merge_up(state_mut);

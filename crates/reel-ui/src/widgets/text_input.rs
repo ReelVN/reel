@@ -313,7 +313,7 @@ impl TextInput {
             global_state,
             widget_state,
             children,
-            property_arena,
+            default_properties,
             ..
         } = &mut this.ctx;
         let target = widget_state.id;
@@ -322,7 +322,7 @@ impl TextInput {
             global_state,
             widget_state,
             children: children.reborrow_mut(),
-            property_arena,
+            default_properties,
             target,
             allow_pointer_capture: false,
             is_handled: false,
@@ -1253,7 +1253,7 @@ impl Widget for TextInput {
                 global_state,
                 widget_state,
                 children,
-                property_arena,
+                default_properties,
                 ..
             } = ctx;
             let target = widget_state.id;
@@ -1262,7 +1262,7 @@ impl Widget for TextInput {
                 global_state,
                 widget_state,
                 children: children.reborrow_mut(),
-                property_arena,
+                default_properties,
                 target,
                 allow_pointer_capture: false,
                 is_handled: false,

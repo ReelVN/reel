@@ -32,7 +32,8 @@ pub use progress::{Progress, ProgressStage};
 mod raw;
 #[cfg(feature = "frontend")]
 mod syntax;
-pub use aside_syntax::{GreenNode, TextRange, TextSize};
+#[cfg(feature = "frontend")]
+pub use aside_syntax::GreenNode;
 #[cfg(feature = "frontend")]
 pub use diagnostic::*;
 #[cfg(feature = "frontend")]
@@ -46,6 +47,7 @@ pub use line_index::{LineCol, LineIndex, WideEncoding, WideLineCol};
 pub use parser::{EntryPoint, Parse, ParseOptions, parse, parse_with_options};
 #[cfg(feature = "frontend")]
 pub use syntax::*;
+pub use text_size::{TextRange, TextSize};
 /// Pinned Unicode XID table version used by this package.
 #[cfg(feature = "frontend")]
 pub const UNICODE_VERSION: (u8, u8, u8) = unicode_ident::UNICODE_VERSION;

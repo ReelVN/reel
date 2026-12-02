@@ -1,19 +1,26 @@
 //! Portable decoded picture storage. Producers retain their own allocation leases.
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+mod wire;
+
+// Retain the Serde type names used by the original picture archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Matrix")]
 pub enum YuvMatrix {
     Bt601,
     Bt709,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Transfer")]
 pub enum YuvTransfer {
     Bt709,
     Srgb,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Color")]
 pub struct YuvColor {
     pub matrix: YuvMatrix,
     pub full_range: bool,
@@ -21,12 +28,22 @@ pub struct YuvColor {
 }
 
 /// The byte arrangement of top-down 8-bit YUV 4:2:0 planes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Layout")]
 pub enum Yuv420Layout {
     /// Three planes in Y, U, V order, with one byte per texel.
     Planar,
     /// Two planes: Y, then interleaved U/V with two bytes per chroma texel.
     Nv12,
+}
+
+impl Yuv420Layout {
+    fn plane_count(self) -> usize {
+        match self {
+            Self::Planar => 3,
+            Self::Nv12 => 2,
+        }
+    }
 }
 
 /// Immutable, top-down 8-bit planes, including any producer-owned row padding.
@@ -105,15 +122,10 @@ impl Yuv420Image {
         if size.contains(&0) {
             return Err(ImageError::Dimensions);
         }
-        let plane_count = match layout {
-            Yuv420Layout::Planar => 3,
-            Yuv420Layout::Nv12 => {
-                if row_strides[2] != 0 {
-                    return Err(ImageError::PlaneStride);
-                }
-                2
-            }
-        };
+        if layout == Yuv420Layout::Nv12 && row_strides[2] != 0 {
+            return Err(ImageError::PlaneStride);
+        }
+        let plane_count = layout.plane_count();
         let mut spans = [0usize; 3];
         for (index, &stride) in row_strides.iter().enumerate().take(plane_count) {
             let [width, height] = Self::dimensions(size, index);
@@ -172,10 +184,7 @@ impl Yuv420Image {
     }
     /// Number of addressable planes: three for planar YUV, two for NV12.
     pub fn plane_count(&self) -> usize {
-        match self.layout {
-            Yuv420Layout::Planar => 3,
-            Yuv420Layout::Nv12 => 2,
-        }
+        self.layout.plane_count()
     }
     /// Visible texture dimensions in texels, excluding row padding.
     /// The index must be smaller than [`Self::plane_count`].

@@ -505,6 +505,11 @@ fn atlas_views_with_shared_page_keep_distinct_snapshot_identity() {
         capture(&[views[0].clone(), views[0].clone()], &p).unwrap_err(),
         ResourceError::ConflictingVersion
     );
+    views.push(views[0].clone());
+    assert_eq!(
+        capture(&views, &p).unwrap_err(),
+        ResourceError::ConflictingVersion
+    );
 }
 
 #[test]

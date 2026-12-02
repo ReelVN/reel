@@ -199,6 +199,23 @@ fn retained_inline_rgba_and_yuv_share_pixels_then_restore_color_and_planes() {
             planes,
         )
         .unwrap();
+        // Postcard encoded the old adapter's fields and enum tags in this order.
+        let mut legacy_picture = vec![
+            3,
+            3,
+            u8::from(matrix == YuvMatrix::Bt709),
+            u8::from(full_range),
+            u8::from(transfer == YuvTransfer::Srgb),
+            u8::from(layout == Yuv420Layout::Nv12),
+        ];
+        legacy_picture.extend(strides.map(|stride| u8::try_from(stride).unwrap()));
+        legacy_picture.push(u8::try_from(image.plane_count()).unwrap());
+        for index in 0..image.plane_count() {
+            let plane = image.plane(index);
+            legacy_picture.push(u8::try_from(plane.len()).unwrap());
+            legacy_picture.extend_from_slice(plane);
+        }
+        assert_eq!(postcard::to_stdvec(&image).unwrap(), legacy_picture);
         let mut registry = ResourceRegistry::new(2, 64 << 10).unwrap();
         let yuv = registry
             .register_yuv420(version("dynamic-video", 1), image.clone())
@@ -312,6 +329,14 @@ fn retained_file_images_save_version_references_and_reject_wrong_rebinding() {
         .snapshot(|lease| assets.retained_asset(lease))
         .unwrap();
     assert_eq!(saved.assets().count(), 2);
+    for (_, asset) in saved.assets() {
+        let version = &asset.version;
+        let legacy_version = (&version.key.0, version.version.0);
+        assert_eq!(
+            postcard::to_stdvec(version).unwrap(),
+            postcard::to_stdvec(&legacy_version).unwrap()
+        );
+    }
     let bytes = postcard::to_stdvec(&saved).unwrap();
     assert!(
         bytes.len() < 8 << 10,

@@ -1,6 +1,6 @@
 //! Relocatable build output embedded in ASB. Paths are relative to the ASB directory.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 /// Conventional code-package filename placed beside an exported platform player.
 pub const MAIN_PACKAGE: &str = "game.asb";
@@ -17,6 +17,10 @@ pub struct Distribution {
     pub catalogs: BTreeMap<String, String>,
     /// None means package-only resolution, without loose-file probing.
     pub loose: Option<LooseResources>,
+    /// Requested Vita startup VM limit in MiB. The host allows space for code
+    /// and VM startup and bounds increases by available device memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vita_script_memory_mib: Option<NonZeroU32>,
 }
 
 /// Loose assets selected by a project build or a relocatable export.
@@ -86,6 +90,7 @@ mod tests {
             resources: Vec::new(),
             catalogs: BTreeMap::from([("en-US".into(), "__reel/catalogs/en-US.ftl".into())]),
             loose: Some(LooseResources::Project),
+            vita_script_memory_mib: None,
         };
         manifest.validate().unwrap();
         let encoded = serde_json::to_vec(&manifest).unwrap();

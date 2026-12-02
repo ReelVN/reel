@@ -4,6 +4,9 @@ use aside_vm::typed_data::{DefaultBuild, FieldSchema, Registry, SchemaError, Sta
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod inspection;
+pub use inspection::GraphInspection;
+
 const VERSION: u32 = 1;
 /// Engine-owned identity for a resource reconstructed by an adapter in a candidate heap.
 #[derive(Clone, Debug, Serialize, Deserialize)]

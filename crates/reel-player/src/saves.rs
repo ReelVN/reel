@@ -284,14 +284,7 @@ impl SaveStorage for DirectorySaves {
         }
         let published = reel_storage::publish(&self.path(destination), true, |output| {
             self.write_slot_header(output, destination, &slot)?;
-            let mut scratch = [0; 64 << 10];
-            loop {
-                let read = input.read(&mut scratch)?;
-                if read == 0 {
-                    break;
-                }
-                output.write_all(&scratch[..read])?;
-            }
+            io::copy(&mut input, output)?;
             Ok(())
         })?;
         publication_warnings(published);
@@ -646,21 +639,6 @@ pub fn default_save_directory(user_data: &Path, asset_root: &Path) -> io::Result
 mod tests {
     use super::*;
 
-    fn temporary() -> PathBuf {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/save-path-tests")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     fn checkpoint() -> CheckpointRecord {
         let mut driver = AsideSessionUi::from_source(
             reel_engine::Session::new(reel_engine::SessionId(1), reel_engine::Epoch(1)).unwrap(),
@@ -699,7 +677,8 @@ mod tests {
         let checkpoint = checkpoint();
         let expected_checkpoint = encoded(&checkpoint);
         let limit = expected_checkpoint.len().max(1024);
-        let storage = DirectorySaves::new(temporary(), limit as u64);
+        let root = tempfile::tempdir().unwrap();
+        let storage = DirectorySaves::new(root.path(), limit as u64);
         let slot = SaveSlot {
             id: "chapter/一".into(),
             title: "Original chapter".into(),
@@ -726,8 +705,8 @@ mod tests {
 
     #[test]
     fn slot_copy_preserves_checkpoint_metadata_thumbnail_and_source() {
-        let root = temporary();
-        let storage = DirectorySaves::new(&root, 16 << 20);
+        let root = tempfile::tempdir().unwrap();
+        let storage = DirectorySaves::new(root.path(), 16 << 20);
         let checkpoint = checkpoint();
         let png = include_bytes!("../../../examples/assets/panels.png");
         let source = SaveSlot {
@@ -789,16 +768,16 @@ mod tests {
         let destination = "x".repeat(128);
         storage.copy("backup", &destination).unwrap();
         let original = fs::read(storage.path(&destination)).unwrap();
-        let constrained = DirectorySaves::new(&root, 64);
+        let constrained = DirectorySaves::new(root.path(), 64);
         assert!(constrained.copy("backup", &destination).is_err());
         assert_eq!(fs::read(storage.path(&destination)).unwrap(), original);
     }
 
     #[test]
     fn missing_asset_root_keeps_default_save_identity_when_created() {
-        let root = temporary();
-        let assets = root.join("project/resources");
-        let user_data = root.join("user-data");
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("project/resources");
+        let user_data = root.path().join("user-data");
         let before = default_save_directory(&user_data, &assets).unwrap();
         assert!(!assets.exists());
         assert!(!user_data.exists());
@@ -815,10 +794,10 @@ mod tests {
 
     #[test]
     fn existing_asset_root_retains_canonical_save_identity() {
-        let root = temporary();
-        let assets = root.join("resources");
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("resources");
         fs::create_dir(&assets).unwrap();
-        let user_data = root.join("user-data");
+        let user_data = root.path().join("user-data");
         assert_eq!(
             default_save_directory(&user_data, &assets.join(".")).unwrap(),
             game_save_directory(
@@ -830,11 +809,11 @@ mod tests {
 
     #[test]
     fn asset_root_below_file_reports_not_a_directory() {
-        let root = temporary();
-        let file = root.join("file");
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
         fs::write(&file, b"asset").unwrap();
-        let error =
-            default_save_directory(&root.join("user-data"), &file.join("resources")).unwrap_err();
+        let error = default_save_directory(&root.path().join("user-data"), &file.join("resources"))
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
     }
 }

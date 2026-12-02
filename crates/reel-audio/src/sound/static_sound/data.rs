@@ -66,21 +66,16 @@ impl StaticSoundData {
 
 	# Examples
 
-	Configuring a sound to start 4 ticks after a clock's current time:
+	Configuring a sound to start two seconds after it is added to a track:
 
 	```no_run
 	# #[cfg(feature = "symphonia")]
 	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		sound::static_sound::{StaticSoundData, StaticSoundSettings},
-		clock::ClockSpeed,
-	};
+	use reel_audio::sound::static_sound::StaticSoundData;
+	use std::time::Duration;
 
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let clock_handle = manager.add_clock(ClockSpeed::TicksPerMinute(120.0))?;
 	let sound = StaticSoundData::from_file("sound.ogg")?
-		.start_time(clock_handle.time() + 4);
+		.start_time(Duration::from_secs(2));
 	# Result::<(), Box<dyn std::error::Error>>::Ok(())
 	# }
 	# #[cfg(not(feature = "symphonia"))]
@@ -142,55 +137,7 @@ impl StaticSoundData {
 		new
 	}
 
-	/**
-	Sets the volume of the sound.
-
-	# Examples
-
-	Set the volume to a fixed value:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::sound::static_sound::StaticSoundData;
-	let sound = StaticSoundData::from_file("sound.ogg")?.volume(-6.0);
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Link the volume to a modulator:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		modulator::tweener::TweenerBuilder,
-		sound::static_sound::StaticSoundData,
-		Value, Mapping, Easing,
-		Decibels,
-	};
-
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let tweener = manager.add_modulator(TweenerBuilder {
-		initial_value: 0.5,
-	})?;
-	let sound = StaticSoundData::from_file("sound.ogg")?.volume(Value::FromModulator {
-		id: tweener.id(),
-		mapping: Mapping {
-			input_range: (0.0, 1.0),
-			output_range: (Decibels::SILENCE, Decibels::IDENTITY),
-			easing: Easing::Linear,
-		},
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-	*/
+	/// Sets the volume of the sound.
 	#[must_use = "This method returns a modified StaticSoundData and does not mutate the original value"]
 	pub fn volume(&self, volume: impl Into<Value<Decibels>>) -> Self {
 		let mut new = self.clone();
@@ -198,72 +145,7 @@ impl StaticSoundData {
 		new
 	}
 
-	/**
-	Sets the playback rate of the sound.
-
-	Changing the playback rate will change both the speed
-	and the pitch of the sound.
-
-	# Examples
-
-	Set the playback rate as a factor:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::sound::static_sound::StaticSoundData;
-	let sound = StaticSoundData::from_file("sound.ogg")?.playback_rate(0.5);
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Set the playback rate as a change in semitones:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::sound::static_sound::StaticSoundData;
-	use reel_audio::Semitones;
-	let sound = StaticSoundData::from_file("sound.ogg")?.playback_rate(Semitones(-2.0));
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Link the playback rate to a modulator:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		modulator::tweener::TweenerBuilder,
-		sound::static_sound::StaticSoundData,
-		Value, Easing, Mapping,
-		PlaybackRate,
-	};
-
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let tweener = manager.add_modulator(TweenerBuilder {
-		initial_value: 0.5,
-	})?;
-	let sound = StaticSoundData::from_file("sound.ogg")?.playback_rate(Value::FromModulator {
-		id: tweener.id(),
-		mapping: Mapping {
-			input_range: (0.0, 1.0),
-			output_range: (PlaybackRate(0.0), PlaybackRate(1.0)),
-			easing: Easing::Linear,
-		},
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-	*/
+	/// Sets the playback rate of the sound.
 	#[must_use = "This method returns a modified StaticSoundData and does not mutate the original value"]
 	pub fn playback_rate(&self, playback_rate: impl Into<Value<PlaybackRate>>) -> Self {
 		let mut new = self.clone();
@@ -271,56 +153,8 @@ impl StaticSoundData {
 		new
 	}
 
-	/**
-	Sets the panning of the sound, where -1.0 is hard left
-	and 1.0 is hard right.
-
-	# Examples
-
-	Set the panning to a fixed value:
-
-	``` no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::sound::static_sound::StaticSoundData;
-	let sound = StaticSoundData::from_file("sound.ogg")?.panning(-0.5);
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Link the panning to a modulator:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		modulator::tweener::TweenerBuilder,
-		sound::static_sound::StaticSoundData,
-		Value, Easing, Mapping,
-		Panning,
-	};
-
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let tweener = manager.add_modulator(TweenerBuilder {
-		initial_value: -0.5,
-	})?;
-	let sound = StaticSoundData::from_file("sound.ogg")?.panning(Value::FromModulator {
-		id: tweener.id(),
-		mapping: Mapping {
-			input_range: (-1.0, 1.0),
-			output_range: (Panning::LEFT, Panning::RIGHT),
-			easing: Easing::Linear,
-		},
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-	*/
+	/// Sets the panning of the sound, where -1.0 is hard left
+	/// and 1.0 is hard right.
 	#[must_use = "This method returns a modified StaticSoundData and does not mutate the original value"]
 	pub fn panning(&self, panning: impl Into<Value<Panning>>) -> Self {
 		let mut new = self.clone();

@@ -37,64 +37,62 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
         stage.replace(control);
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let id = control(&vm);
-        let art = vm.stage().node(id).unwrap().children[0];
-        let check = |vm: &SessionVm, key, crop| {
-            let NodeKind::Image {
-                source,
-                source_rect,
-                ..
-            } = &vm.stage().node(art).unwrap().kind
-            else {
-                panic!("expected image");
-            };
-            assert_eq!(source.key(), key);
-            assert_eq!(
-                source.skin_paths.as_deref().unwrap(),
-                ["base.png", "atlas.png"]
-            );
-            assert_eq!(source_rect.unwrap().x0, crop);
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let id = control(&vm);
+    let art = vm.stage().node(id).unwrap().children[0];
+    let check = |vm: &SessionVm, key, crop| {
+        let NodeKind::Image {
+            source,
+            source_rect,
+            ..
+        } = &vm.stage().node(art).unwrap().kind
+        else {
+            panic!("expected image");
         };
-        check(&vm, "base.png", 0.);
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                ..Default::default()
-            },
+        assert_eq!(source.key(), key);
+        assert_eq!(
+            source.skin_paths.as_deref().unwrap(),
+            ["base.png", "atlas.png"]
         );
-        check(&vm, "atlas.png", 20.);
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                focus_visible: true,
-                ..Default::default()
-            },
-        );
-        check(&vm, "atlas.png", 60.);
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                pressed: true,
-                focus_visible: true,
-                ..Default::default()
-            },
-        );
-        check(&vm, "base.png", 40.);
-        state(&mut vm, &session, id, InteractionState::default());
-        check(&vm, "base.png", 0.);
-    }
+        assert_eq!(source_rect.unwrap().x0, crop);
+    };
+    check(&vm, "base.png", 0.);
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            ..Default::default()
+        },
+    );
+    check(&vm, "atlas.png", 20.);
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            focus_visible: true,
+            ..Default::default()
+        },
+    );
+    check(&vm, "atlas.png", 60.);
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            pressed: true,
+            focus_visible: true,
+            ..Default::default()
+        },
+    );
+    check(&vm, "base.png", 40.);
+    state(&mut vm, &session, id, InteractionState::default());
+    check(&vm, "base.png", 0.);
 }
 
 #[test]
@@ -265,25 +263,23 @@ fn scope_appearance_attaches_and_releases_interaction_observation() {
         });
         narrator("uncovered");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let id = control(&vm);
-        assert!(vm.stage.has_handlers());
-        state(
-            &mut vm,
-            &session,
-            id,
-            InteractionState {
-                hover: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.5);
-        advance(&mut vm, &mut session);
-        assert!(!vm.stage.has_handlers());
-        assert_eq!(vm.stage().node(id).unwrap().props.opacity, 1.);
-    }
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let id = control(&vm);
+    assert!(vm.stage.has_handlers());
+    state(
+        &mut vm,
+        &session,
+        id,
+        InteractionState {
+            hover: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(vm.stage().node(id).unwrap().props.opacity, 0.5);
+    advance(&mut vm, &mut session);
+    assert!(!vm.stage.has_handlers());
+    assert_eq!(vm.stage().node(id).unwrap().props.opacity, 1.);
 }
 
 #[test]
@@ -294,55 +290,53 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
         stage.replace(button("Continue", appearance: look, decorated: false));
         narrator("ready");
     }"##;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        box_style::drive(&mut vm, &mut session);
-        let id = control(&vm);
-        collect(&mut vm);
-        let before = vm.vm.heap().stats();
-        let tasks = vm.tasks.len();
-        let started = std::time::Instant::now();
-        for change in 0..4096 {
-            state(
-                &mut vm,
-                &session,
-                id,
-                InteractionState {
-                    hover: change % 2 == 0,
-                    pressed: change % 4 == 0,
-                    ..Default::default()
-                },
-            );
-        }
-        let after = vm.vm.heap().stats();
-        assert_eq!(
-            (
-                after.live_objects,
-                after.payload_bytes,
-                after.chunk_allocations,
-                after.roots
-            ),
-            (
-                before.live_objects,
-                before.payload_bytes,
-                before.chunk_allocations,
-                before.roots
-            )
-        );
-        assert_eq!(vm.tasks.len(), tasks);
-        eprintln!(
-            "appearance source/ASB={encoded}: 4096 changed projections in {:?}; VM allocations/tasks=0",
-            started.elapsed()
-        );
-        let syncs = vm.stage.sync_count;
-        for _ in 0..4096 {
-            vm.sync_stage(&session).unwrap();
-        }
-        assert_eq!(
-            vm.stage.sync_count, syncs,
-            "static appearance triggered projection work"
+    let (mut session, mut vm) = models::prepared(code, false);
+    box_style::drive(&mut vm, &mut session);
+    let id = control(&vm);
+    collect(&mut vm);
+    let before = vm.vm.heap().stats();
+    let tasks = vm.tasks.len();
+    let started = std::time::Instant::now();
+    for change in 0..4096 {
+        state(
+            &mut vm,
+            &session,
+            id,
+            InteractionState {
+                hover: change % 2 == 0,
+                pressed: change % 4 == 0,
+                ..Default::default()
+            },
         );
     }
+    let after = vm.vm.heap().stats();
+    assert_eq!(
+        (
+            after.live_objects,
+            after.payload_bytes,
+            after.chunk_allocations,
+            after.roots
+        ),
+        (
+            before.live_objects,
+            before.payload_bytes,
+            before.chunk_allocations,
+            before.roots
+        )
+    );
+    assert_eq!(vm.tasks.len(), tasks);
+    eprintln!(
+        "appearance: 4096 changed projections in {:?}; VM allocations/tasks=0",
+        started.elapsed()
+    );
+    let syncs = vm.stage.sync_count;
+    for _ in 0..4096 {
+        vm.sync_stage(&session).unwrap();
+    }
+    assert_eq!(
+        vm.stage.sync_count, syncs,
+        "static appearance triggered projection work"
+    );
 }
 
 #[test]

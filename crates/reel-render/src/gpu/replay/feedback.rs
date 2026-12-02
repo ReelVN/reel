@@ -1,5 +1,6 @@
 //! Feedback reuses the ordinary premultiplied source-over compositor and targets.
 use super::*;
+use reel_core::budget::BudgetCategory;
 
 impl Context<'_> {
     /// Old-side and mask streams can still be inside an outer feedback group.
@@ -136,6 +137,7 @@ impl Context<'_> {
                 .reserve(bytes)
                 .map_err(|_| GpuError::Budget {
                     domain: "offscreen targets",
+                    category: Some(BudgetCategory::Offscreen),
                     requested: bytes,
                     available: self
                         .gpu

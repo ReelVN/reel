@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use memoffset::offset_of;
+use core::mem::offset_of;
 
 /// A soft limit on the amount of references that may be made to an `Arc`.
 ///

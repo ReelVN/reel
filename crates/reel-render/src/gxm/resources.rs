@@ -1,6 +1,7 @@
 pub(super) use super::programs::Target;
 use super::*;
 use crate::common::resources::{ResidentImage, ResourceSource};
+use reel_core::budget::BudgetCategory;
 use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
@@ -260,12 +261,17 @@ impl Images {
         if staging > limits.transient_bytes {
             return Err(GpuError::Budget {
                 domain: "image upload staging",
+                category: Some(BudgetCategory::Temporary),
                 requested: staging,
                 available: limits.transient_bytes,
             });
         }
-        crate::common::image_plan::peak(std::iter::once((resident, 0)), limits.resource_bytes)?;
-        crate::common::image_plan::peak(std::iter::once((resident, staging)), total_bytes)?;
+        crate::common::image_plan::peak(
+            std::iter::once((resident, 0)),
+            limits.resource_bytes,
+            Some(BudgetCategory::GpuResource),
+        )?;
+        crate::common::image_plan::peak(std::iter::once((resident, staging)), total_bytes, None)?;
         additional
             .checked_add(pending_staging)
             .ok_or(GpuError::InvalidSize)
@@ -971,12 +977,14 @@ pub(super) fn reserve(
     if bytes > limit {
         return Err(GpuError::Budget {
             domain,
+            category: Some(pool.category()),
             requested: bytes,
             available: limit,
         });
     }
     pool.reserve(bytes).map_err(|_| GpuError::Pressure {
         domain,
+        category: Some(pool.category()),
         requested: bytes,
         available: limit.saturating_sub(pool.usage().bytes),
     })

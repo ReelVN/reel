@@ -19,7 +19,7 @@ ASB 包含已验证的 Aside 代码、源码元数据和可选的发行配置。
 
 写入按文件头、字节码、元数据、可选发行配置、可选效果、可选逻辑续接、可选视觉资源准备计划、索引的顺序进行。容器写入器接收不可变的序列化字节码及对应的已验证程序，并根据该共享程序校验元数据。
 
-`Distribution` 包含可选 `text`、有序的 `resources`、`catalogs` 和可选 `loose`。文件路径相对于 ASB 目录，在准入时验证。`catalogs` 将规范语言标签映射到文本归档的逻辑条目，有目录条目时必须提供 `text`。`loose` 可以是 `Project`，使用 ASB 周围的项目资源，也可以是 `Directory(path)`，相对于 ASB 解析。发行包引用 RTP 文本和 RPK 资源卷，开发导出使用散装资源。纯代码构建可省略该区段。代码及其原始文本池决定执行身份。JSON 模式见 [distribution.rs](src/distribution.rs)。
+`Distribution` 包含可选 `text`、有序的 `resources`、`catalogs` 和可选 `loose`。文件路径相对于 ASB 目录，在准入时验证。`catalogs` 将规范语言标签映射到文本归档的逻辑条目，有目录条目时必须提供 `text`。`loose` 可以是 `Project`，使用 ASB 周围的项目资源，也可以是 `Directory(path)`，相对于 ASB 解析。发行包引用 RTP 文本和 RPK 资源卷，开发导出使用散装资源。可选字段 `vita_script_memory_mib` 是正整数，用于申请 Vita 启动时的剧本内存上限，单位为 MiB。纯代码构建可省略该区段。代码及其原始文本池决定执行身份。JSON 模式见 [distribution.rs](src/distribution.rs)。
 
 完整解码校验区段摘要、元数据和字节码。支持 seek 的发行配置读取器只检查文件头、索引和发行配置，沿用同样的索引、JSON、路径和限额验证。资源归档由各自的加载器读取。二进制编码见 [codec.rs](src/codec.rs)。
 

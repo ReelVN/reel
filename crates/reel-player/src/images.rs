@@ -10,7 +10,8 @@ use reel_ui::{
 pub(crate) mod tiles;
 #[cfg(test)]
 use reel_core::budget::BudgetPool;
-use reel_ui::resources::{EffectShaderFormat, ResourceLease};
+use reel_ui::resources::{EffectShaderFormat, ResourceHandle, ResourceLease};
+use smallvec::SmallVec;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -48,14 +49,11 @@ impl PrefetchSources {
                 .any(|path| path.as_ref() == source)
     }
 
-    fn candidates(&self, include_stage: bool) -> impl Iterator<Item = &str> {
-        self.predicted.iter().map(Box::as_ref).chain(
-            include_stage
-                .then_some(&self.stage)
-                .into_iter()
-                .flatten()
-                .map(String::as_str),
-        )
+    fn candidates(&self) -> impl Iterator<Item = (bool, &str)> {
+        self.predicted
+            .iter()
+            .map(|source| (true, source.as_ref()))
+            .chain(self.stage.iter().map(|source| (false, source.as_str())))
     }
 }
 
@@ -484,57 +482,8 @@ impl Images {
             false
         };
         self.assets.maintain();
-        while ready && !self.provisional_layout && self.free_slots() != 0 {
-            let in_flight = self.pending.iter().position(|pending| pending.prefetch);
-            if in_flight.is_some_and(|index| self.prefetch.predicted(&self.pending[index].source)) {
-                break;
-            }
-            let Some(source) = self
-                .prefetch
-                .candidates(in_flight.is_none())
-                .find(|source| {
-                    !self.wanted.contains_key(*source)
-                        && !self.loaded.contains_key(*source)
-                        && !self.manifests.contains_key(*source)
-                        && !self.skipped.contains(*source)
-                        && !self.is_loading(source)
-                })
-                .map(str::to_owned)
-            else {
-                break;
-            };
-            if let Some(lease) = self.assets.take_recent_image(&source) {
-                self.loaded.insert(source, lease);
-                continue;
-            }
-            // Follow the current prediction ahead of unrelated stage prefetch.
-            // A matching pending request keeps its work.
-            if let Some(index) = in_flight {
-                self.assets.cancel(self.pending.remove(index).id);
-            }
-            let kind = if self.shader_sources.contains(&source) {
-                AssetKind::EffectShader
-            } else {
-                AssetKind::Image
-            };
-            let limit = self.assets.prefetch_available(self.hidden_prefetch_bytes());
-            let request = if let Some(bytes) = self.encoded.get(&source) {
-                self.assets.prefetch_encoded(source.clone(), bytes, limit)
-            } else {
-                Ok(self.assets.prefetch(source.clone(), kind, limit))
-            };
-            match request {
-                Ok(id) => self.push_pending(Pending {
-                    source,
-                    id,
-                    optional: true,
-                    prefetch: true,
-                }),
-                Err(_) => {
-                    self.skipped.insert(source);
-                }
-            }
-            self.assets.maintain();
+        if ready && !self.provisional_layout && self.free_slots() != 0 {
+            self.poll_prefetch();
         }
         // Loaded leases stay owned until demand changes. Optional tiles denied
         // by the resident budget remain unsettled so released capacity is retried.
@@ -546,13 +495,76 @@ impl Images {
                 .all(|source| self.loaded.contains_key(source) || self.skipped.contains(source));
         Ok(ready)
     }
+    fn poll_prefetch(&mut self) {
+        let mut in_flight = self.pending.iter().position(|pending| pending.prefetch);
+        if in_flight.is_some_and(|index| self.prefetch.predicted(&self.pending[index].source)) {
+            return;
+        }
+        let mut queued = None;
+        for (predicted, source) in self.prefetch.candidates() {
+            if !predicted && in_flight.is_some() {
+                break;
+            }
+            if self.wanted.contains_key(source)
+                || self.loaded.contains_key(source)
+                || self.manifests.contains_key(source)
+                || self.skipped.contains(source)
+                || self.is_loading(source)
+            {
+                continue;
+            }
+            if let Some(lease) = self.assets.take_recent_image(source) {
+                self.loaded.insert(source.to_owned(), lease);
+                continue;
+            }
+            // Follow the current prediction ahead of unrelated stage prefetch.
+            // A matching pending request keeps its work.
+            let replaced = in_flight.take();
+            if let Some(index) = replaced {
+                self.assets.cancel(self.pending.remove(index).id);
+            }
+            let kind = if self.shader_sources.contains(source) {
+                AssetKind::EffectShader
+            } else {
+                AssetKind::Image
+            };
+            let limit = self.assets.prefetch_available(self.hidden_prefetch_bytes());
+            let source = source.to_owned();
+            let request = if let Some(bytes) = self.encoded.get(&source) {
+                self.assets.prefetch_encoded(source.clone(), bytes, limit)
+            } else {
+                Ok(self.assets.prefetch(source.clone(), kind, limit))
+            };
+            match request {
+                Ok(id) => {
+                    queued = Some(Pending {
+                        source,
+                        id,
+                        optional: true,
+                        prefetch: true,
+                    });
+                    break;
+                }
+                Err(_) => {
+                    self.skipped.insert(source);
+                    if replaced.is_some() {
+                        self.assets.maintain();
+                    }
+                }
+            }
+        }
+        if let Some(pending) = queued {
+            self.push_pending(pending);
+            self.assets.maintain();
+        }
+    }
     fn is_loading(&self, source: &str) -> bool {
         self.pending.iter().any(|pending| pending.source == source)
     }
     fn hidden_prefetch_bytes(&self) -> u64 {
         use reel_ui::resources::ResourceView;
-        let mut backings = BTreeSet::new();
-        self.loaded
+        let mut backings: SmallVec<[(ResourceHandle, u64); 8]> = self
+            .loaded
             .iter()
             .filter_map(|(source, lease)| {
                 if !self.prefetch.retains_decoded(source)
@@ -562,20 +574,21 @@ impl Images {
                     return None;
                 }
                 let backing = lease.image_backing();
-                if !backings.insert(backing.handle()) {
-                    return None;
-                }
-                if backing.pixels_resident() {
+                let bytes = if backing.pixels_resident() {
                     let header = u64::from(backing.texture_descriptor().is_some())
                         * reel_core::texture::TextureHeader::LEN as u64;
-                    Some(backing.pixel_byte_len().unwrap() as u64 + header)
+                    backing.pixel_byte_len().unwrap() as u64 + header
                 } else if let ResourceView::EffectShader { bytes, .. } = backing.view() {
-                    Some(bytes.data().len() as u64)
+                    bytes.data().len() as u64
                 } else {
-                    None
-                }
+                    return None;
+                };
+                Some((backing.handle(), bytes))
             })
-            .sum()
+            .collect();
+        backings.sort_unstable_by_key(|(handle, _)| *handle);
+        backings.dedup_by_key(|(handle, _)| *handle);
+        backings.into_iter().map(|(_, bytes)| bytes).sum()
     }
     fn trim_hidden_prefetch(&mut self) {
         if (self.prefetch.predicted.is_empty()
@@ -785,13 +798,20 @@ impl Images {
             .displayed
             .iter()
             .any(|key| !self.wanted.contains_key(key) && self.prefetch.retains_decoded(key));
-        self.displayed = self.wanted.keys().cloned().collect();
-        self.displayed.extend(
+        self.displayed.retain(|source| {
+            self.wanted.contains_key(source)
+                || self.tiles.get(source).is_some_and(|tile| tile.required)
+        });
+        for source in self.wanted.keys().chain(
             self.tiles
                 .iter()
                 .filter(|(_, tile)| tile.required)
-                .map(|(source, _)| source.clone()),
-        );
+                .map(|(source, _)| source),
+        ) {
+            if !self.displayed.contains(source) {
+                self.displayed.insert(source.clone());
+            }
+        }
         if retiring_prefetch {
             self.trim_hidden_prefetch();
         }

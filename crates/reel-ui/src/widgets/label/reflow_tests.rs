@@ -120,7 +120,11 @@ fn reflow_contract(bytes: Vec<u8>) {
 #[test]
 fn cached_width_changes_match_fresh_ruby_and_vertical_shaping() {
     reflow_contract(
-        include_bytes!("../../../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec(),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/font-weight/400.ttf"
+        ))
+        .to_vec(),
     );
 }
 

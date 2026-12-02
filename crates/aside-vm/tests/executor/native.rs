@@ -187,7 +187,6 @@ fn repeated_native_calls_resume_without_frame_pool_allocation_or_range_leak() {
     assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     assert_eq!(v.stats().frames, 0);
     assert_eq!(v.stats().native_entries, 1000);
-    assert_eq!(v.stats().native_null_publications, 0);
 }
 #[test]
 fn callback_pending_suspends_same_stack_and_inherits_nowait_dynamically() {

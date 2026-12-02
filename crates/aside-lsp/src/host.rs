@@ -19,8 +19,7 @@ pub struct HostLocation {
     pub range: TextRange,
 }
 
-/// An immutable declaration view generated from a host's real Rust declarations.
-/// The text is displayed as Aside, without being executed or imported as source.
+/// Immutable read-only Aside declaration view generated from host Rust declarations.
 #[derive(Debug, Clone)]
 pub struct HostDocument {
     pub uri: Uri,
@@ -148,8 +147,7 @@ pub type SourceRootQuery = fn(directory: &Path, exists: &dyn Fn(&Path) -> bool) 
 #[derive(Debug, Clone, Default)]
 pub struct ServerOptions {
     pub host: HostContext,
-    /// Read-only analysis for source constructs owned by the embedding host.
-    /// It receives recovered compiler facts and never executes author code.
+    /// Read-only host hook for diagnostics, hovers, and completions over recovered facts.
     pub source_analysis: Option<SourceAnalysis>,
     /// The embedding tool's sole project discovery policy. Files outside a project
     /// use their own directory; untitled buffers remain independent documents.

@@ -1,5 +1,5 @@
 //! Lossless layout candidates for an ordinary Vita RGBA8 image.
-use super::invalid;
+use super::{invalid, prepare_texture};
 use reel_core::{
     prepared_atlas::{PreparedAtlasView, RepackedImage, RepackedPiece},
     texture::{ImageView, TextureFormat, TextureHeader, TextureLayout},
@@ -185,25 +185,43 @@ fn split(spans: &[[u32; 2]], bands: &[[u32; 2]], width: u32) -> Option<(usize, u
     (best.0 > 0).then_some((best.1, best.2))
 }
 
-fn candidates(content: [u32; 2], pixel: &impl Fn(u32, u32) -> [u8; 4]) -> Vec<Plan> {
-    let mut output = Vec::new();
-    for transposed in [false, true] {
-        let [width, height] = if transposed {
-            [content[1], content[0]]
-        } else {
-            content
-        };
-        let mut spans = Vec::with_capacity(height as usize);
-        for y in 0..height {
-            let mut span = [width, 0];
-            for x in 0..width {
-                let p = if transposed { pixel(y, x) } else { pixel(x, y) };
-                if p != [0; 4] {
-                    span = [span[0].min(x), span[1].max(x + 1)];
-                }
+fn occupied_spans(
+    [width, height]: [u32; 2],
+    stride: usize,
+    pixels: &[[u8; 4]],
+) -> Option<[Vec<[u32; 2]>; 2]> {
+    let mut rows = Vec::with_capacity(height as usize);
+    let mut columns = vec![[height, 0]; width as usize];
+    let mut has_clear_pixel = false;
+    for (y, row) in pixels
+        .chunks_exact(stride)
+        .take(height as usize)
+        .enumerate()
+    {
+        let y = y as u32;
+        let mut span = [width, 0];
+        // The pitch can include padding beyond the image's visible columns.
+        for (x, (&pixel, column)) in row.iter().zip(&mut columns).enumerate() {
+            if pixel == [0; 4] {
+                has_clear_pixel = true;
+                continue;
             }
-            spans.push(span);
+            let x = x as u32;
+            span = [span[0].min(x), x + 1];
+            *column = [column[0].min(y), y + 1];
         }
+        rows.push(span);
+    }
+    has_clear_pixel.then_some([rows, columns])
+}
+
+fn candidates(content: [u32; 2], spans: [Vec<[u32; 2]>; 2]) -> Vec<Plan> {
+    let mut output = Vec::new();
+    for (spans, width, transposed) in [
+        (spans[0].as_slice(), content[0], false),
+        (spans[1].as_slice(), content[1], true),
+    ] {
+        let height = spans.len() as u32;
         let Some(top) = spans.iter().position(|s| s[0] < s[1]) else {
             continue;
         };
@@ -218,7 +236,7 @@ fn candidates(content: [u32; 2], pixel: &impl Fn(u32, u32) -> [u8; 4]) -> Vec<Pl
                     let first = top + extent * i / count;
                     let last = top + extent * (i + 1) / count;
                     if first < last {
-                        band(&spans, first, last, width)
+                        band(spans, first, last, width)
                     } else {
                         None
                     }
@@ -229,9 +247,9 @@ fn candidates(content: [u32; 2], pixel: &impl Fn(u32, u32) -> [u8; 4]) -> Vec<Pl
         let adaptive = std::iter::from_fn(|| {
             let parts = splits
                 .iter()
-                .filter_map(|&[first, last]| band(&spans, first, last, width))
+                .filter_map(|&[first, last]| band(spans, first, last, width))
                 .collect::<Vec<_>>();
-            let Some((index, at)) = split(&spans, &splits, width) else {
+            let Some((index, at)) = split(spans, &splits, width) else {
                 return (!splits.is_empty()).then(|| {
                     splits.clear();
                     parts
@@ -279,12 +297,46 @@ fn candidates(content: [u32; 2], pixel: &impl Fn(u32, u32) -> [u8; 4]) -> Vec<Pl
     output
 }
 
-/// Pack a staged RGBA8 texture and publish its view beside the page.
-pub(super) fn prepare(view: &Path, key: &str, memory_limit: u64) -> io::Result<u64> {
-    let mut file = fs::File::open(view)?;
+/// Reuse an ordinary cached texture, copying it only when it stays unpacked.
+pub(super) fn prepare_cached(
+    source: &Path,
+    view: &Path,
+    key: &str,
+    memory_limit: u64,
+) -> io::Result<u64> {
+    let mut file = fs::File::open(source)?;
     let mut bytes = [0; TextureHeader::LEN];
     file.read_exact(&mut bytes)?;
     let header = TextureHeader::decode(&bytes).map_err(io::Error::other)?;
+    let workspace = repack_workspace(header, memory_limit)?;
+    if workspace != 0 {
+        let mut data = vec![0; header.payload_len() as usize];
+        file.read_exact(&mut data)?;
+        if write_repacked(view, key, header, &data)? {
+            return Ok(workspace);
+        }
+    }
+    drop(file);
+    fs::copy(source, view)?;
+    Ok(workspace)
+}
+
+/// Prepare a fresh output from the encoder's payload before writing any bytes.
+pub(super) fn prepare_encoded(
+    view: &Path,
+    key: &str,
+    header: TextureHeader,
+    data: &[u8],
+    memory_limit: u64,
+) -> io::Result<u64> {
+    let workspace = repack_workspace(header, memory_limit)?;
+    if workspace == 0 || !write_repacked(view, key, header, data)? {
+        prepare_texture::publish_encoded(view, header, data).map_err(io::Error::other)?;
+    }
+    Ok(workspace)
+}
+
+fn repack_workspace(header: TextureHeader, memory_limit: u64) -> io::Result<u64> {
     let descriptor = header.descriptor();
     if !matches!(
         descriptor.format,
@@ -302,27 +354,27 @@ pub(super) fn prepare(view: &Path, key: &str, memory_limit: u64) -> io::Result<u
             "texture repacking needs {workspace} workspace bytes; limit is {memory_limit}"
         )));
     }
-    let mut data = vec![0; header.payload_len() as usize];
-    file.read_exact(&mut data)?;
-    drop(file);
+    Ok(workspace)
+}
+
+fn write_repacked(view: &Path, key: &str, header: TextureHeader, data: &[u8]) -> io::Result<bool> {
+    let descriptor = header.descriptor();
     let content = descriptor.layout.content_size;
-    let row = descriptor.layout.storage_size[0] as usize * 4;
-    let pixel = |x: u32, y: u32| {
-        let at = y as usize * row + x as usize * 4;
-        data[at..at + 4].try_into().unwrap()
+    let stride = descriptor.layout.storage_size[0] as usize;
+    let data = data.as_chunks::<4>().0;
+    let Some(spans) = occupied_spans(content, stride, data) else {
+        return Ok(false);
     };
-    if !(0..content[1]).any(|y| (0..content[0]).any(|x| pixel(x, y) == [0; 4])) {
-        return Ok(workspace);
-    }
+    let pixel = |x: u32, y: u32| data[y as usize * stride + x as usize];
     let baseline = header.payload_len().next_multiple_of(4096);
-    let Some(plan) = candidates(content, &pixel)
+    let Some(plan) = candidates(content, spans)
         .into_iter()
         .min_by_key(|p| (p.cost(), p.pieces.len()))
     else {
-        return Ok(workspace);
+        return Ok(false);
     };
     if plan.cost().saturating_add(4096) > baseline {
-        return Ok(workspace);
+        return Ok(false);
     }
     let [width, height] = plan.size;
     let mut pixels = vec![0; (u64::from(width) * u64::from(height) * 4) as usize];
@@ -380,7 +432,7 @@ pub(super) fn prepare(view: &Path, key: &str, memory_limit: u64) -> io::Result<u
     output.write_all(&pixels)?;
     output.flush()?;
     fs::write(view, view_data)?;
-    Ok(workspace)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -391,8 +443,11 @@ mod tests {
     #[test]
     fn packed_page_keeps_the_original_texels_and_sampling_neighbors() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
+        let source = directory.path().join("original.reel-texture");
         let path = directory.path().join("resource.reel-texture");
-        let size = [240, 160];
+        let size = [239_u32, 160];
+        let [width, height] = size;
+        let stride = width.next_multiple_of(8);
         let pixel = |x: u32, y: u32| -> [u8; 4] {
             let margin = if y < 60 { 96 } else { 24 };
             if x >= margin && x < size[0] - margin && y >= 7 {
@@ -408,26 +463,46 @@ mod tests {
             source_encoding: ColorEncoding::Srgb,
             layout: TextureLayout {
                 logical_size: [480, 320],
-                ..TextureLayout::identity(size)
+                content_size: size,
+                storage_size: [stride, height],
             },
         };
         let mut original = TextureHeader::new(descriptor, texture_bytes(size))
             .unwrap()
             .encode()
             .to_vec();
-        for y in 0..size[1] {
-            for x in 0..size[0] {
+        for y in 0..height {
+            for x in 0..width {
                 original.extend(pixel(x, y));
             }
+            // The repacker must exclude padded storage from visible bounds.
+            original.extend([17, 153, 91, 255].repeat((stride - width) as usize));
         }
-        fs::write(&path, &original)?;
-        prepare(&path, "fixture", 16 << 20)?;
-        let view = PreparedAtlasView::decode(&fs::read(&path)?).unwrap();
+        fs::write(&source, &original)?;
+        let workspace = prepare_cached(&source, &path, "fixture", 16 << 20)?;
+        let view_bytes = fs::read(&path)?;
+        let view = PreparedAtlasView::decode(&view_bytes).unwrap();
         assert_eq!(view.image.logical_size, [480, 320]);
         let repacked = view.repacked.unwrap();
         assert_eq!(repacked.content_size, size);
         assert!(repacked.pieces.len() > 1);
         let payload = fs::read(page_file(&path))?;
+        let fresh = directory.path().join("fresh");
+        fs::create_dir(&fresh)?;
+        let fresh_path = fresh.join("resource.reel-texture");
+        let (source_header, source_payload) = TextureHeader::parse(&original).unwrap();
+        assert_eq!(
+            prepare_encoded(
+                &fresh_path,
+                "fixture",
+                source_header,
+                source_payload,
+                16 << 20
+            )?,
+            workspace,
+        );
+        assert_eq!(fs::read(&fresh_path)?, view_bytes);
+        assert_eq!(fs::read(page_file(&fresh_path))?, payload);
         let (page, page_bytes) = TextureHeader::parse(&payload).unwrap();
         assert_eq!(page.descriptor().format, descriptor.format);
         assert!(payload.len() < original.len());

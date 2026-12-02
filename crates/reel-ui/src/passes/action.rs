@@ -23,11 +23,8 @@ fn handle_action(root: &mut RenderRoot, action: &ErasedAction, source: WidgetId)
             let _span = enter_span(&node.item.state);
 
             let widget = &mut *node.item.widget;
-            let state = &mut node.item.state;
             let properties = &mut node.item.properties;
-            let stack = root
-                .property_arena
-                .get(state.property_stack_id, widget.type_id());
+            let stack = root.default_properties.stack_for_widget(widget.type_id());
             let class_set = &node.item.class_set;
 
             let mut ctx = ActionCtx {
@@ -35,15 +32,12 @@ fn handle_action(root: &mut RenderRoot, action: &ErasedAction, source: WidgetId)
                 global_state: &mut root.global_state,
                 widget_state: &mut node.item.state,
                 children: node.children.reborrow_mut(),
-                property_arena: &root.property_arena,
+                default_properties: &root.default_properties,
                 is_handled: false,
             };
             let mut props = PropertiesMut {
                 local: properties,
-                default_map: root
-                    .property_arena
-                    .default_properties
-                    .for_widget(widget.type_id()),
+                default_map: root.default_properties.for_widget(widget.type_id()),
                 stack,
                 class_set,
             };

@@ -1,5 +1,5 @@
 //! Bounded conservative alpha coverage for immutable pictures, independent of
-//! author coordinates and device texture padding. No pixel storage is retained.
+//! author coordinates and device texture padding.
 
 use crate::texture::{TextureDescriptor, TextureFormat};
 

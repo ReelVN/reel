@@ -358,7 +358,7 @@ fn owned_picture_storage_retains_its_budget_through_shared_cpu_views() {
                 transfer: crate::video::YuvTransfer::Bt709,
             },
         },
-        _ticket: budget.reserve(0).unwrap(),
+        _ticket: None,
     });
     let image = reel_core::image::Yuv420Image::with_layout(
         [2, 2],

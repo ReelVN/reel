@@ -93,7 +93,11 @@ fn accepted_text_replays_after_undo_outside_physical_dispatch() {
             .id;
         let font = || {
             Some(reel_ui::peniko::Blob::new(Arc::new(
-                include_bytes!("../../tests/fixtures/font-weight/400.ttf").to_vec(),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/font-weight/400.ttf"
+                ))
+                .to_vec(),
             )))
         };
         let (mut bridge, root) = mount_with_font(driver.ui(), font());

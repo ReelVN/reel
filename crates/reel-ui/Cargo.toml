@@ -8,10 +8,6 @@ license = "Apache-2.0"
 repository = "https://github.com/ReelVN/reel"
 description = "Reel UI runtime, widgets, presentation bridge and portable frames"
 
-[features]
-default = []
-tracy = ["dep:tracing-tracy", "tracing-tracy/enable"]
-
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive", "rc"] }
 blake3 = "=1.8.7"
@@ -28,9 +24,6 @@ smallvec.workspace = true
 taffy = { version = "=0.14.0", default-features = false, features = ["std", "flexbox", "grid", "content_size"] }
 skrifa = "=0.48.0"
 tracing = { workspace = true, features = ["default"] }
-tracing-core = { version = "=0.1.36", default-features = false }
-tracing-subscriber = "=0.3.23"
-tracing-tracy = { version = "=0.12.0", features = ["manual-lifetime"], optional = true }
 hashbrown.workspace = true
 tree_arena = { version = "=0.2.0", default-features = false }
 reel-core = { path = "../reel-core" }
@@ -43,23 +36,12 @@ reel-text = { workspace = true, features = ["libm"] }
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 reel-text = { workspace = true, features = ["system"] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-time = { workspace = true, features = ["macros", "formatting"] }
-tracing-subscriber = { version = "=0.3.23", features = ["time"] }
-
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "vita")))'.dependencies]
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-console_error_panic_hook.workspace = true
-tracing-wasm.workspace = true
 web-time.workspace = true
 
 [dev-dependencies]
 imaging_vello_cpu = "=0.0.2"
 stats_alloc = "=0.1.10"
-[target.'cfg(target_os = "android")'.dependencies]
-tracing_android_trace = "=0.1.1"
 
 [lints]
 workspace = true

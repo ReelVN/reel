@@ -109,7 +109,7 @@ impl Vm {
         execution_count!(self, ParametersPrepared, count as u64);
         execution_count!(self, InstallBindings, u64::from(entry.bindings));
         execution_count!(self, InstallClears, u64::from(entry.clears));
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
+        #[cfg(test)]
         {
             self.value_entry_transactions += 1;
             self.value_entry_receivers += prefix as u64;

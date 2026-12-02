@@ -16,8 +16,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-/// Run the standalone protocol over stdin/stdout. Host adapters supply the same
-/// configuration API; stdout contains only LSP messages and no game is executed.
+/// Run the standalone LSP server over stdin/stdout (host adapters share this API).
 pub fn run_stdio(options: ServerOptions) -> Result<()> {
     let (connection, threads) = Connection::stdio();
     run_connection(connection, options)?;

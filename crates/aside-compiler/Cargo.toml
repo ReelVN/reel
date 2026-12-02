@@ -9,7 +9,7 @@ description = "Lossless Aside v1 source frontend"
 [features]
 default = ["frontend"]
 # Source analysis and lowering are separate from the shared declaration types.
-frontend = ["dep:hashbrown", "dep:blake3", "dep:line-index", "dep:logos", "dep:smallvec", "dep:unicode-ident", "dep:codespan-reporting"]
+frontend = ["dep:aside-syntax", "dep:hashbrown", "dep:blake3", "dep:line-index", "dep:logos", "dep:smallvec", "dep:unicode-ident", "dep:codespan-reporting"]
 # Explicit execution diagnostics for Rust workloads; disabled by default.
 execution-counts = ["aside-vm/execution-counts"]
 # Sampled VM operation attribution for the existing Rust workload harness.
@@ -21,7 +21,8 @@ blake3 = { version = "=1.8.7", optional = true }
 line-index = { version = "=0.1.2", optional = true }
 aside-vm = { path = "../aside-vm" }
 logos = { version = "=0.16.1", optional = true }
-aside-syntax = { path = "../aside-syntax" }
+aside-syntax = { path = "../aside-syntax", optional = true }
+text-size = "=1.1.1"
 smallvec = { version = "=1.16.3", optional = true }
 unicode-ident = { version = "=1.0.27", optional = true }
 codespan-reporting = { version = "=0.13.1", optional = true }

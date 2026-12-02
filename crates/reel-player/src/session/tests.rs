@@ -629,7 +629,7 @@ fn actual_button_choice_id_settles_once_consumes_click_and_revokes_removed_node_
         .unwrap();
     let mut ui = SessionUi::preview(session).unwrap();
     let (mut bridge, root) = mount(&ui);
-    let old_owners = ui.choice_owners.clone();
+    let old_owner = ui.choice_owner.unwrap();
     accept(&mut ui, &mut bridge, root, 1);
     let buttons = bridge
         .root()
@@ -657,11 +657,7 @@ fn actual_button_choice_id_settles_once_consumes_click_and_revokes_removed_node_
         0,
         "choice Up cannot advance the replacement dialogue"
     );
-    assert!(
-        old_owners
-            .iter()
-            .all(|owner| !ui.session.is_owner_live(*owner))
-    );
+    assert!(!ui.session.is_owner_live(old_owner));
     click(&mut ui, &mut bridge, (100., 320.));
     assert_eq!(visible(&ui), 0);
     assert!(ui.session.take_completion().is_none());
@@ -877,11 +873,7 @@ fn all_choices_are_reachable_and_scroll_requires_new_presented_geometry() {
         .collect();
     session.begin_choice(session.root_owner(), &rows).unwrap();
     let mut ui = SessionUi::preview(session).unwrap();
-    assert_eq!(
-        ui.choice_owners.len(),
-        1,
-        "one projection lifetime, not one owner per option"
-    );
+    assert!(ui.choice_owner.is_some());
     let (mut bridge, root) = mount(&ui);
     accept(&mut ui, &mut bridge, root, 1);
     ui.handle_pointer(&mut bridge, mouse("down", (100., 270.)))
@@ -998,7 +990,7 @@ fn existing_owner_count_does_not_block_choice_projection() {
     accept(&mut ui, &mut bridge, root, 2);
     assert_eq!(ui.binding.borrow().accepted, Some(ui.projection_stamp()));
     assert!(ui.session.create_owner().is_ok());
-    assert_eq!(ui.choice_owners.len(), 1);
+    assert!(ui.choice_owner.is_some());
     assert!(ui.session.is_owner_live(ui.source_owner));
 }
 

@@ -7,18 +7,11 @@
 //! - [`FontContext`] and [`LayoutContext`] are resources which should be shared globally (or at coarse-grained boundaries).
 //!   - [`FontContext`] is database of fonts.
 //!   - [`LayoutContext`] is scratch space that allows for reuse of allocations between layouts.
-//! - Builders for creating a [`Layout`]:
-//!   - [`RangedBuilder`]: styles specified as a flat `Vec` of property spans
-//!   - [`TreeBuilder`]: styles specified as a tree of spans
-//!   - [`StyleRunBuilder`]: styles specified as a shared style table plus non-overlapping indexed runs
-//!
-//!   They are constructed using [`LayoutContext::ranged_builder`], [`LayoutContext::tree_builder`],
-//!   and [`LayoutContext::style_run_builder`].
+//! - [`RangedBuilder`] constructs a [`Layout`] from property spans through [`LayoutContext::ranged_builder`].
 //! - [`Layout`] which represents styled paragraph(s) of text and can perform shaping, line-breaking, bidi-reordering, and alignment of that text.
 //!
 //!   `Layout` supports re-linebreaking and re-aligning many times (in case the width at which wrapping should occur changes). But if the text content or
-//!   the styles applied to that content change then a new `Layout` must be created using a new
-//!   `RangedBuilder`, `TreeBuilder`, or `StyleRunBuilder`.
+//!   the styles applied to that content change then a new `Layout` must be created.
 //!
 //! ## Usage Example
 //!
@@ -35,7 +28,7 @@
 //! let mut font_cx = FontContext::new();
 //! let mut layout_cx = LayoutContext::new();
 //!
-//! // Create a `RangedBuilder` or a `TreeBuilder`, which are used to construct a `Layout`.
+//! // Create a layout builder for ranged styles.
 //! const DISPLAY_SCALE : f32 = 1.0;
 //! const TEXT : &str = "Lorem Ipsum...";
 //! let mut builder = layout_cx.ranged_builder(&mut font_cx, &TEXT, DISPLAY_SCALE, true);
@@ -109,7 +102,7 @@ pub mod style;
 pub use linebender_resource_handle::FontData;
 pub use util::BoundingBox;
 
-pub use builder::{RangedBuilder, StyleRunBuilder, TreeBuilder};
+pub use builder::RangedBuilder;
 pub use context::LayoutContext;
 pub use font::FontContext;
 pub use inline_box::InlineBox;

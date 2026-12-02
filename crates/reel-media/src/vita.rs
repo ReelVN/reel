@@ -1,7 +1,7 @@
 //! Native AudioOut through the existing ownership gate and callback telemetry.
 use crate::output::port::{NativePort, RetiringStream};
 use crate::{
-    output::{Callback, DrivenOutput, Driver, output_methods},
+    output::{Callback, DrivenOutput, Driver, negotiate, output_methods},
     *,
 };
 use reel_core::{clock::MonoTime, result::Rejected, wake::WakeSignal};

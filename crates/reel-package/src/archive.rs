@@ -1,5 +1,4 @@
 //! Seekable release archives. Only the index is resident; payloads stay in storage.
-//! Content digests identify immutable entries, not signatures or access control.
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},

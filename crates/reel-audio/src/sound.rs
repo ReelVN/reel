@@ -1,20 +1,7 @@
-/*!
-Sources of audio.
-
-Any type that implements [`SoundData`] can be played using
-[`AudioManager::play`](crate::AudioManager::play). Kira comes with two
-[`SoundData`] implementations:
-
-- [`StaticSoundData`](static_sound::StaticSoundData), which loads an entire chunk of audio
-  into memory. This is more appropriate for short sounds, sounds you want to play multiple times,
-  or sounds where consistent start times are important.
-- [`StreamingSoundData`](streaming::StreamingSoundData), which streams audio from a file or cursor
-  (only available on desktop platforms). This is more appropriate for long sounds that you only
-  play once at a time, like background music. Streaming sounds use less memory than static sounds.
-
-These two sound types should cover most use cases, but if you need something else, you can
-create your own types that implement the [`SoundData`] and [`Sound`] traits.
-*/
+//! Sources of audio for the mixer.
+//!
+//! [StaticSoundData](static_sound::StaticSoundData) plays either resident PCM or
+//! PCM supplied by a host worker. Other sources implement [SoundData] and [Sound].
 
 #[cfg(feature = "symphonia")]
 mod error;
@@ -95,7 +82,6 @@ pub trait Sound: Send {
 
 /// The playback state of a sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlaybackState {
 	/// The sound is playing normally.
 	Playing,
@@ -133,7 +119,6 @@ impl PlaybackState {
 
 /// A portion of audio.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Region {
 	/// The starting time of the region (in seconds).
 	pub start: PlaybackPosition,
@@ -198,7 +183,6 @@ impl IntoOptionalRegion for Option<Region> {
 
 /// The ending time of a region of audio.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EndPosition {
 	/// The end of the audio data.
 	#[default]

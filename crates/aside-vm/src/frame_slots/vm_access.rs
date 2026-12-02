@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 impl FrameSlots {
     pub(crate) fn begin_vm_access(&self, heap: &Heap) -> Option<VmAccessGuard> {
-        #[cfg(any(test, feature = "vm-validation-oracle"))]
+        #[cfg(test)]
         if self.checked_vm_access {
             return None;
         }
@@ -86,7 +86,7 @@ impl FrameSlots {
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(test, feature = "vm-validation-oracle"))]
+#[cfg(test)]
 pub(super) fn checked_oracle() -> bool {
     std::env::var_os("ASIDE_VM_CHECKED_ACCESS").is_some_and(|value| value == "1")
 }

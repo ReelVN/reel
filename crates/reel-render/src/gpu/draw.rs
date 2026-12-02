@@ -199,6 +199,7 @@ impl Context<'_> {
             .reserve(bytes)
             .map_err(|_| GpuError::Budget {
                 domain: "resources",
+                category: Some(self.budget_scope.resources.category()),
                 requested: bytes,
                 available: limit.saturating_sub(self.budget_scope.resources.usage().bytes),
             })?;
@@ -211,6 +212,7 @@ impl Context<'_> {
             self.glyph_cache.make_room(pool, bytes, limit);
             let residency = pool.reserve(bytes).map_err(|_| GpuError::Pressure {
                 domain: "resources",
+                category: Some(pool.category()),
                 requested: bytes,
                 available: limit.saturating_sub(pool.usage().bytes),
             })?;

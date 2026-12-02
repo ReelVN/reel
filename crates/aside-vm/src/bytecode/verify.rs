@@ -8,6 +8,7 @@ mod descriptors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackageStats {
+    /// The measured wire size, before recompression when decoded from bytes.
     pub encoded_bytes: usize,
     /// Includes inline package data and all retained package/derived capacities.
     pub owned_capacity_bytes: usize,
@@ -59,6 +60,7 @@ struct VerifiedData {
     identity: [u8; 32],
     package: RuntimePackage,
     stats: PackageStats,
+    canonical_encoded_size: bool,
     limits: Limits,
     /// Sorted (signature, parameter) pairs; only Cell parameters are retained.
     native_parameter_cells: Vec<(u32, u32)>,
@@ -137,6 +139,9 @@ impl VerifiedProgram {
     }
     pub fn package(&self) -> &RuntimePackage {
         &self.0.package
+    }
+    pub(super) fn has_canonical_encoded_size(&self) -> bool {
+        self.0.canonical_encoded_size
     }
     /// Whether any instruction initializes or writes a linked declaration global.
     pub fn writes_linked_globals(&self) -> bool {
@@ -348,9 +353,10 @@ impl VerifiedProgram {
         source_span(&f.source_map, pc)
     }
     /// Decode and verify owned program data. Code identity reuses the validated
-    /// canonical bytes; the returned program retains no borrow of the input.
+    /// wire bytes; the returned program retains no borrow of the input.
     pub fn decode(input: &[u8], limits: Limits) -> Result<Self, Error> {
-        verify_runtime_with_identity(decode(input, limits)?, limits, |_| {
+        let (package, source_extent) = super::codec::decode_with_source_extent(input, limits)?;
+        verify_runtime_with_identity(package, limits, Some(source_extent), |_| {
             super::codec::decoded_identity(input, limits)
         })
     }
@@ -587,15 +593,15 @@ pub trait VerifiablePackage {
 }
 impl VerifiablePackage for BytecodePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
-        let (mut stats, mut layouts) = validate_program(&self, limits)?;
+        let (mut stats, mut layouts) = validate_program(&self, limits, None)?;
         let package = compact_package(self, &mut stats, &mut layouts.opcode_uses, limits)?;
         let identity = super::codec::identity(&package, limits)?;
-        publish(package, stats, layouts, limits, identity)
+        publish(package, stats, layouts, limits, identity, true)
     }
 }
 impl VerifiablePackage for RuntimePackage {
     fn verified(self, limits: Limits) -> Result<VerifiedProgram, Error> {
-        verify_runtime_with_identity(self, limits, |p| super::codec::identity(p, limits))
+        verify_runtime_with_identity(self, limits, None, |p| super::codec::identity(p, limits))
     }
 }
 pub fn verify(package: impl VerifiablePackage, limits: Limits) -> Result<VerifiedProgram, Error> {
@@ -607,6 +613,7 @@ fn publish(
     layouts: DerivedLayouts,
     limits: Limits,
     identity: [u8; 32],
+    canonical_encoded_size: bool,
 ) -> Result<VerifiedProgram, Error> {
     let mut budget = Budget::new(limits, stats.owned_capacity_bytes);
     budget.peak = stats.validation_scratch_peak;
@@ -619,6 +626,7 @@ fn publish(
             identity,
             package,
             stats,
+            canonical_encoded_size,
             limits,
             native_parameter_cells: layouts.native_parameters,
             native_functions: layouts.native_functions,
@@ -638,9 +646,10 @@ fn publish(
 fn verify_runtime_with_identity(
     package: RuntimePackage,
     limits: Limits,
+    source_extent: Option<usize>,
     identity: impl FnOnce(&RuntimePackage) -> Result<[u8; 32], Error>,
 ) -> Result<VerifiedProgram, Error> {
-    let (mut stats, layouts) = validate_program(&package, limits)?;
+    let (mut stats, layouts) = validate_program(&package, limits, source_extent)?;
     if let Some(store) = package
         .functions
         .first()
@@ -651,7 +660,15 @@ fn verify_runtime_with_identity(
             .max(store.cache_stats().construction_scratch_bytes + package.modules.capacity() * 4);
     }
     let identity = identity(&package)?;
-    publish(package, stats, layouts, limits, identity)
+    let canonical_encoded_size = source_extent.is_none() || package.sources.is_empty();
+    publish(
+        package,
+        stats,
+        layouts,
+        limits,
+        identity,
+        canonical_encoded_size,
+    )
 }
 fn compact_package(
     p: BytecodePackage,

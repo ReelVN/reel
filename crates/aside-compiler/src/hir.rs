@@ -1,5 +1,4 @@
-//! L03 HIR v1: source-owned, arena-based semantic input to future lowering.
-//! This module does not define bytecode, VM handles, or executed behavior.
+//! Arena-based HIR produced by semantic analysis as input to bytecode lowering.
 use crate::{SyntaxKind, TextRange};
 use std::{ops::Range, sync::Arc};
 
@@ -422,7 +421,7 @@ pub struct AnalysisStats {
     pub signature_builds: usize,
     pub signature_parameters: usize,
 }
-/// Created only by successful analysis; future lowering must require this wrapper.
+/// Verified semantic module passed into bytecode lowering.
 #[derive(Debug, Clone)]
 pub struct AnalyzedModule {
     pub(crate) entry_context: crate::semantic::AnalysisContext,

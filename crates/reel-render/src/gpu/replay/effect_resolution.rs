@@ -99,6 +99,9 @@ impl Context<'_> {
                 .map(f32::to_bits),
         );
         words[16..20].copy_from_slice(&bounds.map(f32::to_bits));
+        let pipeline = self
+            .pipelines
+            .effect_resample(self.gpu, terminal.is_some())?;
         let group = self.pipelines.composite_group_words(
             &self.gpu.device,
             CompositeInputs {
@@ -118,7 +121,7 @@ impl Context<'_> {
             occlusion_query_set: None,
         });
         pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
-        pass.set_pipeline(&self.pipelines.effect_resample[usize::from(terminal.is_some())]);
+        pass.set_pipeline(pipeline);
         self.scissor.apply(&mut pass);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);

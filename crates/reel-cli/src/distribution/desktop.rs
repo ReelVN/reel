@@ -1,5 +1,6 @@
 //! Author metadata and platform shells for standalone desktop releases.
-use super::{Exported, relative_path};
+use super::{Exported, read_config, relative_path};
+use crate::input::read_optional;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -137,13 +138,8 @@ pub(super) struct Release {
 
 impl Release {
     pub(super) fn read(project: &Path, target: Target) -> io::Result<Option<Self>> {
-        let path = project.join("distribution.toml");
-        let Some(source) = read_optional(&path)? else {
-            return Ok(None);
-        };
-        let config: ProjectDistribution = toml::from_str(&source)
-            .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-        let Some(config) = config.desktop else {
+        let Some(config) = read_config::<ProjectDistribution>(project)?.and_then(|c| c.desktop)
+        else {
             return Ok(None);
         };
         let identity = Identity {
@@ -260,16 +256,5 @@ impl Release {
             Target::Macos => macos::write_bundle(staging, &self.identity, icon)?,
         };
         Ok(())
-    }
-}
-
-fn read_optional(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(source) => Ok(Some(source)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io::Error::new(
-            error.kind(),
-            format!("{}: {error}", path.display()),
-        )),
     }
 }

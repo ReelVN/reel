@@ -1,17 +1,13 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
 	Decibels, Frame, Parameter, Value,
 	backend::{RendererShared, resources::ResourceStorage},
-	command::command_writer_and_reader,
 	effect::EffectBuilder,
 	playback_state_manager::PlaybackStateManager,
 };
 
-use super::{
-	Effect, SendTrackId, SendTrackRoute, Track, TrackHandle, TrackShared,
-	command_writers_and_readers,
-};
+use super::{Effect, Track, TrackHandle, TrackShared, command_writers_and_readers};
 
 /// Configures a mixer track.
 pub struct TrackBuilder {
@@ -24,7 +20,6 @@ pub struct TrackBuilder {
 	pub(crate) sub_track_capacity: usize,
 	/// The maximum number of sounds that can be played simultaneously on this track.
 	pub(crate) sound_capacity: usize,
-	pub(crate) sends: HashMap<SendTrackId, Value<Decibels>>,
 	pub(crate) persist_until_sounds_finish: bool,
 }
 
@@ -37,49 +32,11 @@ impl TrackBuilder {
 			effects: vec![],
 			sub_track_capacity: 128,
 			sound_capacity: 128,
-			sends: HashMap::new(),
 			persist_until_sounds_finish: false,
 		}
 	}
 
-	/**
-	Sets the volume of the track.
-
-	# Examples
-
-	Set the volume to a fixed decibel value:
-
-	```
-	# use reel_audio::track::TrackBuilder;
-	let builder = TrackBuilder::new().volume(-6.0);
-	```
-
-	Link the volume to a modulator:
-
-	```no_run
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		modulator::tweener::TweenerBuilder,
-		track::TrackBuilder,
-		Easing, Value, Mapping,
-		Decibels,
-	};
-
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let tweener = manager.add_modulator(TweenerBuilder {
-		initial_value: 0.5,
-	})?;
-	let builder = TrackBuilder::new().volume(Value::FromModulator {
-		id: tweener.id(),
-		mapping: Mapping {
-			input_range: (0.0, 1.0),
-			output_range: (Decibels::SILENCE, Decibels::IDENTITY),
-			easing: Easing::Linear,
-		},
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	```
-	*/
+	/// Sets the volume of the track.
 	#[must_use = "This method consumes self and returns a modified TrackBuilder, so the return value should be used"]
 	pub fn volume(self, volume: impl Into<Value<Decibels>>) -> Self {
 		Self {
@@ -106,106 +63,26 @@ impl TrackBuilder {
 		}
 	}
 
-	/// Routes this track to the given send track with the given volume.
-	pub fn with_send(
-		mut self,
-		track: impl Into<SendTrackId>,
-		volume: impl Into<Value<Decibels>>,
-	) -> Self {
-		self.sends.insert(track.into(), volume.into());
-		self
-	}
-
-	/**
-	Adds an effect to the track.
-
-	# Examples
-
-	```
-	use reel_audio::{track::TrackBuilder, effect::delay::DelayBuilder};
-
-	let mut builder = TrackBuilder::new();
-	let delay_handle = builder.add_effect(DelayBuilder::new());
-	```
-	*/
+	/// Adds an effect and returns its control handle.
 	pub fn add_effect<B: EffectBuilder>(&mut self, builder: B) -> B::Handle {
 		let (effect, handle) = builder.build();
 		self.effects.push(effect);
 		handle
 	}
 
-	/**
-	Adds an effect to the track and returns the [`TrackBuilder`].
-
-	If you need to modify the effect later, use [`add_effect`](Self::add_effect),
-	which returns the effect handle.
-
-	# Examples
-
-	```
-	use reel_audio::{
-		track::TrackBuilder,
-		effect::{filter::FilterBuilder, reverb::ReverbBuilder},
-	};
-
-	let mut builder = TrackBuilder::new()
-		.with_effect(FilterBuilder::new())
-		.with_effect(ReverbBuilder::new());
-	```
-	*/
+	/// Adds an effect to the track and returns the [`TrackBuilder`].
 	#[must_use = "This method consumes self and returns a modified TrackBuilder, so the return value should be used"]
 	pub fn with_effect<B: EffectBuilder>(mut self, builder: B) -> Self {
 		self.add_effect(builder);
 		self
 	}
 
-	/** Adds an already built effect into this track.
-
-	`Box<dyn Effect>` values are created when calling `build` on an effect builder, which gives you
-	an effect handle, as well as this boxed effect, which is the actual audio effect.
-
-	This is a lower-level method than [`Self::add_effect`], and you should probably use it rather
-	than this method, unless you have a reason to.
-
-	# Examples
-
-	```
-	use reel_audio::track::TrackBuilder;
-	use reel_audio::effect::{EffectBuilder, delay::DelayBuilder};
-
-	let mut builder = TrackBuilder::new();
-	let delay_builder = DelayBuilder::new();
-	let (effect, delay_handle) = delay_builder.build();
-	let delay_handle = builder.add_built_effect(effect);
-	```
-	*/
+	/// Adds an already constructed effect.
 	pub fn add_built_effect(&mut self, effect: Box<dyn Effect>) {
 		self.effects.push(effect);
 	}
 
-	/** Add an already-built effect and return the [`TrackBuilder`].
-
-	`Box<dyn Effect>` values are created when calling `build` on an effect builder, which gives you
-	an effect handle, as well as this boxed effect, which is the actual audio effect.
-
-	This is a lower-level method than [`Self::with_effect`], and you should probably use it rather
-	than this method, unless you have a reason to.
-
-	# Examples
-
-	```
-	use reel_audio::{
-		track::TrackBuilder,
-		effect::{filter::FilterBuilder, reverb::ReverbBuilder, EffectBuilder},
-	};
-
-	let (filter_effect, filter_handle) = FilterBuilder::new().build();
-	let (reverb_effect, reverb_handle) = ReverbBuilder::new().build();
-	let mut builder = TrackBuilder::new()
-		.with_built_effect(filter_effect)
-		.with_built_effect(reverb_effect);
-	```
-	 */
+	/// Add an already-built effect and return the [`TrackBuilder`].
 	#[must_use = "This method consumes self and returns a modified TrackBuilder, so the return value should be used"]
 	pub fn with_built_effect(mut self, effect: Box<dyn Effect>) -> Self {
 		self.add_built_effect(effect);
@@ -234,30 +111,14 @@ impl TrackBuilder {
 		let shared = Arc::new(TrackShared::new());
 		let (sounds, sound_controller) = ResourceStorage::new(self.sound_capacity);
 		let (sub_tracks, sub_track_controller) = ResourceStorage::new(self.sub_track_capacity);
-		let mut sends = vec![];
-		let mut send_volume_command_writers = HashMap::new();
-		for (send_track_id, volume) in self.sends {
-			let (set_volume_command_writer, set_volume_command_reader) =
-				command_writer_and_reader();
-			sends.push((
-				send_track_id,
-				SendTrackRoute {
-					volume: Parameter::new(volume, Decibels::IDENTITY),
-					set_volume_command_reader,
-				},
-			));
-			send_volume_command_writers.insert(send_track_id, set_volume_command_writer);
-		}
 		let track = Track {
 			shared: shared.clone(),
 			command_readers,
-			volume: Parameter::new(self.volume, Decibels::IDENTITY),
+			volume: Parameter::new(self.volume),
 			sounds,
 			sub_tracks,
 			effects: self.effects,
-			sends,
 			persist_until_sounds_finish: self.persist_until_sounds_finish,
-			spatial_data: None,
 			playback_state_manager: PlaybackStateManager::new(None),
 			temp_buffer: vec![Frame::ZERO; internal_buffer_size],
 			internal_buffer_size,
@@ -268,7 +129,6 @@ impl TrackBuilder {
 			command_writers,
 			sound_controller,
 			sub_track_controller,
-			send_volume_command_writers,
 			internal_buffer_size,
 		};
 		(track, handle)

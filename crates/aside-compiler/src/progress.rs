@@ -1,4 +1,4 @@
-//! Compile-time observations owned by the caller; events never run author code.
+//! Compile-time progress events reported to the caller.
 
 /// A real source-compilation boundary. Discovery has an initially unknown size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

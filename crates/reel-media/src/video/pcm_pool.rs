@@ -15,20 +15,15 @@ impl PcmPool {
             let mut ticket = budget
                 .reserve(BYTES)
                 .map_err(|e| super::budget_failure(budget, "PCM pool", BYTES, e).message)?;
-            self.frames
+            let mut frames = Vec::new();
+            frames
                 .try_reserve_exact(FRAMES)
                 .map_err(|e| e.to_string())?;
+            let bytes = (frames.capacity() * std::mem::size_of::<[f32; 2]>()) as u64;
             ticket
-                .resize((self.frames.capacity() * 8) as u64)
-                .map_err(|e| {
-                    super::budget_failure(
-                        budget,
-                        "PCM pool resize",
-                        (self.frames.capacity() * 8) as u64,
-                        e,
-                    )
-                    .message
-                })?;
+                .resize(bytes)
+                .map_err(|e| super::budget_failure(budget, "PCM pool resize", bytes, e).message)?;
+            self.frames = frames;
             self.storage = Some(ticket);
         }
         self.frames.clear();

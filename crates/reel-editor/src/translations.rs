@@ -1,8 +1,8 @@
-//! Present the engine's translation analysis without parsing or evaluating a second language.
+//! Editor hover, completion, and diagnostic adapter for engine translation analysis.
 use aside_compiler::{
     Diagnostic, DiagnosticCode, Severity, TextRange, TextSize,
     editor::EditorModule,
-    hir::{FieldKey, Form, HirKind},
+    hir::{FieldKey, Form},
 };
 use aside_lsp::{SourceCompletions, SourceFeatures, SourceHover};
 use lsp_types::{CompletionItem, CompletionItemKind};
@@ -87,18 +87,10 @@ fn completion_regions(
     site: &TranslationSite,
     output: &mut Vec<SourceCompletions>,
 ) {
-    let Some(table_span) = site.table_span else {
+    let Some(table) = site.table_node else {
         return;
     };
     let hir = module.hir();
-    let Some((index, table)) = hir
-        .nodes
-        .iter()
-        .enumerate()
-        .find(|(_, node)| node.kind == HirKind::Object && table_span.contains_range(node.span))
-    else {
-        return;
-    };
     let items: Arc<[CompletionItem]> = [
         "en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es", "pt-BR", "ru",
     ]
@@ -123,8 +115,12 @@ fn completion_regions(
         }
     })
     .collect();
-    let mut cursor = table.span.start() + TextSize::from(1);
-    for field in hir.children(aside_compiler::hir::NodeId(index as u32)) {
+    if items.is_empty() {
+        return;
+    }
+    let span = hir.node(table).span;
+    let mut cursor = span.start() + TextSize::from(1);
+    for field in hir.children(table) {
         let node = hir.node(field);
         let key_end = match node.form {
             Form::Field {
@@ -145,7 +141,7 @@ fn completion_regions(
         }
         cursor = node.span.end();
     }
-    let end = table.span.end() - TextSize::from(1);
+    let end = span.end() - TextSize::from(1);
     if cursor <= end {
         output.push(SourceCompletions {
             range: TextRange::new(cursor, end),

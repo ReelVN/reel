@@ -36,8 +36,8 @@ impl StaticSoundHandle {
 			}
 			if let Some(command) = self.pending_rate
 				&& command.sequence != applied_rate
-				&& let crate::Value::Fixed(target) = command.change.target
 			{
+				let crate::Value::Fixed(target) = command.change.target;
 				if let Some(baseline) = command.baseline_after(applied_rate) {
 					playback.rate = baseline;
 				}
@@ -84,182 +84,11 @@ impl StaticSoundHandle {
 	}
 
 	handle_param_setters! {
-		/**
-		Sets the volume of the sound.
-
-		# Examples
-
-		Set the volume of the sound immediately:
-
-		```no_run
-		# #[cfg(feature = "symphonia")]
-		# fn main() -> Result<(), Box<dyn std::error::Error>> {
-		# use reel_audio::{
-		# 	AudioManager, AudioManagerSettings, DefaultBackend,
-		# 	sound::static_sound::{StaticSoundData, StaticSoundSettings},
-		# };
-		# let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-		# let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-		use reel_audio::Tween;
-
-		sound.set_volume(-6.0, Tween::default());
-		# Result::<(), Box<dyn std::error::Error>>::Ok(())
-		# }
-		# #[cfg(not(feature = "symphonia"))]
-		# fn main() {}
-		```
-
-		Smoothly transition the volume to a target volume:
-
-		```no_run
-		# #[cfg(feature = "symphonia")]
-		# fn main() -> Result<(), Box<dyn std::error::Error>> {
-		# use reel_audio::{
-		# 	AudioManager, AudioManagerSettings, DefaultBackend,
-		# 	sound::static_sound::{StaticSoundData, StaticSoundSettings},
-		# };
-		# let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-		# let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-		use reel_audio::Tween;
-		use std::time::Duration;
-
-		sound.set_volume(-6.0, Tween {
-			duration: Duration::from_secs(3),
-			..Default::default()
-		});
-		# Result::<(), Box<dyn std::error::Error>>::Ok(())
-		# }
-		# #[cfg(not(feature = "symphonia"))]
-		# fn main() {}
-		```
-
-		Link the volume to a modulator, smoothly transitioning from the current value:
-
-		```no_run
-		# #[cfg(feature = "symphonia")]
-		# fn main() -> Result<(), Box<dyn std::error::Error>> {
-		use reel_audio::{
-			AudioManager, AudioManagerSettings, DefaultBackend,
-			sound::static_sound::{StaticSoundData, StaticSoundSettings},
-			modulator::tweener::TweenerBuilder,
-			Value, Tween, Mapping, Easing,
-			Decibels,
-		};
-		use std::time::Duration;
-
-		let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-		let tweener = manager.add_modulator(TweenerBuilder {
-			initial_value: 0.5,
-		})?;
-		let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-		sound.set_volume(Value::FromModulator {
-			id: tweener.id(),
-			mapping: Mapping {
-				input_range: (0.0, 1.0),
-				output_range: (Decibels::SILENCE, Decibels::IDENTITY),
-				easing: Easing::Linear,
-			}
-		}, Tween {
-			duration: Duration::from_secs(3),
-			..Default::default()
-		});
-		# Result::<(), Box<dyn std::error::Error>>::Ok(())
-		# }
-		# #[cfg(not(feature = "symphonia"))]
-		# fn main() {}
-		```
-		*/
+		/// Sets the volume of the sound.
 		volume: Decibels,
 	}
 
-	/**
-	Sets the playback rate of the sound.
-
-	Changing the playback rate will change both the speed
-	and pitch of the sound.
-
-	# Examples
-
-	Set the playback rate of the sound immediately:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::{
-	# 	AudioManager, AudioManagerSettings, DefaultBackend,
-	# 	sound::static_sound::{StaticSoundData, StaticSoundSettings},
-	# };
-	# let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	# let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-	use reel_audio::Tween;
-
-	sound.set_playback_rate(0.5, Tween::default());
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Smoothly transition the playback rate to a target value in semitones:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	# use reel_audio::{
-	# 	AudioManager, AudioManagerSettings, DefaultBackend,
-	# 	sound::static_sound::{StaticSoundData, StaticSoundSettings},
-	# };
-	# let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	# let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-	use reel_audio::{Tween, Semitones};
-	use std::time::Duration;
-
-	sound.set_playback_rate(Semitones(-2.0), Tween {
-		duration: Duration::from_secs(3),
-		..Default::default()
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-
-	Link the playback rate to a modulator, smoothly transitioning from the current value:
-
-	```no_run
-	# #[cfg(feature = "symphonia")]
-	# fn main() -> Result<(), Box<dyn std::error::Error>> {
-	use reel_audio::{
-		AudioManager, AudioManagerSettings, DefaultBackend,
-		sound::static_sound::{StaticSoundData, StaticSoundSettings},
-		modulator::tweener::TweenerBuilder,
-		Value, Easing, Mapping, Tween,
-		PlaybackRate,
-	};
-	use std::time::Duration;
-
-	let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-	let tweener = manager.add_modulator(TweenerBuilder {
-		initial_value: 0.5,
-	})?;
-	let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-	sound.set_playback_rate(Value::FromModulator {
-		id: tweener.id(),
-		mapping: Mapping {
-			input_range: (0.0, 1.0),
-			output_range: (PlaybackRate(0.0), PlaybackRate(1.0)),
-			easing: Easing::Linear,
-		},
-	}, Tween {
-		duration: Duration::from_secs(3),
-		..Default::default()
-	});
-	# Result::<(), Box<dyn std::error::Error>>::Ok(())
-	# }
-	# #[cfg(not(feature = "symphonia"))]
-	# fn main() {}
-	```
-	*/
+	/// Sets the playback rate of the sound.
 	pub fn set_playback_rate(&mut self, rate: impl Into<crate::Value<PlaybackRate>>, tween: Tween) {
 		let sequence = self
 			.pending_rate
@@ -267,10 +96,8 @@ impl StaticSoundHandle {
 			.wrapping_add(1);
 		let target = rate.into();
 		let mut baseline = self.pending_rate.and_then(|command| command.baseline);
-		if tween.duration.is_zero()
-			&& tween.start_time == StartTime::Immediate
-			&& let crate::Value::Fixed(rate) = target
-		{
+		if tween.duration.is_zero() && tween.start_time == StartTime::Immediate {
+			let crate::Value::Fixed(rate) = target;
 			baseline = Some((sequence, rate));
 		}
 		let command = RateChangeCommand {
@@ -283,72 +110,8 @@ impl StaticSoundHandle {
 	}
 
 	handle_param_setters! {
-		/**
-		Sets the panning of the sound, where `-1.0` is hard left,
-		`0.0` is center, and `1.0` is hard right.
-
-		# Examples
-
-		Smoothly transition the panning to a target value:
-
-		```no_run
-		# #[cfg(feature = "symphonia")]
-		# fn main() -> Result<(), Box<dyn std::error::Error>> {
-		# use reel_audio::{
-		# 	AudioManager, AudioManagerSettings, DefaultBackend,
-		# 	sound::static_sound::{StaticSoundData, StaticSoundSettings},
-		# };
-		# let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-		# let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-		use reel_audio::Tween;
-		use std::time::Duration;
-
-		sound.set_panning(-0.5, Tween {
-			duration: Duration::from_secs(3),
-			..Default::default()
-		});
-		# Result::<(), Box<dyn std::error::Error>>::Ok(())
-		# }
-		# #[cfg(not(feature = "symphonia"))]
-		# fn main() {}
-		```
-
-		Link the panning to a modulator, smoothly transitioning from the current value:
-
-		```no_run
-		# #[cfg(feature = "symphonia")]
-		# fn main() -> Result<(), Box<dyn std::error::Error>> {
-		use reel_audio::{
-			AudioManager, AudioManagerSettings, DefaultBackend,
-			sound::static_sound::{StaticSoundData, StaticSoundSettings},
-			modulator::tweener::TweenerBuilder,
-			Value, Easing, Mapping, Tween,
-			Panning,
-		};
-		use std::time::Duration;
-
-		let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())?;
-		let tweener = manager.add_modulator(TweenerBuilder {
-			initial_value: -0.5,
-		})?;
-		let mut sound = manager.play(StaticSoundData::from_file("sound.ogg")?)?;
-		sound.set_panning(Value::FromModulator {
-			id: tweener.id(),
-			mapping: Mapping {
-				input_range: (-1.0, 1.0),
-				output_range: (Panning::LEFT, Panning::RIGHT),
-				easing: Easing::Linear,
-			},
-		}, Tween {
-			duration: Duration::from_secs(3),
-			..Default::default()
-		});
-		# Result::<(), Box<dyn std::error::Error>>::Ok(())
-		# }
-		# #[cfg(not(feature = "symphonia"))]
-		# fn main() {}
-		```
-		*/
+		/// Sets the panning of the sound, where `-1.0` is hard left,
+		/// `0.0` is center, and `1.0` is hard right.
 		panning: Panning,
 	}
 

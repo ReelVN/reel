@@ -8,7 +8,7 @@ use reel_ui::{
     frame::{BuildLimits, FrameBuild, FrameInfo, FrameTransition, StepBudget},
     resources::{EffectShaderDescriptor, EffectShaderFormat, ResourceLease, ResourceSnapshot},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) struct Probe {
     renderer: Renderer,
@@ -19,10 +19,8 @@ impl Probe {
     pub(super) fn new(
         products: &reel_engine::aside::source::EffectProducts,
         overlay: &mut Option<PathBuf>,
+        directory: &Path,
     ) -> Self {
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/reel-artifacts/source-crop-host")
-            .join(std::process::id().to_string());
         assert!(
             overlay.is_none(),
             "host render probe retains the distribution's archive textures"
@@ -92,7 +90,7 @@ impl Probe {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, descriptor.encode_payload(&raw).unwrap()).unwrap();
         }
-        *overlay = Some(directory);
+        *overlay = Some(directory.to_owned());
         let gpu = pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
             None,

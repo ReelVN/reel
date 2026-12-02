@@ -1,4 +1,5 @@
 pub use crate::common::{GpuError, GpuLimits, SurfaceFailure};
+use reel_core::budget::BudgetCategory;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +195,7 @@ impl Gpu {
         }
         Err(GpuError::Budget {
             domain: "targets",
+            category: Some(BudgetCategory::Offscreen),
             requested: bytes,
             available: self.limits.target_bytes,
         })

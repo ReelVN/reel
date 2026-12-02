@@ -135,6 +135,7 @@ impl<T> Cache<T> {
             .ok_or(GpuError::InvalidSize)?;
         let denied = || GpuError::Pressure {
             domain: "target cache metadata",
+            category: Some(pool.category()),
             requested: peak,
             available: limit.saturating_sub(pool.usage().bytes),
         };

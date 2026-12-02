@@ -1,13 +1,9 @@
 //! Transfer a surviving final scratch write into its existing pending result.
 use super::*;
-use crate::common::{effect_result::Token, target_writes::Stamp};
+use crate::common::effect_result::Token;
 
-pub(in crate::gpu) struct Tail {
-    pending: usize,
-    output: Target,
-    token: Token,
-    stamp: Stamp,
-}
+pub(in crate::gpu) type Tail = crate::common::replay::effect_tail::Tail<Target>;
+
 impl Context<'_> {
     pub(in crate::gpu) fn watch_effect_tail(
         &mut self,
@@ -16,22 +12,17 @@ impl Context<'_> {
         token: Token,
     ) {
         let mut writes = std::mem::take(&mut self.target_writes);
-        let stamp = writes.watch(output.slot, |bytes| self.transient(bytes));
-        self.target_writes = writes;
-        let Ok(stamp) = stamp else {
-            return;
-        };
         let mut tails = std::mem::take(&mut self.effect_tails);
-        let _ = push_stack(
+        Tail::watch(
+            &mut writes,
             &mut tails,
-            Tail {
-                pending,
-                output: output.clone(),
-                token,
-                stamp,
-            },
+            output.slot,
+            pending,
+            output,
+            token,
             |bytes| self.transient(bytes),
         );
+        self.target_writes = writes;
         self.effect_tails = tails;
     }
 

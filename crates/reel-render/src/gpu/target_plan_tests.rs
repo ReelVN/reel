@@ -1019,6 +1019,7 @@ fn narrowing_releases_completed_traversal_reservations() {
             |bytes| {
                 pool.reserve(bytes).map_err(|_| GpuError::Budget {
                     domain: "test planning",
+                    category: Some(pool.category()),
                     requested: bytes,
                     available: 0,
                 })

@@ -15,7 +15,11 @@ fn contexts() -> (FontContext, LayoutContext<()>) {
     };
     fonts.collection.register_fonts(
         linebender_resource_handle::Blob::new(Arc::new(
-            include_bytes!("../../../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec(),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/font-weight/400.ttf"
+            ))
+            .to_vec(),
         )),
         None,
     );

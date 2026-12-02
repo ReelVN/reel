@@ -18,13 +18,18 @@ use reel_ui::{
     dpi::PhysicalSize,
     frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 type Error = Box<dyn std::error::Error>;
 mod display;
 pub(crate) mod pixel_recovery;
 pub(crate) mod session;
 mod ui_animation;
 use session::PlayerSession;
+
+pub(crate) fn diagnostic_trace() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("REEL_DIAGNOSTIC_TRACE").is_some())
+}
 
 /// Shared player configuration. Display size and author canvas remain independent.
 pub struct PlayerOptions {
@@ -796,7 +801,7 @@ where
             self.first_frame_pending = false;
             host.set_visible(true);
         }
-        if result.accepted && std::env::var_os("REEL_DIAGNOSTIC_TRACE").is_some() {
+        if result.accepted && diagnostic_trace() {
             let key = self
                 .presentation
                 .bridge
@@ -814,8 +819,7 @@ where
             {
                 return Err(error);
             }
-            if self.presentation.demand.model == crate::demand::Model::Blocked
-                || std::env::var_os("REEL_DIAGNOSTIC_TRACE").is_some()
+            if self.presentation.demand.model == crate::demand::Model::Blocked || diagnostic_trace()
             {
                 eprintln!("frame deferred; keeping last accepted view: {error}");
             }

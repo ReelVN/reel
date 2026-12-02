@@ -5,6 +5,7 @@ use super::{
     scissor::Scissor,
     scopes::{GroupPlan, push_stack},
 };
+use reel_core::budget::BudgetCategory;
 use reel_core::texture::TextureFormat;
 use reel_ui::{
     frame::{FrameCommand, FrameDraw, FrameDrawing, FrameGroup, FrameOp, RenderFrame},
@@ -131,6 +132,7 @@ fn grow(
         .resize(*bytes)
         .map_err(|_| GpuError::Budget {
             domain: "occlusion scratch",
+            category: Some(BudgetCategory::Temporary),
             requested: *bytes,
             available: limit,
         })?;
@@ -141,6 +143,7 @@ fn grow(
         .resize(*bytes)
         .map_err(|_| GpuError::Pressure {
             domain: "occlusion scratch",
+            category: Some(BudgetCategory::Temporary),
             requested: *bytes,
             available: limit,
         })

@@ -7,7 +7,7 @@ use super::{
     resources::{self, Image},
 };
 use crate::common::resources::{CachedImages, ResidentImage};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket};
 use reel_ui::resources::{
     ResourceHandle, ResourceLease, ResourcePixels, ResourceVersion, ResourceView,
 };
@@ -186,6 +186,7 @@ impl ImageCache {
                 )
             }),
             limit,
+            Some(BudgetCategory::GpuResource),
         )?;
         let admitted = admission.reserve(0).map_err(|_| GpuError::Busy)?;
         let capacity = required.len() - images.len();
@@ -312,6 +313,7 @@ impl ImageCache {
             if minimum > available {
                 deferred = Some(GpuError::Pressure {
                     domain: "image upload",
+                    category: Some(pool.category()),
                     requested: minimum,
                     available,
                 });
@@ -373,6 +375,7 @@ impl ImageCache {
                 if count == 0 {
                     deferred = Some(GpuError::Pressure {
                         domain: "image upload",
+                        category: Some(pool.category()),
                         requested: item.minimum_staging,
                         available: limit.saturating_sub(pool.usage().bytes),
                     });
@@ -476,6 +479,7 @@ impl ImageCache {
                 if count == 0 {
                     deferred = Some(GpuError::Pressure {
                         domain: "texture upload",
+                        category: Some(pool.category()),
                         requested: row_bytes,
                         available: limit.saturating_sub(pool.usage().bytes),
                     });
@@ -731,6 +735,7 @@ pub(super) fn reserve_local(
 ) -> Result<BudgetTicket, GpuError> {
     local.reserve(bytes).map_err(|_| GpuError::Budget {
         domain: "image upload",
+        category: Some(local.category()),
         requested: bytes,
         available: limit.saturating_sub(local.usage().bytes),
     })

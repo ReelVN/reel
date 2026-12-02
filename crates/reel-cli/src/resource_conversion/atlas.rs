@@ -13,7 +13,6 @@ use std::io::Write;
 struct Source {
     name: String,
     path: PathBuf,
-    hash: blake3::Hash,
     bytes: u64,
 }
 
@@ -57,12 +56,7 @@ pub(super) fn prepare(
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         hash.update(source_hash.as_bytes());
-        sources.push(Source {
-            name,
-            path,
-            hash: source_hash,
-            bytes,
-        });
+        sources.push(Source { name, path, bytes });
     }
     let key = hash.finalize().to_hex().to_string();
     let object = root.join("build/resources/objects").join(&key);
@@ -177,12 +171,6 @@ pub(super) fn prepare(
                         *linear.get_pixel(sx, sy),
                     );
                 }
-            }
-            if hash_file(&item.source.path)? != item.source.hash {
-                return Err(invalid(format!(
-                    "atlas image changed during preparation: {}",
-                    item.source.path.display()
-                )));
             }
         }
         let options = prepare_texture::Options {
@@ -336,24 +324,34 @@ fn encode_independent_blocks(
             region_descriptor,
             prepare_texture::Dither::None,
         );
-        let gutters = rgbcx::encode(
-            padded[0],
-            padded[1],
-            quantized.as_raw(),
-            format,
-            rgbcx::Quality::Balanced,
-        )
-        .map_err(invalid)?;
-        for y in 0..padded[1] / 4 {
-            for x in 0..padded[0] / 4 {
-                let from = ((y * (padded[0] / 4) + x) as usize) * block_bytes;
+        let columns = padded[0] / 4;
+        let rows = padded[1] / 4;
+        let stride = padded[0] as usize * 4;
+        let mut block = [0; 64];
+        for y in 0..rows {
+            for x in 0..columns {
+                if x != 0 && x + 1 != columns && y != 0 && y + 1 != rows {
+                    continue;
+                }
+                for (row, rgba) in block.chunks_exact_mut(16).enumerate() {
+                    let from = (y as usize * 4 + row) * stride + x as usize * 16;
+                    rgba.copy_from_slice(&quantized.as_raw()[from..from + rgba.len()]);
+                }
                 let to = page.storage_layout.block_offset(
                     size,
                     block_bytes,
                     (item.origin[0] - 4) / 4 + x,
                     (item.origin[1] - 4) / 4 + y,
                 );
-                result[to..to + block_bytes].copy_from_slice(&gutters[from..from + block_bytes]);
+                rgbcx::encode_into(
+                    4,
+                    4,
+                    &block,
+                    format,
+                    rgbcx::Quality::Balanced,
+                    &mut result[to..to + block_bytes],
+                )
+                .map_err(invalid)?;
             }
         }
         let visible = Rgba32FImage::from_fn(item.content[0], item.content[1], |x, y| {

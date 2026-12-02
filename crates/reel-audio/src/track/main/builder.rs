@@ -45,96 +45,26 @@ impl MainTrackBuilder {
 		}
 	}
 
-	/**
-	Adds an effect to the track.
-
-	# Examples
-
-	```
-	use reel_audio::{track::MainTrackBuilder, effect::delay::DelayBuilder};
-
-	let mut builder = MainTrackBuilder::new();
-	let delay_handle = builder.add_effect(DelayBuilder::new());
-	```
-	*/
+	/// Adds an effect and returns its control handle.
 	pub fn add_effect<B: EffectBuilder>(&mut self, builder: B) -> B::Handle {
 		let (effect, handle) = builder.build();
 		self.effects.push(effect);
 		handle
 	}
 
-	/**
-	Adds an effect to the track and returns the [`MainTrackBuilder`].
-
-	If you need to modify the effect later, use [`add_effect`](Self::add_effect),
-	which returns the effect handle.
-
-	# Examples
-
-	```
-	use reel_audio::{
-		track::MainTrackBuilder,
-		effect::{filter::FilterBuilder, reverb::ReverbBuilder},
-	};
-
-	let mut builder = MainTrackBuilder::new()
-		.with_effect(FilterBuilder::new())
-		.with_effect(ReverbBuilder::new());
-	```
-	*/
+	/// Adds an effect to the track and returns the [`MainTrackBuilder`].
 	#[must_use = "This method consumes self and returns a modified MainTrackBuilder, so the return value should be used"]
 	pub fn with_effect<B: EffectBuilder>(mut self, builder: B) -> Self {
 		self.add_effect(builder);
 		self
 	}
 
-	/** Adds an already built effect into this track.
-
-	`Box<dyn Effect>` values are created when calling `build` on an effect builder, which gives you
-	an effect handle, as well as this boxed effect, which is the actual audio effect.
-
-	This is a lower-level method than [`Self::add_effect`], and you should probably use it rather
-	than this method, unless you have a reason to.
-
-	# Examples
-
-	```
-	use reel_audio::track::MainTrackBuilder;
-	use reel_audio::effect::{EffectBuilder, delay::DelayBuilder};
-
-	let mut builder = MainTrackBuilder::new();
-	let delay_builder = DelayBuilder::new();
-	let (effect, delay_handle) = delay_builder.build();
-	let delay_handle = builder.add_built_effect(effect);
-	```
-	*/
+	/// Adds an already constructed effect.
 	pub fn add_built_effect(&mut self, effect: Box<dyn Effect>) {
 		self.effects.push(effect);
 	}
 
-	/** Add an already-built effect and return the [`MainTrackBuilder`].
-
-	 `Box<dyn Effect>` values are created when calling `build` on an effect builder, which gives you
-	 an effect handle, as well as this boxed effect, which is the actual audio effect.
-
-	 This is a lower-level method than [`Self::with_effect`], and you should probably use it rather
-	 than this method, unless you have a reason to.
-
-	# Examples
-
-	```
-	use reel_audio::{
-		track::MainTrackBuilder,
-		effect::{filter::FilterBuilder, reverb::ReverbBuilder, EffectBuilder},
-	};
-
-	let (filter_effect, filter_handle) = FilterBuilder::new().build();
-	let (reverb_effect, reverb_handle) = ReverbBuilder::new().build();
-	let mut builder = MainTrackBuilder::new()
-		.with_built_effect(filter_effect)
-		.with_built_effect(reverb_effect);
-	```
-	 */
+	/// Add an already-built effect and return the [`MainTrackBuilder`].
 	#[must_use = "This method consumes self and returns a modified MainTrackBuilder, so the return value should be used"]
 	pub fn with_built_effect(mut self, effect: Box<dyn Effect>) -> Self {
 		self.add_built_effect(effect);
@@ -146,7 +76,7 @@ impl MainTrackBuilder {
 		let (set_volume_command_writer, set_volume_command_reader) = command_writer_and_reader();
 		let (sounds, sound_controller) = ResourceStorage::new(self.sound_capacity);
 		let track = MainTrack {
-			volume: Parameter::new(self.volume, Decibels::IDENTITY),
+			volume: Parameter::new(self.volume),
 			set_volume_command_reader,
 			sounds,
 			effects: self.effects,

@@ -446,7 +446,13 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
         String::from_utf8_lossy(&vita.stderr)
     );
     let vita_output = root.join("dist/vita/release");
-    assert!(vita_output.join("game.asb").is_file());
+    let vita_package = vita_output.join("game.asb");
+    assert_eq!(
+        reel_player::distribution::read_manifest(&vita_package)
+            .unwrap()
+            .vita_script_memory_mib,
+        None
+    );
     assert!(
         !vita_output
             .join(distribution::exported_player_name())
@@ -455,11 +461,37 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
 
     fs::create_dir(root.join("runtime")).unwrap();
     fs::write(root.join("runtime/native-player"), "player fixture").unwrap();
+    let metadata = root.join("distribution.toml");
+    let vita_metadata =
+        "[vita]\ntitle_id = \"REELPROBE\"\ntitle = \"Release probe\"\nversion = \"01.00\"\n";
+    fs::write(&metadata, format!("{vita_metadata}script_memory_mib = 0\n")).unwrap();
+    let invalid_budget = export("vita", &["--data-only", "--overwrite"]);
+    assert!(!invalid_budget.status.success());
+    assert!(String::from_utf8_lossy(&invalid_budget.stderr).contains("script_memory_mib"));
+    assert_eq!(
+        reel_player::distribution::read_manifest(&vita_package)
+            .unwrap()
+            .vita_script_memory_mib,
+        None
+    );
     fs::write(
-        root.join("distribution.toml"),
-        "[vita]\ntitle_id = \"REELPROBE\"\ntitle = \"Release probe\"\nversion = \"01.00\"\n",
+        &metadata,
+        format!("{vita_metadata}script_memory_mib = 96\n"),
     )
     .unwrap();
+    let configured = export("vita", &["--data-only", "--overwrite"]);
+    assert!(
+        configured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&configured.stderr)
+    );
+    assert_eq!(
+        reel_player::distribution::read_manifest(&vita_package)
+            .unwrap()
+            .vita_script_memory_mib
+            .map(std::num::NonZeroU32::get),
+        Some(96)
+    );
     let missing_eboot = export("vita", &["--runtime", "runtime"]);
     assert!(!missing_eboot.status.success());
     assert!(String::from_utf8_lossy(&missing_eboot.stderr).contains("eboot.bin"));
@@ -695,8 +727,7 @@ fn exported_player_launches_beside_its_executable_from_foreign_cwd() {
     )
     .unwrap();
     let output = root.join("export");
-    let fonts =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../reel-player/tests/fixtures/font-weight");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/font-weight");
     let exported = Command::new(env!("CARGO_BIN_EXE_reel"))
         .arg("export")
         .current_dir(&source)

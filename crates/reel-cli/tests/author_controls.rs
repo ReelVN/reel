@@ -1103,8 +1103,11 @@ fn main() {
             Modifiers::CONTROL
         };
         for mut d in drivers(SOURCE) {
-            let font =
-                include_bytes!("../../reel-player/tests/fixtures/font-weight/400.ttf").to_vec();
+            let font = include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/font-weight/400.ttf"
+            ))
+            .to_vec();
             let (mut bridge, root) = bridge_with_font(&d, Some(font.into()));
             present(&mut d, &mut bridge, root, 1);
             let interaction = d.ui().session().view().interaction.unwrap().id();

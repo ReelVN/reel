@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 arrayvec = { version = "=0.7.8", default-features = false }
 smallvec.workspace = true
-self_cell = "=1.3.0"
 aside-host = { path = "../aside-host", default-features = false }
 aside-std = { path = "../aside-std" }
 aside-vm = { path = "../aside-vm" }

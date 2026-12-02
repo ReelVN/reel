@@ -122,7 +122,8 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
         println!(
             "external={external} text_bytes={body_bytes} asb_bytes={encoded_bytes} heap_payload={} weak_cache_bytes={} slots={roots:?}",
             vm.heap.stats().payload_bytes,
-            vm.constant_cache.data.capacity() * std::mem::size_of::<Value>()
+            vm.constant_cache.data.capacity()
+                * std::mem::size_of::<Option<crate::slots::HeapKey>>()
         );
         let registry = SnapshotRegistry::default();
         let mut capture = vm.snapshot_begin(&registry).unwrap();

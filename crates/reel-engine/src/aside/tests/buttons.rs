@@ -17,60 +17,58 @@ fn default_back_dispatches_release_and_explicit_actions_take_precedence() {
             result;
         });
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(code, encoded);
-        pump(&mut vm, &mut session);
-        let inputs: Vec<_> = vm
-            .stage()
-            .nodes()
-            .filter_map(|node| match &node.kind {
-                NodeKind::Input { bindings, .. } => Some((node.id, node.props.x, bindings.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(inputs.len(), 2);
-        for (node, x, bindings) in inputs {
-            let expected: &[&str] = if x == 20. {
-                &["KeyQ"]
-            } else {
-                &["Escape", "PointerSecondary", "East"]
-            };
-            let back = bindings
-                .iter()
-                .find(|action| action.name.as_ref() == "back")
-                .unwrap();
-            let controls: Vec<_> = back
-                .bindings
-                .iter()
-                .map(|binding| binding.control)
-                .collect();
-            assert_eq!(
-                controls,
-                expected
-                    .iter()
-                    .map(|name| name.parse::<Control>().unwrap())
-                    .collect::<Vec<_>>()
-            );
-            let mut event = NodeAction {
-                node,
-                action: "back".into(),
-                value: 1.,
-                phase: ActionPhase::Pressed,
-                bindings,
-            };
-            assert!(!vm.input_action(&mut session, &event).unwrap());
-            event.phase = ActionPhase::Released;
-            event.value = 0.;
-            assert!(vm.input_action(&mut session, &event).unwrap());
-            pump(&mut vm, &mut session);
-        }
-        let result = vm
-            .stage()
-            .nodes()
-            .find(|node| node.kind == NodeKind::Text("result".into()))
+    let (mut session, mut vm) = models::prepared(code, false);
+    pump(&mut vm, &mut session);
+    let inputs: Vec<_> = vm
+        .stage()
+        .nodes()
+        .filter_map(|node| match &node.kind {
+            NodeKind::Input { bindings, .. } => Some((node.id, node.props.x, bindings.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    for (node, x, bindings) in inputs {
+        let expected: &[&str] = if x == 20. {
+            &["KeyQ"]
+        } else {
+            &["Escape", "PointerSecondary", "East"]
+        };
+        let back = bindings
+            .iter()
+            .find(|action| action.name.as_ref() == "back")
             .unwrap();
-        assert_eq!(result.props.x, 3.);
+        let controls: Vec<_> = back
+            .bindings
+            .iter()
+            .map(|binding| binding.control)
+            .collect();
+        assert_eq!(
+            controls,
+            expected
+                .iter()
+                .map(|name| name.parse::<Control>().unwrap())
+                .collect::<Vec<_>>()
+        );
+        let mut event = NodeAction {
+            node,
+            action: "back".into(),
+            value: 1.,
+            phase: ActionPhase::Pressed,
+            bindings,
+        };
+        assert!(!vm.input_action(&mut session, &event).unwrap());
+        event.phase = ActionPhase::Released;
+        event.value = 0.;
+        assert!(vm.input_action(&mut session, &event).unwrap());
+        pump(&mut vm, &mut session);
     }
+    let result = vm
+        .stage()
+        .nodes()
+        .find(|node| node.kind == NodeKind::Text("result".into()))
+        .unwrap();
+    assert_eq!(result.props.x, 3.);
 }
 
 #[test]

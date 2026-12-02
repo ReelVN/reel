@@ -740,6 +740,7 @@ impl ScenarioCapture {
                         domain: "targets" | "offscreen targets",
                         requested,
                         available,
+                        ..
                     } = error
                         && requested > available
                         && *available == backend.target_bytes()

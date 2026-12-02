@@ -4,6 +4,7 @@ use crate::common::target_plan::{
     self,
     macrotile::{Candidate, Key, OWNER_MAX_CELLS, Selection},
 };
+use reel_core::budget::BudgetCategory;
 use smallvec::SmallVec;
 
 pub(super) struct Source {
@@ -173,6 +174,7 @@ impl Context<'_> {
                     .reserve(footprint.texture.texture_bytes)
                     .map_err(|_| GpuError::Pressure {
                         domain: "offscreen targets",
+                        category: Some(BudgetCategory::Offscreen),
                         requested: footprint.texture.texture_bytes,
                         available: self
                             .limits

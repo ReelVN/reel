@@ -14,14 +14,9 @@ pub use presented_geometry::{
     GeometryError, GeometryLimits, GeometryRecord, InputGeometrySource, PresentedGeometryView,
 };
 mod render_root;
-mod tracing_backend;
 mod visual_layers;
 
 pub use render_root::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
-pub use tracing_backend::{
-    TracingSubscriberHasBeenSetError, default_tracing_subscriber, try_init_test_tracing,
-    try_init_tracing,
-};
 pub use visual_layers::{
     CommandOwnerRange, GroupMetadata, LayerMetadata, SubtreePaint, VisualLayer, VisualLayerKind,
     VisualLayerMetadata, VisualLayerPlan,

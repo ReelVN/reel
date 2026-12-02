@@ -1,6 +1,7 @@
 //! Resolve one frozen effect-input plan, then adopt only the selected owners.
 use super::*;
 use crate::common::{effect_inputs, target_plan};
+use reel_core::budget::BudgetCategory;
 
 #[derive(Default)]
 pub(in crate::gpu) struct Inputs {
@@ -130,6 +131,7 @@ impl Context<'_> {
             let bytes = target_bytes(output.target.storage_size(), self.quality)?;
             let ticket = local.targets.reserve(bytes).map_err(|_| GpuError::Budget {
                 domain: "targets",
+                category: Some(BudgetCategory::Offscreen),
                 requested: bytes,
                 available: self
                     .gpu

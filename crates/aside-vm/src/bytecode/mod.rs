@@ -1,4 +1,4 @@
-//! Versioned, pointer-free Aside bytecode. This module does not execute programs.
+//! Versioned, pointer-free Aside bytecode model and verification.
 //!
 //! Tooling uses [`verify`]; dispatchers must additionally use
 //! [`VerifiedProgram::require_runtime`] with their real execution capabilities.

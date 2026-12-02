@@ -28,17 +28,43 @@ const TABLE: TypeId = TypeId(7);
 const FUTURE: TypeId = TypeId(8);
 const GENERATOR: TypeId = TypeId(9);
 
-#[derive(Clone, Default)]
-struct Context {
+/// A frame borrowed from the enclosing lexical visit.
+struct ControlFrame<'a, T> {
+    previous: Option<&'a Self>,
+    value: T,
+    depth: usize,
+}
+
+impl<'a, T: 'a> ControlFrame<'a, T> {
+    fn new(previous: Option<&'a Self>, value: T) -> Self {
+        Self {
+            previous,
+            value,
+            depth: previous.map_or(1, |frame| frame.depth + 1),
+        }
+    }
+
+    fn iter(top: Option<&'a Self>) -> impl Iterator<Item = &'a Self> {
+        std::iter::successors(top, |frame| frame.previous)
+    }
+}
+
+struct LoopTarget {
+    node: NodeId,
+    label: Option<NameId>,
+    finally_depth: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Context<'a> {
     function: Option<FunctionId>,
     default: bool,
     // Source return scope is independent of synthesized function owners.
     default_return_boundary: Option<NodeId>,
     no_wait: bool,
     catch: bool,
-    finally: Vec<NodeId>,
-    // Loop target + finally depth when entered.
-    loops: Vec<(NodeId, Option<NameId>, usize)>,
+    finally: Option<&'a ControlFrame<'a, NodeId>>,
+    loops: Option<&'a ControlFrame<'a, LoopTarget>>,
     // Each finally disallows transfers outside its own boundary.
     cleanup_boundary: Option<usize>,
     generator: bool,
@@ -46,6 +72,34 @@ struct Context {
     conditional: bool,
     derived: bool,
     init: bool,
+}
+
+impl<'a> Context<'a> {
+    fn finally_depth(&self) -> usize {
+        self.finally.map_or(0, |frame| frame.depth)
+    }
+
+    fn loop_frame(&self, node: NodeId, label: Option<NameId>) -> ControlFrame<'a, LoopTarget> {
+        ControlFrame::new(
+            self.loops,
+            LoopTarget {
+                node,
+                label,
+                finally_depth: self.finally_depth(),
+            },
+        )
+    }
+
+    fn cleanup_from(&self, depth: usize) -> Vec<NodeId> {
+        let count = self.finally_depth() - depth;
+        let mut cleanup = Vec::with_capacity(count);
+        cleanup.extend(
+            ControlFrame::iter(self.finally)
+                .take(count)
+                .map(|frame| frame.value),
+        );
+        cleanup
+    }
 }
 impl super::patterns::PatternTypes for Binder<'_> {
     type Ty = TypeId;

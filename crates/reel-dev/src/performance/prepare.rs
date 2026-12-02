@@ -155,10 +155,9 @@ pub(super) fn reel_build(desktop: bool) -> Command {
 }
 
 pub(super) fn artifact(messages: &[u8], name: &str) -> Result<PathBuf> {
-    String::from_utf8_lossy(messages)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == name)
+    crate::cargo_artifacts(&String::from_utf8_lossy(messages))
+        .filter_map(std::result::Result::ok)
+        .filter(|v| v["target"]["name"] == name)
         .filter_map(|v| v["executable"].as_str().map(PathBuf::from))
         .next_back()
         .with_context(|| format!("Cargo did not produce {name}"))

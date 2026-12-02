@@ -15,12 +15,12 @@ use crate::app::{RenderRoot, RenderRootSignal, RenderRootState, WindowSizePolicy
 #[cfg(debug_assertions)]
 use crate::core::ChildrenIds;
 use crate::core::{
-    LayoutCtx, MeasureCtx, PropertiesRef, PropertyArena, Widget, WidgetArenaNode, WidgetState,
+    DefaultProperties, LayoutCtx, MeasureCtx, PropertiesRef, Widget, WidgetArenaNode, WidgetState,
 };
 use crate::kurbo::{Axis, Insets, Point, Size};
 use crate::layout::{LayoutSize, LenDef, LenReq, Length, MeasurementInputs, SizeDef};
 use crate::passes::{enter_span_if, recurse_on_children};
-use crate::properties::{BorderWidth, BoxShadow, Dimensions, Padding};
+use crate::properties::{BorderWidth, Dimensions, Padding};
 use crate::util::Sanitize;
 
 // --- MARK: COMPUTE SIZE
@@ -127,7 +127,7 @@ fn resolve_len_def(
 /// [`Dim::Auto`]: crate::layout::Dim::Auto
 pub(crate) fn resolve_length(
     global_state: &mut RenderRootState,
-    property_arena: &PropertyArena,
+    default_properties: &DefaultProperties,
     node: ArenaMut<'_, WidgetArenaNode>,
     auto_length: LenDef,
     context_size: LayoutSize,
@@ -138,12 +138,10 @@ pub(crate) fn resolve_length(
     let class_set = &node.item.class_set;
     let cache = &mut node.item.state.property_cache;
     let widget = &mut *node.item.widget;
-    let stack = property_arena.get(node.item.state.property_stack_id, widget.type_id());
+    let stack = default_properties.stack_for_widget(widget.type_id());
     let props = PropertiesRef {
         local: &node.item.properties,
-        default_map: property_arena
-            .default_properties
-            .for_widget(widget.type_id()),
+        default_map: default_properties.for_widget(widget.type_id()),
         stack,
         class_set,
     };
@@ -167,7 +165,7 @@ pub(crate) fn resolve_length(
         global_state,
         widget_state: &mut node.item.state,
         children: children.reborrow_mut(),
-        property_arena,
+        default_properties,
         auto_length,
         context_size,
         cache_result: true,
@@ -200,7 +198,7 @@ pub(crate) fn resolve_length(
 /// [`Dim::Auto`]: crate::layout::Dim::Auto
 pub(crate) fn resolve_size(
     global_state: &mut RenderRootState,
-    property_arena: &PropertyArena,
+    default_properties: &DefaultProperties,
     node: ArenaMut<'_, WidgetArenaNode>,
     auto_size: SizeDef,
     context_size: LayoutSize,
@@ -213,12 +211,10 @@ pub(crate) fn resolve_size(
     let class_set = &node.item.class_set;
     let cache = &mut node.item.state.property_cache;
     let widget = &mut *node.item.widget;
-    let stack = property_arena.get(node.item.state.property_stack_id, widget.type_id());
+    let stack = default_properties.stack_for_widget(widget.type_id());
     let props = PropertiesRef {
         local: &node.item.properties,
-        default_map: property_arena
-            .default_properties
-            .for_widget(widget.type_id()),
+        default_map: default_properties.for_widget(widget.type_id()),
         stack,
         class_set,
     };
@@ -252,7 +248,7 @@ pub(crate) fn resolve_size(
         global_state,
         widget_state: &mut node.item.state,
         children: children.reborrow_mut(),
-        property_arena,
+        default_properties,
         auto_length: inline_auto,
         context_size,
         cache_result: true,
@@ -301,7 +297,7 @@ pub(crate) fn resolve_size(
 /// [`Widget::layout`]: crate::core::Widget::layout
 pub(crate) fn run_layout_on(
     global_state: &mut RenderRootState,
-    property_arena: &PropertyArena,
+    default_properties: &DefaultProperties,
     node: ArenaMut<'_, WidgetArenaNode>,
     chosen_size: Size,
 ) {
@@ -338,12 +334,10 @@ pub(crate) fn run_layout_on(
         return;
     }
 
-    let stack = property_arena.get(state.property_stack_id, widget.type_id());
+    let stack = default_properties.stack_for_widget(widget.type_id());
     let props = PropertiesRef {
         local: properties,
-        default_map: property_arena
-            .default_properties
-            .for_widget(widget.type_id()),
+        default_map: default_properties.for_widget(widget.type_id()),
         stack,
         class_set,
     };
@@ -422,23 +416,11 @@ pub(crate) fn run_layout_on(
         global_state,
         widget_state: state,
         children: children.reborrow_mut(),
-        property_arena,
+        default_properties,
     };
 
     // Run the widget's layout
     widget.layout(&mut ctx, &props, content_box_size);
-
-    // Make sure the paint insets cover the shadow insets
-    let shadow = props.get::<BoxShadow>(&mut state.property_cache);
-    if shadow.is_visible() {
-        let shadow_insets = shadow.get_insets();
-        state.paint_box_insets = Insets {
-            x0: state.paint_box_insets.x0.max(shadow_insets.x0),
-            y0: state.paint_box_insets.y0.max(shadow_insets.y0),
-            x1: state.paint_box_insets.x1.max(shadow_insets.x1),
-            y1: state.paint_box_insets.y1.max(shadow_insets.y1),
-        };
-    }
 
     if trace {
         trace!(
@@ -547,14 +529,14 @@ pub(crate) fn run_layout_pass(root: &mut RenderRoot) {
     let root_node_size = match root.global_state.size_policy {
         WindowSizePolicy::User => resolve_size(
             &mut root.global_state,
-            &root.property_arena,
+            &root.default_properties,
             root_node.reborrow_mut(),
             SizeDef::fixed(window_size),
             window_size.into(),
         ),
         WindowSizePolicy::Content => resolve_size(
             &mut root.global_state,
-            &root.property_arena,
+            &root.default_properties,
             root_node.reborrow_mut(),
             SizeDef::MAX,
             LayoutSize::NONE,
@@ -563,7 +545,7 @@ pub(crate) fn run_layout_pass(root: &mut RenderRoot) {
 
     run_layout_on(
         &mut root.global_state,
-        &root.property_arena,
+        &root.default_properties,
         root_node.reborrow_mut(),
         root_node_size,
     );

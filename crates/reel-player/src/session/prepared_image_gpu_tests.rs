@@ -127,10 +127,8 @@ fn scene(
 #[test]
 #[ignore = "requires actual graphics adapter"]
 fn image_corners_match_a_translucent_image_through_rotated_camera() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/image-corners-gpu")
-        .join(std::process::id().to_string());
-    fs::create_dir_all(&directory).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path();
     image::RgbaImage::from_fn(1024, 1024, |x, y| {
         image::Rgba([(x / 4) as u8, (y / 4) as u8, 130, 192])
     })
@@ -162,7 +160,7 @@ fn image_corners_match_a_translucent_image_through_rotated_camera() {
             }
         }
     };
-    let (mut ui, mut bridge, widget, mut stage, camera, wake) = scene(&directory, false);
+    let (mut ui, mut bridge, widget, mut stage, camera, wake) = scene(directory, false);
     settle(&mut ui, &mut bridge, widget, &wake);
     let direct = readback(&mut renderer, &frame(&ui, &mut bridge, 1));
 
@@ -195,16 +193,8 @@ fn image_corners_match_a_translucent_image_through_rotated_camera() {
 #[test]
 #[ignore = "requires actual graphics adapter"]
 fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/reel-artifacts/prepared-image-gpu")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path();
     fs::create_dir_all(directory.join("world.reel-image.tiles/0")).unwrap();
     let manifest = PreparedImage::new(
         40001,
@@ -258,7 +248,7 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
     .unwrap();
     let mut oracle_renderer = Renderer::new(oracle_gpu);
     let (mut tiled, mut tiles_bridge, tiles_widget, mut tiles_stage, tiles_camera, tiles_wake) =
-        scene(&directory, true);
+        scene(directory, true);
     let (
         mut direct,
         mut direct_bridge,
@@ -266,7 +256,7 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
         mut direct_stage,
         direct_camera,
         direct_wake,
-    ) = scene(&directory, false);
+    ) = scene(directory, false);
     let mut gpu_peak = 0;
     let mut max_error = 0_f32;
     for (index, view) in [

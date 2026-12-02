@@ -16,7 +16,7 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
     .unwrap()
     .with_assets(Assets::directory(AssetOptions {
         root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/font-weight"),
+            .join("../../tests/fixtures/font-weight"),
         ..Default::default()
     }));
     let mut host = Host::default();

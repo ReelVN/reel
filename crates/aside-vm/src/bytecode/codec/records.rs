@@ -244,18 +244,17 @@ impl Wire for SourceFile {
         Ok(())
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, Error> {
-        use miniz_oxide::inflate::{
-            TINFLStatus,
-            core::{DecompressorOxide, decompress, inflate_flags},
-        };
+        use crate::bytecode::code_residency::{INFLATE_WORKSPACE_BYTES, Inflater};
+
         let path = SymbolId::get(r)?;
         let len = u32::get(r)? as usize;
         let packed = u32::get(r)? as usize;
         r.charge(1, len)?;
         let materialize = r.materialize;
+        // Preserve the admission bound when the code store supplies this workspace.
         let allocation = r
             .allocation
-            .checked_add(size_of::<DecompressorOxide>())
+            .checked_add(INFLATE_WORKSPACE_BYTES)
             .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation capacity"))?;
         if allocation > r.limits.max_allocation_bytes {
             return Err(r.error(ErrorKind::Limit, "source inflation capacity"));
@@ -276,11 +275,11 @@ impl Wire for SourceFile {
                 .try_reserve_exact(len)
                 .map_err(|_| Error::new(ErrorKind::Allocation, "source output"))?;
             output.resize(len, 0);
-            let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-                | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-            let (status, consumed, written) =
-                decompress(&mut DecompressorOxide::new(), bytes, &mut output, 0, flags);
-            if status != TINFLStatus::Done || consumed != packed || written != len {
+            let valid = match r.code_store.as_ref().filter(|store| store.words_len() != 0) {
+                Some(store) => store.inflate_source(bytes, &mut output)?,
+                None => Inflater::default().decode_exact(bytes, &mut output),
+            };
+            if !valid {
                 return Err(Error::new(ErrorKind::Encoding, "invalid compressed source"));
             }
             let text = String::from_utf8(output)

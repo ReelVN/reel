@@ -452,7 +452,7 @@ pub trait Widget: AsDynWidget + Any {
 
     /// Paints the widget's background.
     ///
-    /// This is where box shadow, background, and borders are painted.
+    /// This is where backgrounds and borders are painted.
     ///
     /// This method is not constrained by the clip defined in [`LayoutCtx::set_clip_path`],
     /// and can paint things outside the clip.

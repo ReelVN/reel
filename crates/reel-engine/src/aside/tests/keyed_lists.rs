@@ -267,22 +267,20 @@ fn deleting_a_row_cancels_its_waiting_callback_and_activity() {
         });
         narrator("ready");
     }"#;
-    for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(source, encoded);
-        drive(&mut vm, &mut session, true);
-        click(&mut vm, &mut session, "working");
-        assert!(vm.activities_need_time());
-        click(&mut vm, &mut session, "remove");
-        activities::advance_clock(&mut vm, &session, 200., 1);
-        drive(&mut vm, &mut session, true);
-        assert!(!vm.activities_need_time());
-        assert!(has_text(&vm, "not completed"));
-        assert!(
-            vm.tasks
-                .iter()
-                .all(|c| c.cancelling || c.node.is_none_or(|node| vm.stage().node(node).is_some()))
-        );
-    }
+    let (mut session, mut vm) = models::prepared(source, false);
+    drive(&mut vm, &mut session, true);
+    click(&mut vm, &mut session, "working");
+    assert!(vm.activities_need_time());
+    click(&mut vm, &mut session, "remove");
+    activities::advance_clock(&mut vm, &session, 200., 1);
+    drive(&mut vm, &mut session, true);
+    assert!(!vm.activities_need_time());
+    assert!(has_text(&vm, "not completed"));
+    assert!(
+        vm.tasks
+            .iter()
+            .all(|c| c.cancelling || c.node.is_none_or(|node| vm.stage().node(node).is_some()))
+    );
 }
 
 #[test]

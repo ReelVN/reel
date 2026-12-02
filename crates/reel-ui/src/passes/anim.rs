@@ -5,14 +5,13 @@ use crate::tree_arena::ArenaMut;
 use tracing::info_span;
 
 use crate::app::{RenderRoot, RenderRootState};
-use crate::core::{DefaultProperties, PropertiesMut, PropertyArena, UpdateCtx, WidgetArenaNode};
+use crate::core::{DefaultProperties, PropertiesMut, UpdateCtx, WidgetArenaNode};
 use crate::passes::{enter_span_if, recurse_on_children};
 
 // --- MARK: UPDATE ANIM
 fn update_anim_for_widget(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
-    property_arena: &PropertyArena,
     node: ArenaMut<'_, WidgetArenaNode>,
     elapsed_ns: u64,
 ) {
@@ -34,14 +33,14 @@ fn update_anim_for_widget(
     // set in response to `AnimFrame`.
     if state.request_anim {
         state.request_anim = false;
-        let stack = property_arena.get(state.property_stack_id, widget.type_id());
+        let stack = default_properties.stack_for_widget(widget.type_id());
         let mut ctx = UpdateCtx {
             geometry: crate::app::ContextGeometry::Live,
             global_state,
             widget_state: state,
             children: children.reborrow_mut(),
             ancestors: None,
-            property_arena,
+            default_properties,
         };
         let mut props = PropertiesMut {
             local: properties,
@@ -57,7 +56,6 @@ fn update_anim_for_widget(
         update_anim_for_widget(
             global_state,
             default_properties,
-            property_arena,
             node.reborrow_mut(),
             elapsed_ns,
         );
@@ -78,8 +76,7 @@ pub(crate) fn run_update_anim_pass(root: &mut RenderRoot, elapsed_ns: u64) {
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     update_anim_for_widget(
         &mut root.global_state,
-        &root.property_arena.default_properties,
-        &root.property_arena,
+        &root.default_properties,
         root_node,
         elapsed_ns,
     );

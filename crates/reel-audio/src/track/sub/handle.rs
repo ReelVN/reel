@@ -1,21 +1,14 @@
-use std::{
-	collections::HashMap,
-	sync::{Arc, atomic::Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
 	Decibels, PlaySoundError, ResourceLimitReached, StartTime, Tween, Value,
 	backend::{RendererShared, resources::ResourceController},
-	command::{CommandWriter, ValueChangeCommand},
-	listener::ListenerId,
+	command::ValueChangeCommand,
 	sound::{Sound, SoundData},
 	track::TrackPlaybackState,
 };
 
-use super::{
-	CommandWriters, NonexistentRoute, SendTrackId, SpatialTrackBuilder, SpatialTrackHandle, Track,
-	TrackBuilder, TrackShared,
-};
+use super::{CommandWriters, Track, TrackBuilder, TrackShared};
 
 /// Controls a mixer track.
 ///
@@ -28,8 +21,6 @@ pub struct TrackHandle {
 	pub(crate) command_writers: CommandWriters,
 	pub(crate) sound_controller: ResourceController<Box<dyn Sound>>,
 	pub(crate) sub_track_controller: ResourceController<Track>,
-	pub(crate) send_volume_command_writers:
-		HashMap<SendTrackId, CommandWriter<ValueChangeCommand<Decibels>>>,
 	pub(crate) internal_buffer_size: usize,
 }
 
@@ -71,51 +62,12 @@ impl TrackHandle {
 		Ok(handle)
 	}
 
-	/// Adds a spatial child track to this track.
-	pub fn add_spatial_sub_track(
-		&mut self,
-		listener: impl Into<ListenerId>,
-		position: impl Into<Value<mint::Vector3<f32>>>,
-		builder: SpatialTrackBuilder,
-	) -> Result<SpatialTrackHandle, ResourceLimitReached> {
-		let (mut track, handle) = builder.build(
-			self.renderer_shared.clone(),
-			self.internal_buffer_size,
-			listener.into(),
-			position.into().to_(),
-		);
-		track.init_effects(self.renderer_shared.sample_rate.load(Ordering::SeqCst));
-		self.sub_track_controller.insert(track)?;
-		Ok(handle)
-	}
-
 	/// Sets the (post-effects) volume of the mixer track.
 	pub fn set_volume(&mut self, volume: impl Into<Value<Decibels>>, tween: Tween) {
 		self.command_writers.set_volume.write(ValueChangeCommand {
 			target: volume.into(),
 			tween,
 		})
-	}
-
-	/// Sets the volume of this track's route to a send track.
-	///
-	/// This can only be used to change the volume of existing routes,
-	/// not to add new routes.
-	pub fn set_send(
-		&mut self,
-		to: impl Into<SendTrackId>,
-		volume: impl Into<Value<Decibels>>,
-		tween: Tween,
-	) -> Result<(), NonexistentRoute> {
-		let to = to.into();
-		self.send_volume_command_writers
-			.get_mut(&to)
-			.ok_or(NonexistentRoute)?
-			.write(ValueChangeCommand {
-				target: volume.into(),
-				tween,
-			});
-		Ok(())
 	}
 
 	/// Fades out the track to silence with the given tween and then

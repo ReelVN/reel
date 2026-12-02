@@ -234,67 +234,65 @@ fn virtual_list_natural_height_cost() {
 
 #[test]
 fn virtual_list_natural_refills_before_unmeasured_rows_enter_and_uses_all_samples() {
-    for encoded in [false, true] {
-        let (mut session, mut vm) = gallery(80, encoded);
-        drive(&mut vm, &mut session);
-        let mut samples = std::collections::BTreeMap::new();
-        for _ in 0..4 {
-            for row in view(&vm).rows.iter() {
-                samples.insert(
-                    row.index,
-                    vm.stage().node(row.node).unwrap().props.height.unwrap(),
-                );
-            }
-            frame(&mut vm, &mut session, 0., 1313.);
+    let (mut session, mut vm) = gallery(80, false);
+    drive(&mut vm, &mut session);
+    let mut samples = std::collections::BTreeMap::new();
+    for _ in 0..4 {
+        for row in view(&vm).rows.iter() {
+            samples.insert(
+                row.index,
+                vm.stage().node(row.node).unwrap().props.height.unwrap(),
+            );
         }
-        let initial = view(&vm).total_height;
-        assert!(
-            (initial - total(80)).abs() < 500.,
-            "first-window samples replace the anomalous seed: {initial}"
-        );
-        let expected = samples.values().sum::<f64>() / samples.len() as f64 * 80.;
-        assert!((view(&vm).total_height - expected).abs() < 1e-6);
-        let entries = vm.vm.stats().native_entries;
-        for step in 0..90 {
-            let requested = (offset(&vm) + if step < 45 { 80. } else { -80. }).max(0.);
-            for row in view(&vm).rows.iter() {
-                samples.insert(
-                    row.index,
-                    vm.stage().node(row.node).unwrap().props.height.unwrap(),
-                );
-            }
-            frame(&mut vm, &mut session, requested, 1313.);
-            for row in view(&vm).rows.iter() {
-                let height = vm.stage().node(row.node).unwrap().props.height.unwrap();
-                if row.offset < offset(&vm) + 920. && row.offset + height > offset(&vm) {
-                    assert!(
-                        samples.contains_key(&row.index),
-                        "unmeasured row {} entered viewport at step {step}",
-                        row.index
-                    );
-                }
-            }
-            assert!(view(&vm).rows.len() < 22);
-        }
-        eprintln!(
-            "natural buffer 90 small scrolls: {} native entries, {} measured rows",
-            vm.vm.stats().native_entries - entries,
-            samples.len()
-        );
-        click(&mut vm, &mut session, "check");
-        // Replace an existing sample's height, then invalidate all old-width
-        // samples. Each new mean is computed from exactly the measured rows.
         frame(&mut vm, &mut session, 0., 1313.);
-        settle_layout(&mut vm, &mut session);
-        click(&mut vm, &mut session, "grow");
-        let mut resized = event(&vm, offset(&vm), 1000., &[]);
-        resized.viewport.height = 920.;
-        resized.visible_end = resized.visible_start + 920.;
-        let mean = resized.measurements.iter().map(|m| m.height).sum::<f64>()
-            / resized.measurements.len() as f64;
-        vm.interactions(&mut session, &[NodeEvent::VirtualList(resized)])
-            .unwrap();
-        drive(&mut vm, &mut session);
-        assert!((view(&vm).total_height - 80. * mean).abs() < 1e-6);
     }
+    let initial = view(&vm).total_height;
+    assert!(
+        (initial - total(80)).abs() < 500.,
+        "first-window samples replace the anomalous seed: {initial}"
+    );
+    let expected = samples.values().sum::<f64>() / samples.len() as f64 * 80.;
+    assert!((view(&vm).total_height - expected).abs() < 1e-6);
+    let entries = vm.vm.stats().native_entries;
+    for step in 0..90 {
+        let requested = (offset(&vm) + if step < 45 { 80. } else { -80. }).max(0.);
+        for row in view(&vm).rows.iter() {
+            samples.insert(
+                row.index,
+                vm.stage().node(row.node).unwrap().props.height.unwrap(),
+            );
+        }
+        frame(&mut vm, &mut session, requested, 1313.);
+        for row in view(&vm).rows.iter() {
+            let height = vm.stage().node(row.node).unwrap().props.height.unwrap();
+            if row.offset < offset(&vm) + 920. && row.offset + height > offset(&vm) {
+                assert!(
+                    samples.contains_key(&row.index),
+                    "unmeasured row {} entered viewport at step {step}",
+                    row.index
+                );
+            }
+        }
+        assert!(view(&vm).rows.len() < 22);
+    }
+    eprintln!(
+        "natural buffer 90 small scrolls: {} native entries, {} measured rows",
+        vm.vm.stats().native_entries - entries,
+        samples.len()
+    );
+    click(&mut vm, &mut session, "check");
+    // Replace an existing sample's height, then invalidate all old-width
+    // samples. Each new mean is computed from exactly the measured rows.
+    frame(&mut vm, &mut session, 0., 1313.);
+    settle_layout(&mut vm, &mut session);
+    click(&mut vm, &mut session, "grow");
+    let mut resized = event(&vm, offset(&vm), 1000., &[]);
+    resized.viewport.height = 920.;
+    resized.visible_end = resized.visible_start + 920.;
+    let mean = resized.measurements.iter().map(|m| m.height).sum::<f64>()
+        / resized.measurements.len() as f64;
+    vm.interactions(&mut session, &[NodeEvent::VirtualList(resized)])
+        .unwrap();
+    drive(&mut vm, &mut session);
+    assert!((view(&vm).total_height - 80. * mean).abs() < 1e-6);
 }

@@ -1,11 +1,14 @@
 //! Software MP4 H.264 Baseline and AAC-LC decoder, owned by one worker.
 use super::{
     AudioFrames, DecodeDemand, DecodedPacket, MediaRead, VideoDecoder, VideoDecoderFactory,
-    VideoFrame, VideoInfo, Yuv420Layout, YuvColor, h264::sequence_color,
+    VideoFrame, VideoInfo, Yuv420Layout, YuvColor, h264::sequence_color, pcm_pool::PcmPool,
 };
-use mp4::{Mp4Reader, Mp4Track};
+use mp4::{Mp4Reader, Mp4Sample, Mp4Track};
 use openh264::{decoder::Decoder, formats::YUVSource};
-use reel_core::budget::{BudgetPool, BudgetTicket};
+use reel_core::{
+    budget::{BudgetPool, BudgetTicket},
+    image::Yuv420Storage,
+};
 use std::{
     io::{BufReader, Seek, SeekFrom},
     sync::{
@@ -17,7 +20,7 @@ use std::{
 use symphonia::core::{
     audio::{Audio, AudioBuffer, GenericAudioBufferRef, conv::FromSample, sample::Sample},
     codecs::audio::{AudioCodecParameters, AudioDecoder, well_known::CODEC_ID_AAC},
-    packet::Packet,
+    packet::PacketRef,
     units::{Duration, Timestamp},
 };
 
@@ -100,10 +103,12 @@ struct AudioTrack {
     cursor: TrackCursor,
     rate: u32,
     decoder: Box<dyn AudioDecoder>,
+    pcm: PcmPool,
 }
 struct TrackCursor {
     id: u32,
     next: u32,
+    next_ticks: u64,
     count: u32,
     scale: f64,
     start: f64,
@@ -146,6 +151,7 @@ impl TrackCursor {
         Ok(Self {
             id: track.track_id(),
             next: 1,
+            next_ticks: 0,
             count: track.sample_count(),
             scale,
             start,
@@ -153,11 +159,23 @@ impl TrackCursor {
             end,
         })
     }
-    fn time(&self, track: &Mp4Track) -> f64 {
-        if self.next > self.count {
+    fn time(&mut self) -> f64 {
+        let time = self.next_ticks as f64 / self.scale + self.offset;
+        if self.next > self.count || time >= self.end {
+            self.next = self.count + 1;
             return f64::INFINITY;
         }
-        sample_time(track, self.next) as f64 / self.scale + self.offset
+        time
+    }
+    fn advance(&mut self, sample: &Mp4Sample) {
+        self.next += 1;
+        self.next_ticks = sample.start_time + u64::from(sample.duration);
+    }
+    fn seek_sample(&mut self, track: &Mp4Track, sample: u32) {
+        self.next = sample;
+        if sample <= self.count {
+            self.next_ticks = sample_time(track, sample);
+        }
     }
     fn sample_at(&self, track: &Mp4Track, seconds: f64) -> u32 {
         let ticks = ((seconds - self.offset).max(0.) * self.scale) as u64;
@@ -188,11 +206,67 @@ fn sample_time(track: &Mp4Track, index: u32) -> u64 {
     time
 }
 
+#[derive(Debug)]
+struct PicturePlanes {
+    bytes: Vec<u8>,
+    offsets: [usize; 4],
+    _storage: BudgetTicket,
+}
+impl Yuv420Storage for PicturePlanes {
+    fn plane(&self, index: usize) -> &[u8] {
+        &self.bytes[self.offsets[index]..self.offsets[index + 1]]
+    }
+}
+impl PicturePlanes {
+    fn copy(
+        [width, height]: [usize; 2],
+        planes: [(&[u8], usize); 3],
+        budget: &BudgetPool,
+    ) -> Result<Self, String> {
+        let chroma = [width.div_ceil(2), height.div_ceil(2)];
+        let sizes = [[width, height], chroma, chroma];
+        let mut offsets = [0usize; 4];
+        for (index, [w, h]) in sizes.into_iter().enumerate() {
+            offsets[index + 1] = w
+                .checked_mul(h)
+                .and_then(|len| offsets[index].checked_add(len))
+                .ok_or("video picture size overflow")?;
+        }
+        let len = offsets[3];
+        let mut storage = budget
+            .reserve(len as u64)
+            .map_err(|e| super::budget_failure(budget, "picture output", len as u64, e).message)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(error)?;
+        let capacity = bytes.capacity() as u64;
+        storage.resize(capacity).map_err(|e| {
+            super::budget_failure(budget, "picture output resize", capacity, e).message
+        })?;
+        for (index, ((source, stride), [w, h])) in planes.into_iter().zip(sizes).enumerate() {
+            if w == 0 || h == 0 || stride < w {
+                return Err("invalid video picture plane dimensions".into());
+            }
+            for row in source.chunks(stride).take(h) {
+                bytes.extend_from_slice(row.get(..w).ok_or("truncated video picture row")?);
+            }
+            if bytes.len() != offsets[index + 1] {
+                return Err("truncated video picture plane".into());
+            }
+        }
+        Ok(Self {
+            bytes,
+            offsets,
+            _storage: storage,
+        })
+    }
+}
+
 /// Reads one encoded sample at a time. MP4 sample tables remain resident;
 /// encoded payload and decoded picture/sound residency do not grow with duration.
-/// The caller's pool charges the reader, parameter-set/Annex-B buffers and encoded
-/// samples. MP4 tables and third-party codec internals require separate measurement;
-/// the playback worker separately accounts returned pictures and PCM.
+///
+/// The caller's pool charges the reader, parameter-set/Annex-B buffers, encoded
+/// samples and published picture/PCM storage. MP4 tables and third-party codec
+/// internals require separate measurement.
 pub struct MovieDecoder {
     format: Mp4Reader<BufReader<Box<dyn MediaRead>>>,
     cursor: TrackCursor,
@@ -272,6 +346,7 @@ impl MovieDecoder {
                     decoder: symphonia::default::get_codecs()
                         .make_audio_decoder(&params, &Default::default())
                         .map_err(error)?,
+                    pcm: PcmPool::default(),
                 })
             })
             .transpose()?;
@@ -328,18 +403,11 @@ impl MovieDecoder {
     ) -> Result<Poll<Option<DecodedPacket>>, String> {
         loop {
             check_stopped(&self.stopped)?;
-            if self.cursor.time(&self.format.tracks()[&self.cursor.id]) >= self.cursor.end {
-                self.cursor.next = self.cursor.count + 1;
-            }
-            if let Some(audio) = &mut self.audio
-                && audio.cursor.time(&self.format.tracks()[&audio.cursor.id]) >= audio.cursor.end
-            {
-                audio.cursor.next = audio.cursor.count + 1;
-            }
-            let vt = self.cursor.time(&self.format.tracks()[&self.cursor.id]);
-            let at = self.audio.as_ref().map_or(f64::INFINITY, |a| {
-                a.cursor.time(&self.format.tracks()[&a.cursor.id])
-            });
+            let vt = self.cursor.time();
+            let at = self
+                .audio
+                .as_mut()
+                .map_or(f64::INFINITY, |audio| audio.cursor.time());
             if vt.is_infinite() && at.is_infinite() {
                 return Ok(Poll::Ready(None));
             }
@@ -359,7 +427,7 @@ impl MovieDecoder {
                     .read_sample(self.cursor.id, self.cursor.next)
                     .map_err(error)?
                     .ok_or("missing video sample")?;
-                self.cursor.next += 1;
+                self.cursor.advance(&sample);
                 if sample.rendering_offset != 0 {
                     return Err("H.264 frame reordering requires another video decoder".into());
                 }
@@ -379,15 +447,13 @@ impl MovieDecoder {
                 }
                 let (width, height) = frame.dimensions();
                 let (ys, us, vs) = frame.strides();
-                let copy = |source: &[u8], stride: usize, w: usize, h: usize| {
-                    let mut data = Vec::with_capacity(w * h);
-                    for row in source.chunks(stride).take(h) {
-                        data.extend_from_slice(&row[..w]);
-                    }
-                    data
-                };
+                let picture = PicturePlanes::copy(
+                    [width, height],
+                    [(frame.y(), ys), (frame.u(), us), (frame.v(), vs)],
+                    &self.budget,
+                )?;
                 return Ok(Poll::Ready(Some(DecodedPacket::Video(VideoFrame {
-                    storage: None,
+                    storage: Some(Arc::new(picture)),
                     pts: vt.max(self.cursor.start),
                     duration,
                     width: width as u32,
@@ -399,11 +465,7 @@ impl MovieDecoder {
                         width.div_ceil(2) as u32,
                     ],
                     color: self.config.color,
-                    planes: [
-                        copy(frame.y(), ys, width, height),
-                        copy(frame.u(), us, width.div_ceil(2), height.div_ceil(2)),
-                        copy(frame.v(), vs, width.div_ceil(2), height.div_ceil(2)),
-                    ],
+                    planes: Default::default(),
                 }))));
             }
             let audio = self.audio.as_mut().unwrap();
@@ -417,23 +479,16 @@ impl MovieDecoder {
                 .read_sample(audio.cursor.id, audio.cursor.next)
                 .map_err(error)?
                 .ok_or("missing audio sample")?;
-            audio.cursor.next += 1;
-            let mut packet_storage = self
-                .budget
-                .reserve(sample.bytes.len() as u64)
-                .map_err(|e| e.message)?;
-            let encoded = sample.bytes.to_vec();
-            packet_storage
-                .resize(encoded.capacity() as u64)
-                .map_err(|e| e.message)?;
-            let packet = Packet::new(
+            audio.cursor.advance(&sample);
+            let packet = PacketRef::new(
                 audio.cursor.id,
                 Timestamp::new(sample.start_time as i64),
                 Duration::new(u64::from(sample.duration)),
-                encoded,
+                &sample.bytes,
             );
-            let decoded = audio.decoder.decode(&packet).map_err(error)?;
-            let (mut frames, storage) = stereo(&decoded, &self.budget)?;
+            let decoded = audio.decoder.decode_ref(&packet).map_err(error)?;
+            let frames = audio.pcm.prepare(&self.budget)?;
+            stereo(&decoded, frames)?;
             let rate = f64::from(audio.rate);
             let first = ((audio.cursor.start.max(self.seek_position) - at) * rate)
                 .round()
@@ -445,6 +500,7 @@ impl MovieDecoder {
             }
             frames.truncate(end);
             frames.drain(..first);
+            let (frames, storage) = audio.pcm.publish();
             return Ok(Poll::Ready(Some(DecodedPacket::Audio(AudioFrames {
                 pts: at + first as f64 / rate,
                 sample_rate: audio.rate,
@@ -461,7 +517,7 @@ impl MovieDecoder {
         }
         let track = &self.format.tracks()[&self.cursor.id];
         let target = self.cursor.sample_at(track, seconds);
-        self.cursor.next = track
+        let sample = track
             .trak
             .mdia
             .minf
@@ -472,16 +528,19 @@ impl MovieDecoder {
                 let n = sync.entries.partition_point(|&s| s <= target);
                 if n == 0 { 1 } else { sync.entries[n - 1] }
             });
+        self.cursor.seek_sample(track, sample);
         self.video = Decoder::new().map_err(error)?;
         self.video
             .decode(self.config.headers.as_slice())
             .map_err(error)?;
         if let Some(audio) = &mut self.audio {
-            audio.cursor.next = audio
+            let track = &self.format.tracks()[&audio.cursor.id];
+            let sample = audio
                 .cursor
-                .sample_at(&self.format.tracks()[&audio.cursor.id], seconds)
+                .sample_at(track, seconds)
                 .saturating_sub(1)
                 .max(1);
+            audio.cursor.seek_sample(track, sample);
             audio.decoder.reset();
         }
         self.seek_position = seconds;
@@ -542,14 +601,8 @@ impl AvcConfig {
     }
 }
 
-fn stereo(
-    buffer: &GenericAudioBufferRef<'_>,
-    budget: &BudgetPool,
-) -> Result<(Vec<[f32; 2]>, BudgetTicket), String> {
-    fn convert<S: Sample>(
-        buffer: &AudioBuffer<S>,
-        budget: &BudgetPool,
-    ) -> Result<(Vec<[f32; 2]>, BudgetTicket), String>
+fn stereo(buffer: &GenericAudioBufferRef<'_>, frames: &mut Vec<[f32; 2]>) -> Result<(), String> {
+    fn convert<S: Sample>(buffer: &AudioBuffer<S>, frames: &mut Vec<[f32; 2]>) -> Result<(), String>
     where
         f32: FromSample<S>,
     {
@@ -557,42 +610,41 @@ fn stereo(
             return Err("video audio must be mono or stereo".into());
         }
         let first = buffer.plane(0).unwrap();
-        let bytes = (first.len() * std::mem::size_of::<[f32; 2]>()) as u64;
-        let mut storage = budget
-            .reserve(bytes)
-            .map_err(|e| super::budget_failure(budget, "software PCM", bytes, e).message)?;
-        let frames: Vec<_> = match buffer.num_planes() {
-            1 => first.iter().map(|&a| [f32::from_sample(a); 2]).collect(),
-            2 => first
-                .iter()
-                .zip(buffer.plane(1).unwrap())
-                .map(|(&a, &b)| [f32::from_sample(a), f32::from_sample(b)])
-                .collect(),
+        if first.len() > frames.capacity() {
+            return Err("AAC frame exceeds the reserved PCM block".into());
+        }
+        match buffer.num_planes() {
+            1 => frames.extend(first.iter().map(|&a| [f32::from_sample(a); 2])),
+            2 => frames.extend(
+                first
+                    .iter()
+                    .zip(buffer.plane(1).unwrap())
+                    .map(|(&a, &b)| [f32::from_sample(a), f32::from_sample(b)]),
+            ),
             _ => unreachable!(),
-        };
-        let bytes = (frames.capacity() * std::mem::size_of::<[f32; 2]>()) as u64;
-        storage
-            .resize(bytes)
-            .map_err(|e| super::budget_failure(budget, "software PCM resize", bytes, e).message)?;
-        Ok((frames, storage))
+        }
+        Ok(())
     }
     match buffer {
-        GenericAudioBufferRef::U8(b) => convert(b, budget),
-        GenericAudioBufferRef::U16(b) => convert(b, budget),
-        GenericAudioBufferRef::U24(b) => convert(b, budget),
-        GenericAudioBufferRef::U32(b) => convert(b, budget),
-        GenericAudioBufferRef::S8(b) => convert(b, budget),
-        GenericAudioBufferRef::S16(b) => convert(b, budget),
-        GenericAudioBufferRef::S24(b) => convert(b, budget),
-        GenericAudioBufferRef::S32(b) => convert(b, budget),
-        GenericAudioBufferRef::F32(b) => convert(b, budget),
-        GenericAudioBufferRef::F64(b) => convert(b, budget),
+        GenericAudioBufferRef::U8(b) => convert(b, frames),
+        GenericAudioBufferRef::U16(b) => convert(b, frames),
+        GenericAudioBufferRef::U24(b) => convert(b, frames),
+        GenericAudioBufferRef::U32(b) => convert(b, frames),
+        GenericAudioBufferRef::S8(b) => convert(b, frames),
+        GenericAudioBufferRef::S16(b) => convert(b, frames),
+        GenericAudioBufferRef::S24(b) => convert(b, frames),
+        GenericAudioBufferRef::S32(b) => convert(b, frames),
+        GenericAudioBufferRef::F32(b) => convert(b, frames),
+        GenericAudioBufferRef::F64(b) => convert(b, frames),
     }
 }
 
 impl VideoDecoder for MovieDecoder {
     fn info(&self) -> &VideoInfo {
         MovieDecoder::info(self)
+    }
+    fn video_output_bytes(&self) -> u64 {
+        0
     }
     fn audio_finished(&self) -> bool {
         MovieDecoder::audio_finished(self)
@@ -606,6 +658,11 @@ impl VideoDecoder for MovieDecoder {
     fn poll_packet(&mut self, demand: DecodeDemand) -> Result<Poll<Option<DecodedPacket>>, String> {
         MovieDecoder::poll_packet(self, demand)
     }
+    fn recycle_audio(&mut self, packet: AudioFrames) {
+        if let Some(audio) = &mut self.audio {
+            audio.pcm.recycle(packet.frames, packet.storage);
+        }
+    }
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
         MovieDecoder::seek(self, seconds)
     }
@@ -616,5 +673,38 @@ fn check_stopped(stopped: &AtomicBool) -> Result<(), String> {
         Err("video decoding cancelled".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reel_core::budget::{BudgetCategory, QueueLimits};
+
+    #[test]
+    fn picture_planes_copy_only_visible_rows_with_odd_dimensions() {
+        let budget = BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: 17,
+            },
+        );
+        let picture = PicturePlanes::copy(
+            [3, 3],
+            [
+                (&[1, 2, 3, 0, 0, 4, 5, 6, 0, 0, 7, 8, 9], 5),
+                (&[10, 11, 0, 12, 13], 3),
+                (&[14, 15, 0, 0, 16, 17], 4),
+            ],
+            &budget,
+        )
+        .unwrap();
+        assert_eq!(picture.plane(0), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(picture.plane(1), [10, 11, 12, 13]);
+        assert_eq!(picture.plane(2), [14, 15, 16, 17]);
+        assert_eq!(budget.usage().bytes, 17);
+        drop(picture);
+        assert_eq!(budget.usage().bytes, 0);
     }
 }

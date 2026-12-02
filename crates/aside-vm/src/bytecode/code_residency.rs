@@ -3,6 +3,10 @@
 //! eviction never removes the reservation of a page still owned by a reader.
 
 use super::{Error, ErrorKind};
+use miniz_oxide::inflate::{
+    TINFLStatus,
+    core::{DecompressorOxide, decompress, inflate_flags},
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -12,6 +16,7 @@ pub(crate) const PAGE_BYTES: usize = 32 * 1024;
 pub(crate) const PAGE_WORDS: usize = PAGE_BYTES / 4;
 pub(crate) const HOT_BYTES: usize = 8 * 1024 * 1024;
 const HOT_PAGES: usize = HOT_BYTES / PAGE_BYTES;
+pub(super) const INFLATE_WORKSPACE_BYTES: usize = size_of::<DecompressorOxide>();
 
 /// Retained code ownership and the independent upper bound of the shared cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,7 +63,7 @@ struct PageCache {
     pages: Vec<Option<Arc<CodePage>>>,
     slots: Box<[u32]>,
     cursor: usize,
-    inflater: Option<Box<miniz_oxide::inflate::core::DecompressorOxide>>,
+    inflater: Inflater,
 }
 impl std::fmt::Debug for PageCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,7 +125,7 @@ impl CodeStore {
         let inflater = if words == 0 {
             0
         } else {
-            size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+            INFLATE_WORKSPACE_BYTES
         };
         let fixed = size_of::<Self>()
             + 2 * size_of::<usize>()
@@ -159,7 +164,7 @@ impl CodeStore {
             .map_err(|_| allocation())?;
         boundaries.resize((words as usize).div_ceil(32), 0u32);
         let mut scratch = bytes(if words == 0 { 0 } else { PAGE_BYTES })?;
-        let mut inflater = None;
+        let mut inflater = Inflater::default();
         let mut offset = 0usize;
         let mut next = 0usize;
         for (page, block) in blocks.iter().enumerate() {
@@ -176,7 +181,9 @@ impl CodeStore {
             let page_len = (words as usize - start).min(PAGE_WORDS);
             let end = start + page_len;
             let size = page_len * 4;
-            inflate_with(&mut inflater, source, &mut scratch[..size])?;
+            if !inflater.decode_exact(source, &mut scratch[..size]) {
+                return Err(encoding("invalid compressed execution code"));
+            }
             let page_words = scratch[..size].as_chunks::<4>().0;
             while next < end {
                 boundaries[next / 32] |= 1 << (next % 32);
@@ -215,6 +222,14 @@ impl CodeStore {
     pub(crate) fn words_len(&self) -> u32 {
         self.words
     }
+    /// Source records materialize after the nonempty code store is admitted.
+    pub(super) fn inflate_source(&self, source: &[u8], output: &mut [u8]) -> Result<bool, Error> {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| encoding("execution code cache lock"))?;
+        Ok(cache.inflater.decode_exact(source, output))
+    }
     pub(crate) fn words(self: &Arc<Self>, start: u32, len: u32) -> CodeWords {
         CodeWords {
             store: self.clone(),
@@ -243,7 +258,7 @@ impl CodeStore {
         let inflater = if self.words == 0 {
             0
         } else {
-            size_of::<miniz_oxide::inflate::core::DecompressorOxide>()
+            INFLATE_WORKSPACE_BYTES
         };
         let cold = size_of::<Self>()
             + 2 * size_of::<usize>()
@@ -363,11 +378,12 @@ impl CodeStore {
             inflater,
             ..
         } = &mut *cache;
-        inflate_with(
-            inflater,
+        if !inflater.decode_exact(
             &self.packed[block.offset as usize..block.offset as usize + block.len as usize],
             &mut output,
-        )?;
+        ) {
+            return Err(encoding("invalid compressed execution code"));
+        }
         let page = CodePage {
             index: index as u32,
             bytes: output.into_boxed_slice(),
@@ -388,33 +404,29 @@ impl CodeStore {
 
 #[cold]
 #[inline(never)]
-fn allocate_inflater() -> Box<miniz_oxide::inflate::core::DecompressorOxide> {
-    Box::new(miniz_oxide::inflate::core::DecompressorOxide::new())
+fn allocate_inflater() -> Box<DecompressorOxide> {
+    // miniz constructs the state by value. Isolate that stack frame from the
+    // callers which reuse the initialized state.
+    Box::new(DecompressorOxide::new())
 }
 
-fn inflate_with(
-    inflater: &mut Option<Box<miniz_oxide::inflate::core::DecompressorOxide>>,
-    source: &[u8],
-    output: &mut [u8],
-) -> Result<(), Error> {
-    use miniz_oxide::inflate::{
-        TINFLStatus,
-        core::{decompress, inflate_flags},
-    };
-    let state = match inflater {
-        Some(existing) => {
-            existing.init();
-            existing.as_mut()
-        }
-        None => inflater.insert(allocate_inflater()).as_mut(),
-    };
-    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, consumed, written) = decompress(state, source, output, 0, flags);
-    if status != TINFLStatus::Done || consumed != source.len() || written != output.len() {
-        return Err(encoding("invalid compressed execution code"));
+#[derive(Default)]
+pub(super) struct Inflater(Option<Box<DecompressorOxide>>);
+
+impl Inflater {
+    pub(super) fn decode_exact(&mut self, source: &[u8], output: &mut [u8]) -> bool {
+        let state = match &mut self.0 {
+            Some(existing) => {
+                existing.init();
+                existing.as_mut()
+            }
+            None => self.0.insert(allocate_inflater()).as_mut(),
+        };
+        let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+            | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+        let (status, consumed, written) = decompress(state, source, output, 0, flags);
+        status == TINFLStatus::Done && consumed == source.len() && written == output.len()
     }
-    Ok(())
 }
 
 /// One current page per VM or sequential reader. The hot hit only reads this

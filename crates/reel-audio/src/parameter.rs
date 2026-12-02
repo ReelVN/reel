@@ -8,45 +8,25 @@ use std::time::Duration;
 use crate::{
 	StartTime, Tween, Tweenable, Value,
 	command::{CommandReader, ValueChangeCommand},
-	info::{Info, WhenToStart},
+	info::Info,
 };
 
-/// Manages and updates a value that can be smoothly transitioned
-/// and linked to modulators.
-///
-/// You'll only need to use this if you're creating your own
-/// [`Sound`](crate::sound::Sound), [`Effect`](crate::effect::Effect),
-/// or [`Modulator`](crate::modulator::Modulator) implementations. If you
-/// want to adjust a parameter of something from gameplay code (such as the
-/// volume of a sound or the speed of a clock), use the functions on that
-/// object's handle.
+/// A mixer parameter with a start delay and an interpolated transition.
 #[derive(Clone)]
 pub struct Parameter<T: Tweenable = f64> {
 	state: State<T>,
 	raw_value: T,
 	previous_raw_value: T,
-	stagnant: bool,
 }
 
 impl<T: Tweenable> Parameter<T> {
-	/// Creates a new [`Parameter`] with an initial [`Value`].
-	///
-	/// The `default_raw_value` is used if the parameter is linked to a modulator
-	/// that doesn't exist.
+	/// Creates a parameter with a fixed initial value.
 	#[must_use]
-	pub fn new(initial_value: Value<T>, default_raw_value: T) -> Self {
-		let raw_value = match initial_value {
-			Value::Fixed(value) => value,
-			Value::FromModulator { .. } => default_raw_value,
-			Value::FromListenerDistance { .. } => default_raw_value,
-		};
+	pub fn new(Value::Fixed(value): Value<T>) -> Self {
 		Self {
-			state: State::Idle {
-				value: initial_value,
-			},
-			raw_value,
-			previous_raw_value: raw_value,
-			stagnant: matches!(initial_value, Value::Fixed(_)),
+			state: State::Idle,
+			raw_value: value,
+			previous_raw_value: value,
 		}
 	}
 
@@ -92,7 +72,6 @@ impl<T: Tweenable> Parameter<T> {
 
 	/// Starts a transition from the current value to the target value.
 	pub fn set(&mut self, target: Value<T>, tween: Tween) {
-		self.stagnant = false;
 		self.state = State::Tweening {
 			start: self.value(),
 			target,
@@ -112,85 +91,39 @@ impl<T: Tweenable> Parameter<T> {
 		}
 	}
 
-	/// Updates any in-progress transitions and keeps the value up-to-date
-	/// with any linked modulators.
-	///
-	/// Returns `true` if a transition just finished after this update.
-	pub fn update(&mut self, dt: f64, info: &Info) -> JustFinishedTween {
+	/// Updates the parameter and returns whether its transition just finished.
+	pub fn update(&mut self, dt: f64, _info: &Info) -> bool {
 		self.previous_raw_value = self.raw_value;
-		if self.stagnant {
-			return false;
-		}
-		let just_finished_tween = self.update_tween(dt, info);
-		if let Some(raw_value) = self.calculate_new_raw_value(info) {
-			self.raw_value = raw_value;
-		}
-		just_finished_tween
-	}
-
-	fn update_tween(&mut self, dt: f64, info: &Info) -> JustFinishedTween {
-		if let State::Tweening {
-			target,
+		let State::Tweening {
+			start,
+			target: Value::Fixed(target),
 			time,
 			tween,
-			..
 		} = &mut self.state
+		else {
+			return false;
+		};
+		if let StartTime::Delayed(remaining) = &mut tween.start_time
+			&& !remaining.is_zero()
 		{
-			let started = match &mut tween.start_time {
-				StartTime::Immediate => true,
-				StartTime::Delayed(time_remaining) => {
-					if time_remaining.is_zero() {
-						true
-					} else {
-						*time_remaining =
-							time_remaining.saturating_sub(Duration::from_secs_f64(dt));
-						false
-					}
-				}
-				StartTime::ClockTime(clock_time) => {
-					info.when_to_start(*clock_time) == WhenToStart::Now
-				}
-			};
-			if !started {
-				return false;
-			}
-			*time += dt;
-			if *time >= tween.duration.as_secs_f64() {
-				if matches!(target, Value::Fixed(_)) {
-					self.stagnant = true;
-				}
-				self.state = State::Idle { value: *target };
-				return true;
-			}
+			*remaining = remaining.saturating_sub(Duration::from_secs_f64(dt));
+			return false;
 		}
-		false
-	}
-
-	fn calculate_new_raw_value(&self, info: &Info) -> Option<T> {
-		match &self.state {
-			State::Idle { value } => value.raw_value(info),
-			State::Tweening {
-				start,
-				target,
-				time,
-				tween,
-			} => {
-				if tween.duration.is_zero() {
-					return None;
-				}
-				target
-					.raw_value(info)
-					.map(|target| T::interpolate(*start, target, tween.value(*time)))
-			}
+		*time += dt;
+		if *time >= tween.duration.as_secs_f64() {
+			self.raw_value = *target;
+			self.state = State::Idle;
+			true
+		} else {
+			self.raw_value = T::interpolate(*start, *target, tween.value(*time));
+			false
 		}
 	}
 }
 
 #[derive(Clone)]
 enum State<T: Tweenable> {
-	Idle {
-		value: Value<T>,
-	},
+	Idle,
 	Tweening {
 		start: T,
 		target: Value<T>,
@@ -198,5 +131,3 @@ enum State<T: Tweenable> {
 		tween: Tween,
 	},
 }
-
-type JustFinishedTween = bool;
