@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.4.13 — 2026-12-02
+
 - Preserve finished video playback handles when loading a save.
 - Use case-sensitive file names in resource previews and rule explanations. Refresh editor warnings when watched resources change.
 - Speed up cold project compilation by reusing each module's first parse.
