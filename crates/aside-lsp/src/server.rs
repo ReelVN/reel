@@ -256,9 +256,8 @@ pub fn run_connection(connection: Connection, options: ServerOptions) -> Result<
                         "workspace/didChangeWatchedFiles" => {
                             let params: DidChangeWatchedFilesParams =
                                 serde_json::from_value(notification.params)?;
-                            for change in params.changes {
-                                workspace.invalidate(&change.uri);
-                            }
+                            workspace
+                                .invalidate_files(params.changes.iter().map(|change| &change.uri));
                             true
                         }
                         _ => false,

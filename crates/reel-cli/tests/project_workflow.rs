@@ -314,6 +314,7 @@ fn resource_explanation_uses_the_selected_source_and_first_matching_rule() {
     write(root, "resources/ui/panel.png", "common source");
     write(root, "resources/@vita/ui/panel.png", "target source");
     write(root, "resources/notes.txt", "unchanged resource");
+    write(root, "resources/@vita/NOTES.TXT", "uppercase target source");
     write(
         root,
         "resources.toml",
@@ -363,6 +364,17 @@ convert = "texture"
         root.canonicalize().unwrap().join("resources/notes.txt")
     );
     assert!(notes.get("rule").unwrap().is_null());
+    let wrong_case = command(
+        root,
+        &[
+            "prepare-resources",
+            "-t",
+            "vita",
+            "--explain",
+            "ui/PANEL.png",
+        ],
+    );
+    assert_eq!(wrong_case.status.code(), Some(1));
     assert!(!root.join("build").exists());
 }
 

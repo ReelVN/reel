@@ -66,7 +66,7 @@ fn derive_allocation_failure_reaches_script_catch() {
         error,
         AdapterError::Vm(VmError::Heap(HeapError::ResourceLimit { .. }))
     ));
-    vm.reject_native(&mut session, ticket, error).unwrap();
+    vm.reject_native(&session, ticket, error).unwrap();
     drop(pressure);
     let RunOutcome::Returned(delivery) = next(&mut vm, &mut session) else {
         panic!("expected the catch branch to return");

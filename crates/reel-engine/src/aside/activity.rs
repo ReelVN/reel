@@ -389,8 +389,8 @@ struct NativeWork {
     command: Option<Command>,
 }
 
-pub(super) struct Launch {
-    pub action: Value,
+pub(super) struct Launch<Describe> {
+    pub describe: Describe,
     pub owner: Value,
     pub paused: Value,
     pub skip: Option<(Value, ReadingId)>,

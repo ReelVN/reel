@@ -163,6 +163,10 @@ pub struct ServerOptions {
     pub host: HostContext,
     /// Read-only host hook for diagnostics, hovers, and completions over recovered facts.
     pub source_analysis: Option<SourceAnalysis>,
+    /// Watch this external directory for cached source features of a file.
+    /// Changes inside it or to an enclosing directory invalidate host features
+    /// while reusing compiler analysis.
+    pub source_watch_root: Option<fn(&Path) -> Option<PathBuf>>,
     /// Optional host completion inside a literal, with a source replacement range.
     pub source_completion: Option<SourceCompletion>,
     /// The embedding tool's sole project discovery policy. Files outside a project

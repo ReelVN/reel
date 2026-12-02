@@ -55,7 +55,7 @@ fn main() {
 
 Identifiers, source, comments, and text use UTF-8 following fixed Unicode XID rules plus `_`. Comments use `//` or nestable `/* ... */`. Strings support `\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{hex}`, raw `r"..."`, interpolated `f"...{expr}..."` (with `{{`/`}}` escapes), and multiline `"""..."""`. Arrays use `[a, b]`, tables use `{name: "Mio", [key]: value}` (with `{width, height}` shorthand and `{...base, k: v}` spread), and tuples use `(a, b)`.
 
-At statement position inside a block or immediately after closure parameters, `{name:`, `{name,`, `{"key":`, `{[expr]:`, and `{...` parse as object literals. For example, `|| {name: "Mio"}` returns an object. Use `({})` to return an empty object, since `{}` is an empty block. `match` arms reserve their outer braces for blocks. Parenthesize union types inside closure parameters (`|x: (A|null)| body`).
+At statement position inside a block or immediately after closure parameters, `{name:`, `{name,`, `{"key":`, `{[expr]:`, and `{...` can introduce object literals. In a closure, a leading spread followed by a semicolon at the outer brace level belongs to a block. For example, `|| {name: "Mio"}` returns an object. Use `({})` to return an empty object, since `{}` is an empty block. `match` arms reserve their outer braces for blocks. Parenthesize union types inside closure parameters (`|x: (A|null)| body`).
 
 Control flow includes `if/else` (`else` required when used as an expression), `while`, `for pattern in values`, `loop`, and labeled loops (`label: while ...`, `break label;`). Each `for` iteration creates fresh bindings. `a..b` (exclusive) and `a..=b` (inclusive) produce lazy integer `Range` iterators with step 1.
 

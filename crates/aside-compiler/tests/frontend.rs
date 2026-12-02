@@ -124,6 +124,19 @@ fn table_tails_keep_blocks_labels_children_and_source_locations() {
     let p = ok("|| { {}; {} }", E::Expression);
     assert_eq!(has(&p, K::Block), 3);
     assert_eq!(has(&p, K::ObjectExpr), 0);
+    for source in ["|| { ...[]; }", "|| { ...f(|x, y| x + y); null }"] {
+        let p = ok(source, E::Expression);
+        assert_eq!(has(&p, K::Block), 1, "{source}");
+        assert_eq!(has(&p, K::ObjectExpr), 0, "{source}");
+        assert_eq!(has(&p, K::Spread), 1, "{source}");
+        ranges(&p, source);
+    }
+    for source in ["|| {...base}", "|| {...f(|| { let x = base; x }), name: 1}"] {
+        let p = ok(source, E::Expression);
+        assert_eq!(has(&p, K::ObjectExpr), 1, "{source}");
+        assert_eq!(has(&p, K::Spread), 1, "{source}");
+        ranges(&p, source);
+    }
     let p = ok("|| { ({}) }", E::Expression);
     assert_eq!(has(&p, K::Block), 1);
     assert_eq!(has(&p, K::ObjectExpr), 1);

@@ -262,6 +262,7 @@ pub(crate) struct Snapshot {
     pub sources: Arc<BTreeMap<String, Source>>,
     features: Arc<BTreeMap<String, OnceLock<SourceFeatures>>>,
     source_analysis: Option<SourceAnalysis>,
+    source_watch_root: Option<PathBuf>,
     dependencies: Arc<BTreeSet<String>>,
 }
 impl Snapshot {
@@ -347,6 +348,7 @@ pub(crate) struct Workspace {
     source_root: Option<SourceRootQuery>,
     project_prefix: Option<String>,
     source_analysis: Option<SourceAnalysis>,
+    source_watch_root: Option<fn(&Path) -> Option<PathBuf>>,
     pub(crate) source_completion: Option<SourceCompletion>,
     documents: BTreeMap<String, Document>,
     disk_sources: lru::LruCache<String, Source>,
@@ -361,6 +363,7 @@ impl Workspace {
             source_root: options.source_root,
             project_prefix: options.project_prefix,
             source_analysis: options.source_analysis,
+            source_watch_root: options.source_watch_root,
             source_completion: options.source_completion,
             documents: BTreeMap::new(),
             disk_sources: lru::LruCache::new(MAX_CACHED_DISK_SOURCES),
@@ -568,8 +571,45 @@ impl Workspace {
             .map(|document| &document.source)
             .ok_or_else(|| "document is not open".into())
     }
-    pub fn invalidate(&mut self, uri: &Uri) {
-        self.invalidate_key(&source_key(uri));
+    pub fn invalidate_files<'a>(&mut self, uris: impl IntoIterator<Item = &'a Uri>) {
+        let mut files = Vec::new();
+        for uri in uris {
+            self.invalidate_key(&source_key(uri));
+            if self.source_watch_root.is_some() {
+                files.extend(uri_path(uri).map(watched_path));
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let mut refreshed = BTreeMap::new();
+        for document in self.documents.values_mut() {
+            let Some(snapshot) = &document.snapshot else {
+                continue;
+            };
+            if !snapshot.source_watch_root.as_ref().is_some_and(|root| {
+                files
+                    .iter()
+                    .any(|file| file.starts_with(root) || root.starts_with(file))
+            }) {
+                continue;
+            }
+            let features = refreshed
+                .entry(Arc::as_ptr(&snapshot.features))
+                .or_insert_with(|| {
+                    Arc::new(
+                        snapshot
+                            .features
+                            .keys()
+                            .map(|path| (path.clone(), OnceLock::new()))
+                            .collect(),
+                    )
+                });
+            document.snapshot = Some(Arc::new(Snapshot {
+                features: Arc::clone(features),
+                ..snapshot.as_ref().clone()
+            }));
+        }
     }
     fn invalidate_key(&mut self, key: &str) {
         if let Some(source) = self.disk_sources.pop(key) {
@@ -672,6 +712,10 @@ impl Workspace {
             }
             return Ok(snapshot);
         }
+        let source_watch_root = self
+            .source_watch_root
+            .and_then(|find| find(&uri_path(uri)?))
+            .map(watched_path);
         let mut sources = BTreeMap::from([(entry.clone(), source)]);
         dependencies.insert(key.clone());
         let mut queue = VecDeque::from([entry.clone()]);
@@ -770,6 +814,7 @@ impl Workspace {
             sources: Arc::new(sources),
             features: Arc::new(features),
             source_analysis: self.source_analysis.clone(),
+            source_watch_root,
             dependencies: Arc::new(dependencies),
         });
         self.analyses += 1;
@@ -1080,6 +1125,13 @@ fn normalize_drive(path: PathBuf) -> PathBuf {
     {
         return PathBuf::from(format!("{}{}", text[..1].to_ascii_lowercase(), &text[1..]));
     }
+    path
+}
+
+fn watched_path(path: PathBuf) -> PathBuf {
+    let path = normalize_drive(path);
+    #[cfg(windows)]
+    let path = PathBuf::from(path.to_string_lossy().to_lowercase());
     path
 }
 // File URI spelling is a protocol boundary: VS Code escapes the drive colon

@@ -398,34 +398,23 @@ impl SessionVm {
                     owner
                 };
                 let launch = activity::Launch {
-                    action,
+                    describe: |heap: &mut aside_vm::Heap| match symbol {
+                        "reel::action::run" => Ok(action),
+                        "reel::clock" => activity::action::clock(heap, action),
+                        _ => activity::action::delay(heap, action),
+                    },
                     owner,
                     paused,
                     skip,
                 };
-                let (done, work) = match symbol {
-                    "reel::action::run" => self.activities.run(
-                        &mut self.vm,
-                        &self.stage,
-                        self.root_owner,
-                        ticket,
-                        launch,
-                        work,
-                    ),
-                    _ => self.activities.run_leaf(
-                        &mut self.vm,
-                        &self.stage,
-                        self.root_owner,
-                        ticket,
-                        launch,
-                        work,
-                        if symbol == "reel::clock" {
-                            activity::action::clock
-                        } else {
-                            activity::action::delay
-                        },
-                    ),
-                }?;
+                let (done, work) = self.activities.run(
+                    &mut self.vm,
+                    &self.stage,
+                    self.root_owner,
+                    ticket,
+                    launch,
+                    work,
+                )?;
                 if done {
                     self.issued = None;
                     Ok(NativeDispatch::Ready { work })

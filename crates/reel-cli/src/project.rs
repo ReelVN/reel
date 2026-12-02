@@ -6,10 +6,10 @@ use aside_compiler::{
 };
 use reel_package::resource_target::ResourceTarget;
 use std::{
-    cell::Cell,
     collections::{BTreeMap, VecDeque},
     io,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// The fixed entry shared by project commands and compiled artifacts.
@@ -92,7 +92,7 @@ pub struct Loaded {
     pub project_root: PathBuf,
     pub input: PathBuf,
     sources: Vec<SourceModule>,
-    prepared: Cell<Option<PreparedProjectSources>>,
+    prepared: Mutex<Option<PreparedProjectSources>>,
     pub files: Vec<PathBuf>,
     pub aliases: BTreeMap<String, String>,
 }
@@ -203,9 +203,10 @@ impl Loaded {
             &aside_compiler::lowering::BranchSelection,
         ),
     ) -> Result<Checked, Failure> {
+        let prepared = self.prepared.lock().unwrap().take();
         let mut checked = super::check_sources_with_module_check(
             &self.sources,
-            self.prepared.take(),
+            prepared,
             &self.aliases,
             target.as_str(),
             progress,
@@ -439,8 +440,17 @@ fn load_project(
         project_root: location.root,
         input,
         sources,
-        prepared: Cell::new(Some(prepared)),
+        prepared: Mutex::new(Some(prepared)),
         files,
         aliases,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn loaded_projects_can_be_shared_with_check_workers() {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<super::Loaded>();
+    }
 }

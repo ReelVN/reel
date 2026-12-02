@@ -98,10 +98,7 @@ struct Configuration {
 }
 
 impl Configuration {
-    fn rules<'a>(
-        mut self,
-        target: &'a ResourceTarget,
-    ) -> impl Iterator<Item = (&'a str, usize, RuleInput)> {
+    fn rules(mut self, target: &ResourceTarget) -> impl Iterator<Item = (&str, usize, RuleInput)> {
         target.overlays().flat_map(move |name| {
             self.targets
                 .remove(name)
@@ -615,10 +612,12 @@ pub fn explain(
     logical: &str,
 ) -> io::Result<(PathBuf, Option<RuleMatch>)> {
     let resources = target.clone().directory(root.join("resources"));
-    let source = resources.resolve(logical)?;
-    if !fs::metadata(&source)?.is_file() {
-        return Err(invalid("expected a regular resource file"));
-    }
+    let source = resources.find_file(logical)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("resource not found: {logical}"),
+        )
+    })?;
     // Match globs before recipe preparation, which can read source text for fonts.
     for (name, position, input) in configuration(root)?.rules(target) {
         let matcher = input

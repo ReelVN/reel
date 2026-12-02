@@ -6,6 +6,8 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Preserve finished video playback handles when loading a save.
+- Use case-sensitive file names in resource previews and rule explanations. Refresh editor warnings when watched resources change.
 - Speed up cold project compilation by reusing each module's first parse.
 - Start source previews faster when the project generates only shaders or lists the files to convert by exact path.
 

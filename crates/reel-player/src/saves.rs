@@ -696,7 +696,10 @@ mod tests {
                 .to_string()
                 .contains("slot metadata exceeds storage budget")
         );
-        assert_eq!(storage.list().unwrap(), [slot.clone()]);
+        assert_eq!(
+            storage.list().unwrap().as_slice(),
+            std::slice::from_ref(&slot)
+        );
         assert_eq!(
             encoded(&storage.read(&slot.id).unwrap()),
             expected_checkpoint

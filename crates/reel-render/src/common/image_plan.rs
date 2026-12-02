@@ -323,7 +323,7 @@ pub(crate) fn peak(
     if resident > limit {
         return Err(GpuError::Budget {
             domain: "image residency",
-            category: category,
+            category,
             requested: resident,
             available: limit,
         });
@@ -332,7 +332,7 @@ pub(crate) fn peak(
     if peak > limit {
         return Err(GpuError::Budget {
             domain: "image residency and upload",
-            category: category,
+            category,
             requested: peak,
             available: limit,
         });

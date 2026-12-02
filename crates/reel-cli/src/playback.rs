@@ -188,6 +188,10 @@ mod tests {
         assert!(shader.is_file());
         let conflict = resources.join("@windows").join(name);
         fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+        let different_case = conflict.with_file_name("WGSL.reel-effect");
+        fs::write(&different_case, "a different logical name").unwrap();
+        preview().unwrap();
+        fs::remove_file(different_case).unwrap();
         fs::write(conflict, "loose resource with a reserved name").unwrap();
         assert!(preview().unwrap_err().to_string().contains(name));
     }

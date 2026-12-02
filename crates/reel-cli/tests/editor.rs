@@ -266,6 +266,35 @@ fn main() {
             assert!(items.is_empty(), "{items:?}");
         }
     }
+    let asset = root.join("resources/@vita/art/cov");
+    #[cfg(windows)]
+    let asset_uri = file_uri(&root.join("RESOURCES/@VITA/ART/COV"));
+    #[cfg(not(windows))]
+    let asset_uri = file_uri(&asset);
+    let notify_asset_change = |change_type| {
+        client
+            .sender
+            .send(
+                Notification::new(
+                    "workspace/didChangeWatchedFiles".into(),
+                    json!({"changes": [{"uri": asset_uri, "type": change_type}]}),
+                )
+                .into(),
+            )
+            .unwrap();
+        diagnostics(&client, &uri)
+    };
+    std::fs::write(&asset, "new resource").unwrap();
+    let warnings = notify_asset_change(1);
+    assert_eq!(warnings.as_array().unwrap().len(), 1);
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("font/bod")
+    );
+    std::fs::remove_file(&asset).unwrap();
+    assert_eq!(notify_asset_change(3).as_array().unwrap().len(), 2);
     request(&client, 5, "shutdown", Value::Null);
     client
         .sender

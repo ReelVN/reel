@@ -679,6 +679,9 @@ fn exact_preview_uses_prepared_files_before_loose_target_resources() {
         .save(resources.join("@windows/images/room.png"))
         .unwrap();
     fs::write(resources.join("@windows/plain.txt"), b"target override").unwrap();
+    fs::create_dir_all(resources.join("@desktop")).unwrap();
+    fs::write(resources.join("@desktop/example.txt"), b"shared override").unwrap();
+    fs::write(resources.join("@windows/EXAMPLE.txt"), b"uppercase target").unwrap();
     fs::write(
         root.join("resources.toml"),
         r#"
@@ -724,7 +727,38 @@ convert = "copy"
     assert_eq!(&image[..4], b"qoif");
     assert_eq!(&image[4..8], &3_u32.to_be_bytes());
     assert_eq!(read("plain.txt"), b"target override");
+    assert_eq!(read("example.txt"), b"shared override");
+    assert_eq!(read("EXAMPLE.txt"), b"uppercase target");
     assets.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_preview_rejects_a_linked_target_overlay() {
+    let (project, _, _) = fixture();
+    let root = project.path();
+    let resources = root.join("resources");
+    let linked = root.join("linked-resources");
+    fs::create_dir(&linked).unwrap();
+    fs::write(
+        linked.join("example.txt"),
+        b"outside the resource directory",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&linked, resources.join("@windows")).unwrap();
+    fs::write(
+        root.join("resources.toml"),
+        "[[targets.windows]]\nmatch = 'example.txt'\nconvert = 'copy'\n",
+    )
+    .unwrap();
+    let target = ResourceTarget::parse("windows").unwrap();
+    let error = prepare_preview(root, &resources, &target).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("resource overlay must be a real directory")
+    );
 }
 
 #[test]

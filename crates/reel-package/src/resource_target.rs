@@ -22,30 +22,77 @@ pub struct ResourceDirectory {
 impl ResourceDirectory {
     /// Select a logical asset using this session's exact, shared and common roots.
     pub fn resolve(&self, logical: &str) -> io::Result<PathBuf> {
-        let overlays = self.overlays.get_or_init(|| {
-            self.target
-                .overlay_paths(&self.root)
-                .filter(|path| {
-                    match fs::metadata(path) {
-                        Ok(metadata) => metadata.is_dir(),
-                        // Keep other failures so resolution reports the underlying IO error.
-                        Err(error) => !missing_path(&error),
-                    }
-                })
-                .collect()
-        });
+        const CHECK_COMMON: bool = cfg!(any(windows, target_os = "macos"));
+        match self.find(logical, CHECK_COMMON)? {
+            Some(path) => Ok(path),
+            None if CHECK_COMMON => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("resource not found: {logical}"),
+            )),
+            None => Ok(self.root.join(logical)),
+        }
+    }
+
+    /// Find an existing regular file with the exact logical spelling.
+    pub fn find_file(&self, logical: &str) -> io::Result<Option<PathBuf>> {
+        self.find(logical, true)
+    }
+
+    fn find(&self, logical: &str, include_common: bool) -> io::Result<Option<PathBuf>> {
         validate_logical_path(logical)?;
-        for overlay in overlays {
-            let variant = overlay.join(logical);
-            match fs::metadata(&variant) {
-                Ok(metadata) if metadata.is_file() => return Ok(variant),
-                Ok(_) => {}
-                Err(error) if missing_path(&error) => {}
-                Err(error) => return Err(error),
+        let overlays = if let Some(overlays) = self.overlays.get() {
+            overlays
+        } else {
+            let overlays = self.target.overlay_directories(&self.root)?;
+            self.overlays.get_or_init(|| overlays)
+        };
+        for directory in overlays.iter().chain(include_common.then_some(&self.root)) {
+            if let Some(path) = regular_file(directory, logical)? {
+                return Ok(Some(path));
             }
         }
-        Ok(self.root.join(logical))
+        Ok(None)
     }
+}
+
+fn regular_file(directory: &Path, logical: &str) -> io::Result<Option<PathBuf>> {
+    let path = directory.join(logical);
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if missing_path(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    // Windows can open case aliases and short file names. The normalized handle
+    // path returns the file's stored names without walking its ancestor directories.
+    #[cfg(windows)]
+    if !path.canonicalize()?.ends_with(logical) {
+        return Ok(None);
+    }
+    #[cfg(target_os = "macos")]
+    if !exact_components(directory, logical)? {
+        return Ok(None);
+    }
+    Ok(Some(path))
+}
+
+#[cfg(target_os = "macos")]
+fn exact_components(directory: &Path, logical: &str) -> io::Result<bool> {
+    let mut parent = directory.to_path_buf();
+    for name in logical.split('/') {
+        let mut found = false;
+        for entry in fs::read_dir(&parent)? {
+            if entry?.file_name() == name {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        parent.push(name);
+    }
+    Ok(true)
 }
 
 impl ResourceTarget {
@@ -92,8 +139,32 @@ impl ResourceTarget {
         }
     }
 
-    fn overlay_paths<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {
-        self.overlays().map(|name| root.join(format!("@{name}")))
+    /// Existing real overlay directories in descending precedence.
+    pub fn overlay_directories(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut directories = Vec::new();
+        for name in self.overlays() {
+            let path = root.join(format!("@{name}"));
+            #[cfg(target_os = "vita")]
+            let metadata = fs::metadata(&path);
+            #[cfg(not(target_os = "vita"))]
+            let metadata = fs::symlink_metadata(&path);
+            match metadata {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "resource overlay must be a real directory: {}",
+                            path.display()
+                        ),
+                    ));
+                }
+                Ok(metadata) if metadata.is_dir() => directories.push(path),
+                Ok(_) => {}
+                Err(error) if missing_path(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(directories)
     }
 }
 

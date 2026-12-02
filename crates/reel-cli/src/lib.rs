@@ -113,7 +113,7 @@ fn directory_visual_plan(
         if let Some(&exists) = found.get(path) {
             return exists;
         }
-        let exists = resources.resolve(path).is_ok_and(|file| file.is_file());
+        let exists = resources.find_file(path).is_ok_and(|file| file.is_some());
         if found.len() < 4096 {
             found.insert(path.to_owned(), exists);
         }

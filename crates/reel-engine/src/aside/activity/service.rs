@@ -42,46 +42,23 @@ impl Activities {
         }
     }
 
-    pub fn run_leaf(
-        &mut self,
-        vm: &mut Vm,
-        stage: &StageBinding,
-        root_owner: RootOwner,
-        ticket: HostTicket,
-        launch: Launch,
-        budget: u32,
-        describe: fn(&mut Heap, Value) -> Result<Value, AdapterError>,
-    ) -> Result<(bool, u32), AdapterError> {
-        let action = if self.native.is_none() {
-            describe(vm.heap_mut(), launch.action)?
-        } else {
-            Value::NULL
-        };
-        self.run(
-            vm,
-            stage,
-            root_owner,
-            ticket,
-            Launch { action, ..launch },
-            budget,
-        )
-    }
     pub fn run(
         &mut self,
         vm: &mut Vm,
         stage: &StageBinding,
         root_owner: RootOwner,
         ticket: HostTicket,
-        launch: Launch,
+        launch: Launch<impl FnOnce(&mut Heap) -> Result<Value, AdapterError>>,
         budget: u32,
     ) -> Result<(bool, u32), AdapterError> {
         let Launch {
-            action,
+            describe,
             owner,
             paused,
             skip,
         } = launch;
         if self.native.is_none() {
+            let action = describe(vm.heap_mut())?;
             let paused = paused
                 .as_bool()
                 .ok_or(AdapterError::Input("paused must be bool"))?;

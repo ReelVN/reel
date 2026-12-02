@@ -485,7 +485,21 @@ impl Parser<'_> {
                 }
                 depth == 0 && tokens.next() == Some(K::Colon)
             }
-            Some(K::Ellipsis) => true,
+            Some(K::Ellipsis) => {
+                // An outer semicolon terminates a spread statement. Semicolons
+                // in a nested expression's block leave the object intact.
+                let mut braces = 0;
+                for kind in tokens {
+                    match kind {
+                        K::LBrace => braces += 1,
+                        K::RBrace if braces == 0 => break,
+                        K::RBrace => braces -= 1,
+                        K::Semi if braces == 0 => return false,
+                        _ => {}
+                    }
+                }
+                true
+            }
             _ => false,
         }
     }

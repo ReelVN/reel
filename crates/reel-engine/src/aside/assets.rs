@@ -1,7 +1,10 @@
 //! Owned asset results reuse the shared result/wait and immutable byte storage.
 use super::{AdapterError, HostResponse, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
-use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
+use aside_vm::{
+    HeapReservation, RootKind, RootToken, Value, ValueTag,
+    executor::{FrameId, TaskId},
+};
 use reel_core::identity::ContentVersion;
 use std::collections::VecDeque;
 
@@ -60,30 +63,25 @@ aside_host::native_documentation! {
 
 const PREFETCH_LIMIT: usize = 32;
 const PATH_LIMIT: usize = 1024;
+type PrefetchScope = (TaskId, FrameId);
+type PrefetchPaths = Box<[Box<str>]>;
 
 #[derive(Default)]
 pub(super) struct ExplicitPrefetch {
-    pub(super) global: Box<[Box<str>]>,
-    pub(super) scopes: Vec<(
-        (aside_vm::executor::TaskId, aside_vm::executor::FrameId),
-        Box<[Box<str>]>,
-    )>,
+    pub(super) global: PrefetchPaths,
+    pub(super) scopes: Vec<(PrefetchScope, PrefetchPaths)>,
     pub(super) revision: u64,
 }
 
 impl ExplicitPrefetch {
-    pub(super) fn set_global(&mut self, paths: Box<[Box<str>]>) {
+    pub(super) fn set_global(&mut self, paths: PrefetchPaths) {
         if self.global != paths {
             self.global = paths;
             self.revision = self.revision.wrapping_add(1);
         }
     }
 
-    pub(super) fn set_scope(
-        &mut self,
-        key: (aside_vm::executor::TaskId, aside_vm::executor::FrameId),
-        paths: Box<[Box<str>]>,
-    ) {
+    pub(super) fn set_scope(&mut self, key: PrefetchScope, paths: PrefetchPaths) {
         if paths.is_empty() {
             self.remove_scope(key);
             return;
@@ -99,10 +97,7 @@ impl ExplicitPrefetch {
         }
     }
 
-    pub(super) fn remove_scope(
-        &mut self,
-        key: (aside_vm::executor::TaskId, aside_vm::executor::FrameId),
-    ) {
+    pub(super) fn remove_scope(&mut self, key: PrefetchScope) {
         if let Some(index) = self.scopes.iter().position(|(k, _)| *k == key) {
             self.scopes.remove(index);
             self.revision = self.revision.wrapping_add(1);
@@ -114,7 +109,7 @@ pub(super) fn read_prefetch_sources(
     heap: &aside_vm::Heap,
     value: Value,
     read_limit: usize,
-) -> Result<Box<[Box<str>]>, AdapterError> {
+) -> Result<PrefetchPaths, AdapterError> {
     let read_path = |path, len: u32| {
         if len == 0 {
             return Err(AdapterError::Input("prefetch path must not be empty"));

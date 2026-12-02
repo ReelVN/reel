@@ -1366,7 +1366,7 @@ fn disk_sources_are_shared_until_watched_change_and_project_creation_invalidates
     }
     assert_eq!(workspace.disk_reads, 1, "both entries share one disk parse");
     std::fs::write(&helper, "pub fn value()->string{\"changed\"}").unwrap();
-    workspace.invalidate(&file_uri(&helper).unwrap());
+    workspace.invalidate_files([&file_uri(&helper).unwrap()]);
     workspace.diagnostics(&a, Encoding::Utf16).unwrap();
     workspace.diagnostics(&b, Encoding::Utf16).unwrap();
     assert_eq!(
@@ -1382,7 +1382,7 @@ fn disk_sources_are_shared_until_watched_change_and_project_creation_invalidates
             .any(|params| !params.diagnostics.is_empty())
     );
     std::fs::write(root.join("main.aside"), "fn main(){}").unwrap();
-    workspace.invalidate(&main);
+    workspace.invalidate_files([&main]);
     assert!(
         workspace
             .diagnostics(&a, Encoding::Utf16)
@@ -1395,7 +1395,7 @@ fn disk_sources_are_shared_until_watched_change_and_project_creation_invalidates
         "creating an entry must reuse unchanged source parses"
     );
     std::fs::remove_file(root.join("main.aside")).unwrap();
-    workspace.invalidate(&main);
+    workspace.invalidate_files([&main]);
     assert!(
         workspace
             .diagnostics(&a, Encoding::Utf16)

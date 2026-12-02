@@ -204,8 +204,9 @@ impl MediaCapture {
         }
         Some((|| {
             let sample = self.samples.get(&heap.handle(value)?.key);
-            let terminal = if heap.host_payload(value, Slot::Target as u32)?.tag() == ValueTag::Null
-            {
+            // Terminal delivery clears the target but retains the audio-only startup marker.
+            let started = heap.host_payload(value, Slot::Started as u32)?;
+            let terminal = if started.tag() == ValueTag::Bool {
                 "reel.media.audio-terminal"
             } else {
                 "reel.media.terminal"

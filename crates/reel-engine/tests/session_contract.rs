@@ -426,6 +426,10 @@ fn dialogue_validation_preserves_storage_history_and_generation() {
 #[test]
 fn dialogue_lines_text_and_complete_history_grow_with_author_content() {
     let mut session = session();
+    session.set_history_limits(HistoryLimits {
+        max_lines: 400,
+        max_bytes: 2 * 1024 * 1024,
+    });
     let root = session.root_owner();
     let text = "雨".repeat(22_000);
     let lines = vec![line(&text); 17];

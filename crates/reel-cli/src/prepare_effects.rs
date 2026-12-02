@@ -262,8 +262,7 @@ pub fn merge(
 ) -> io::Result<()> {
     for (name, path) in prepared.files {
         if files.contains_key(&name)
-            || loose
-                .is_some_and(|directory| directory.resolve(&name).is_ok_and(|path| path.is_file()))
+            || matches!(loose, Some(directory) if directory.find_file(&name)?.is_some())
         {
             return Err(io::Error::other(format!(
                 "resource conflicts with generated effect shader: {name}"

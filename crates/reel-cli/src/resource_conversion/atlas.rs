@@ -333,9 +333,10 @@ fn encode_independent_blocks(
                 if x != 0 && x + 1 != columns && y != 0 && y + 1 != rows {
                     continue;
                 }
-                for (row, rgba) in block.chunks_exact_mut(16).enumerate() {
+                let (block_rows, _) = block.as_chunks_mut::<16>();
+                for (row, rgba) in block_rows.iter_mut().enumerate() {
                     let from = (y as usize * 4 + row) * stride + x as usize * 16;
-                    rgba.copy_from_slice(&quantized.as_raw()[from..from + rgba.len()]);
+                    rgba.copy_from_slice(&quantized.as_raw()[from..from + 16]);
                 }
                 let to = page.storage_layout.block_offset(
                     size,

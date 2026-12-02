@@ -579,6 +579,42 @@ fn video_target_and_transport_position_restore_in_the_same_graph() {
 }
 
 #[test]
+fn terminal_video_restores_as_video_playback_without_starting_transport() {
+    let program = format!(
+        "use reel::types::{{AudioPlayback, Playback}};\n{}",
+        code(
+            r#"
+        state.movie=video("old.mp4");
+        state.track=state.movie.play();
+        point("line");narrator("A");
+        if !(state.track is Playback) || state.track is AudioPlayback {throw "video type changed";}
+        await state.track
+        "#,
+        ),
+    );
+    let old = Backend::default();
+    let (session, mut vm) = start(&program, true, old.clone());
+    old.terminal();
+    vm.maintain_media().unwrap();
+    vm.sample_media_positions().unwrap();
+    assert!(vm.media.live.is_empty());
+
+    let record = capture(&mut vm, &session);
+    let backend = Backend::default();
+    let (mut session, mut vm) = restore(&program, true, record, backend.clone());
+    assert!(backend.0.borrow().entries.is_empty());
+    advance(&mut session);
+    let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+        panic!("terminal video did not complete")
+    };
+    assert_eq!(
+        crate::aside::text::read_string(vm.vm.heap(), vm.vm.delivery_value(delivery).unwrap(), 64)
+            .unwrap(),
+        "Stopped"
+    );
+}
+
+#[test]
 fn history_owns_the_portrait_and_all_voice_tracks_through_restore_and_replay() {
     let program = code(
         r#"

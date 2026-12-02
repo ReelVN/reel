@@ -26,8 +26,8 @@ pub(crate) fn literal_warnings(
             let missing = if let Some(&missing) = checked.get(&literal.path) {
                 missing
             } else {
-                let missing = match resources.resolve(&literal.path).and_then(fs::metadata) {
-                    Ok(file) => !file.is_file(),
+                let missing = match resources.find_file(&literal.path) {
+                    Ok(file) => file.is_none(),
                     Err(error) => matches!(
                         error.kind(),
                         io::ErrorKind::NotFound
@@ -186,21 +186,13 @@ fn select(
         Ok(())
     };
     visit_files(root, true, |entry| include(root, entry), &mut select)?;
-    for name in target.overlays().rev() {
-        let overlay = root.join(format!("@{name}"));
-        match fs::metadata(&overlay) {
-            Ok(metadata) if metadata.is_dir() => {
-                visit_files(
-                    &overlay,
-                    false,
-                    |entry| include(&overlay, entry),
-                    &mut select,
-                )?;
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    for overlay in target.overlay_directories(root)?.into_iter().rev() {
+        visit_files(
+            &overlay,
+            false,
+            |entry| include(&overlay, entry),
+            &mut select,
+        )?;
     }
     Ok(files)
 }

@@ -46,6 +46,11 @@ pub fn options_for_target(target: ResourceTarget) -> ServerOptions {
             .ok()
             .map(|project| project.root.join("src"))
     });
+    options.source_watch_root = Some(|path| {
+        crate::project::locate_with(path.parent()?, &std::path::Path::is_file)
+            .ok()
+            .map(|project| project.root.join("resources"))
+    });
     let analyze = options
         .source_analysis
         .take()
