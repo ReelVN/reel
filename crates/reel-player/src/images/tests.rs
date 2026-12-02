@@ -377,7 +377,7 @@ fn encoded_hidden_images_use_the_same_bounded_prefetch_path() {
         unreachable!()
     };
     *source = ImageSource::encoded(Arc::<[u8]>::from(
-        &include_bytes!("../../../../examples/assets/panels.png")[..],
+        &include_bytes!("../../../../tests/fixtures/assets/panels.png")[..],
     ));
     let key = source.key().to_owned();
     stage.update(id, node.kind, node.props).unwrap();
@@ -442,7 +442,7 @@ fn loader() -> (Images, Receiver<()>) {
 }
 fn configured(resident_bytes: u64, decode_bytes: u64) -> (Images, Receiver<()>) {
     let mut images = Images::new(Assets::directory(AssetOptions {
-        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         resident_bytes,
         decode_bytes,
         ..Default::default()
@@ -646,7 +646,7 @@ fn worker_errors_keep_constructor_location_and_cancelled_completions_cannot_resu
     for (source, resident, decode, expected) in [
         ("assets/missing.png", 1 << 20, 1 << 20, "image"),
         (
-            "author_images/src/main.aside",
+            "assets/chime.wav",
             1 << 20,
             1 << 20,
             "expected PNG, JPEG, static WebP or QOI artwork",
@@ -749,7 +749,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc, time::Instant};
-    const PNG: &[u8] = include_bytes!("../../../../examples/assets/panels.png");
+    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
     for supersede in [false, true] {
         let mut host = None;
         let assets = Assets::with_adapters(
@@ -855,7 +855,7 @@ fn batch_image_reads_fill_existing_queue_and_superseded_results_retire() {
 
 #[test]
 fn encoded_image_batch_waits_for_input_capacity_without_failing() {
-    const PNG: &[u8] = include_bytes!("../../../../examples/assets/panels.png");
+    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
     let mut images = Images::new(Assets::directory(AssetOptions {
         // Reserve the streaming quarter while admitting exactly one ordinary image.
         input_bytes: (PNG.len() as u64 * 4).div_ceil(3),

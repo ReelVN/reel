@@ -101,6 +101,23 @@ impl<'a> EditorModule<'a> {
     pub fn canonical_reference(self, node: NodeId) -> Option<&'a SymbolReference> {
         self.0.canonical_reference(node)
     }
+    /// Apply compile-time branch conditions without lowering the module.
+    pub fn selected_branches(self) -> Option<crate::lowering::BranchSelection> {
+        crate::lowering::select_branches(self.0, Default::default()).ok()
+    }
+    /// Check source-level logical continuation markers using the compiler's
+    /// placement and literal-key validation.
+    pub fn resume_diagnostic(self) -> Option<Diagnostic> {
+        let error = crate::lowering::check_resume_source(self.0).err()?;
+        Some(Diagnostic {
+            code: crate::DiagnosticCode::InvalidCall,
+            severity: crate::Severity::Error,
+            range: error.span,
+            message: error.detail,
+            related: Vec::new(),
+            fix: None,
+        })
+    }
 }
 
 /// Analyze the original lossless tree while retaining useful facts after errors.

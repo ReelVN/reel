@@ -42,7 +42,8 @@ fn author_audio_source_and_asb_complete_on_native_output() {
         let output = endpoint.clone();
         let backend = MediaPlayer::new(
             Assets::directory(AssetOptions {
-                root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+                root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tests/fixtures"),
                 ..Default::default()
             }),
             MediaOptions::default(),

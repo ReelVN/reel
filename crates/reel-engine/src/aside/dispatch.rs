@@ -8,6 +8,14 @@ use smallvec::SmallVec;
 
 type HostArgs = SmallVec<[Value; 16]>;
 
+aside_host::native_documentation! {
+    pub(super) fn documentation {
+        /// Write a line to the host's diagnostic console, when available.
+        /// Use string interpolation to include values, such as `log(f"score={score}")`.
+        "reel::log";
+    }
+}
+
 impl SessionVm {
     pub fn dispatch(
         &mut self,
@@ -216,9 +224,15 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Rich => {
-                let source = self.vm.host_arguments(ticket)?[0];
-                let response = match rich_text::create(self.vm.heap_mut(), source, self.read_limit)
-                {
+                let args = self.vm.host_arguments(ticket)?;
+                let left = args[0];
+                let created = if symbol == "reel::rich_concat" {
+                    let right = args[1];
+                    rich_text::concat(self.vm.heap_mut(), [left, right], self.read_limit)
+                } else {
+                    rich_text::create(self.vm.heap_mut(), left, self.read_limit)
+                };
+                let response = match created {
                     Ok(value) => HostResponse::Ready(value),
                     Err(AdapterError::Markup(error)) => {
                         let value = text::alloc_string(
@@ -247,6 +261,15 @@ impl SessionVm {
                     self.read_limit,
                 )?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
+                self.issued = None;
+                Ok(NativeDispatch::Ready { work: 1 })
+            }
+            Log => {
+                use std::io::Write;
+                let value = self.vm.host_arguments(ticket)?[0];
+                let text = text::read_string(self.vm.heap(), value, self.read_limit)?;
+                let _ = writeln!(std::io::stderr().lock(), "{text}");
+                self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
@@ -374,25 +397,35 @@ impl SessionVm {
                 } else {
                     owner
                 };
-                let start = if symbol == "reel::clock" {
-                    activity::Activities::clock
-                } else {
-                    activity::Activities::run
+                let launch = activity::Launch {
+                    action,
+                    owner,
+                    paused,
+                    skip,
                 };
-                let (done, work) = start(
-                    &mut self.activities,
-                    &mut self.vm,
-                    &self.stage,
-                    self.root_owner,
-                    ticket,
-                    activity::Launch {
-                        action,
-                        owner,
-                        paused,
-                        skip,
-                    },
-                    work,
-                )?;
+                let (done, work) = match symbol {
+                    "reel::action::run" => self.activities.run(
+                        &mut self.vm,
+                        &self.stage,
+                        self.root_owner,
+                        ticket,
+                        launch,
+                        work,
+                    ),
+                    _ => self.activities.run_leaf(
+                        &mut self.vm,
+                        &self.stage,
+                        self.root_owner,
+                        ticket,
+                        launch,
+                        work,
+                        if symbol == "reel::clock" {
+                            activity::action::clock
+                        } else {
+                            activity::action::delay
+                        },
+                    ),
+                }?;
                 if done {
                     self.issued = None;
                     Ok(NativeDispatch::Ready { work })

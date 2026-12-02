@@ -22,6 +22,32 @@ fn ids(vm: &SessionVm) -> (reel_ui::stage::NodeId, reel_ui::stage::NodeId) {
         .id;
     (bar, scroll)
 }
+
+#[test]
+fn scrollbar_reports_invalid_axis_step_and_thumb_size() {
+    let (mut session, mut vm) = prepared(
+        r#"fn opening() {
+            let viewport = scroll();
+            let mut rejected = 0;
+            try { let _ = scrollbar(viewport, axis: "both"); } catch error {
+                if error.details != "scrollbar axis must be vertical or horizontal" { throw; }
+                rejected += 1;
+            }
+            try { let _ = scrollbar(viewport, step: 0); } catch error {
+                if error.details != "scrollbar step must be a positive finite number" { throw; }
+                rejected += 1;
+            }
+            try { let _ = scrollbar(viewport, thumb_size: 0); } catch error {
+                if error.details != "scrollbar thumb_size must be a positive finite number" { throw; }
+                rejected += 1;
+            }
+            if rejected != 3 { throw "invalid scrollbar configuration accepted"; }
+        }"#,
+        false,
+    );
+    drive(&mut vm, &mut session, true);
+}
+
 fn metrics(vm: &mut SessionVm, s: &mut Session, content: Size, offset: f64) {
     let (_, scroll) = ids(vm);
     let host = vm.stage.value(vm.vm.heap(), scroll).unwrap();

@@ -122,6 +122,21 @@ impl BuildProfile {
     }
 }
 
+pub(crate) fn entry_parts(name: &str) -> Option<(&str, &str)> {
+    let (module, function) = name.rsplit_once("::")?;
+    module
+        .split("::")
+        .chain([function])
+        .all(|part| {
+            aside_compiler::lex(part).is_ok_and(|lexed| {
+                lexed.diagnostics.is_empty()
+                    && matches!(lexed.tokens.as_slice(), [token]
+                        if token.kind == aside_compiler::SyntaxKind::Ident && token.text(part) == part)
+            })
+        })
+        .then_some((module, function))
+}
+
 pub(crate) fn select_entry(
     checked: &Checked,
     entry: Option<&str>,
@@ -129,15 +144,17 @@ pub(crate) fn select_entry(
     let Some(name) = entry else { return Ok(None) };
     let p = checked.compilation.program.package();
     let fail = |range, message| error("entry", DiagnosticCode::InvalidHir, range, message);
-    let (path, short) = name
-        .rsplit_once("::")
-        .filter(|(_, name)| !name.is_empty())
-        .ok_or_else(|| {
-            fail(
-                TextRange::empty(0.into()),
-                "entry must name a module-level function as main::name".into(),
-            )
-        })?;
+    let (path, short) = entry_parts(name).ok_or_else(|| {
+        fail(
+            TextRange::empty(0.into()),
+            "entry must name a module-level function as main::name".into(),
+        )
+    })?;
+    let fallback = if path == "game::main" {
+        "main".to_owned()
+    } else {
+        format!("game::{path}")
+    };
     let module = checked
         .modules
         .iter()
@@ -146,7 +163,7 @@ pub(crate) fn select_entry(
             checked
                 .modules
                 .iter()
-                .find(|m| m.canonical_path == format!("game::{path}"))
+                .find(|m| m.canonical_path == fallback)
         })
         .ok_or_else(|| {
             fail(

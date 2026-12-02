@@ -87,9 +87,10 @@ fn reject(
 ) -> Result<Progress, AdapterError> {
     let kind = match error {
         HeapError::ReadOnly => FaultKind::ReadOnly,
-        HeapError::TypeMismatch | HeapError::WrongKind | HeapError::PropertyConflict => {
-            FaultKind::Type
-        }
+        HeapError::TypeMismatch
+        | HeapError::WrongKind
+        | HeapError::PropertyConflict
+        | HeapError::PropertyInput(_) => FaultKind::Type,
         HeapError::InvalidHandle | HeapError::RetiredHost | HeapError::BindingCycle => {
             FaultKind::InvalidState
         }

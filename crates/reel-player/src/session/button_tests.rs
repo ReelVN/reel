@@ -1163,7 +1163,7 @@ fn state_images_keep_press_origin_across_callbacks_and_delayed_resources() {
         test_support::{MemoryAsset, MemoryAssetIo},
     };
     use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
-    const PNG: &[u8] = include_bytes!("../../../../examples/assets/panels.png");
+    const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
     for encoded in [false, true] {
         for replace_content in [false, true] {
             let mut host = None;
@@ -1583,7 +1583,8 @@ fn scene_presentation_wait_includes_image_io_and_rejects_old_or_unaccepted_frame
                     .as_ref()
                     .map(|directory| directory.path().to_owned())
                     .unwrap_or_else(|| {
-                        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+                        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("../../tests/fixtures")
                     }),
                 ..Default::default()
             });

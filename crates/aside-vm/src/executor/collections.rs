@@ -144,6 +144,15 @@ impl Vm {
         s: &mut ScriptFrame,
         kind: FaultKind,
     ) -> Result<(), VmError> {
+        self.collection_fault_with_property_input(s, kind, "")
+    }
+
+    fn collection_fault_with_property_input(
+        &mut self,
+        s: &mut ScriptFrame,
+        kind: FaultKind,
+        message: &str,
+    ) -> Result<(), VmError> {
         s.table_work = None;
         self.abort_class(s)?;
         if kind != FaultKind::UnhashableKey {
@@ -151,7 +160,23 @@ impl Vm {
         }
         self.clear(s.env, 2)?;
         self.clear(s.env, 3)?;
-        s.phase = ScriptPhase::Exit {
+        let mut bytes = [[0; 32]; 2];
+        s.phase = if !message.is_empty()
+            && let Some(output) = bytes.as_flattened_mut().get_mut(..message.len())
+        {
+            output.copy_from_slice(message.as_bytes());
+            ScriptPhase::PropertyInput {
+                bytes,
+                len: message.len() as u8,
+            }
+        } else {
+            self.collection_exit(s, kind)
+        };
+        Ok(())
+    }
+
+    fn collection_exit(&self, s: &ScriptFrame, kind: FaultKind) -> ScriptPhase {
+        ScriptPhase::Exit {
             origin: s.pc,
             reason: ExitReason::Throw(FaultSeed {
                 kind,
@@ -162,8 +187,31 @@ impl Vm {
                 awaited: None,
             }),
             skip: None,
-        };
-        Ok(())
+        }
+    }
+
+    pub(super) fn property_input_step(
+        &mut self,
+        s: &mut ScriptFrame,
+        bytes: [[u8; 32]; 2],
+        len: u8,
+        meter: &mut Meter,
+    ) -> Result<bool, VmError> {
+        let count = u64::from(len).min(bytes.as_flattened().len() as u64);
+        if !meter.take(0, 1 + count, Bytes::growth_bytes(0, count)) {
+            return Ok(false);
+        }
+        let message = bytes
+            .as_flattened()
+            .get(..usize::from(len))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok());
+        // A failed optional message allocation must preserve the original Type fault.
+        let details = message
+            .and_then(|message| self.heap.alloc_string(message).ok())
+            .unwrap_or(Value::NULL);
+        self.put(s.env, 1, details)?;
+        s.phase = self.collection_exit(s, FaultKind::Type);
+        Ok(true)
     }
 
     pub(super) fn sequence_step(
@@ -1122,6 +1170,13 @@ impl Vm {
                     self.heap.table_store(table, work.entry, key, value)
                 };
                 if let Err(error) = result {
+                    if let HeapError::PropertyInput(message) = error {
+                        return self.collection_fault_with_property_input(
+                            s,
+                            FaultKind::Type,
+                            message,
+                        );
+                    }
                     return self.collection_fault(s, heap_fault(error));
                 }
             }

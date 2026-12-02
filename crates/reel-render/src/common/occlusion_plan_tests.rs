@@ -615,7 +615,7 @@ fn opaque_foreground_omits_real_recorded_text_before_glyph_preparation() {
     let mut registry = ResourceRegistry::new(1, 1 << 20).unwrap();
     let font = Blob::from(
         include_bytes!(
-            "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );

@@ -288,6 +288,10 @@ enum ScriptPhase {
         call: builtins::BuiltinCall,
         waiting: bool,
     },
+    PropertyInput {
+        bytes: [[u8; 32]; 2],
+        len: u8,
+    },
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum ExitReason {
@@ -1209,7 +1213,9 @@ fn heap_fault(e: HeapError) -> FaultKind {
         HeapError::UninitializedField => FaultKind::UninitializedField,
         HeapError::ConstructionFailed => FaultKind::ConstructionFailed,
         HeapError::ReadOnly => FaultKind::ReadOnly,
-        HeapError::TypeMismatch | HeapError::WrongKind => FaultKind::Type,
+        HeapError::TypeMismatch | HeapError::WrongKind | HeapError::PropertyInput(_) => {
+            FaultKind::Type
+        }
         HeapError::AlreadyInitialized => FaultKind::AlreadyInitialized,
         HeapError::InvalidHandle | HeapError::RetiredHost | HeapError::BindingCycle => {
             FaultKind::InvalidState

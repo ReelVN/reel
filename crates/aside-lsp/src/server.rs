@@ -66,13 +66,17 @@ pub fn run_connection(connection: Connection, options: ServerOptions) -> Result<
             .and_then(|client| client.workspace_edit.as_ref())
             .and_then(|edit| edit.document_changes)
             == Some(true);
+    let mut completion_triggers = vec![".".into(), ":".into()];
+    if options.source_completion.is_some() {
+        completion_triggers.extend(["\"".into(), "/".into()]);
+    }
     let capabilities = ServerCapabilities {
         position_encoding: Some(encoding.kind()),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(
             TextDocumentSyncKind::INCREMENTAL,
         )),
         completion_provider: Some(CompletionOptions {
-            trigger_characters: Some(vec![".".into(), ":".into()]),
+            trigger_characters: Some(completion_triggers),
             ..Default::default()
         }),
         hover_provider: Some(HoverProviderCapability::Simple(true)),

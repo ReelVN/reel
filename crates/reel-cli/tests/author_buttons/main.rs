@@ -10,7 +10,7 @@ use reel_ui::{bridge::PresentationBridge, core::*, dpi::PhysicalPosition, stage:
 mod support;
 use support::*;
 
-const SOURCE: &str = include_str!("../../../../examples/author_buttons/src/main.aside");
+const SOURCE: &str = include_str!("../fixtures/scripts/author_buttons.aside");
 
 #[test]
 fn conditional_table_tails_configure_input_from_source_and_asb() {

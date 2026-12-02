@@ -73,7 +73,8 @@ pub(in crate::aside::stage) fn target(h: &Heap, fields: Value) -> Result<Value, 
 }
 pub(super) fn view(h: &Heap, fields: Value) -> Result<ScrollBarView, AdapterError> {
     let value = |p: ScrollBarField| field(h, fields, p.index());
-    let axis = axis(h, value(ScrollBarField::Axis)?)?;
+    let axis = axis(h, value(ScrollBarField::Axis)?)
+        .map_err(|_| AdapterError::Input("scrollbar axis must be vertical or horizontal"))?;
     let fixed = value(ScrollBarField::ThumbSize)?;
     let mut view = ScrollBarView {
         axis,
@@ -81,9 +82,12 @@ pub(super) fn view(h: &Heap, fields: Value) -> Result<ScrollBarView, AdapterErro
         thumb_size: if fixed.tag() == ValueTag::Null {
             None
         } else {
-            Some(positive(fixed)?)
+            Some(positive(fixed).map_err(|_| {
+                AdapterError::Input("scrollbar thumb_size must be a positive finite number")
+            })?)
         },
-        step: positive(value(ScrollBarField::Step)?)?,
+        step: positive(value(ScrollBarField::Step)?)
+            .map_err(|_| AdapterError::Input("scrollbar step must be a positive finite number"))?,
         inset_start: nonnegative(value(ScrollBarField::InsetStart)?)?,
         inset_end: nonnegative(value(ScrollBarField::InsetEnd)?)?,
         ..Default::default()

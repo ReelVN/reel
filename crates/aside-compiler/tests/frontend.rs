@@ -79,9 +79,11 @@ fn tuple_group_object_block_and_spread_have_distinct_trees() {
     assert_eq!(has(&p, K::IndexExpr), 0);
     ok("({name: 1}); { let x = 2; x; }", E::Module);
     rejects("{name: 1};", E::Module, D::MissingSemicolon);
-    let p = ok("|| ({name: 1})", E::Expression);
-    assert_eq!(has(&p, K::ObjectExpr), 1);
-    assert_eq!(has(&p, K::Block), 0);
+    for source in ["|| ({name: 1})", "|| {name: 1}", "|value| {value,}"] {
+        let p = ok(source, E::Expression);
+        assert_eq!(has(&p, K::ObjectExpr), 1);
+        assert_eq!(has(&p, K::Block), 0);
+    }
     let p = ok("|| { let x = {}; x }", E::Expression);
     assert_eq!(has(&p, K::Block), 1);
     assert_eq!(has(&p, K::ObjectExpr), 1);
@@ -129,7 +131,7 @@ fn table_tails_keep_blocks_labels_children_and_source_locations() {
     assert_eq!(has(&p, K::Children), 1);
     assert_eq!(has(&p, K::Block), 1);
     assert_eq!(has(&p, K::ObjectExpr), 0);
-    rejects("|| {name: 1}", E::Expression, D::MissingSemicolon);
+    rejects("|| {name: }", E::Expression, D::ExpectedExpression);
     rejects("if true {name: 1}", E::Expression, D::MissingSemicolon);
     let source = "fn main() { {中文: } }";
     let p = rejects(source, E::Module, D::ExpectedExpression);

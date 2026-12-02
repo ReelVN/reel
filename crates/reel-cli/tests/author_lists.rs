@@ -428,7 +428,7 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
 #[test]
 fn natural_gallery_example_source_and_asb_measure_only_the_window() {
     let checked = reel_cli::check(
-        include_str!("../../../examples/author_list_gallery/src/main.aside"),
+        include_str!("fixtures/scripts/author_list_gallery.aside"),
         "natural-gallery.aside",
     )
     .unwrap();

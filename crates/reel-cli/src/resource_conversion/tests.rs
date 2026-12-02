@@ -692,7 +692,7 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/main.aside"), "fn main() { 1 }").unwrap();
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets/chime.wav"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/assets/chime.wav"),
         root.join("resources/chime.wav"),
     )
     .unwrap();

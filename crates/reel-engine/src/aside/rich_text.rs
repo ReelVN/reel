@@ -13,6 +13,13 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         TypeHint::String,
         &[("text", TypeHint::String)],
     );
+    let rich = named("reel::types::RichText");
+    let part = TypeHint::Union(vec![TypeHint::String, rich.clone()]);
+    api.refine(
+        "reel::rich_concat",
+        rich,
+        &[("left", part.clone()), ("right", part)],
+    );
     api.types.push(NamedType::new(
         "reel::types::RichText",
         "Immutable parsed text with styled spans and reveal cues.",
@@ -55,6 +62,9 @@ aside_host::native_documentation! {
         "reel::rich";
         /// Escape plain text for literal insertion into rich markup.
         "reel::rich_escape";
+        /// Join two strings or rich text values in order. Strings are inserted
+        /// literally, while rich values retain their markup and reveal cues.
+        "reel::rich_concat";
     }
 }
 use aside_vm::{Heap, ObjectKind, Value};
@@ -135,6 +145,31 @@ pub(super) fn len(heap: &Heap, value: Value) -> Result<usize, AdapterError> {
 }
 pub(super) fn create(heap: &mut Heap, source: Value, chunk: usize) -> Result<Value, AdapterError> {
     let parsed = decode(text::read_string(heap, source, chunk)?, true)?;
+    let plain = text::alloc_string(heap, &parsed, chunk)?;
+    assemble(heap, source, plain)
+}
+
+pub(super) fn concat(
+    heap: &mut Heap,
+    values: [Value; 2],
+    chunk: usize,
+) -> Result<Value, AdapterError> {
+    let mut markup = String::new();
+    for value in values {
+        let (value, styled) = source(heap, value)?;
+        let text = text::read_string(heap, value, chunk)?;
+        let part = if styled {
+            text
+        } else {
+            text.replace('[', "[[")
+        };
+        markup
+            .try_reserve(part.len())
+            .map_err(|_| AdapterError::Allocation)?;
+        markup.push_str(&part);
+    }
+    let parsed = decode(markup, true)?;
+    let source = text::alloc_string(heap, parsed.markup().expect("parsed rich markup"), chunk)?;
     let plain = text::alloc_string(heap, &parsed, chunk)?;
     assemble(heap, source, plain)
 }

@@ -23,7 +23,7 @@ This document defines cross-module boundaries, ownership contracts, and architec
 
 Reel lets creators write visuals, dialogue, UI, stage direction, and embedded 2D games in code. Functions organize flow, nodes compose the scene, and activities express changes over time. Pages, story, and gameplay share one state, input, and lifetime model.
 
-The project entry point is `main` in `src/main.aside`. Modules group chapters, menus, character scenes, or minigames. Simple views return nodes, interactive flows return results, and stateful components expose explicit methods. Shared state flows in via arguments; components own local state. Views expose named nodes via structural types, menus return string-literal unions, and the VM checks dynamic values at function and binding boundaries.
+Builds start from `main` in `src/main.aside`. Development preview can select another module-level function that takes no required arguments. Modules group chapters, menus, character scenes, or minigames. Simple views return nodes, interactive flows return results, and stateful components expose explicit methods. Shared state flows in via arguments; components own local state. Views expose named nodes via structural types, menus return string-literal unions, and the VM checks dynamic values at function and binding boundaries.
 
 Ordinary functions can `await` dialogue, activities, and interaction results. `spawn` creates concurrent tasks; `sequence`, `parallel`, and `repeat` compose actions that run via `action.run()` and yield activity handles. A `scope` owns temporary nodes and concurrent work. A `reading` block scopes dialogue, choices, history, and reading state.
 

@@ -30,13 +30,26 @@ fn schema<T: PropertySchema>() -> Vec<PropertyDocumentation> {
         .collect()
 }
 
+fn editable_text(symbol: &str) -> bool {
+    matches!(symbol, "reel::text_input" | "reel::text_area")
+}
+
 pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
     let mut properties = registry::node_properties(symbol);
     if symbol == "reel::video" {
         properties[appearance::ImageField::Source.index()].markdown =
             "The video asset path. The property is read-only after construction.";
     }
-    properties.extend(schema::<NodeProperty>());
+    let mut shared = schema::<NodeProperty>();
+    if editable_text(symbol) {
+        shared[NodeProperty::TextGradient.index()].markdown =
+            "Editable text has no gradient. Omit this property or use null.";
+        shared[NodeProperty::WritingMode.index()].markdown =
+            "Editable text uses horizontal-tb writing mode.";
+        shared[NodeProperty::RevealFades.index()].markdown =
+            "Editable text has no reveal fades. Omit this property or use null or an empty array.";
+    }
+    properties.extend(shared);
     properties
 }
 
@@ -116,12 +129,17 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         let mut hints = property_docs
             .iter()
             .map(|doc| {
+                let ty = match (editable_text(&symbol), doc.property.name) {
+                    (true, "text_gradient") => TypeHint::Null,
+                    (true, "writing_mode") => TypeHint::StringLiteral("horizontal-tb".into()),
+                    _ => doc.property.source_type(),
+                };
                 (
                     doc.property.name,
                     if doc.property.writable {
-                        bindable(doc.property.source_type())
+                        bindable(ty)
                     } else {
-                        doc.property.source_type()
+                        ty
                     },
                 )
             })

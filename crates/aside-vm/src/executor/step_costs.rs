@@ -305,7 +305,7 @@ mod enabled {
                         ScriptPhase::Install { .. } => 6,
                         ScriptPhase::DefaultCall { .. } => 7,
                         ScriptPhase::CompactBegin => 8,
-                        ScriptPhase::Exit { .. } => 9,
+                        ScriptPhase::Exit { .. } | ScriptPhase::PropertyInput { .. } => 9,
                         ScriptPhase::ExitApply { .. } => 10,
                         ScriptPhase::Release { .. } => 11,
                         ScriptPhase::GeneratorCreate

@@ -17,17 +17,21 @@ mod effect_products;
 #[cfg(not(target_os = "vita"))]
 mod effects;
 #[cfg(not(target_os = "vita"))]
+mod resources;
+#[cfg(not(target_os = "vita"))]
 mod translations;
 
 /// Offer literal spellings from native parsers while keeping dynamic strings valid.
 pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> Vec<&'static str> {
-    use super::stage::{popup, property_values, scroll};
+    use super::stage::{flow, popup, property_values, scroll};
     match (module, export, parameter) {
-        ("reel", constructor, "blend" | "writing_mode")
+        ("reel", constructor, "blend" | "writing_mode" | "stretch" | "text_align")
             if registry::is_node_constructor(&format!("reel::{constructor}")) =>
         {
             match (constructor, parameter) {
                 (_, "blend") => property_values::BLEND_CHOICES.to_vec(),
+                (_, "stretch") => property_values::STRETCH_CHOICES.to_vec(),
+                (_, "text_align") => property_values::TEXT_ALIGN_CHOICES.to_vec(),
                 ("text_input" | "text_area", _) => {
                     property_values::WRITING_MODE_CHOICES[..1].to_vec()
                 }
@@ -35,6 +39,8 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
             }
         }
         ("reel", "popup" | "tooltip", "placement") => popup::PLACEMENT_CHOICES.to_vec(),
+        ("reel", "row" | "column", "justify") => flow::JUSTIFY_CHOICES.to_vec(),
+        ("reel", "image" | "video", "repeat") => property_values::REPEAT_CHOICES.to_vec(),
         ("reel", "scroll", "axis") => scroll::AXIS_CHOICES.to_vec(),
         ("reel", "tween", "easing") | ("reel::stage", "transition", "easing") => {
             super::activity::easing::CHOICES.to_vec()
@@ -67,7 +73,8 @@ use compile::environment;
 #[cfg(not(target_os = "vita"))]
 pub use compile::{
     ProjectSourceCompilation, SourceCompilation, compile_module, compile_project,
-    compile_project_with_progress, compile_story, compile_story_for_target,
+    compile_project_with_module_check, compile_project_with_progress, compile_story,
+    compile_story_for_target,
 };
 pub use effect_products::{
     EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation, EffectOrigin,
@@ -78,6 +85,8 @@ pub use effects::{
     CompiledEffect, EffectCompileLimits, EffectDiagnostic, EffectFunction, EffectSource,
     collect_effects, compile_effect, resolve_effect_function,
 };
+#[cfg(not(target_os = "vita"))]
+pub use resources::{ResourceLiteral, resource_literals};
 #[cfg(not(target_os = "vita"))]
 pub use translations::{
     TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
@@ -191,6 +200,7 @@ pub fn documentation() -> Vec<aside_host::NativeDocumentation> {
                 .filter(|text| !text.is_empty())
                 .or_else(|| super::narrative::documentation(&contract.symbol))
                 .or_else(|| super::activity::documentation(&contract.symbol))
+                .or_else(|| super::dispatch::documentation(&contract.symbol))
                 .or_else(|| super::scopes::documentation(&contract.symbol))
                 .or_else(|| super::checkpoint::documentation(&contract.symbol))
                 .or_else(|| super::results::documentation(&contract.symbol))

@@ -190,7 +190,7 @@ fn retired_consumers_release_conditional_skins_and_retained_derivations_can_rebi
 
 #[test]
 fn form_and_child_game_return_values_without_story_interactions() {
-    let code = include_str!("../../../../../examples/author_results/src/main.aside")
+    let code = include_str!("../../../tests/fixtures/scripts/author_results.aside")
         .replace("fn main()", "fn opening()");
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(&code, encoded);
@@ -340,7 +340,7 @@ fn null_failure_owner_retirement_and_late_waits_share_terminal_state() {
 #[test]
 fn embedded_puzzle_source_pauses_and_returns_to_dialogue() {
     let code = concat!(
-        include_str!("../../../../../examples/author_embedded_puzzle/src/main.aside"),
+        include_str!("../../../tests/fixtures/scripts/author_embedded_puzzle.aside"),
         "\nfn opening() { main(); }"
     );
     for leave in [false, true] {

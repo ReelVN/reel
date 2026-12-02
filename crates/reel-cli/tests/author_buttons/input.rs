@@ -82,7 +82,7 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
 #[test]
 fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation() {
     use reel_ui::input::*;
-    const INPUT: &str = include_str!("../../../../examples/author_input/src/main.aside");
+    const INPUT: &str = include_str!("../fixtures/scripts/author_input.aside");
     let checked = reel_cli::check(INPUT, "author_input.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
     for story in [

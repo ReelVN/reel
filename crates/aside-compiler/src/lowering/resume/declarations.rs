@@ -20,14 +20,11 @@ pub(crate) struct SourceRoot {
     key: String,
     span: TextRange,
 }
-fn target(
+fn static_target_form(
     m: &h::AnalyzedModule,
     node: h::NodeId,
-    module: bc::ModuleId,
-    globals: &[GlobalIdentity],
-    project: Option<&ProjectLinks>,
     b: &mut Budget,
-) -> Result<GlobalTarget, Box<Error>> {
+) -> Result<(), Box<Error>> {
     b.span = m.hir().node(node).span;
     if !matches!(
         m.hir().node(node).form,
@@ -43,6 +40,17 @@ fn target(
             "State and Root targets require static module declarations",
         ));
     }
+    Ok(())
+}
+fn target(
+    m: &h::AnalyzedModule,
+    node: h::NodeId,
+    module: bc::ModuleId,
+    globals: &[GlobalIdentity],
+    project: Option<&ProjectLinks>,
+    b: &mut Budget,
+) -> Result<GlobalTarget, Box<Error>> {
+    static_target_form(m, node, b)?;
     if let Some(target) = project.and_then(|p| p.node(node)) {
         return Ok(target);
     }
@@ -126,84 +134,56 @@ fn arguments(
         slots[2],
     ))
 }
-pub(crate) fn collect(
+fn state_field_keys(
     m: &h::AnalyzedModule,
-    module: bc::ModuleId,
-    globals: &[GlobalIdentity],
-    project: Option<&ProjectLinks>,
+    value: Option<h::NodeId>,
     b: &mut Budget,
-) -> Result<(Vec<SourceState>, Option<SourceRoot>), Box<Error>> {
-    let mut states = Vec::new();
-    let mut root = None;
-    let mut seen = std::collections::BTreeSet::new();
-    for statement in m.hir().children(h::NodeId(0)) {
-        let h::Form::Statement { expression, .. } = m.hir().node(statement).form else {
-            continue;
-        };
-        let Some(intrinsic @ (Intrinsic::ResumeState | Intrinsic::ResumeRoot)) =
-            m.facts()[expression.0 as usize].intrinsic
-        else {
-            continue;
-        };
-        b.span = m.hir().node(expression).span;
-        b.work(1)?;
-        seen.insert(expression.0);
-        let (value, key, third) = arguments(
-            m,
-            expression,
-            if intrinsic == Intrinsic::ResumeState {
-                Some("fields")
-            } else {
-                None
-            },
-            b,
-        )?;
-        let destination = target(m, value, module, globals, project, b)?;
-        let key = literal(m, key, b)?;
-        if intrinsic == Intrinsic::ResumeState {
-            let mut fields = Vec::new();
-            if let Some(value) = third {
-                if m.hir().node(value).kind != h::HirKind::Object {
-                    return Err(b.error(
-                        ErrorKind::Unsupported,
-                        "State fields must be a literal field-key map",
-                    ));
-                }
-                for field in m.hir().children(value) {
-                    let h::Form::Field { key, value } = m.hir().node(field).form else {
-                        return Err(b.error(
-                            ErrorKind::Unsupported,
-                            "State field-key maps do not accept spread",
-                        ));
-                    };
-                    let name = match key {
-                        h::FieldKey::Name(token) => b.string(m.hir().name(token.name.unwrap()))?,
-                        h::FieldKey::Expression(value) => literal(m, value, b)?,
-                    };
-                    let key = literal(m, value, b)?;
-                    b.push(&mut fields, (name, key))?;
-                }
-            }
-            b.push(
-                &mut states,
-                SourceState {
-                    target: destination,
-                    key,
-                    fields,
-                    span: m.hir().node(expression).span,
-                },
-            )?;
-        } else {
-            if root.is_some() {
-                return Err(b.error(ErrorKind::Unsupported, "a module can declare only one Root"));
-            }
-            root = Some(SourceRoot {
-                target: destination,
-                key,
-                span: m.hir().node(expression).span,
-            });
-        }
+) -> Result<Vec<(String, String)>, Box<Error>> {
+    let mut fields = Vec::new();
+    let Some(value) = value else {
+        return Ok(fields);
+    };
+    b.span = m.hir().node(value).span;
+    if m.hir().node(value).kind != h::HirKind::Object {
+        return Err(b.error(
+            ErrorKind::Unsupported,
+            "State fields must be a literal field-key map",
+        ));
     }
+    for field in m.hir().children(value) {
+        b.span = m.hir().node(field).span;
+        let h::Form::Field { key, value } = m.hir().node(field).form else {
+            return Err(b.error(
+                ErrorKind::Unsupported,
+                "State field-key maps do not accept spread",
+            ));
+        };
+        let name = match key {
+            h::FieldKey::Name(token) => b.string(m.hir().name(token.name.unwrap()))?,
+            h::FieldKey::Expression(value) => literal(m, value, b)?,
+        };
+        let key = literal(m, value, b)?;
+        b.push(&mut fields, (name, key))?;
+    }
+    Ok(fields)
+}
+
+fn module_markers(m: &h::AnalyzedModule) -> impl Iterator<Item = (h::NodeId, Intrinsic)> + '_ {
+    m.hir().children(h::NodeId(0)).filter_map(|statement| {
+        let h::Form::Statement { expression, .. } = m.hir().node(statement).form else {
+            return None;
+        };
+        let intrinsic = m.facts()[expression.0 as usize].intrinsic?;
+        matches!(intrinsic, Intrinsic::ResumeState | Intrinsic::ResumeRoot)
+            .then_some((expression, intrinsic))
+    })
+}
+
+fn check_placement(
+    m: &h::AnalyzedModule,
+    seen: &std::collections::BTreeSet<u32>,
+    b: &mut Budget,
+) -> Result<(), Box<Error>> {
     for (index, facts) in m.facts().iter().enumerate() {
         if matches!(
             facts.intrinsic,
@@ -217,6 +197,96 @@ pub(crate) fn collect(
             ));
         }
     }
+    Ok(())
+}
+
+struct DeclarationMarker {
+    expression: h::NodeId,
+    intrinsic: Intrinsic,
+    target: h::NodeId,
+    key: h::NodeId,
+    fields: Option<h::NodeId>,
+}
+
+fn parse_markers(
+    m: &h::AnalyzedModule,
+    b: &mut Budget,
+    mut visit: impl FnMut(DeclarationMarker, &mut Budget) -> Result<(), Box<Error>>,
+) -> Result<(), Box<Error>> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut root = false;
+    for (expression, intrinsic) in module_markers(m) {
+        b.span = m.hir().node(expression).span;
+        b.work(1)?;
+        seen.insert(expression.0);
+        let (target, key, fields) = arguments(
+            m,
+            expression,
+            (intrinsic == Intrinsic::ResumeState).then_some("fields"),
+            b,
+        )?;
+        visit(
+            DeclarationMarker {
+                expression,
+                intrinsic,
+                target,
+                key,
+                fields,
+            },
+            b,
+        )?;
+        if intrinsic == Intrinsic::ResumeRoot && std::mem::replace(&mut root, true) {
+            b.span = m.hir().node(expression).span;
+            return Err(b.error(ErrorKind::Unsupported, "a module can declare only one Root"));
+        }
+    }
+    check_placement(m, &seen, b)
+}
+
+pub(super) fn check_source(m: &h::AnalyzedModule, b: &mut Budget) -> Result<(), Box<Error>> {
+    parse_markers(m, b, |marker, b| {
+        static_target_form(m, marker.target, b)?;
+        b.span = m.hir().node(marker.key).span;
+        literal(m, marker.key, b)?;
+        state_field_keys(m, marker.fields, b)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn collect(
+    m: &h::AnalyzedModule,
+    module: bc::ModuleId,
+    globals: &[GlobalIdentity],
+    project: Option<&ProjectLinks>,
+    b: &mut Budget,
+) -> Result<(Vec<SourceState>, Option<SourceRoot>), Box<Error>> {
+    let mut states = Vec::new();
+    let mut root = None;
+    parse_markers(m, b, |marker, b| {
+        let destination = target(m, marker.target, module, globals, project, b)?;
+        b.span = m.hir().node(marker.key).span;
+        let key = literal(m, marker.key, b)?;
+        let span = m.hir().node(marker.expression).span;
+        if marker.intrinsic == Intrinsic::ResumeState {
+            let fields = state_field_keys(m, marker.fields, b)?;
+            b.push(
+                &mut states,
+                SourceState {
+                    target: destination,
+                    key,
+                    fields,
+                    span,
+                },
+            )?;
+        } else {
+            root = Some(SourceRoot {
+                target: destination,
+                key,
+                span,
+            });
+        }
+        Ok(())
+    })?;
     Ok((states, root))
 }
 fn root_state(

@@ -708,7 +708,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let storage = DirectorySaves::new(root.path(), 16 << 20);
         let checkpoint = checkpoint();
-        let png = include_bytes!("../../../examples/assets/panels.png");
+        let png = include_bytes!("../../../tests/fixtures/assets/panels.png");
         let source = SaveSlot {
             id: "chapter/一".into(),
             title: "Original chapter".into(),

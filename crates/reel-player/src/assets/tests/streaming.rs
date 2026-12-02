@@ -26,7 +26,7 @@ fn streams_reject_adapters_without_an_independent_background_reader() {
 #[test]
 fn decoder_reads_do_not_wake_an_idle_primary_io_consumer() {
     let assets = Assets::directory(AssetOptions {
-        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         input_bytes: 16,
         ..Default::default()
     });

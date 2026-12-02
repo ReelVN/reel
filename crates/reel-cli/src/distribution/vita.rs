@@ -4,7 +4,10 @@ use super::{
     read_config, relative_path, stage_export,
 };
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use std::{
     collections::BTreeMap,
     env,
@@ -15,13 +18,8 @@ use std::{
     process::Command,
 };
 
-#[derive(Deserialize)]
-struct Config<T> {
-    vita: Option<T>,
-}
-
 fn read_vita_config<T: DeserializeOwned>(project: &Path) -> io::Result<Option<T>> {
-    Ok(read_config::<Config<T>>(project)?.and_then(|config| config.vita))
+    Ok(read_config::<IgnoredAny, T>(project)?.and_then(|config| config.vita))
 }
 
 pub(super) fn script_memory_mib(project: &Path) -> io::Result<Option<NonZeroU32>> {

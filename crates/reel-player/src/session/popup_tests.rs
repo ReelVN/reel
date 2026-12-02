@@ -205,7 +205,7 @@ fn source_and_asb_inline_text_fragments_preserve_edge_space_advance() {
     }"##;
     let mut fonts = vec![reel_ui::peniko::Blob::from(
         include_bytes!(
-            "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     )];
@@ -335,7 +335,7 @@ fn source_and_asb_nonmodal_hover_popup_preserves_fixed_and_natural_anchors() {
             driver = driver.with_assets(crate::assets::Assets::directory(
                 crate::assets::AssetOptions {
                     root: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../examples/assets"),
+                        .join("../../tests/fixtures/assets"),
                     ..Default::default()
                 },
             ));
@@ -977,7 +977,7 @@ fn popup_whole_and_prepared_images_share_resources_and_retire_with_their_logical
             let ui = SessionUi::new(session()).unwrap().with_asset_options(
                 crate::assets::AssetOptions {
                     root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../examples"),
+                        .join("../../tests/fixtures"),
                     ..Default::default()
                 },
             );

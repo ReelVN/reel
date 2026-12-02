@@ -923,7 +923,7 @@ fn authored_scene_builds_loads_and_runs_without_recompilation() {
     let source = format!(
         "//{}\n{}",
         "x".repeat(8 * 1024 * 1024 + 1),
-        include_str!("../../../examples/author_stage/src/main.aside").replace(
+        include_str!("../../reel-engine/tests/fixtures/scripts/author_stage.aside").replace(
             "narrator(\"先让画面停留片刻。\");",
             &format!("narrator(\"{text}\" + \" 完整结束\");")
         )

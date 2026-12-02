@@ -1,5 +1,6 @@
 //! Contextual code completion.
 use super::*;
+use crate::workspace::uri_path;
 
 pub(super) fn argument_offset(source: &Source, offset: usize) -> usize {
     let Some(colon) = previous_completion_token(source, offset).filter(|token| {
@@ -114,9 +115,31 @@ impl Workspace {
             .offset(&source.text, position, encoding)
             .ok_or("invalid completion position")?;
         if completion_in_text(source, offset) {
-            if completion_token(source, offset).is_some_and(|token| {
+            if !completion_token(source, offset).is_some_and(|token| {
                 matches!(token.kind(), K::StringStart | K::StringText | K::StringEnd)
-            }) && let Some(module) = snapshot.module()
+            }) {
+                return Ok(Vec::new());
+            }
+            if let Some(complete) = &self.source_completion
+                && let Some(module) = snapshot.module()
+                && let Some(path) = uri_path(&source.uri)
+                && let Some((span, values)) = complete(module, &path, offset)
+            {
+                let range = source.lines.range(&source.text, span, encoding);
+                return Ok(values
+                    .into_iter()
+                    .map(|label| CompletionItem {
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                            range,
+                            new_text: format!("{label:?}"),
+                        })),
+                        label,
+                        kind: Some(CompletionItemKind::VALUE),
+                        ..Default::default()
+                    })
+                    .collect());
+            }
+            if let Some(module) = snapshot.module()
                 && let Some((callee, Some(arguments))) = call_at(module, offset)
                 && let Some(span) = quoted_argument_range(module, arguments, offset)
                 && let Some(signature) =

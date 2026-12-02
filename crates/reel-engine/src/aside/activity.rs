@@ -25,6 +25,20 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     api.refine("reel::delay", action.clone(), &[("seconds", number())]);
+    let launch = [
+        (
+            "owner",
+            aside_host::source::nullable(TypeHint::Union(vec![
+                named("reel::types::Node"),
+                named("reel::types::Scope"),
+            ])),
+        ),
+        ("paused", TypeHint::Bool),
+        ("skip", skip_type()),
+    ];
+    let mut wait_parameters = vec![("seconds", number())];
+    wait_parameters.extend_from_slice(&launch);
+    api.refine("reel::wait", activity.clone(), &wait_parameters);
     {
         use aside_host::PropertySchema;
         let fields = super::stage::NodeProperty::PROPERTIES
@@ -47,22 +61,9 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("times", aside_host::source::nullable(TypeHint::Int)),
         ],
     );
-    api.refine(
-        "reel::action::run",
-        activity.clone(),
-        &[
-            ("action", action.clone()),
-            (
-                "owner",
-                aside_host::source::nullable(TypeHint::Union(vec![
-                    named("reel::types::Node"),
-                    named("reel::types::Scope"),
-                ])),
-            ),
-            ("paused", TypeHint::Bool),
-            ("skip", skip_type()),
-        ],
-    );
+    let mut run_parameters = vec![("action", action.clone())];
+    run_parameters.extend(launch);
+    api.refine("reel::action::run", activity.clone(), &run_parameters);
     api.refine(
         "reel::clock",
         named("reel::types::Clock"),
@@ -119,10 +120,17 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 /// Publish the same controls for every producer that implements the activity protocol.
 pub(super) fn describe_controls(api: &mut aside_host::source::Api) {
     use aside_host::source::{Member, named};
-    for type_name in ["Activity", "Clock", "Playback", "ParticleActivity"] {
+    for type_name in [
+        "Activity",
+        "Clock",
+        "Playback",
+        "AudioPlayback",
+        "ParticleActivity",
+    ] {
         let owner = format!("reel::types::{type_name}");
         let members = ["pause", "resume", "stop", "finish"]
             .into_iter()
+            .filter(|&name| type_name != "AudioPlayback" || name != "stop")
             .map(|name| {
                 Member::method(
                     api.native(&format!("reel::activity::{name}"))
@@ -150,6 +158,10 @@ aside_host::native_documentation! {
         /// Describe a wait of nonnegative seconds. Compose it with `sequence` or
         /// `parallel`, then start it with `run`.
         "reel::delay";
+        /// Start a timed activity. Use `await wait(seconds)` to wait for it.
+        /// Owner, paused state, and fast-forward policy behave as in `Action.run`.
+        /// Use `delay` when composing an action with `sequence` or `parallel`.
+        "reel::wait";
         /// Describe actions played in argument order. The returned description can be
         /// started repeatedly; each run owns its execution state.
         "reel::sequence";

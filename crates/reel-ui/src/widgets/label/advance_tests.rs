@@ -15,7 +15,7 @@ fn contexts() -> (FontContext, LayoutContext<BrushIndex>, String) {
     } else {
         Blob::from(
             include_bytes!(
-                "../../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+                "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
             )
             .to_vec(),
         )

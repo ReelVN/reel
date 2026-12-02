@@ -32,6 +32,16 @@ pub(in crate::aside) enum GridField {
     #[aside(name = "row_gap", ty = Any, doc_type = aside_host::source::nullable(aside_host::source::number()), default = null, validate = validate_dimension, animatable)]
     RowGap,
 }
+text::word_options! {
+    JUSTIFY_CHOICES, justify_word -> Justify {
+        b"start" => Justify::Start,
+        b"center" => Justify::Center,
+        b"end" => Justify::End,
+        b"space_between" => Justify::SpaceBetween,
+        b"space_around" => Justify::SpaceAround,
+        b"space_evenly" => Justify::SpaceEvenly,
+    }
+}
 fn justify(heap: &Heap, value: Value) -> Result<Justify, HeapError> {
     let info = heap.info(value)?;
     if info.kind != ObjectKind::String || info.len > 13 {
@@ -39,15 +49,7 @@ fn justify(heap: &Heap, value: Value) -> Result<Justify, HeapError> {
     }
     let mut bytes = [0; 13];
     heap.read_bytes(value, 0, &mut bytes[..info.len as usize])?;
-    match &bytes[..info.len as usize] {
-        b"start" => Ok(Justify::Start),
-        b"center" => Ok(Justify::Center),
-        b"end" => Ok(Justify::End),
-        b"space_between" => Ok(Justify::SpaceBetween),
-        b"space_around" => Ok(Justify::SpaceAround),
-        b"space_evenly" => Ok(Justify::SpaceEvenly),
-        _ => Err(HeapError::TypeMismatch),
-    }
+    justify_word(&bytes[..info.len as usize]).ok_or(HeapError::TypeMismatch)
 }
 fn validate_justify(heap: &Heap, value: Value) -> Result<(), HeapError> {
     justify(heap, value).map(|_| ())

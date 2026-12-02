@@ -475,7 +475,7 @@ mod tests {
     }
     #[test]
     fn unknown_length_seek_past_eof_scans_once_and_publishes_actual_end() {
-        let bytes = include_bytes!("../../../../examples/assets/chime.wav").to_vec();
+        let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav").to_vec();
         let decoder =
             SymphoniaDecoder::from_reader(std::io::Cursor::new(bytes.clone()), bytes.len() as u64)
                 .unwrap();

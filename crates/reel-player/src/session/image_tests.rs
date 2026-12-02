@@ -47,7 +47,7 @@ fn main() {
 
 fn fixture() -> (AsideSessionUi, PresentationBridge, WidgetId, Receiver<()>) {
     fixture_with_assets(crate::assets::Assets::directory(AssetOptions {
-        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         ..Default::default()
     }))
 }
@@ -471,7 +471,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, descriptor.encode_payload(raw).unwrap()).unwrap();
         let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/assets/panels.png");
+            .join("../../tests/fixtures/assets/panels.png");
         std::fs::copy(image, directory.join("noise.png")).unwrap();
         let mut stage = Stage::default();
         let effect = |value: f32| {

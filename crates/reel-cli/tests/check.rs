@@ -44,6 +44,91 @@ fn check_never_executes_an_infinite_loop_and_writes_no_artifacts() {
 }
 
 #[test]
+fn check_rejects_unknown_distribution_sections() {
+    let case = Case::new();
+    let config = case.dir.path().join("distribution.toml");
+    let source = b"fn main() {}";
+    fs::write(&config, "[desktop]\n[vita]\n").unwrap();
+    assert!(case.run(source, "json").status.success());
+    fs::write(config, "[deskop]\n").unwrap();
+    let output = case.run(source, "json");
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stage"], "distribution");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("deskop")
+    );
+}
+
+#[test]
+fn literal_resource_warnings_use_target_overlays_and_canonical_calls() {
+    let case = Case::new();
+    for (file, bytes) in [
+        ("resources/@vita/art/vita.png", "vita"),
+        ("resources/font/body.ttf", "font"),
+        (
+            "src/main.aside",
+            r#"
+use reel::image as picture;
+use reel::build::target;
+fn unrelated(path: string) {}
+fn main() {
+    game.configure(fonts: ["font/body.ttf", "font/missing.ttf"]);
+    if target == "vita" {
+        let cover = picture("art/vita.png");
+        let preview = video(source: "movies/missing.mp4");
+    } else {
+        let cover = picture("art/windows.png");
+    }
+    unrelated("not-a-resource.png");
+    let runtime_path = "runtime.png";
+    let cover = picture(runtime_path);
+    let sound = audio.play("sound/missing.ogg");
+}
+"#,
+        ),
+    ] {
+        let path = case.dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
+        .current_dir(case.dir.path())
+        .args(["check", "--resource-target", "vita", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "verified");
+    let warnings = report["diagnostics"].as_array().unwrap();
+    let mut messages = warnings
+        .iter()
+        .map(|warning| {
+            assert_eq!(warning["source"], "src/main.aside");
+            assert_eq!(warning["severity"], "warning");
+            assert!(warning["range"]["start"]["line"].is_number());
+            warning["message"].as_str().unwrap()
+        })
+        .collect::<Vec<_>>();
+    messages.sort_unstable();
+    assert_eq!(
+        messages,
+        [
+            "resource \"font/missing.ttf\" was not found for target \"vita\"",
+            "resource \"movies/missing.mp4\" was not found for target \"vita\"",
+            "resource \"sound/missing.ogg\" was not found for target \"vita\"",
+        ]
+    );
+}
+
+#[test]
 fn machine_and_human_failures_locate_the_original_source() {
     let case = Case::new();
     let source = "let 中文 = 1;\r\nmissing();";

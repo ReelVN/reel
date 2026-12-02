@@ -537,7 +537,7 @@ fn cached_old_drawing_requests_no_glyph_raster_or_atlas_work() {
     let pool = f::pool();
     let font = Blob::from(
         include_bytes!(
-            "../../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );

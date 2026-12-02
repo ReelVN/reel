@@ -56,7 +56,7 @@ fn wheel(y: f64) -> PointerEvent {
 
 #[test]
 fn source_and_asb_long_choices_scroll_without_activating_the_dragged_button() {
-    let source = include_str!("../../../examples/author_scroll/src/main.aside");
+    let source = include_str!("fixtures/scripts/author_scroll.aside");
     let checked = reel_cli::check(source, "author_scroll.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
     for story in [

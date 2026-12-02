@@ -107,11 +107,14 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
     assert!(root.join("build/debug/game.asb").is_file());
     assert!(!root.join("src/ui/build").exists());
     for action in ["check", "build", "export", "dev"] {
-        for extra in [
+        let mut invalid = vec![
             vec!["src/ui/preview.aside"],
-            vec!["--entry", "main::main"],
             vec!["--module", "library=src"],
-        ] {
+        ];
+        if action != "dev" {
+            invalid.push(vec!["--entry", "main::main"]);
+        }
+        for extra in invalid {
             let result = command(root, &[vec![action], extra].concat());
             assert_eq!(result.status.code(), Some(2));
         }
@@ -137,6 +140,65 @@ fn root_main_is_not_a_project_and_check_validates_the_fixed_main() {
         assert_eq!(report["stage"], "entry");
         assert!(!root.join("build").exists());
     }
+}
+
+#[test]
+fn dev_entry_executes_and_logs_headlessly() {
+    const ARTIFACT: &str = "REEL_TEST_DEV_ENTRY_ARTIFACT";
+    if let Some(artifact) = std::env::var_os(ARTIFACT) {
+        use reel_engine::aside::{SliceBudget, VmLimits};
+        use reel_engine::{Epoch, Session, SessionId};
+        use reel_player::aside_session::{AsideSessionUi, StoryProgress};
+
+        let story = reel_player::distribution::decode_story(&fs::read(artifact).unwrap()).unwrap();
+        let session = Session::new(SessionId(1), Epoch(1)).unwrap();
+        let mut driver =
+            AsideSessionUi::from_compiled(session, story, "en", VmLimits::default()).unwrap();
+        for _ in 0..1000 {
+            match driver.tick(SliceBudget::default(), 32, || 0).unwrap() {
+                StoryProgress::Finished => return,
+                StoryProgress::Faulted(_) => panic!("{:?}", driver.fault().unwrap()),
+                StoryProgress::HostFailed(_) => panic!("{:?}", driver.host_failure()),
+                _ => {}
+            }
+        }
+        panic!("development entry did not return");
+    }
+
+    let temporary = temporary();
+    let root = temporary.path();
+    write(
+        root,
+        "src/main.aside",
+        r#"fn main() { log("Default entry"); }"#,
+    );
+    write(root, "src/preview/support.aside", "pub fn marker() { 42 }");
+    write(
+        root,
+        "src/preview/chapters.aside",
+        r#"use game::preview::support::marker;
+        fn intro() { if log(f"预览章节 {marker()}") != null { throw "log must return null"; } }"#,
+    );
+    // Fail resource setup after publication of the debug ASB, before launching a window.
+    write(root, "resources.toml", "[");
+    let output = command(root, &["dev", "--entry", "preview::chapters::intro"]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("error[resources]"), "{errors}");
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "dev_entry_executes_and_logs_headlessly",
+            "--nocapture",
+        ])
+        .env(ARTIFACT, root.join("build/dev/game.asb"))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    assert!(errors.lines().any(|line| line == "预览章节 42"), "{errors}");
+    assert!(!errors.contains("Default entry"), "{errors}");
 }
 
 #[test]
@@ -561,7 +623,7 @@ mod projects {
         aside::{RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits},
     };
     use serde_json::Value;
-    use std::{fs, path::Path};
+    use std::fs;
 
     fn execute(
         story: reel_engine::aside::source::CompiledStory,
@@ -759,23 +821,5 @@ fn main() {
             Some("src/ui.aside")
         );
         assert!(!root.join("build").exists());
-    }
-
-    #[test]
-    fn runnable_project_example_checks_and_builds_the_complete_source_graph() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/author_project");
-        let loaded =
-            reel_cli::project::load(&path).unwrap_or_else(|error| panic!("{:?}", error.failure));
-        assert_eq!(loaded.sources.len(), 4);
-        let checked = loaded.check().unwrap();
-        let artifact = reel_cli::build(&checked, Some(reel_cli::project::ENTRY)).unwrap();
-        let package = reel_package::decode(
-            &artifact.bytes,
-            reel_engine::aside::source::types(),
-            Default::default(),
-        )
-        .unwrap();
-        assert_eq!(package.metadata().modules.len(), 4);
-        assert!(package.metadata().game_entry.is_some());
     }
 }

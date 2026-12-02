@@ -183,6 +183,9 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                     Some(bc::Const::Bool(true)),
                 ),
                 ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
+                ("voice", BuiltinType::Any, Some(bc::Const::Null)),
+                ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
+                ("portrait", BuiltinType::Any, Some(bc::Const::Null)),
             ],
             Effects::ALL.0,
         ),
@@ -1000,6 +1003,16 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         ),
         ("delay", vec![parameter("seconds", None)], false),
         (
+            "wait",
+            vec![
+                parameter("seconds", None),
+                parameter("owner", Some(bc::Const::Null)),
+                parameter("paused", Some(bc::Const::Bool(false))),
+                parameter("skip", Some(bc::Const::Utf8("keep".into()))),
+            ],
+            false,
+        ),
+        (
             "clock",
             vec![
                 parameter("interval", Some(bc::Const::Int(1))),
@@ -1139,6 +1152,21 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         standard_derived_commit: false,
         read_only_leaf: None,
         rest: None,
+        symbol: "reel::log".into(),
+        abi_version: 1,
+        parameters: vec![NativeParameter {
+            name: "text".into(),
+            ty: BuiltinType::String,
+            default: None,
+        }],
+        result: BuiltinType::Null,
+        effects: Effects(Effects::HOST),
+        required_capabilities: vec![],
+    });
+    contracts.push(NativeContract {
+        standard_derived_commit: false,
+        read_only_leaf: None,
+        rest: None,
         symbol: "reel::rich".into(),
         abi_version: 1,
         parameters: vec![parameter("markup", None)],
@@ -1154,6 +1182,17 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         abi_version: 1,
         parameters: vec![parameter("text", None)],
         result: BuiltinType::String,
+        effects: Effects(Effects::ALLOCATE),
+        required_capabilities: vec![],
+    });
+    contracts.push(NativeContract {
+        standard_derived_commit: false,
+        read_only_leaf: None,
+        rest: None,
+        symbol: "reel::rich_concat".into(),
+        abi_version: 1,
+        parameters: vec![parameter("left", None), parameter("right", None)],
+        result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE),
         required_capabilities: vec![],
     });

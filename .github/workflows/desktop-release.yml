@@ -76,7 +76,7 @@ jobs:
           & $reel --version
           & (Join-Path $binaries "reel-lsp$suffix") --version
 
-          Push-Location examples/function_values
+          Push-Location crates/reel-cli/tests/fixtures/projects/function_values
           try {
             & $reel check
           } finally {

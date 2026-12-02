@@ -347,7 +347,7 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
     }
     let mut driver = AsideSessionUi::from_source(
         session(),
-        include_str!("../../../../examples/author_stage/src/main.aside"),
+        include_str!("../../../reel-engine/tests/fixtures/scripts/author_stage.aside"),
         "main",
         1,
         "main",

@@ -15,6 +15,6 @@ pub use document::DocumentAnalysis;
 pub use host::{
     HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation, HostMember,
     NamedType, ParameterDefault, PropertyParameterGroup, ServerOptions, SourceAnalysis,
-    SourceCompletions, SourceFeatures, SourceHover, SourceRootQuery,
+    SourceCompletion, SourceCompletions, SourceFeatures, SourceHover, SourceRootQuery,
 };
 pub use server::{run_connection, run_stdio};

@@ -49,16 +49,28 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
         let direct = text(rich("[ruby=ほし]星[/ruby]空"), writing_mode: "vertical-rl");
         let bound = text("bound", writing_mode: bind(state.mode));
         let derived = text("derived", writing_mode: derive(|| state.mode));
-        let input = text_input(value: "editable");
+        let input = text_input(value: "editable", writing_mode: "horizontal-tb",
+            text_gradient: null, reveal_fades: []);
         let area = text_area(value: "editable\narea");
         let mut rejected = 0;
-        try { let _ = text("bad", writing_mode: "sideways"); } catch error { rejected += 1; }
+        try { let _ = text("bad", writing_mode: "sideways"); } catch error {
+            if error.details != "writing_mode must be horizontal-tb, vertical-rl or vertical-lr" { throw; }
+            rejected += 1;
+        }
+        try { let _ = text("bad", text_align: "middle"); } catch error {
+            if error.details != "text_align must be start, end, left, right, center or justify" { throw; }
+            rejected += 1;
+        }
+        try { let _ = text("bad", text_fit: "expand"); } catch error {
+            if error.details != "text_fit must be none or shrink" { throw; }
+            rejected += 1;
+        }
         try { direct.writing_mode = dynamic(0); } catch error { rejected += 1; }
-        try { let _ = text_input(writing_mode: "vertical-rl"); } catch error { rejected += 1; }
-        try { let _ = text_area(writing_mode: "vertical-lr"); } catch error { rejected += 1; }
+        try { let _ = text_input(writing_mode: dynamic("vertical-rl")); } catch error { rejected += 1; }
+        try { let _ = text_area(writing_mode: dynamic("vertical-lr")); } catch error { rejected += 1; }
         try { input.writing_mode = "vertical-rl"; } catch error { rejected += 1; }
         try { area.with(writing_mode: "vertical-lr"); } catch error { rejected += 1; }
-        if rejected != 6 || input.writing_mode != "horizontal-tb" || area.writing_mode != "horizontal-tb" {
+        if rejected != 8 || input.writing_mode != "horizontal-tb" || area.writing_mode != "horizontal-tb" {
             throw "writing mode validation and rollback";
         }
         stage.replace(column {

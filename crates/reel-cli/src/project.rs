@@ -146,13 +146,64 @@ impl Loaded {
         target: &ResourceTarget,
         progress: &mut dyn FnMut(aside_compiler::Progress),
     ) -> Result<Checked, Failure> {
-        let mut checked = super::check_sources_with_progress(
+        self.check_preview_with_progress(target, ENTRY, progress)
+    }
+
+    /// Compile the preview's source graph and require its selected entry.
+    pub fn check_preview_with_progress(
+        &self,
+        target: &ResourceTarget,
+        entry: &str,
+        progress: &mut dyn FnMut(aside_compiler::Progress),
+    ) -> Result<Checked, Failure> {
+        self.check_with_module_check(target, entry, progress, &mut |_, _| {})
+    }
+
+    /// Check literal asset paths against the same source overlays as development playback.
+    pub fn check_resource_literals_with_progress(
+        &self,
+        target: &ResourceTarget,
+        progress: &mut dyn FnMut(aside_compiler::Progress),
+    ) -> Result<(Checked, Vec<crate::ReportedDiagnostic>), Failure> {
+        let resources = target.clone().directory(self.assets());
+        let mut checked_paths = std::collections::HashMap::new();
+        let mut warnings = Vec::new();
+        let checked =
+            self.check_with_module_check(target, ENTRY, progress, &mut |module, selected| {
+                for diagnostic in crate::resource_files::literal_warnings(
+                    module,
+                    selected,
+                    target,
+                    &resources,
+                    &mut checked_paths,
+                ) {
+                    warnings.push(crate::ReportedDiagnostic {
+                        source: Some(module.source_path().into()),
+                        diagnostic,
+                    });
+                }
+            })?;
+        Ok((checked, warnings))
+    }
+
+    fn check_with_module_check(
+        &self,
+        target: &ResourceTarget,
+        entry: &str,
+        progress: &mut dyn FnMut(aside_compiler::Progress),
+        check: &mut dyn FnMut(
+            aside_compiler::editor::EditorModule<'_>,
+            &aside_compiler::lowering::BranchSelection,
+        ),
+    ) -> Result<Checked, Failure> {
+        let mut checked = super::check_sources_with_module_check(
             &self.sources,
             &self.aliases,
             target.as_str(),
             progress,
+            check,
         )?;
-        super::artifact::select_entry(&checked, Some(ENTRY))?;
+        super::artifact::select_entry(&checked, Some(entry))?;
         checked.visual_resources = Some(target.clone().directory(self.assets()));
         Ok(checked)
     }
@@ -164,6 +215,23 @@ pub fn load(input: &Path) -> Result<Loaded, LoadError> {
 /// Run the same pipeline while reporting completed stages and modules.
 pub fn load_with_progress(
     input: &Path,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+) -> Result<Loaded, LoadError> {
+    load_project(input, None, progress)
+}
+
+/// Load the project and the selected development entry's module and imports.
+pub fn load_preview_with_progress(
+    input: &Path,
+    entry: &str,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+) -> Result<Loaded, LoadError> {
+    load_project(input, Some(entry), progress)
+}
+
+fn load_project(
+    input: &Path,
+    preview: Option<&str>,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Loaded, LoadError> {
     progress(aside_compiler::Progress {
@@ -209,6 +277,17 @@ pub fn load_with_progress(
     let mut aliases = BTreeMap::from([("game::main".into(), "main".into())]);
     let mut first = Some(source);
     let mut pending = VecDeque::from([(vec!["main".into()], None::<(String, TextRange)>)]);
+    if let Some((module, _)) = preview.and_then(super::artifact::entry_parts)
+        && !matches!(module, "main" | "game::main")
+    {
+        let mut path = module.split("::").map(str::to_owned).collect::<Vec<_>>();
+        if path.first().is_some_and(|part| part != "game") {
+            path.insert(0, "game".into());
+        }
+        if module_file(&path, &root, &input).is_some_and(|file| file.is_file()) {
+            pending.push_back((path, None));
+        }
+    }
     let mut sources = Vec::new();
     let mut files = Vec::new();
     let mut loaded = BTreeMap::<PathBuf, String>::new();

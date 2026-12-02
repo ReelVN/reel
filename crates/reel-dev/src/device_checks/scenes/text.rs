@@ -18,7 +18,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 pub(super) const LINE: &str =
     "A quiet evening brings new stories, familiar voices, and time to listen.";
 const FONT: &[u8] = include_bytes!(
-    "../../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+    "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
 );
 
 pub(super) struct TextScene {

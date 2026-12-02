@@ -7,7 +7,7 @@ fn picture_prediction_follows_a_finite_activity_wait() {
     let (mut session, mut vm) = models::prepared(
         r#"fn opening() {
             stage.replace(stack());
-            await delay(0.25).run();
+            await wait(0.25);
             stage.replace(image("next.png"));
             narrator("ready");
         }"#,
@@ -1159,7 +1159,7 @@ fn camera_source_asb_binding_animation_takeover_and_retirement() {
 
 #[test]
 fn camera_public_example_executes_source_and_asb() {
-    let source = include_str!("../../../../../examples/author_camera/src/main.aside")
+    let source = include_str!("../../../tests/fixtures/scripts/author_camera.aside")
         .replace("fn main()", "fn opening()");
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(&source, encoded);

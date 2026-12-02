@@ -54,6 +54,28 @@ fn drive(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
+fn invalid_dynamic_image_fit_reports_choices_and_preserves_the_property() {
+    let code = r#"use std::core;
+    fn dynamic(value) { value }
+    fn opening() {
+        let card = image("still.png", fit: "cover");
+        let mut rejected = false;
+        try { card.fit = dynamic("fill"); } catch error {
+            if error.details != "image fit requires contain, cover or stretch"
+                || core.error_info().code != "Type" { throw; }
+            rejected = true;
+        }
+        if !rejected || card.fit != "cover" { throw "invalid image fit changed the node"; }
+        card.fit = "stretch";
+        if card.fit != "stretch" { throw "valid image fit was rejected"; }
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        models::drive(&mut vm, &mut session, true);
+    }
+}
+
+#[test]
 fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
     use reel_ui::kurbo::Rect;
     let code = r#"fn opening() {

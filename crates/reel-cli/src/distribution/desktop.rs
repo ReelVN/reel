@@ -2,7 +2,7 @@
 use super::{Exported, read_config, relative_path};
 use crate::input::read_optional;
 use image::{DynamicImage, ImageFormat, ImageReader};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::{
     env, fs,
     io::{self, Write},
@@ -118,11 +118,6 @@ pub(crate) fn data_directory(executable: &Path) -> io::Result<PathBuf> {
 }
 
 #[derive(Deserialize)]
-struct ProjectDistribution {
-    desktop: Option<DesktopConfig>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DesktopConfig {
     id: String,
@@ -138,7 +133,8 @@ pub(super) struct Release {
 
 impl Release {
     pub(super) fn read(project: &Path, target: Target) -> io::Result<Option<Self>> {
-        let Some(config) = read_config::<ProjectDistribution>(project)?.and_then(|c| c.desktop)
+        let Some(config) =
+            read_config::<DesktopConfig, IgnoredAny>(project)?.and_then(|c| c.desktop)
         else {
             return Ok(None);
         };

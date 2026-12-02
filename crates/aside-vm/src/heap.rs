@@ -194,6 +194,9 @@ pub enum HeapError {
     AlreadyInitialized,
     ReadOnly,
     TypeMismatch,
+    /// A host property failed validation with an author-facing explanation.
+    /// Script writes can retain up to 64 UTF-8 bytes of detail on a Type fault.
+    PropertyInput(&'static str),
     InvalidRangeCursor,
     AllocationFailure,
     HeapUnavailable,

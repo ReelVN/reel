@@ -1073,7 +1073,7 @@ fn mixed_prepared_background_keeps_particle_sprite_and_rejects_tiled_sprite() {
     stage.replace(root).unwrap();
     let mut view = StageView::capture(&stage);
     let mut images = crate::images::Images::new(Assets::directory(AssetOptions {
-        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         ..Default::default()
     }));
     let (send, receive) = std::sync::mpsc::channel();

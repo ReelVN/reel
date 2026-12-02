@@ -42,6 +42,6 @@ Effects declared in the snippet use the same WGSL preparation as desktop export.
 
 Use the generated module's `WebAnalysis` from a Web Worker for editor queries. Call `setSource(source)` before requesting `completion(line, character)`, `hover(line, character)`, or `diagnostics()`. Queries return JSON in LSP format with zero-based UTF-16 positions. The analysis runs on the current snippet and can start without a canvas or WebGPU.
 
-For a runnable editor example, copy [`web/example.html`](web/example.html) into the bundle directory and put the font and its `OFL.txt` in the bundle's `assets/` subdirectory. The browser preview covers source snippets and supplied image/font assets. Find the font and license in [the arcade example](../../examples/author_arcade/resources/fonts).
+For a runnable editor example, copy [`web/example.html`](web/example.html) into the bundle directory and put the font and its `OFL.txt` in the bundle's `assets/` subdirectory. The browser preview covers source snippets and supplied image/font assets. Find the font and license in [the test fixtures](../../tests/fixtures/fonts/atkinson-hyperlegible).
 
 Use the native player to test audio, video and persistent saves.

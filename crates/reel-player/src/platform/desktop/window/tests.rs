@@ -883,7 +883,7 @@ fn main() {{
     let options = PlayerOptions {
         logical_size: initial_size,
         assets: crate::assets::AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         },
         ..Default::default()

@@ -1,13 +1,100 @@
 //! Author-side inventories for conversion and distribution.
+use aside_compiler::{Diagnostic, editor::EditorModule, lowering::BranchSelection};
+use reel_engine::aside::source::resource_literals;
 use reel_package::{
     distribution::relative_path,
-    resource_target::{ResourceTarget, validate_logical_path},
+    resource_target::{ResourceDirectory, ResourceTarget, validate_logical_path},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
 };
+
+pub(crate) fn literal_warnings(
+    module: EditorModule<'_>,
+    selected: &BranchSelection,
+    target: &ResourceTarget,
+    resources: &ResourceDirectory,
+    checked: &mut HashMap<String, bool>,
+) -> Vec<Diagnostic> {
+    resource_literals(module, Some(selected))
+        .filter_map(|literal| {
+            if literal.path.is_empty() {
+                return None;
+            }
+            let missing = if let Some(&missing) = checked.get(&literal.path) {
+                missing
+            } else {
+                let missing = match resources.resolve(&literal.path).and_then(fs::metadata) {
+                    Ok(file) => !file.is_file(),
+                    Err(error) => matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::InvalidInput
+                    ),
+                };
+                if checked.len() < 4096 {
+                    checked.insert(literal.path.clone(), missing);
+                }
+                missing
+            };
+            missing.then(|| literal.missing(target.as_str()))
+        })
+        .collect()
+}
+
+/// Browse only the typed directory in the effective source roots. Completion
+/// encodes the folder prefix as part of the logical resource path.
+pub(crate) fn complete_path(root: &Path, target: &ResourceTarget, prefix: &str) -> Vec<String> {
+    let (folder, name) = prefix.rsplit_once('/').unwrap_or(("", prefix));
+    if prefix.starts_with('/') || (!folder.is_empty() && validate_logical_path(folder).is_err()) {
+        return Vec::new();
+    }
+    let directories = target
+        .overlays()
+        .map(|overlay| root.join(format!("@{overlay}")));
+    let mut matches = BTreeSet::new();
+    for directory in directories.chain(std::iter::once(root.to_owned())) {
+        let Ok(entries) = fs::read_dir(directory.join(folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(filename) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !filename.starts_with(name) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !(kind.is_file() || kind.is_dir())
+                || (kind.is_dir() && folder.is_empty() && filename.starts_with('@'))
+            {
+                continue;
+            }
+            let path = if folder.is_empty() {
+                filename
+            } else {
+                format!("{folder}/{filename}")
+            };
+            if validate_logical_path(&path).is_err() {
+                continue;
+            }
+            matches.insert(if kind.is_dir() {
+                format!("{path}/")
+            } else {
+                path
+            });
+            if matches.len() > 100 {
+                matches.pop_last();
+            }
+        }
+    }
+    matches.into_iter().collect()
+}
 
 fn visit_files(
     root: &Path,

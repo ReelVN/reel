@@ -61,7 +61,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     let pool = r01_fixture::pool();
     let font = Blob::from(
         include_bytes!(
-            "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );

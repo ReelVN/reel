@@ -60,7 +60,7 @@ impl Output {
 }
 fn rig() -> (MediaPlayer, Output) {
     rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         MediaOptions::default(),
     )
 }
@@ -181,7 +181,7 @@ fn ready_intro_waits_for_explicit_batch_and_blocked_successor() {
         };
         let pool = BudgetPool::new(BudgetCategory::CpuInput, limits);
         let mut io = MemoryAssetIo::new(limits, limits, wake.clone());
-        let bytes = include_bytes!("../../../../examples/assets/chime.wav");
+        let bytes = include_bytes!("../../../../tests/fixtures/assets/chime.wav");
         for source in ["assets/chime.wav", "slow.wav"] {
             io.insert_asset(
                 ResourceVersion {
@@ -429,7 +429,7 @@ fn external_long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
 
 fn queue_restore(options: MediaOptions) {
     let ms = Duration::from_millis;
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let (mut player, output) = rig_at(root.clone(), options.clone());
     let mut intro = request(false);
     intro.group = AudioGroup::Voice;
@@ -549,7 +549,7 @@ fn queue_restore(options: MediaOptions) {
 #[test]
 fn queue_capacity_rejection_keeps_original_and_missing_successor_fails_it_once() {
     let (mut player, output) = rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         MediaOptions {
             mixer: MixerLimits {
                 max_sounds: 2,

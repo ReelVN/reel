@@ -24,6 +24,9 @@ aside_host::native_documentation! {
         "reel::character::line";
         /// Present an array of character line values as one dialogue interaction.
         /// All lines share reveal and advance; `wait: false` returns its speech handle.
+        /// `voice` and `voice_volume` follow the single-line dialogue rules and play once
+        /// for the whole group. The first retained history line holds the voice paths and
+        /// the optional plain-data `portrait`.
         /// For a resumable group composed by script calls, use `wait: false` and
         /// call `speech.wait()` in a declared flow to save the active group's wait.
         /// Use the observable dialogue lines to construct the visual arrangement.

@@ -22,14 +22,22 @@ pub struct Cache {
     tool_identity: blake3::Hash,
     key: String,
     target: String,
+    entry: String,
 }
 
-fn fingerprint(root: &Path, tool_identity: blake3::Hash, target: &str) -> io::Result<String> {
+fn fingerprint(
+    root: &Path,
+    tool_identity: blake3::Hash,
+    target: &str,
+    entry: &str,
+) -> io::Result<String> {
     let files = project::source_files(root)?;
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Reel development cache v1\0");
-    hash.update(&(target.len() as u64).to_le_bytes());
-    hash.update(target.as_bytes());
+    hash.update(b"Reel development cache v2\0");
+    for part in [target, entry] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
     hash.update(tool_identity.as_bytes());
     for file in files {
         let name = file
@@ -51,19 +59,20 @@ impl Cache {
     }
 
     /// Fingerprint source contents and the running tool without parsing the project.
-    pub fn probe(directory: &Path, target: &str) -> io::Result<Self> {
-        Self::with_tool(directory, &std::env::current_exe()?, target)
+    pub fn probe(directory: &Path, target: &str, entry: &str) -> io::Result<Self> {
+        Self::with_tool(directory, &std::env::current_exe()?, target, entry)
     }
 
-    fn with_tool(directory: &Path, tool: &Path, target: &str) -> io::Result<Self> {
+    fn with_tool(directory: &Path, tool: &Path, target: &str, entry: &str) -> io::Result<Self> {
         let root = project::locate(directory)?.root;
         let tool_identity = hash_file(tool)?;
-        let key = fingerprint(&root, tool_identity, target)?;
+        let key = fingerprint(&root, tool_identity, target, entry)?;
         Ok(Self {
             root,
             tool_identity,
             key,
             target: target.into(),
+            entry: entry.into(),
         })
     }
 
@@ -91,10 +100,10 @@ impl Cache {
     /// Publish a debug ASB and its catalog index after successful compilation.
     /// A source edit during compilation leaves the previous cache untouched.
     pub fn store(&self, checked: &Checked) -> io::Result<()> {
-        if fingerprint(&self.root, self.tool_identity, &self.target)? != self.key {
+        if fingerprint(&self.root, self.tool_identity, &self.target, &self.entry)? != self.key {
             return Ok(());
         }
-        let artifact = artifact::build(checked, Some(project::ENTRY))
+        let artifact = artifact::build(checked, Some(&self.entry))
             .map_err(|error| io::Error::other(format!("{:?}", error)))?;
         let directory = self.root.join("build/dev");
         fs::create_dir_all(&directory)?;
@@ -126,7 +135,7 @@ mod tests {
         fs::create_dir(dir.path().join("resources")).unwrap();
         fs::write(
             dir.path().join("src/main.aside"),
-            "fn main() { tr(\"Source\", {en: \"Translated\"}) }",
+            "fn main() { tr(\"Source\", {en: \"Translated\"}) } fn preview() { 42 }",
         )
         .unwrap();
         let tool = dir.path().join("reel-tool");
@@ -144,7 +153,8 @@ mod tests {
     #[test]
     fn cached_story_keeps_program_source_maps_and_inline_languages() {
         let (dir, tool) = fixture();
-        let cache = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
+        let cache =
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY).unwrap();
         assert!(cache.read().is_none());
         let checked = checked(dir.path());
         cache.store(&checked).unwrap();
@@ -167,10 +177,17 @@ mod tests {
             "new live resource",
         )
         .unwrap();
-        let next = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
+        let next =
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY).unwrap();
         assert_eq!(next.key, cache.key);
         assert!(next.read().is_some());
-        let other = Cache::with_tool(dir.path(), &tool, "vita").unwrap();
+        let preview =
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, "main::preview").unwrap();
+        assert!(preview.read().is_none());
+        preview.store(&checked).unwrap();
+        assert_ne!(preview.read().unwrap().entry, cached.entry);
+        assert!(next.read().is_none());
+        let other = Cache::with_tool(dir.path(), &tool, "vita", project::ENTRY).unwrap();
         assert_ne!(other.key, cache.key);
         assert!(other.read().is_none());
     }
@@ -178,7 +195,8 @@ mod tests {
     #[test]
     fn source_and_tool_changes_invalidate_cache_while_partial_writes_rebuild() {
         let (dir, tool) = fixture();
-        let cache = Cache::with_tool(dir.path(), &tool, std::env::consts::OS).unwrap();
+        let cache =
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY).unwrap();
         let original = checked(dir.path());
         cache.store(&original).unwrap();
         let main = dir.path().join("src/main.aside");
@@ -192,7 +210,7 @@ mod tests {
             .set_times(fs::FileTimes::new().set_modified(modified))
             .unwrap();
         assert!(
-            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY)
                 .unwrap()
                 .read()
                 .is_none()
@@ -201,21 +219,21 @@ mod tests {
         let added = dir.path().join("src/added.aside");
         fs::write(&added, "pub fn f() { 1 }").unwrap();
         assert!(
-            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY)
                 .unwrap()
                 .read()
                 .is_none()
         );
         fs::remove_file(added).unwrap();
         assert!(
-            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY)
                 .unwrap()
                 .read()
                 .is_some()
         );
         fs::write(&tool, "compiler two").unwrap();
         assert!(
-            Cache::with_tool(dir.path(), &tool, std::env::consts::OS)
+            Cache::with_tool(dir.path(), &tool, std::env::consts::OS, project::ENTRY)
                 .unwrap()
                 .read()
                 .is_none()

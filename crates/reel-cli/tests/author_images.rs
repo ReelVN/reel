@@ -277,7 +277,7 @@ fn images(frame: &RenderFrame) -> Vec<ImageDraw> {
 #[test]
 fn source_and_asb_share_real_image_frames_with_an_independent_asset_root() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
+        .join("../../tests/fixtures")
         .canonicalize()
         .unwrap();
     let mut expected = None;
@@ -332,7 +332,7 @@ fn cursor_source_and_asb_use_ordinary_image_resource_leases_after_owner_drop() {
     });}"#;
     let checked = reel_cli::check(source, "cursor-images.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     for story in [
         reel_cli::into_story(checked, "main::main").unwrap(),
         reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
@@ -383,7 +383,7 @@ mod author_cursor {
     #[test]
     fn cursor_example_source_and_asb_animate_retire_and_move_without_vm_allocation() {
         let checked = reel_cli::check(
-            include_str!("../../../examples/author_cursor/src/main.aside"),
+            include_str!("fixtures/scripts/author_cursor.aside"),
             "author_cursor.aside",
         )
         .unwrap();

@@ -226,6 +226,11 @@ impl Vm {
                     return Ok(false);
                 }
             }
+            ScriptPhase::PropertyInput { bytes, len } => {
+                if !self.property_input_step(s, bytes, len, m)? {
+                    return Ok(false);
+                }
+            }
             ScriptPhase::HostMethod { object, dest } => {
                 if !self.host_method_step(s, object, dest, m)? {
                     return Ok(false);

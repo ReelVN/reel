@@ -49,25 +49,22 @@ pub(in crate::aside) const SAMPLING_CHOICES: [(&str, reel_ui::peniko::ImageQuali
     ("nearest", reel_ui::peniko::ImageQuality::Low),
     ("linear", reel_ui::peniko::ImageQuality::Medium),
 ];
+const FIT_MESSAGE: &str = "image fit requires contain, cover or stretch";
 
 pub(in crate::aside) fn read_fit(
     heap: &Heap,
     value: Value,
 ) -> Result<reel_ui::properties::ObjectFit, AdapterError> {
-    let info = heap.info(value)?;
+    let info = enum_input(heap.info(value), FIT_MESSAGE)?;
     if info.kind != ObjectKind::String || info.len > 7 {
-        return Err(AdapterError::Input(
-            "image fit requires contain, cover or stretch",
-        ));
+        return Err(AdapterError::Input(FIT_MESSAGE));
     }
     let mut bytes = [0; 7];
     text::read_fixed_bytes(heap, value, &mut bytes[..info.len as usize])?;
     FIT_CHOICES
         .into_iter()
         .find_map(|(name, fit)| (name.as_bytes() == &bytes[..info.len as usize]).then_some(fit))
-        .ok_or(AdapterError::Input(
-            "image fit requires contain, cover or stretch",
-        ))
+        .ok_or(AdapterError::Input(FIT_MESSAGE))
 }
 
 pub(in crate::aside) fn read_sampling(
@@ -252,6 +249,14 @@ pub(in crate::aside) fn read_slice(
     )))
 }
 
+text::word_options! {
+    REPEAT_CHOICES, repeat_word -> [bool; 2] {
+        b"none" => [false, false],
+        b"x" => [true, false],
+        b"y" => [false, true],
+        b"both" => [true, true],
+    }
+}
 pub(in crate::aside) fn read_repeat(heap: &Heap, value: Value) -> Result<[bool; 2], AdapterError> {
     let info = heap.info(value)?;
     if info.kind != ObjectKind::String || info.len > 4 {
@@ -261,15 +266,9 @@ pub(in crate::aside) fn read_repeat(heap: &Heap, value: Value) -> Result<[bool; 
     }
     let mut bytes = [0; 4];
     text::read_fixed_bytes(heap, value, &mut bytes[..info.len as usize])?;
-    match &bytes[..info.len as usize] {
-        b"none" => Ok([false, false]),
-        b"x" => Ok([true, false]),
-        b"y" => Ok([false, true]),
-        b"both" => Ok([true, true]),
-        _ => Err(AdapterError::Input(
-            "image repeat requires none, x, y or both",
-        )),
-    }
+    repeat_word(&bytes[..info.len as usize]).ok_or(AdapterError::Input(
+        "image repeat requires none, x, y or both",
+    ))
 }
 
 pub(in crate::aside) fn read_image_repeat(
@@ -388,7 +387,11 @@ pub(in crate::aside) fn validate_image_property(
         }
         1 => read_fit(heap, value)
             .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
+            .map_err(|error| match error {
+                AdapterError::Input(message) => HeapError::PropertyInput(message),
+                AdapterError::Heap(error) => error,
+                _ => HeapError::TypeMismatch,
+            }),
         2 => read_slice(heap, value)
             .map(|_| ())
             .map_err(|_| HeapError::TypeMismatch),
@@ -760,7 +763,7 @@ pub(in crate::aside) fn validate_text_props(
 ) -> Result<(), AdapterError> {
     if matches!(kind, NodeKind::TextInput { .. }) && props.text_gradient.is_some() {
         return Err(AdapterError::Input(
-            "text_gradient applies to text and control captions",
+            "text_gradient for editable text must be null",
         ));
     }
     if matches!(kind, NodeKind::TextInput { .. }) && props.writing_mode.is_vertical() {
@@ -840,6 +843,23 @@ pub(in crate::aside) fn validate_writing_mode(heap: &Heap, value: Value) -> Resu
     writing_mode(heap, value).map(|_| ())
 }
 
+fn enum_input<T>(value: Result<T, HeapError>, message: &'static str) -> Result<T, AdapterError> {
+    value.map_err(|error| match error {
+        HeapError::WrongKind | HeapError::TypeMismatch => AdapterError::Input(message),
+        error => error.into(),
+    })
+}
+
+text::word_options! {
+    TEXT_ALIGN_CHOICES, text_align_word -> reel_ui::TextAlign {
+        b"start" => reel_ui::TextAlign::Start,
+        b"end" => reel_ui::TextAlign::End,
+        b"left" => reel_ui::TextAlign::Left,
+        b"right" => reel_ui::TextAlign::Right,
+        b"center" => reel_ui::TextAlign::Center,
+        b"justify" => reel_ui::TextAlign::Justify,
+    }
+}
 pub(in crate::aside) fn text_align(
     heap: &Heap,
     value: Value,
@@ -850,15 +870,7 @@ pub(in crate::aside) fn text_align(
     }
     let mut bytes = [0; 7];
     text::read_fixed_bytes(heap, value, &mut bytes[..info.len as usize])?;
-    Ok(match &bytes[..info.len as usize] {
-        b"start" => reel_ui::TextAlign::Start,
-        b"end" => reel_ui::TextAlign::End,
-        b"left" => reel_ui::TextAlign::Left,
-        b"right" => reel_ui::TextAlign::Right,
-        b"center" => reel_ui::TextAlign::Center,
-        b"justify" => reel_ui::TextAlign::Justify,
-        _ => return Err(HeapError::TypeMismatch),
-    })
+    text_align_word(&bytes[..info.len as usize]).ok_or(HeapError::TypeMismatch)
 }
 pub(in crate::aside) fn validate_text_align(heap: &Heap, value: Value) -> Result<(), HeapError> {
     text_align(heap, value).map(|_| ())
@@ -879,24 +891,25 @@ pub(in crate::aside) fn shrink_text(heap: &Heap, value: Value) -> Result<bool, H
 pub(in crate::aside) fn validate_text_fit(heap: &Heap, value: Value) -> Result<(), HeapError> {
     shrink_text(heap, value).map(|_| ())
 }
+text::word_options! {
+    STRETCH_CHOICES, stretch_word -> reel_ui::stage::Stretch {
+        b"none" => reel_ui::stage::Stretch::None,
+        b"x" => reel_ui::stage::Stretch::X,
+        b"y" => reel_ui::stage::Stretch::Y,
+        b"both" => reel_ui::stage::Stretch::Both,
+    }
+}
 pub(in crate::aside) fn stretch(
     heap: &Heap,
     value: Value,
 ) -> Result<reel_ui::stage::Stretch, HeapError> {
-    use reel_ui::stage::Stretch;
     let info = heap.info(value)?;
     if info.kind != ObjectKind::String || info.len > 4 {
         return Err(HeapError::TypeMismatch);
     }
     let mut bytes = [0; 4];
     text::read_fixed_bytes(heap, value, &mut bytes[..info.len as usize])?;
-    match &bytes[..info.len as usize] {
-        b"none" => Ok(Stretch::None),
-        b"x" => Ok(Stretch::X),
-        b"y" => Ok(Stretch::Y),
-        b"both" => Ok(Stretch::Both),
-        _ => Err(HeapError::TypeMismatch),
-    }
+    stretch_word(&bytes[..info.len as usize]).ok_or(HeapError::TypeMismatch)
 }
 pub(in crate::aside) fn validate_stretch(heap: &Heap, value: Value) -> Result<(), HeapError> {
     stretch(heap, value).map(|_| ())
@@ -1039,11 +1052,20 @@ pub(super) fn read_props(
         letter_spacing: text_spacing(get(NodeProperty::LetterSpacing)?)?,
         word_spacing: text_spacing(get(NodeProperty::WordSpacing)?)?,
         font: text::read_shared_string(heap, get(NodeProperty::Font)?, read_limit, font)?,
-        text_align: text_align(heap, get(NodeProperty::TextAlign)?)?,
-        writing_mode: writing_mode(heap, get(NodeProperty::WritingMode)?)?,
+        text_align: enum_input(
+            text_align(heap, get(NodeProperty::TextAlign)?),
+            "text_align must be start, end, left, right, center or justify",
+        )?,
+        writing_mode: enum_input(
+            writing_mode(heap, get(NodeProperty::WritingMode)?),
+            "writing_mode must be horizontal-tb, vertical-rl or vertical-lr",
+        )?,
         text_wrap: boolean(get(NodeProperty::TextWrap)?)?,
         line_height: nonnegative(get(NodeProperty::LineHeight)?)?,
-        text_fit: if shrink_text(heap, get(NodeProperty::TextFit)?)? {
+        text_fit: if enum_input(
+            shrink_text(heap, get(NodeProperty::TextFit)?),
+            "text_fit must be none or shrink",
+        )? {
             reel_ui::core::TextFit::Shrink {
                 min_font_size: nonnegative(get(NodeProperty::MinFontSize)?)? as f32,
             }

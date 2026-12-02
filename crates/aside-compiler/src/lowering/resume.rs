@@ -140,6 +140,114 @@ fn flow_children(module: &h::AnalyzedModule, node: h::NodeId) -> impl Iterator<I
         )
     })
 }
+fn scan_flow(
+    module: &h::AnalyzedModule,
+    function: &h::Function,
+    flow_marker: h::NodeId,
+    seen: &mut [bool],
+    mut sites: Option<&mut Vec<SourceSite>>,
+    b: &mut Budget,
+) -> Result<String, Box<Error>> {
+    let context = function.declared_context;
+    if function.kind != h::FunctionKind::Plain
+        || !function.captures.is_empty()
+        || context.no_wait
+        || context.init
+        || context.derived
+    {
+        b.span = module.hir().node(flow_marker).span;
+        return Err(b.error(
+            ErrorKind::Unsupported,
+            "resume flow requires an ordinary plain function without captures",
+        ));
+    }
+    let flow_key = key(module, flow_marker, b)?;
+    seen[flow_marker.0 as usize] = true;
+    let mut stack = vec![function.body];
+    while let Some(block) = stack.pop() {
+        b.work(1)?;
+        let mut children = module.hir().children(block).peekable();
+        let mut marked = None;
+        while let Some(child) = children.next() {
+            if let Some((declaration, intrinsic)) = marker(module, child) {
+                if declaration == flow_marker {
+                    continue;
+                }
+                b.span = module.hir().node(declaration).span;
+                if intrinsic == Intrinsic::ResumeFlow {
+                    return Err(b.error(
+                        ErrorKind::Unsupported,
+                        "flow must be the first statement of its function",
+                    ));
+                }
+                let call = children.peek().and_then(|&next| target(module, next)).ok_or_else(|| {
+                    b.error(
+                        ErrorKind::Unsupported,
+                        "point must precede one complete call or await statement, or binding initializer",
+                    )
+                })?;
+                let key = key(module, declaration, b)?;
+                if key.starts_with(AUTO_PREFIX) {
+                    return Err(b.error(
+                        ErrorKind::Unsupported,
+                        "point key uses the reserved @ prefix",
+                    ));
+                }
+                marked = Some(call);
+                seen[declaration.0 as usize] = true;
+                if let Some(sites) = sites.as_deref_mut() {
+                    b.push(
+                        sites,
+                        SourceSite {
+                            key: Some(key),
+                            span: module.hir().node(call).span,
+                        },
+                    )?;
+                } else {
+                    b.release_bytes(key.capacity());
+                }
+            } else if let Some(sites) = sites.as_deref_mut()
+                && let Some(call) = target(module, child)
+                && marked != Some(call)
+            {
+                b.push(
+                    sites,
+                    SourceSite {
+                        key: None,
+                        span: module.hir().node(call).span,
+                    },
+                )?;
+            }
+        }
+        stack.extend(flow_children(module, block));
+    }
+    Ok(flow_key)
+}
+
+fn check_marker_placement(
+    module: &h::AnalyzedModule,
+    seen: &[bool],
+    b: &mut Budget,
+) -> Result<(), Box<Error>> {
+    for (index, facts) in module.facts().iter().enumerate() {
+        if seen[index] {
+            continue;
+        }
+        let detail = match facts.intrinsic {
+            Some(Intrinsic::ResumeFlow) => {
+                "flow must be the first standalone statement of its function"
+            }
+            Some(Intrinsic::ResumePoint) => {
+                "point must be a standalone statement inside a declared flow"
+            }
+            _ => continue,
+        };
+        b.span = module.hir().nodes[index].span;
+        return Err(b.error(ErrorKind::Unsupported, detail));
+    }
+    Ok(())
+}
+
 /// Inspect resolved intrinsic identities; ordinary functions with the same spelling stay ordinary.
 pub(crate) fn collect(
     module: &h::AnalyzedModule,
@@ -150,84 +258,63 @@ pub(crate) fn collect(
     let mut result = Vec::new();
     let mut seen = vec![false; module.hir().nodes.len()];
     for (index, function) in module.functions().iter().enumerate() {
-        let Some(flow_marker) = flow_marker(module, function) else {
+        let Some(declaration) = flow_marker(module, function) else {
             continue;
         };
         let Some(output) = functions[index].output else {
             continue;
         };
-        let mut flow = SourceFlow {
-            key: key(module, flow_marker, b)?,
-            function: output,
-            source,
-            span: module.hir().node(function.node).span,
-            sites: Vec::new(),
-        };
-        seen[flow_marker.0 as usize] = true;
-        let mut stack = vec![function.body];
-        while let Some(block) = stack.pop() {
-            b.work(1)?;
-            let children: Vec<_> = module.hir().children(block).collect();
-            let mut marked = None;
-            for (position, &child) in children.iter().enumerate() {
-                if let Some((declaration, intrinsic)) = marker(module, child) {
-                    if declaration == flow_marker {
-                        continue;
-                    }
-                    b.span = module.hir().node(declaration).span;
-                    if intrinsic == Intrinsic::ResumeFlow {
-                        return Err(b.error(
-                            ErrorKind::Unsupported,
-                            "flow must be the first statement of its function",
-                        ));
-                    }
-                    let call = children.get(position + 1).and_then(|&next| target(module, next)).ok_or_else(|| b.error(ErrorKind::Unsupported, "point must precede one complete call or await statement, or binding initializer"))?;
-                    let key = key(module, declaration, b)?;
-                    if key.starts_with(AUTO_PREFIX) {
-                        return Err(b.error(
-                            ErrorKind::Unsupported,
-                            "point key uses the reserved @ prefix",
-                        ));
-                    }
-                    let site = SourceSite {
-                        key: Some(key),
-                        span: module.hir().node(call).span,
-                    };
-                    marked = Some(call);
-                    seen[declaration.0 as usize] = true;
-                    b.push(&mut flow.sites, site)?;
-                } else if let Some(call) = target(module, child)
-                    && marked != Some(call)
-                {
-                    b.push(
-                        &mut flow.sites,
-                        SourceSite {
-                            key: None,
-                            span: module.hir().node(call).span,
-                        },
-                    )?;
-                }
-            }
-            stack.extend(flow_children(module, block));
-        }
-        b.work(
-            flow.sites.len() as u64
-                * (usize::BITS - flow.sites.len().max(1).leading_zeros()) as u64,
+        let mut sites = Vec::new();
+        let key = scan_flow(
+            module,
+            function,
+            declaration,
+            &mut seen,
+            Some(&mut sites),
+            b,
         )?;
-        flow.sites.sort_unstable_by_key(|site| site.span.start());
-        b.push(&mut result, flow)?;
+        b.work(sites.len() as u64 * (usize::BITS - sites.len().max(1).leading_zeros()) as u64)?;
+        sites.sort_unstable_by_key(|site| site.span.start());
+        b.push(
+            &mut result,
+            SourceFlow {
+                key,
+                function: output,
+                source,
+                span: module.hir().node(function.node).span,
+                sites,
+            },
+        )?;
     }
-    for (index, facts) in module.facts().iter().enumerate() {
-        if matches!(
-            facts.intrinsic,
-            Some(Intrinsic::ResumeFlow | Intrinsic::ResumePoint)
-        ) && !seen[index]
-        {
-            b.span = module.hir().nodes[index].span;
-            return Err(b.error(ErrorKind::Unsupported, "resume declaration is outside its declared ordinary flow or is not a standalone statement"));
+    check_marker_placement(module, &seen, b)?;
+    Ok(result)
+}
+
+pub(crate) fn check_source(module: &h::AnalyzedModule) -> Result<(), Box<Error>> {
+    let mut has_flow_markers = false;
+    let mut has_declarations = false;
+    for facts in module.facts() {
+        match facts.intrinsic {
+            Some(Intrinsic::ResumeFlow | Intrinsic::ResumePoint) => has_flow_markers = true,
+            Some(Intrinsic::ResumeRoot | Intrinsic::ResumeState) => has_declarations = true,
+            _ => (),
         }
     }
-    Ok(result)
+    let mut budget = Budget::new(super::Limits::default());
+    if has_flow_markers {
+        let mut seen = budget.filled(module.hir().nodes.len(), false)?;
+        for function in module.functions() {
+            if let Some(declaration) = flow_marker(module, function) {
+                let key = scan_flow(module, function, declaration, &mut seen, None, &mut budget)?;
+                budget.release_bytes(key.capacity());
+            }
+        }
+        check_marker_placement(module, &seen, &mut budget)?;
+    }
+    if has_declarations {
+        declarations::check_source(module, &mut budget)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn build(

@@ -58,16 +58,15 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     for symbol in ["reel::narrator", "reel::character::speak", "reel::say"] {
-        let parameters = if symbol == "reel::say" {
+        let mut parameters = if symbol == "reel::say" {
             vec![("lines", TypeHint::Array)]
         } else {
-            vec![
-                ("text", text.clone()),
-                ("history", history.clone()),
-                ("voice", voice_type()),
-                ("voice_volume", aside_host::source::number()),
-            ]
+            vec![("text", text.clone()), ("history", history.clone())]
         };
+        parameters.extend([
+            ("voice", voice_type()),
+            ("voice_volume", aside_host::source::number()),
+        ]);
         api.refine(symbol, nullable(speech.clone()), &parameters);
         api.native_mut(symbol).result_cases(&[
             ("wait", Const::Bool(false), speech.clone()),
@@ -746,6 +745,8 @@ impl SessionVm {
                 Ok(NativeDispatch::Decoding { work })
             }
             Ok((true, work)) => {
+                let rows = std::mem::take(&mut reader.rows);
+                reader.release(self.vm.heap_mut())?;
                 let super::content_identity::Preparation::Ready {
                     id: base,
                     work: id_work,
@@ -753,11 +754,11 @@ impl SessionVm {
                 else {
                     unreachable!("the unchanged caller path was admitted before decoding");
                 };
-                let ids: Vec<_> = (0..reader.rows.len())
-                    .map(|i| format!("{base}:line{i}"))
-                    .collect();
-                let inputs: Vec<_> = reader
-                    .rows
+                let args = self.vm.host_arguments(ticket)?;
+                let voice = voice_input(self.vm.heap(), args[3], args[4], self.read_limit)?;
+                let portrait = args[5];
+                let ids: Vec<_> = (0..rows.len()).map(|i| format!("{base}:line{i}")).collect();
+                let inputs: Vec<_> = rows
                     .iter()
                     .zip(&ids)
                     .map(|(row, id)| DialogueLineInput {
@@ -776,11 +777,10 @@ impl SessionVm {
                     SayOptions {
                         reveal_skippable,
                         wait,
-                        voice: Default::default(),
-                        portrait: Value::NULL,
+                        voice,
+                        portrait,
                     },
                 );
-                reader.release(self.vm.heap_mut())?;
                 result.map(|interaction| NativeDispatch::Published {
                     interaction,
                     work: work + id_work,

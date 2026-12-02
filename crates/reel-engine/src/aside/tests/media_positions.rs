@@ -182,7 +182,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
                 let mut rejected = false;
                 try { audio.queue(skipped, "queued"); }
                 catch error { rejected = error == "audio has ended"; }
-                if !rejected || audio.stop(skipped) != skipped || await skipped != "Stopped" {
+                if !rejected || skipped.stop(fade: 0.25) != skipped || await skipped != "Stopped" {
                     throw "terminal control changed the result";
                 }
                 let group = if game.reading().skipping { "music" } else { "voice" };
@@ -268,6 +268,58 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
                 "automatic"
             ]
         );
+    }
+}
+
+#[test]
+fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_line() {
+    let source = r#"fn opening() {
+        let actor = character("Mio");
+        let speech = say([actor.line("unrecorded", history: false),
+            actor.line("first recorded"), actor.line("second recorded")],
+            wait: false, voice: ["first.ogg", {source: "second.ogg", volume: 0.75}],
+            voice_volume: 0.25, portrait: {expression: "smile"});
+        let lines = game.history()[0].lines;
+        if lines.len() != 2 || lines[0].portrait.expression != "smile"
+            || lines[1].portrait != null { throw "group portrait placement"; }
+        speech.wait();
+        narrator("done", history: false);
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(source, encoded);
+        let host = Host::default();
+        vm.set_media(Box::new(host.clone())).unwrap();
+        flush(&mut vm, &mut session, 0.);
+
+        let view = session.view();
+        let Some(crate::InteractionView::Dialogue(live_dialogue)) = view.interaction else {
+            panic!("grouped dialogue was not published");
+        };
+        assert_eq!(live_dialogue.lines().len(), 3);
+        let lines = view.history.last().unwrap().lines();
+        assert_eq!(lines[0].resolved_text(), "first recorded");
+        assert_eq!(lines[0].voices(), ["first.ogg", "second.ogg"]);
+        assert!(lines[1].voices().is_empty());
+
+        let entries = host.0.borrow();
+        assert_eq!(entries.len(), 2);
+        for (entry, expected) in entries
+            .iter()
+            .zip([("first.ogg", 0.25), ("second.ogg", 0.75)])
+        {
+            let MediaPlayback::Audio(playback) = entry else {
+                panic!("expected audio playback");
+            };
+            assert_eq!(
+                (playback.request.source.as_str(), playback.request.volume),
+                expected
+            );
+            assert_eq!(playback.request.group, AudioGroup::Voice);
+        }
+        drop(entries);
+        say(&mut session);
+        flush(&mut vm, &mut session, 0.);
+        dialogue(&session, "done");
     }
 }
 

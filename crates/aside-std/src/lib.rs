@@ -70,6 +70,7 @@ pub fn api() -> &'static aside_host::source::Api {
 /// Merge standard type declarations into an embedding host's existing native schema.
 pub fn describe(target: &mut aside_host::source::Api) {
     target.types.extend(api().types.iter().cloned());
+    target.constants.extend(api().constants.iter().cloned());
     for declaration in &api().functions {
         let symbol = aside_host::source::canonical(&declaration.symbol);
         if let Some(existing) = target

@@ -39,6 +39,7 @@ pub(in crate::aside) enum Kind {
     Mask,
     Rich,
     RichEscape,
+    Log,
     Localization,
     Media,
     Narrative,
@@ -150,8 +151,9 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::effect" => Effect,
         "reel::fragment::sample" => FragmentSampling,
         name if name.starts_with("reel::mask::") => Mask,
-        "reel::rich" => Rich,
+        "reel::rich" | "reel::rich_concat" => Rich,
         "reel::rich_escape" => RichEscape,
+        "reel::log" => Log,
         "reel::tr"
         | "reel::localization::load"
         | "reel::localization::locale"
@@ -210,7 +212,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::scope::prefetch" => ScopePrefetch,
         "reel::override::remove" => OverrideRemove,
         "reel::scope::add" => ScopeAdd,
-        "reel::action::run" | "reel::clock" => ActionStart,
+        "reel::action::run" | "reel::clock" | "reel::wait" => ActionStart,
         "reel::tween" | "reel::repeat" | "reel::delay" => ActionConstruct,
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,

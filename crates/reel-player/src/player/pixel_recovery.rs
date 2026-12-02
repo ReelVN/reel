@@ -345,7 +345,7 @@ mod tests {
             resources::{ColorEncoding, ResourceRegistry},
         };
         let assets = Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         });
         let (send, wake) = mpsc::channel();
@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn missing_frame_and_capture_share_reload_and_cancel_on_device_change() {
         let assets = Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         });
         let (send, wake) = mpsc::channel();

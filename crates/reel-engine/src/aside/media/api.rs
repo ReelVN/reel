@@ -89,9 +89,9 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Member, NamedType, named, nullable, number};
     let playback_type = named("reel::types::Playback");
-    for symbol in ["reel::audio::play", "reel::video::play"] {
-        api.refine(symbol, playback_type.clone(), &[]);
-    }
+    let audio_type = named("reel::types::AudioPlayback");
+    api.refine("reel::audio::play", audio_type.clone(), &[]);
+    api.refine("reel::video::play", playback_type.clone(), &[]);
     api.refine(
         "reel::playback::position",
         TypeHint::Float,
@@ -128,7 +128,6 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     );
     playback.await_result = Some(TypeHint::String);
     playback.await_adapter = Some(api.native("reel::audio::await").clone());
-    api.types.push(playback);
     for prefix in ["reel::audio::", "reel::video::"] {
         let symbols = api
             .functions
@@ -163,6 +162,29 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
             };
         }
     }
+    playback.members.push(Member::method(
+        api.native("reel::audio::volume").clone().bound("volume"),
+    ));
+    let audio_playback = NamedType::new(
+        "reel::types::AudioPlayback",
+        "Audio playback with queueing, gain, stereo pan, rate and fade-out controls.",
+        ["queue", "volume", "duck", "pan", "rate", "stop"]
+            .into_iter()
+            .map(|name| {
+                let mut declaration = api
+                    .native(&format!("reel::audio::{name}"))
+                    .clone()
+                    .bound(name);
+                if name != "queue" {
+                    declaration.symbol.signature.as_mut().unwrap().result = audio_type.clone();
+                }
+                Member::method(declaration)
+            })
+            .collect(),
+    )
+    .extends(&playback);
+    api.types.push(playback);
+    api.types.push(audio_playback);
     let mut cue = NamedType::new(
         "reel::types::MediaCue",
         "An awaitable content-position or accepted-audio-start cue with owned, stable results.",

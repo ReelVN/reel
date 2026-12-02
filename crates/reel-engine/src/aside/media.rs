@@ -735,7 +735,14 @@ impl SessionVm {
                         value: rate(args[1])?,
                         duration: duration(args[2])?,
                     },
-                    "reel::audio::stop" => MediaCommand::FadeOut(duration(args[1])?),
+                    "reel::audio::stop" => {
+                        let fade = duration(args[1])?;
+                        if fade.is_zero() {
+                            MediaCommand::Stop
+                        } else {
+                            MediaCommand::FadeOut(fade)
+                        }
+                    }
                     _ => {
                         return Err(AdapterError::Input(
                             "audio has no forced endpoint; use stop",
@@ -890,9 +897,12 @@ impl SessionVm {
             ],
             Some(&READONLY),
         )?;
-        self.stage
-            .types
-            .mark(heap, value, "reel::types::Playback")?;
+        let playback_type = if target_value.tag() == ValueTag::Null {
+            "reel::types::AudioPlayback"
+        } else {
+            "reel::types::Playback"
+        };
+        self.stage.types.mark(heap, value, playback_type)?;
         self.vm
             .bind_awaitable(value, aside_vm::bytecode::NativeId(native as u32))?;
         Ok(value)

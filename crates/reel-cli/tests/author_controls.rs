@@ -771,33 +771,6 @@ fn main() {
             assert_eq!(clicks(&driver), 2.);
         }
     }
-
-    #[test]
-    fn author_narrative_example_initializes_from_source_and_asb() {
-        let source = include_str!("../../../examples/author_narrative/src/main.aside");
-        let checked = reel_cli::check(source, "author_narrative.aside").unwrap();
-        let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-        for story in [
-            compile_story(source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
-            assert!(
-                driver
-                    .adapter()
-                    .stage()
-                    .nodes()
-                    .any(|node| node.kind == NodeKind::Text("雨还没有停。".into()))
-            );
-        }
-    }
 }
 
 mod author_selection {

@@ -137,18 +137,34 @@ pub struct SourceCompletions {
     pub items: Arc<[lsp_types::CompletionItem]>,
 }
 
-pub type SourceAnalysis = fn(aside_compiler::editor::EditorModule<'_>) -> SourceFeatures;
+/// Host facts may use the local source file when this document has one.
+pub type SourceAnalysis = Arc<
+    dyn Fn(aside_compiler::editor::EditorModule<'_>, Option<&Path>) -> SourceFeatures + Send + Sync,
+>;
+
+/// On-demand literal completion from the host's current external data.
+pub type SourceCompletion = Arc<
+    dyn Fn(
+            aside_compiler::editor::EditorModule<'_>,
+            &Path,
+            usize,
+        ) -> Option<(TextRange, Vec<String>)>
+        + Send
+        + Sync,
+>;
 
 /// Find one source directory using the host's project convention. The existence
 /// query includes open editor buffers, so an unsaved entry can establish a project.
 pub type SourceRootQuery = fn(directory: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<PathBuf>;
 
 /// Host configuration supplied before the LSP initialization handshake.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ServerOptions {
     pub host: HostContext,
     /// Read-only host hook for diagnostics, hovers, and completions over recovered facts.
     pub source_analysis: Option<SourceAnalysis>,
+    /// Optional host completion inside a literal, with a source replacement range.
+    pub source_completion: Option<SourceCompletion>,
     /// The embedding tool's sole project discovery policy. Files outside a project
     /// use their own directory; untitled buffers remain independent documents.
     pub source_root: Option<SourceRootQuery>,

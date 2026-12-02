@@ -89,7 +89,7 @@ fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
     use crate::core::{RevealFade, RevealFadeRange};
     let font = Blob::from(
         include_bytes!(
-            "../../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );

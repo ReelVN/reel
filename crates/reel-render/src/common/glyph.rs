@@ -398,7 +398,7 @@ fn fill_bounds_preserve_glyph_placement_and_coverage() {
     use reel_ui::core::Widget;
 
     let bytes = include_bytes!(
-        "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+        "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
     );
     let font = swash::FontRef::from_index(bytes, 0).unwrap();
     let mut scale = ScaleContext::new();

@@ -6,8 +6,9 @@ use super::{
 use crate::aside::registry;
 use aside_compiler::{
     AnalysisOptions, analyze_module,
+    editor::EditorModule,
     hir::AnalyzedModule,
-    lowering,
+    lowering::{self, BranchSelection},
     semantic::{ExternalSymbol, MemoryResolver, ModuleDiagnostic},
 };
 use std::sync::Arc;
@@ -33,7 +34,10 @@ struct SourceProducts {
     effects: Vec<CompiledEffect>,
 }
 
-fn collect_source_products(modules: &[AnalyzedModule]) -> Result<SourceProducts, SourceError> {
+fn collect_source_products(
+    modules: &[AnalyzedModule],
+    check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
+) -> Result<SourceProducts, SourceError> {
     let selected = translations::select_branches(modules).map_err(SourceError::Translation)?;
     for (module, selected) in modules.iter().zip(&selected) {
         if let Some(diagnostic) = audio::check_selected(module.into(), Some(selected)).next() {
@@ -42,6 +46,7 @@ fn collect_source_products(modules: &[AnalyzedModule]) -> Result<SourceProducts,
                 diagnostic,
             }));
         }
+        check(module.into(), selected);
     }
     let (catalogs, expansions) =
         translations::extract_selected(modules, &selected).map_err(SourceError::Translation)?;
@@ -153,7 +158,7 @@ fn compile_module_for_target(
         catalogs,
         expansions,
         effects,
-    } = collect_source_products(std::slice::from_ref(&module))?;
+    } = collect_source_products(std::slice::from_ref(&module), &mut |_, _| {})?;
     let compiled = aside_host::lower(
         &module,
         contracts(),
@@ -269,6 +274,26 @@ pub fn compile_project_with_progress(
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<ProjectSourceCompilation, SourceError> {
+    compile_project_with_module_check(
+        inputs,
+        aliases,
+        content_version,
+        target,
+        progress,
+        &mut |_, _| {},
+    )
+}
+
+/// With the normal compiler pipeline, inspect each analyzed module and its
+/// target-selected branches before bytecode lowering consumes the source arenas.
+pub fn compile_project_with_module_check(
+    inputs: &[aside_compiler::semantic::SourceModule],
+    aliases: &std::collections::BTreeMap<String, String>,
+    content_version: u64,
+    target: &str,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+    check: &mut dyn FnMut(EditorModule<'_>, &BranchSelection),
+) -> Result<ProjectSourceCompilation, SourceError> {
     let (mut resolver, prelude) = environment(target);
 
     resolver.0.aliases = aliases.clone();
@@ -297,7 +322,7 @@ pub fn compile_project_with_progress(
         catalogs,
         expansions,
         effects,
-    } = collect_source_products(&modules)?;
+    } = collect_source_products(&modules, check)?;
     let module_paths = modules
         .iter()
         .map(|module| module.canonical_path().to_owned())

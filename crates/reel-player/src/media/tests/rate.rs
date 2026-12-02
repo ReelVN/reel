@@ -3,7 +3,7 @@ use reel_core::audio::AudioRate;
 
 fn rate_rig(streaming: bool) -> (MediaPlayer, Output) {
     rig_at(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
         MediaOptions {
             static_pcm_threshold_bytes: if streaming { 0 } else { 8 << 20 },
             stream_window_frames: 16_384,

@@ -6,6 +6,10 @@ This is the canonical release history for Reel, starting with the 0.3.0 baseline
 
 ## Unreleased
 
+- Add `wait(seconds)` for timed activities and expose audio controls such as `volume` and `stop(fade:)` directly on playback handles. Grouped dialogue accepts voice and portrait settings.
+- Write nonempty object literals directly as closure bodies. Common math names `min`, `max`, `clamp`, and `PI` are available without imports. Join plain and styled text with `rich_concat`.
+- Add script console logging and support a named entry in `reel dev`.
+- Report missing literal asset paths during `reel check` and flag unknown platform sections in `distribution.toml`.
 - Restore voice tracks, portraits, and custom history notes when loading a saved game.
 - Allow history views to read fields in portrait and note data without a type error.
 - Reduce memory used by large game packages and report script memory exhaustion in native calls as a catchable resource error.

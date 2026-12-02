@@ -201,7 +201,7 @@ fn delayed_native_start_rejection_settles_accepted_activities_and_releases_rende
     let sink = output.clone();
     let mut player = MediaPlayer::new(
         Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         }),
         MediaOptions::default(),
@@ -352,7 +352,7 @@ fn pending_rig(
     let sink = output.clone();
     let player = MediaPlayer::new(
         Assets::directory(AssetOptions {
-            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         }),
         MediaOptions::default(),

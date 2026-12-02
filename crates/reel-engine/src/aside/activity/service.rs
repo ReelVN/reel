@@ -42,7 +42,7 @@ impl Activities {
         }
     }
 
-    pub fn clock(
+    pub fn run_leaf(
         &mut self,
         vm: &mut Vm,
         stage: &StageBinding,
@@ -50,9 +50,10 @@ impl Activities {
         ticket: HostTicket,
         launch: Launch,
         budget: u32,
+        describe: fn(&mut Heap, Value) -> Result<Value, AdapterError>,
     ) -> Result<(bool, u32), AdapterError> {
         let action = if self.native.is_none() {
-            action::clock(vm.heap_mut(), launch.action)?
+            describe(vm.heap_mut(), launch.action)?
         } else {
             Value::NULL
         };

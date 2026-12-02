@@ -212,6 +212,9 @@ fn resource_target(value: &str) -> Result<ResourceTarget, String> {
     after_help = "Playback requires the complete Reel tool package, including its platform player."
 )]
 pub struct Dev {
+    /// Start a zero-argument preview function instead of main::main.
+    #[arg(long, value_name = "MODULE::FUNCTION")]
+    pub entry: Option<String>,
     #[command(flatten)]
     pub playback: Playback,
 }

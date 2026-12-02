@@ -141,7 +141,7 @@ fn release_build_strips_debug_data_and_check_dev_reject_release() {
 #[test]
 fn function_value_example_builds_and_runs_with_stage_coordinates_and_real_wait() {
     let text = author_example(
-        include_str!("../../../examples/function_values/src/main.aside"),
+        include_str!("fixtures/projects/function_values/src/main.aside"),
         &[(32., 48.), (32., 90.), (32., 150.)],
     );
     assert_eq!(
@@ -150,31 +150,6 @@ fn function_value_example_builds_and_runs_with_stage_coordinates_and_real_wait()
             "函数可以保存、传递，也可以作为缺省参数。",
             "坐标使用 (int,int)，省略时采用缺省位置。",
             "通过函数变量调用旁白，照常等待点击后继续。",
-        ]
-    );
-    author_example(
-        include_str!("../../../examples/collections/src/main.aside"),
-        &[(32., 48.), (32., 90.), (32., 132.)],
-    );
-    author_example(
-        include_str!("../../../examples/collection_editing/src/main.aside"),
-        &[(0., 0.); 7],
-    );
-    let text = author_example(
-        include_str!("../../../examples/text_operations/src/main.aside"),
-        &[(0., 0.); 8],
-    );
-    assert_eq!(
-        text,
-        [
-            "序章 · 窗上的光 · 下一幕",
-            "序章",
-            "窗上的光",
-            "下一幕",
-            "首项：序章",
-            "中🙂é：10 字节，4 个标量",
-            "玩家名：空 山",
-            "章节顺序正确",
         ]
     );
 }

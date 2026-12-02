@@ -12,6 +12,7 @@ mod signatures;
 pub use project::{
     ProjectCompilation, ProjectError, ProjectModule, compile_project, compile_project_with_progress,
 };
+pub(crate) use resume::check_source as check_resume_source;
 
 use crate::{TextRange, hir};
 use aside_vm::bytecode as bc;

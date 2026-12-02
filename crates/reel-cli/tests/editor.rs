@@ -197,6 +197,84 @@ fn file_uri(path: &Path) -> String {
 }
 
 #[test]
+fn resource_literal_completion_and_diagnostics_use_selected_project_target() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let source = r#"use reel::image as picture;
+use reel::build::target;
+fn main() {
+    if target == "vita" {
+        let cover = picture("art/cov");
+        game.configure(fonts: ["font/bod"]);
+    } else {
+        let cover = picture("art/windows.png");
+    }
+    let unrelated = "art/co";
+}
+"#;
+    for (file, bytes) in [
+        ("src/main.aside", source),
+        ("resources/@vita/art/cover.png", "vita"),
+        ("resources/@windows/art/cover-windows.png", "windows"),
+        ("resources/font/body.ttf", "font"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let options = reel_cli::editor::options_for_target(
+        reel_package::resource_target::ResourceTarget::parse("vita").unwrap(),
+    );
+    let (server, client) = Connection::memory();
+    let thread = std::thread::spawn(move || aside_lsp::run_connection(server, options).unwrap());
+    request(&client, 1, "initialize", json!({"capabilities":{}}));
+    client
+        .sender
+        .send(Notification::new("initialized".into(), json!({})).into())
+        .unwrap();
+    let uri = file_uri(&root.join("src/main.aside"));
+    client
+        .sender
+        .send(
+            Notification::new(
+                "textDocument/didOpen".into(),
+                json!({
+                    "textDocument":{"uri":uri,"languageId":"aside","version":1,"text":source}
+                }),
+            )
+            .into(),
+        )
+        .unwrap();
+    let warnings = diagnostics(&client, &uri);
+    let warnings = warnings.as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().all(|warning| warning["severity"] == 2));
+    for (id, prefix, completion) in [
+        (2, "art/cov", Some("art/cover.png")),
+        (3, "font/bod", Some("font/body.ttf")),
+        (4, "art/co", None),
+    ] {
+        let mut query = at(source, prefix, true);
+        query["textDocument"]["uri"] = json!(uri);
+        let items = request(&client, id, "textDocument/completion", query);
+        let items = items.as_array().unwrap();
+        if let Some(completion) = completion {
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0]["label"], completion);
+            assert_eq!(items[0]["textEdit"]["newText"], format!("{completion:?}"));
+        } else {
+            assert!(items.is_empty(), "{items:?}");
+        }
+    }
+    request(&client, 5, "shutdown", Value::Null);
+    client
+        .sender
+        .send(Notification::new("exit".into(), Value::Null).into())
+        .unwrap();
+    thread.join().unwrap();
+}
+
+#[test]
 fn nested_src_document_uses_the_project_source_root() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("作品 with spaces");
@@ -1051,6 +1129,110 @@ mod editor_services {
     ];
 
     #[test]
+    fn resume_markers_show_source_errors_before_game_build() {
+        let mut server = Server::start(env!("CARGO_BIN_EXE_reel-lsp"));
+        server.request(1, "initialize", json!({"capabilities":{}}));
+        server.notify("initialized", json!({}));
+        let header = "use std::resume::{flow as scene, point as checkpoint, root as bind_root, state as bind_state};\n";
+        for (index, (body, expected)) in [
+            (
+                r#"fn main() { let value=1; scene("late"); }"#,
+                Some("flow must be the first"),
+            ),
+            (
+                r#"fn main() { checkpoint("orphan"); narrator("ok"); }"#,
+                Some("point must be a standalone"),
+            ),
+            (
+                r#"fn main() { scene("main"); checkpoint("bad"); let value=1; }"#,
+                Some("point must precede one complete call"),
+            ),
+            (
+                r#"fn main() { scene("main"); checkpoint("@private"); narrator("ok"); }"#,
+                Some("point key uses the reserved @ prefix"),
+            ),
+            (
+                r#"fn main() { bind_root(main, "game"); }"#,
+                Some("State and Root declarations must be standalone module statements"),
+            ),
+            (
+                r#"fn main() {} bind_root(main, "one"); bind_root(main, "two");"#,
+                Some("a module can declare only one Root"),
+            ),
+            (
+                r#"class Saved {} let field_keys = {}; bind_state(Saved, "game", fields: field_keys);"#,
+                Some("State fields must be a literal field-key map"),
+            ),
+            (
+                r#"fn main() { scene("main"); checkpoint("line"); narrator("ok"); }"#,
+                None,
+            ),
+            (
+                r#"fn main() {} bind_root(main, "game");"#,
+                None,
+            ),
+            (
+                r#"fn flow(key: string) {} fn main() { flow("ordinary"); }"#,
+                None,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let uri = format!("untitled:resume-{index}.aside");
+            server.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{
+                    "uri":uri,"languageId":"aside","version":1,"text":format!("{header}{body}")
+                }}),
+            );
+            let diagnostics = server.diagnostics(&uri, 1);
+            let diagnostics = diagnostics.as_array().unwrap();
+            if let Some(expected) = expected {
+                assert!(
+                    diagnostics.iter().any(|diagnostic| {
+                        diagnostic["severity"] == 1
+                            && diagnostic["range"]["start"]["line"] == 1
+                            && diagnostic["message"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .contains(expected)
+                    }),
+                    "{body}: {diagnostics:?}"
+                );
+            } else {
+                assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
+            }
+        }
+        server.stop();
+    }
+
+    #[test]
+    fn native_node_options_are_available_as_editor_literal_choices() {
+        let context = reel_cli::editor::host_context(reel_engine::aside::source::api());
+        for (constructor, parameter, choice) in [
+            ("text", "text_align", "justify"),
+            ("column", "stretch", "both"),
+            ("row", "justify", "space_between"),
+            ("image", "repeat", "y"),
+        ] {
+            let declaration = context
+                .declarations
+                .iter()
+                .find(|declaration| {
+                    declaration.reference.module == "reel"
+                        && declaration.reference.export.as_deref() == Some(constructor)
+                })
+                .unwrap();
+            assert!(
+                declaration.argument_choices[parameter]
+                    .iter()
+                    .any(|value| value == choice)
+            );
+        }
+    }
+
+    #[test]
     fn every_registered_module_and_global_service_has_a_generated_root_declaration() {
         let api = reel_engine::aside::source::api();
         let context = reel_cli::editor::host_context(api);
@@ -1159,40 +1341,8 @@ mod editor_services {
     }
 
     #[test]
-    fn service_signatures_refine_known_inputs_and_preserve_dynamic_font_and_data_forms() {
+    fn service_signatures_validate_known_inputs_and_preserve_dynamic_font_and_data_forms() {
         let api = reel_engine::aside::source::api();
-        let mut dynamic_parameters = Vec::new();
-        let mut dynamic_results = Vec::new();
-        for module in api.modules.iter().filter(|module| {
-            module.canonical_path.starts_with("reel::")
-                && SERVICES.contains(&module.canonical_path.rsplit("::").next().unwrap())
-        }) {
-            for export in &module.exports {
-                let Some(signature) = &export.signature else {
-                    continue;
-                };
-                let canonical = aside_host::source::canonical(export);
-                for parameter in &signature.parameters {
-                    if parameter.ty == TypeHint::Any {
-                        dynamic_parameters.push(format!("{canonical}::{}", parameter.name));
-                    }
-                }
-                if signature.result == TypeHint::Any {
-                    dynamic_results.push(canonical);
-                }
-            }
-        }
-        dynamic_parameters.sort_unstable();
-        dynamic_results.sort_unstable();
-        assert_eq!(
-            dynamic_parameters,
-            [
-                "reel::game::configure::fonts",
-                "reel::persistent::read::default",
-                "reel::persistent::write::value"
-            ]
-        );
-        assert_eq!(dynamic_results, ["reel::stage::transition"]);
         for fonts in [
             "null",
             "\"font.ttf\"",

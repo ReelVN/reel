@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-官网提供[创作指南](https://reelvn.com/zh/docs/quickstart)、[API 速查](https://reelvn.com/zh/reference)和[游乐场](https://reelvn.com/playground?lang=zh)。仓库的 `examples/` 保留引擎验证使用的项目、素材和可独立运行的 `author_arcade` 示例。
+官网提供[创作指南](https://reelvn.com/zh/docs/quickstart)、[API 速查](https://reelvn.com/zh/reference)和[游乐场](https://reelvn.com/playground?lang=zh)。
 
 | 文档 | 内容 |
 | --- | --- |

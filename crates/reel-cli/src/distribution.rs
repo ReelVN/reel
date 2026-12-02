@@ -5,7 +5,7 @@ use reel_package::{
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -21,7 +21,21 @@ mod vita;
 
 pub use vita::export_vita;
 
-fn read_config<T: DeserializeOwned>(project: &Path) -> io::Result<Option<T>> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectDistribution<Desktop, Vita> {
+    desktop: Option<Desktop>,
+    vita: Option<Vita>,
+}
+
+/// Check the names of the platform sections before a full export is needed.
+pub fn check_config(project: &Path) -> io::Result<()> {
+    read_config::<toml::Table, toml::Table>(project).map(|_| ())
+}
+
+fn read_config<Desktop: DeserializeOwned, Vita: DeserializeOwned>(
+    project: &Path,
+) -> io::Result<Option<ProjectDistribution<Desktop, Vita>>> {
     let path = project.join("distribution.toml");
     crate::input::read_optional(&path)?
         .map(|source| {

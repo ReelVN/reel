@@ -1,6 +1,6 @@
 //! Source declarations and runtime registrations from the same standard schema.
 use aside_host::{
-    aside_compiler::semantic::{ModuleInterface, TypeHint},
+    aside_compiler::semantic::{CompileConstant, ModuleInterface, TypeHint},
     source::{Api, Declaration, Member, NamedType},
 };
 use std::sync::OnceLock;
@@ -68,6 +68,7 @@ pub(super) fn api() -> &'static Api {
         };
         api.globals = exports(&["std::random"]);
         let mut root_exports = api.globals.clone();
+        api.globals.extend(exports(&["std::math::min", "std::math::max", "std::math::clamp"]));
         root_exports.push(api.types[0].symbol());
         api.modules.push(ModuleInterface {
             canonical_path: "std".into(),
@@ -95,6 +96,16 @@ pub(super) fn api() -> &'static Api {
             .collect::<Vec<_>>();
         math.push(api.native("std::math::curve").symbol.clone());
         math.push(api.types[1].symbol());
+        let pi = Declaration::constant(
+            "std::math",
+            "1",
+            "PI",
+            CompileConstant::FloatBits(std::f64::consts::PI.to_bits()),
+            "The ratio of a circle's circumference to its diameter.",
+        );
+        math.push(pi.symbol.clone());
+        api.globals.push(pi.symbol.clone());
+        api.constants.push(pi);
         api.modules.push(ModuleInterface {
             canonical_path: "std::math".into(),
             version: "1".into(),

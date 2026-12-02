@@ -42,6 +42,6 @@ if (result.status === "compile_error") showDiagnostics(result.diagnostics);
 
 可以在 Web Worker 中使用生成模块的 `WebAnalysis` 为编辑器提供语言服务。先调用 `setSource(source)`，再请求 `completion(line, character)`、`hover(line, character)` 或 `diagnostics()`。结果采用 LSP 的 JSON 格式，位置使用从零开始的 UTF-16 列号。分析以当前片段为输入，无需画布或 WebGPU 即可启动。
 
-要运行编辑器示例，将 [`web/example.html`](web/example.html) 复制到生成目录，再将字体及其 `OFL.txt` 放入该目录的 `assets/` 子目录。浏览器预览支持源码片段以及宿主提供的图片和字体。字体与许可证见[街机示例](../../examples/author_arcade/resources/fonts)。
+要运行编辑器示例，将 [`web/example.html`](web/example.html) 复制到生成目录，再将字体及其 `OFL.txt` 放入该目录的 `assets/` 子目录。浏览器预览支持源码片段以及宿主提供的图片和字体。字体与许可证见[测试素材](../../tests/fixtures/fonts/atkinson-hyperlegible)。
 
 音频、视频和持久存档请用原生播放器测试。

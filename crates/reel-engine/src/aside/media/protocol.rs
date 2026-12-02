@@ -204,12 +204,18 @@ impl MediaCapture {
         }
         Some((|| {
             let sample = self.samples.get(&heap.handle(value)?.key);
+            let terminal = if heap.host_payload(value, Slot::Target as u32)?.tag() == ValueTag::Null
+            {
+                "reel.media.audio-terminal"
+            } else {
+                "reel.media.terminal"
+            };
             let (kind, payload) = match sample {
                 Some(sample) => (
                     if sample.playback.is_some() {
                         "reel.media.playback"
                     } else {
-                        "reel.media.terminal"
+                        terminal
                     },
                     sample
                         .payload
@@ -220,7 +226,7 @@ impl MediaCapture {
                         ))?,
                 ),
                 None if heap.host_payload(value, Slot::Result as u32)?.tag() != ValueTag::Null => {
-                    ("reel.media.terminal", Vec::new())
+                    (terminal, Vec::new())
                 }
                 None => {
                     return Err(TypedDataError::Contract(
@@ -326,7 +332,11 @@ impl Media {
             (header.kind.as_str(), header.version, header.fields),
             ("reel.media.cue" | "reel.media.start-cue", 1, 7)
                 | ("reel.media.playback", 1, 6..=8)
-                | ("reel.media.terminal", 1, 6 | 7)
+                | (
+                    "reel.media.terminal" | "reel.media.audio-terminal",
+                    1,
+                    6 | 7
+                )
         ) {
             return Err(TypedDataError::Contract(
                 "media fields differ from their protocol",
@@ -345,7 +355,7 @@ impl Media {
                 None,
                 false,
             ),
-            "reel.media.terminal" => (
+            "reel.media.terminal" | "reel.media.audio-terminal" => (
                 None,
                 if header.payload.is_empty() {
                     None
@@ -361,6 +371,9 @@ impl Media {
             }
             _ => return Err(TypedDataError::Contract("unknown media protocol")),
         };
+        // Typed State fields can reference a playback before its edges are filled.
+        let audio = matches!(&playback, Some(MediaPlayback::Audio(_)))
+            || header.kind == "reel.media.audio-terminal";
         if let Some(MediaPlayback::Audio(audio)) = &playback
             && let Some(result) = &audio.result
         {
@@ -402,6 +415,8 @@ impl Media {
             heap.alloc_host(fields, &payload[..if cue { 7 } else { 9 }], Some(&READONLY))?;
         let kind = heap.host_type(if cue {
             "reel::types::MediaCue"
+        } else if audio {
+            "reel::types::AudioPlayback"
         } else {
             "reel::types::Playback"
         })?;

@@ -1068,16 +1068,8 @@ impl Parser<'_> {
             self.expect(K::Pipe);
             self.parameters(K::Pipe, false);
         }
-        if self.peek() == K::LBrace {
-            if self.nth(1) == K::Ident && self.object_statement_ahead() {
-                self.error(
-                    D::MissingSemicolon,
-                    "closure braces delimit a block. Parenthesize the record, for example `|| ({ field: value })`",
-                );
-                self.object();
-            } else {
-                self.block();
-            }
+        if self.peek() == K::LBrace && !self.object_statement_ahead() {
+            self.block();
         } else {
             self.expr(0, false, true);
         }

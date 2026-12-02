@@ -112,8 +112,10 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
     };
     let cache = if let SourceCommand::Dev(args) = &command {
         progress.phase("Checking development cache");
+        let entry = args.entry.as_deref().unwrap_or(reel_cli::project::ENTRY);
         let cache =
-            reel_cli::development::Cache::probe(Path::new("."), command.target().as_str()).ok();
+            reel_cli::development::Cache::probe(Path::new("."), command.target().as_str(), entry)
+                .ok();
         if let Some(cache) = &cache
             && let Some(story) = cache.read()
         {
@@ -141,7 +143,13 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         };
         progress.update(label, event.completed, event.total);
     };
-    let loaded = match reel_cli::project::load_with_progress(Path::new("."), &mut report) {
+    let loaded = match &command {
+        SourceCommand::Dev(args) if let Some(entry) = args.entry.as_deref() => {
+            reel_cli::project::load_preview_with_progress(Path::new("."), entry, &mut report)
+        }
+        _ => reel_cli::project::load_with_progress(Path::new("."), &mut report),
+    };
+    let loaded = match loaded {
         Ok(project) => project,
         Err(error) if error.sources.is_empty() => {
             progress.stop();
@@ -173,7 +181,22 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
     let inputs = &loaded.sources;
     let entry = reel_cli::project::ENTRY;
     progress.phase("Compiling source");
-    let checked = match loaded.check_with_progress(command.target(), &mut report) {
+    let compilation = match &command {
+        SourceCommand::Check(_) => {
+            loaded.check_resource_literals_with_progress(command.target(), &mut report)
+        }
+        SourceCommand::Dev(args) => loaded
+            .check_preview_with_progress(
+                command.target(),
+                args.entry.as_deref().unwrap_or(entry),
+                &mut report,
+            )
+            .map(|checked| (checked, Vec::new())),
+        _ => loaded
+            .check_with_progress(command.target(), &mut report)
+            .map(|checked| (checked, Vec::new())),
+    };
+    let (checked, warnings) = match compilation {
         Ok(checked) => checked,
         Err(error) => {
             progress.stop();
@@ -182,6 +205,11 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
     };
     match command {
         SourceCommand::Check(_) => {
+            if let Err(error) = reel_cli::distribution::check_config(&loaded.project_root) {
+                progress.stop();
+                failure(json_format, "distribution", None, &error.to_string())?;
+                return Ok(1);
+            }
             progress.phase("Checking translations");
             if let Err(error) =
                 reel_cli::localization::check_project(&loaded.project_root, &checked.catalogs)
@@ -191,7 +219,13 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 return Ok(1);
             }
             progress.finish("Checked");
-            compilation_report(&checked, None, None, json_format, path)
+            let diagnostics = if json_format {
+                diagnostic_data(path, inputs, &warnings, None)
+            } else {
+                print_diagnostics(path, inputs, &warnings, None)?;
+                Vec::new()
+            };
+            compilation_report(&checked, None, None, json_format, path, &diagnostics)
         }
         SourceCommand::Build(args) => {
             progress.phase("Building ASB");
@@ -295,6 +329,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 published.cleanup_warning.as_deref(),
                 json_format,
                 path,
+                &[],
             )
         }
         SourceCommand::Export(args) => {
@@ -385,14 +420,14 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         }
         SourceCommand::Dev(args) => {
             progress.phase("Saving development cache");
-            if let Some(cache) = cache
-                && let Err(error) = cache.store(&checked)
-            {
-                progress.stop();
-                writeln!(io::stderr().lock(), "warning: compilation cache: {error}")?;
-            }
+            let cached = cache.map(|cache| cache.store(&checked));
+            let entry = args.entry.as_deref().unwrap_or(entry);
             match reel_cli::into_story(checked, entry) {
                 Ok(story) => {
+                    if let Some(Err(error)) = cached {
+                        progress.stop();
+                        writeln!(io::stderr().lock(), "warning: compilation cache: {error}")?;
+                    }
                     let root = loaded.project_root.clone();
                     drop(loaded);
                     launch_development(story, &root, &args.playback, &mut progress, "Starting game")
@@ -412,12 +447,13 @@ fn compilation_report(
     cleanup_warning: Option<&str>,
     json_format: bool,
     path: &str,
+    diagnostics: &[Value],
 ) -> io::Result<u8> {
     if json_format {
         report_json(
             &json!({"schema_version": 1, "status": if built.is_some() { "built" } else { "verified" }, "source": path,
             "scope": if built.is_some() { "static-compilation-asb" } else { "static-compilation" },
-            "executed": false, "runtime_admitted": false, "release_package": false, "diagnostics": [],
+            "executed": false, "runtime_admitted": false, "release_package": false, "diagnostics": diagnostics,
             "encoded_bytes": built.map_or(checked.compilation.program.stats().encoded_bytes, |(a, _)| a.bytecode_bytes),
             "entry": {"kind": "project-initializer", "function_id": checked.compilation.initializer.0},
             "modules": checked.modules.iter().map(|m| json!({"module": m.canonical_path, "source_version": m.source_version})).collect::<Vec<_>>(),
@@ -555,56 +591,78 @@ fn source_error(
     failed: reel_cli::Failure,
 ) -> io::Result<u8> {
     if json_format {
-        let diagnostics: Vec<_> = failed
-            .diagnostics
-            .iter()
-            .map(|d| {
-                let input = sources
-                    .iter()
-                    .find(|input| d.source.as_deref() == input.source_path.as_deref())
-                    .unwrap_or(&sources[0]);
-                let mut value =
-                    diagnostic_json_with(&d.diagnostic, &SourceMap::new(&input.source), |path| {
-                        sources
-                            .iter()
-                            .find(|source| source.source_path.as_deref() == Some(path))
-                            .map(|source| source.source.as_ref())
-                    });
-                value["source"] = json!(input.source_path.as_deref().unwrap_or(path));
-                if let Some(code) = &failed.code {
-                    value["code"] = json!(code);
-                }
-                value
-            })
-            .collect();
+        let diagnostics =
+            diagnostic_data(path, sources, &failed.diagnostics, failed.code.as_deref());
         report_json(
             &json!({"schema_version": 1, "status": "error", "source": path, "limits": package_limits_json(),
                     "stage": failed.stage, "executed": false, "diagnostics": diagnostics}),
         )?;
     } else {
-        let mut files = SimpleFiles::new();
-        for input in sources {
-            files.add(input.source_path.as_deref().unwrap_or(path), &*input.source);
-        }
-        let mut output = io::stderr().lock();
-        for d in &failed.diagnostics {
-            let file = sources
-                .iter()
-                .position(|input| d.source.as_deref() == input.source_path.as_deref())
-                .unwrap_or(0);
-            let mut rendered = d.diagnostic.to_codespan_with(file, |path| {
-                sources
-                    .iter()
-                    .position(|source| source.source_path.as_deref() == Some(path))
-            });
-            if let Some(code) = &failed.code {
-                rendered.code = Some(code.clone());
-            }
-            term::emit_to_io_write(&mut output, &term::Config::default(), &files, &rendered)
-                .map_err(io::Error::other)?;
-        }
+        print_diagnostics(path, sources, &failed.diagnostics, failed.code.as_deref())?;
     }
     Ok(1)
+}
+
+fn diagnostic_data(
+    path: &str,
+    sources: &[SourceModule],
+    diagnostics: &[reel_cli::ReportedDiagnostic],
+    code: Option<&str>,
+) -> Vec<Value> {
+    diagnostics
+        .iter()
+        .map(|d| {
+            let input = sources
+                .iter()
+                .find(|input| d.source.as_deref() == input.source_path.as_deref())
+                .unwrap_or(&sources[0]);
+            let mut value =
+                diagnostic_json_with(&d.diagnostic, &SourceMap::new(&input.source), |path| {
+                    sources
+                        .iter()
+                        .find(|source| source.source_path.as_deref() == Some(path))
+                        .map(|source| source.source.as_ref())
+                });
+            value["source"] = json!(input.source_path.as_deref().unwrap_or(path));
+            if let Some(code) = code {
+                value["code"] = json!(code);
+            }
+            value
+        })
+        .collect()
+}
+
+fn print_diagnostics(
+    path: &str,
+    sources: &[SourceModule],
+    diagnostics: &[reel_cli::ReportedDiagnostic],
+    code: Option<&str>,
+) -> io::Result<()> {
+    if diagnostics.is_empty() {
+        return Ok(());
+    }
+    let mut files = SimpleFiles::new();
+    for input in sources {
+        files.add(input.source_path.as_deref().unwrap_or(path), &*input.source);
+    }
+    let mut output = io::stderr().lock();
+    for d in diagnostics {
+        let file = sources
+            .iter()
+            .position(|input| d.source.as_deref() == input.source_path.as_deref())
+            .unwrap_or(0);
+        let mut rendered = d.diagnostic.to_codespan_with(file, |path| {
+            sources
+                .iter()
+                .position(|source| source.source_path.as_deref() == Some(path))
+        });
+        if let Some(code) = code {
+            rendered.code = Some(code.to_owned());
+        }
+        term::emit_to_io_write(&mut output, &term::Config::default(), &files, &rendered)
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
 }
 
 fn launch_development(

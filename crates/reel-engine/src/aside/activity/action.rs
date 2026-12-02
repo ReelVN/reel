@@ -136,7 +136,7 @@ pub(in crate::aside) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, 
     description(heap, Kind::Delay, Value::NULL, seconds, Value::NULL)
 }
 
-pub(super) fn clock(heap: &mut Heap, interval: Value) -> Result<Value, AdapterError> {
+pub(in crate::aside) fn clock(heap: &mut Heap, interval: Value) -> Result<Value, AdapterError> {
     let interval = stage::number(interval)?;
     if interval <= 0. {
         return Err(AdapterError::Input("clock interval must be positive"));

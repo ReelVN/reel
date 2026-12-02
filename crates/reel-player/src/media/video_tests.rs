@@ -90,7 +90,7 @@ fn initially_paused_video_can_resume_before_decode() {
 fn video_shares_output_restores_paused_transport_and_terminal_poster_without_sound() {
     let (mut player, output) = rig_video();
     let mut music = request(true);
-    music.source = "examples/assets/chime.wav".into();
+    music.source = "tests/fixtures/assets/chime.wav".into();
     let music_id = player.play_audio(music, false).unwrap();
     player.commit_audio(music_id);
     let id = player.play_video(movie(false), false).unwrap();

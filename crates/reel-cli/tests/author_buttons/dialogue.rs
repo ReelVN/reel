@@ -55,7 +55,7 @@ fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
 fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() {
     use reel_engine::InteractionView;
     use reel_player::story_runtime::StoryRuntime;
-    const DIALOGUE: &str = include_str!("../../../../examples/author_dialogue/src/main.aside");
+    const DIALOGUE: &str = include_str!("../fixtures/scripts/author_dialogue.aside");
     let checked = reel_cli::check(DIALOGUE, "author_dialogue.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
     for story in [

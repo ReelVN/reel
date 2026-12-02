@@ -216,7 +216,7 @@ pub(super) fn kind(
         .1;
     if gradient.tag() != ValueTag::Null {
         return Err(AdapterError::Input(
-            "text_gradient applies to text and control captions",
+            "text_gradient for editable text must be null",
         ));
     }
     for index in 0..TextInputField::PROPERTIES.len() as u32 {

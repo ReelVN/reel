@@ -72,6 +72,8 @@ impl std::fmt::Display for AdapterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Input(message) => f.write_str(message),
+            Self::Heap(HeapError::PropertyInput(message))
+            | Self::Vm(VmError::Heap(HeapError::PropertyInput(message))) => f.write_str(message),
             Self::Declaration(error) => write!(f, "{error}"),
             Self::Asset(message) => f.write_str(message),
             Self::State(error) => write!(f, "{error}"),
@@ -106,7 +108,9 @@ impl AdapterError {
             Self::Session(SessionError::InvalidDialogueHandle) => Some(FaultKind::InvalidState),
             Self::Heap(error) | Self::Vm(VmError::Heap(error)) => match error {
                 HeapError::ConcurrentModification => Some(FaultKind::ConcurrentModification),
-                HeapError::WrongKind | HeapError::TypeMismatch => Some(FaultKind::Type),
+                HeapError::WrongKind | HeapError::TypeMismatch | HeapError::PropertyInput(_) => {
+                    Some(FaultKind::Type)
+                }
                 HeapError::RetiredHost | HeapError::BindingCycle => Some(FaultKind::InvalidState),
                 HeapError::ReadOnly => Some(FaultKind::ReadOnly),
                 HeapError::OutOfBounds => Some(FaultKind::OutOfBounds),

@@ -142,7 +142,7 @@ fn paint(
 fn glyphs(registry: &mut ResourceRegistry, pool: &BudgetPool) -> (Scene, ResourceLease) {
     let font = Blob::from(
         include_bytes!(
-            "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
         )
         .to_vec(),
     );

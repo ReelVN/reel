@@ -231,7 +231,7 @@ fn text_wrap_validates_and_reacts_from_source_and_asb() {
 
 #[test]
 fn published_text_wrap_example_projects_from_source_and_asb() {
-    let code = include_str!("../../../../../examples/author_text_wrap/src/main.aside")
+    let code = include_str!("../../../tests/fixtures/scripts/author_text_wrap.aside")
         .replace("fn main()", "fn opening()");
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(&code, encoded);
@@ -254,7 +254,7 @@ fn published_text_wrap_example_projects_from_source_and_asb() {
 
 #[test]
 fn published_rich_nvl_example_retains_styled_lines_and_activates_the_glossary() {
-    let code = include_str!("../../../../../examples/author_rich_text/src/main.aside")
+    let code = include_str!("../../../tests/fixtures/scripts/author_rich_text.aside")
         .replace("fn main()", "fn opening()");
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(&code, encoded);
@@ -382,8 +382,12 @@ fn styled_dialogue_history_reveal_and_owned_links_from_source_and_asb() {
         if !readonly || rich(original.markup).plain != original.plain {
             throw "rich markup roundtrip or mutability";
         }
-        let named = rich("[b]" + rich_escape("A[B]") + ":[/b] " + original.markup);
+        let named = rich_concat(rich("[b]" + rich_escape("A[B]") + ":[/b] "), original);
         if named.plain != "A[B]: Hello 星 空" { throw "styled composition"; }
+        let prefixed = rich_concat("A[B] ", original);
+        if prefixed.plain != "A[B] Hello 星 空" || prefixed.markup != "A[[B] " + original.markup {
+            throw "literal prefix or original markup lost";
+        }
         state.value = original;
         if state.value.markup != original.markup { throw "model lost markup"; }
         let label = text(value: bind(state.value), reveal: bind(d.reveal), line_height: 1.6, text_align: "center",

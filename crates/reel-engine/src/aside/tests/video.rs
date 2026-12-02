@@ -260,7 +260,7 @@ fn video_alpha_layout_binds_and_configures_from_source_and_asb() {
 #[test]
 fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
     source::compile_story(
-        include_str!("../../../../../examples/author_video/src/main.aside"),
+        include_str!("../../../tests/fixtures/scripts/author_video.aside"),
         "author_video",
         1,
         "main",

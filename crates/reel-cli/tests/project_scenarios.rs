@@ -936,7 +936,7 @@ fn project_scenario_mixes_audio_queue_across_save_restore_and_new_session() {
     let project = scenario_project();
     std::fs::write(
         project.path().join("resources/chime.wav"),
-        include_bytes!("../../../examples/assets/chime.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
     )
     .unwrap();
     let source = project.path().join("src/main.aside");
@@ -1015,7 +1015,7 @@ fn project_scenario_loads_effects_catalogs_images_and_audio_from_release_archive
         .unwrap();
     std::fs::write(
         project.path().join("resources/chime.wav"),
-        include_bytes!("../../../examples/assets/chime.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
     )
     .unwrap();
     std::fs::write(
@@ -1080,7 +1080,7 @@ fn project_scenario_media_position_cue_restores_with_real_audio() {
     let project = scenario_project();
     std::fs::write(
         project.path().join("resources/chime.wav"),
-        include_bytes!("../../../examples/assets/chime.wav"),
+        include_bytes!("../../../tests/fixtures/assets/chime.wav"),
     )
     .unwrap();
     let source = project.path().join("src/main.aside");

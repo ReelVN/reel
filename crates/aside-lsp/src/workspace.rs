@@ -1,7 +1,7 @@
 //! Versioned document overlays and cached compiler project analysis.
 use crate::{
     HostContext, HostDeclaration, HostDocument, HostMember, NamedType, ServerOptions,
-    SourceAnalysis, SourceFeatures, SourceRootQuery,
+    SourceAnalysis, SourceCompletion, SourceFeatures, SourceRootQuery,
     position::{Encoding, LineIndex},
 };
 use aside_compiler::{
@@ -273,13 +273,17 @@ impl Snapshot {
     }
     /// Build host-owned facts once per module, shared by every entry view.
     pub fn source_features(&self, path: &str) -> Option<&SourceFeatures> {
-        let analyze = self.source_analysis?;
+        let analyze = self.source_analysis.as_ref()?;
         Some(self.features.get(path)?.get_or_init(|| {
             let module = self
                 .project
                 .module(path)
                 .expect("feature slots belong to analyzed modules");
-            analyze(module)
+            let path = self
+                .sources
+                .get(path)
+                .and_then(|source| uri_path(&source.uri));
+            analyze(module, path.as_deref())
         }))
     }
 
@@ -343,6 +347,7 @@ pub(crate) struct Workspace {
     source_root: Option<SourceRootQuery>,
     project_prefix: Option<String>,
     source_analysis: Option<SourceAnalysis>,
+    pub(crate) source_completion: Option<SourceCompletion>,
     documents: BTreeMap<String, Document>,
     disk_sources: lru::LruCache<String, Source>,
     disk_bytes: usize,
@@ -356,6 +361,7 @@ impl Workspace {
             source_root: options.source_root,
             project_prefix: options.project_prefix,
             source_analysis: options.source_analysis,
+            source_completion: options.source_completion,
             documents: BTreeMap::new(),
             disk_sources: lru::LruCache::new(MAX_CACHED_DISK_SOURCES),
             disk_bytes: 0,
@@ -749,18 +755,21 @@ impl Workspace {
             },
         )
         .map_err(|error| error.to_string())?;
-        let features = self.source_analysis.map_or_else(BTreeMap::new, |_| {
-            project
-                .modules()
-                .map(|module| (module.canonical_path().to_owned(), OnceLock::new()))
-                .collect()
-        });
+        let features = self
+            .source_analysis
+            .as_ref()
+            .map_or_else(BTreeMap::new, |_| {
+                project
+                    .modules()
+                    .map(|module| (module.canonical_path().to_owned(), OnceLock::new()))
+                    .collect()
+            });
         let snapshot = Arc::new(Snapshot {
             entry,
             project: Arc::new(project),
             sources: Arc::new(sources),
             features: Arc::new(features),
-            source_analysis: self.source_analysis,
+            source_analysis: self.source_analysis.clone(),
             dependencies: Arc::new(dependencies),
         });
         self.analyses += 1;
@@ -1175,7 +1184,7 @@ mod import_tests {
     fn host_features_are_lazy_shared_and_diagnostics_complete_the_graph() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn analyze(module: editor::EditorModule<'_>) -> SourceFeatures {
+        fn analyze(module: editor::EditorModule<'_>, _path: Option<&Path>) -> SourceFeatures {
             CALLS.fetch_add(1, Ordering::SeqCst);
             SourceFeatures {
                 diagnostics: vec![aside_compiler::Diagnostic {
@@ -1200,7 +1209,7 @@ mod import_tests {
         let helper = file_uri(&root.join("helper.aside")).unwrap();
         let source = "use game::helper::read; use game::other as other; fn main(){read();}";
         let mut workspace = Workspace::new(ServerOptions {
-            source_analysis: Some(analyze),
+            source_analysis: Some(Arc::new(analyze)),
             ..crate::tests::project_options()
         });
         workspace.open(main.clone(), 1, source.into()).unwrap();

@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PNG: &[u8] = include_bytes!("../../../../examples/assets/panels.png");
-const JPEG: &[u8] = include_bytes!("../../../../examples/assets/sun.jpg");
+const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/panels.png");
+const JPEG: &[u8] = include_bytes!("../../../../tests/fixtures/assets/sun.jpg");
 pub(crate) mod memory_reader;
 mod packed;
 mod streaming;
@@ -1002,7 +1002,7 @@ fn concurrent_images_share_decode_capacity_and_source_identities() {
     let (packaged, _fixture) = packed::packaged_assets(64 << 20);
     for assets in [
         Assets::directory(AssetOptions {
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             ..Default::default()
         }),
         memory_assets(),
@@ -1116,7 +1116,7 @@ fn io_completions_keep_their_request_identity_when_neighbours_are_cancelled() {
 #[test]
 fn concurrent_font_requests_share_one_resident_allocation() {
     const FONT: &[u8] = include_bytes!(
-        "../../../../examples/author_arcade/resources/fonts/AtkinsonHyperlegible-Regular.ttf"
+        "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
     );
     let assets = Assets::with_adapters(
         AssetOptions {
@@ -1168,7 +1168,7 @@ fn worker_stream_reads_ranges_seeks_and_cancels_through_the_shared_asset_service
     let (packaged, _fixture) = packed::packaged_assets(1024);
     for assets in [
         Assets::directory(AssetOptions {
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
             input_bytes: 1024,
             ..Default::default()
         }),

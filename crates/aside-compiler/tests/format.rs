@@ -287,11 +287,17 @@ fn corpus(root: &std::path::Path) -> usize {
 }
 
 #[test]
-fn engine_examples_preserve_tokens_cst_and_are_idempotent() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    let count = corpus(&root);
-    assert!(count > 0, "no engine example sources found");
-    eprintln!("formatted {count} engine example files without changing their source");
+fn engine_test_scripts_preserve_tokens_cst_and_are_idempotent() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for path in [
+        "reel-cli/tests/fixtures/projects",
+        "reel-cli/tests/fixtures/scripts",
+        "reel-engine/tests/fixtures/scripts",
+    ] {
+        let root = crates.join(path);
+        let count = corpus(&root);
+        assert!(count > 0, "no Aside test scripts in {}", root.display());
+    }
 }
 
 #[test]

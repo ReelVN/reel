@@ -144,12 +144,25 @@ pub fn check_sources_with_progress(
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Checked, Failure> {
+    check_sources_with_module_check(inputs, aliases, target, progress, &mut |_, _| {})
+}
+
+fn check_sources_with_module_check(
+    inputs: &[aside_compiler::semantic::SourceModule],
+    aliases: &std::collections::BTreeMap<String, String>,
+    target: &str,
+    progress: &mut dyn FnMut(aside_compiler::Progress),
+    check: &mut dyn FnMut(
+        aside_compiler::editor::EditorModule<'_>,
+        &aside_compiler::lowering::BranchSelection,
+    ),
+) -> Result<Checked, Failure> {
     let ProjectSourceCompilation {
         compilation,
         catalogs,
         effects,
-    } = source::compile_project_with_progress(inputs, aliases, 1, target, progress).map_err(
-        |failure| {
+    } = source::compile_project_with_module_check(inputs, aliases, 1, target, progress, check)
+        .map_err(|failure| {
             let mut failure = source_failure(failure);
             for diagnostic in &mut failure.diagnostics {
                 if let Some(module) = diagnostic.source.as_deref()
@@ -159,8 +172,7 @@ pub fn check_sources_with_progress(
                 }
             }
             failure
-        },
-    )?;
+        })?;
     let metadata = compilation
         .modules
         .iter()

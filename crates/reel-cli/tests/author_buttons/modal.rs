@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
-    const MODAL: &str = include_str!("../../../../examples/author_modal/src/main.aside");
+    const MODAL: &str = include_str!("../fixtures/scripts/author_modal.aside");
     let checked = reel_cli::check(MODAL, "author_modal.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
     for story in [
@@ -205,7 +205,7 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
 #[test]
 fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger() {
     use keyboard::NamedKey::*;
-    const POPUP: &str = include_str!("../../../../examples/author_popup/src/main.aside");
+    const POPUP: &str = include_str!("../fixtures/scripts/author_popup.aside");
     let checked = reel_cli::check(POPUP, "author_popup.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
     for story in [

@@ -11,9 +11,14 @@ mod translations;
 /// Use the same default names, types and source documentation as Reel compilation.
 /// Building this context does not create a game session or load game resources.
 pub fn options() -> ServerOptions {
+    options_with_api(reel_engine::aside::source::api())
+}
+
+/// Use supplied source declarations with the normal Reel editor features.
+pub fn options_with_api(api: &Api) -> ServerOptions {
     ServerOptions {
-        host: host_context(reel_engine::aside::source::api()),
-        source_analysis: Some(analyze_source),
+        host: host_context(api),
+        source_analysis: Some(Arc::new(|module, _| analyze_source(module))),
         ..Default::default()
     }
 }
@@ -23,6 +28,7 @@ fn analyze_source(module: aside_compiler::editor::EditorModule<'_>) -> aside_lsp
     features
         .diagnostics
         .extend(reel_engine::aside::source::audio_diagnostics(module));
+    features.diagnostics.extend(module.resume_diagnostic());
     features
 }
 
