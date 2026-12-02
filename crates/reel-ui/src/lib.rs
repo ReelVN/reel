@@ -38,3 +38,6 @@ pub mod widgets;
 
 mod passes;
 mod tree_arena;
+
+#[cfg(test)]
+mod test_fonts;

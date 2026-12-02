@@ -1,6 +1,6 @@
 //! Explicit native-device acceptance; ordinary CI uses the offline player contracts.
 #![cfg(all(
-    feature = "window",
+    feature = "native-tests",
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
 
@@ -18,7 +18,6 @@ use reel_player::{
 use std::time::{Duration, Instant};
 
 #[test]
-#[ignore = "requires a real default audio output device"]
 fn author_audio_source_and_asb_complete_on_native_output() {
     // Silence preserves actual decoding, PCM consumption and device callbacks.
     let source = r#"fn main() {

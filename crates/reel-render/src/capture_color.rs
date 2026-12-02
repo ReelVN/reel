@@ -62,45 +62,4 @@ mod tests {
         encode_rgba(&mut data);
         assert_eq!(data, expected);
     }
-    #[test]
-    #[ignore = "release-mode capture color conversion cost"]
-    fn capture_conversion_cost() {
-        use std::{hint::black_box, time::Instant};
-        for [width, height] in [[320, 180], [960, 544]] {
-            let source: Vec<u8> = (0..width * height * 4).map(|i| (i * 71) as u8).collect();
-            let mut reference = source.clone();
-            let mut output = source.clone();
-            encode_rgba(&mut output);
-            let iterations = 20;
-            let start = Instant::now();
-            for _ in 0..iterations {
-                reference.copy_from_slice(&source);
-                for pixel in black_box(&mut reference).as_chunks_mut::<4>().0 {
-                    for value in &mut pixel[..3] {
-                        *value = reference_channel(*value);
-                    }
-                    pixel[3] = 255;
-                }
-            }
-            let scalar = start.elapsed();
-            let start = Instant::now();
-            for _ in 0..iterations {
-                output.copy_from_slice(&source);
-                encode_rgba(black_box(&mut output));
-            }
-            let table = start.elapsed();
-            assert_eq!(output, reference);
-            let powf_calls = source
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|pixel| &pixel[..3])
-                .filter(|&&value| value != 0)
-                .count()
-                * iterations;
-            println!(
-                "capture={width}x{height} iterations={iterations} powf_calls_old={powf_calls} table_init_powf_calls=255 old={scalar:?} table={table:?}"
-            );
-        }
-    }
 }

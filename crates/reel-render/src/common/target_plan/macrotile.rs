@@ -245,7 +245,7 @@ impl Input<'_> {
 
 #[cfg(test)]
 mod frame_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use frame_tests::warm_terminal_sources;
 #[cfg(test)]
 mod tests;

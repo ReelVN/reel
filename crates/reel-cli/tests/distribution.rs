@@ -679,7 +679,7 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
 
 #[cfg(feature = "window")]
 #[test]
-#[ignore = "requires a native window and GPU; launches the exported executable"]
+#[cfg(feature = "native-tests")]
 fn exported_player_launches_beside_its_executable_from_foreign_cwd() {
     use reel_player::saves::{DirectorySaves, SaveStorage};
     use std::process::{Command, Stdio};

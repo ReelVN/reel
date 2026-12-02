@@ -232,22 +232,4 @@ mod tests {
             })
         );
     }
-    #[test]
-    #[ignore = "requires a native gamepad backend; does not verify physical button input"]
-    fn native_gamepad_backend_initializes_and_drops_without_waiting() {
-        let source = GamepadSource::new(NonZeroUsize::new(16).unwrap(), || {}).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        let mut connected = 0;
-        while let Some(event) = source.try_event().unwrap() {
-            if matches!(event, InputEvent::Connected { .. }) {
-                connected += 1;
-            }
-        }
-        let start = std::time::Instant::now();
-        drop(source);
-        println!(
-            "Gilrs backend initialized; connected={connected}; receiving-end drop={:?}; physical buttons not exercised",
-            start.elapsed()
-        );
-    }
 }

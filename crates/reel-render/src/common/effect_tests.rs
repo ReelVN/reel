@@ -567,7 +567,7 @@ fn scalar_coverage_inversion_follows_clamping_in_all_shader_languages() {
 }
 
 #[test]
-#[ignore = "requires the Sony SDK offline compiler; compiles GXP without device or readback"]
+#[cfg(feature = "vita-shader-tests")]
 fn cg_fragments_compile_all_typed_operations() {
     let compiler = gxp_compiler::Compiler::new().expect("locate Sony SDK compiler");
     let programs = operation_programs()
@@ -601,6 +601,7 @@ fn cg_fragments_compile_all_typed_operations() {
     );
 }
 
+#[cfg(feature = "vita-shader-tests")]
 fn external_texture_programs() -> Vec<(String, Arc<EffectProgram>)> {
     use reel_ui::stage::effect::EffectTextureParameter;
     let mut programs = Vec::new();
@@ -923,60 +924,6 @@ fn wgsl_fragments_validate_and_source_calls_stay_in_branches() {
             let mut depths = Vec::new();
             calls(&module, &effect.body, 0, &mut depths);
             assert_eq!(depths, [1, 1]);
-        }
-    }
-}
-
-#[test]
-#[ignore = "exports generated sources to REEL_EFFECT_SHADER_DIR for offline target compilation"]
-fn export_anonymous_effect_fragments() {
-    let directory = std::path::PathBuf::from(
-        std::env::var_os("REEL_EFFECT_SHADER_DIR")
-            .expect("set REEL_EFFECT_SHADER_DIR to an ignored artifact directory"),
-    );
-    std::fs::create_dir_all(&directory).unwrap();
-    for (name, program) in [
-        ("sampled", sampled_program()),
-        ("sampling61", sampling_program(30)),
-    ] {
-        for language in [Language::Wgsl, Language::Cg] {
-            let generated = compile_fragment(&program, language, 16384).unwrap();
-            let extension = if language == Language::Wgsl {
-                "wgsl"
-            } else {
-                "cg"
-            };
-            std::fs::write(
-                directory.join(format!("{name}.{extension}")),
-                &generated.source,
-            )
-            .unwrap();
-            let full = compile_fragment_variant(
-                &program,
-                language,
-                OutputTail::Ordinary,
-                FragmentCoverage::FullTarget,
-                16384,
-            )
-            .unwrap();
-            std::fs::write(
-                directory.join(format!("{name}-full.{extension}")),
-                full.source,
-            )
-            .unwrap();
-            let masked =
-                compile_fragment_with_tail(&program, language, OutputTail::AlphaCoverage, 16384)
-                    .unwrap();
-            std::fs::write(
-                directory.join(format!("{name}-masked.{extension}")),
-                masked.source,
-            )
-            .unwrap();
-            println!(
-                "{name} {language:?}: generated_bytes={}, parameters={}B",
-                generated.source.len(),
-                generated.parameters.byte_len()
-            );
         }
     }
 }

@@ -8,7 +8,11 @@ pub(crate) struct SessionHostDiagnostic {
     step: u8,
 }
 impl SessionHostDiagnostic {
-    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+    #[cfg(all(
+        test,
+        feature = "gpu-tests",
+        any(target_os = "linux", target_os = "windows")
+    ))]
     pub(crate) fn diagnostic_step(&self) -> u8 {
         self.step
     }

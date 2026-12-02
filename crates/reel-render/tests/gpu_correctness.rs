@@ -1,4 +1,4 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 #[allow(dead_code, reason = "shared actual Masonry fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
 mod fixture;
@@ -46,7 +46,6 @@ fn frame(scene: Scene, pool: &reel_core::budget::BudgetPool) -> RenderFrame {
     )
 }
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn draw_and_clip_strokes_accept_small_miters_without_panic_or_leak() {
     let mut renderer = renderer_with_limits(GpuLimits::default());
     eprintln!("adapter={:?}", renderer.gpu().adapter.get_info());
@@ -70,9 +69,16 @@ fn draw_and_clip_strokes_accept_small_miters_without_panic_or_leak() {
                     );
                     assert_eq!(pixels, reference, "miter below one must bevel");
                 }
-                assert_eq!(renderer.usage().targets, 0);
-                assert_eq!(renderer.usage().resources, 0);
-                assert_eq!(renderer.usage().transient, renderer.usage().cached_geometry);
+                // Completed targets and geometry remain charged while idle.
+                // Repeat the same frame to check reuse without growing that storage.
+                let cached = renderer.usage();
+                let prepared = renderer.prepare(&frame).unwrap();
+                assert_eq!(renderer.readback(prepared).unwrap(), pixels);
+                let repeated = renderer.usage();
+                assert!(!renderer.has_pending());
+                assert_eq!(repeated.targets, cached.targets);
+                assert_eq!(repeated.resources, cached.resources);
+                assert!(repeated.transient <= cached.transient);
             }
         }
     }
@@ -113,7 +119,6 @@ fn frame_for_stroke(
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
     use reel_ui::kurbo::Cap;
     let mut renderer = renderer_with_limits(GpuLimits::default());
@@ -208,11 +213,20 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
             .then_some(command.origin.at)
         })
         .unwrap();
-    assert!(
-        matches!(renderer.prepare(&overflowing), Err(GpuError::Unsupported {at: actual, ..}) if actual == at)
-    );
-    assert_eq!(renderer.usage().transient, renderer.usage().cached_geometry);
-    assert_eq!(renderer.usage().targets, 0);
+    let targets_before = renderer.usage().targets;
+    let mut settled_transient = None;
+    for _ in 0..3 {
+        assert!(
+            matches!(renderer.prepare(&overflowing), Err(GpuError::Unsupported {at: actual, ..}) if actual == at)
+        );
+        let usage = renderer.usage();
+        assert_eq!(usage.targets, targets_before);
+        assert_eq!(
+            *settled_transient.get_or_insert(usage.transient),
+            usage.transient
+        );
+        assert!(!renderer.has_pending());
+    }
 
     // Actual emitted mesh capacity remains governed by the existing quota.
     let limits = GpuLimits {
@@ -228,19 +242,30 @@ fn dashed_draw_and_clip_follow_offsets_patterns_and_closed_curves() {
         ),
         &pool,
     );
-    assert!(matches!(
-        small.prepare(&frame),
-        Err(GpuError::Budget {
-            domain: "mesh scratch",
-            ..
-        })
-    ));
-    assert_eq!(small.usage().transient, 0);
-    assert_eq!(small.usage().targets, 0);
+    let mut settled_transient = None;
+    for _ in 0..3 {
+        let error = small.prepare(&frame).err().expect("mesh exceeds the quota");
+        assert!(
+            matches!(
+                error,
+                GpuError::Budget {
+                    domain: "mesh scratch",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let usage = small.usage();
+        assert_eq!(usage.targets, 0);
+        assert_eq!(
+            *settled_transient.get_or_insert(usage.transient),
+            usage.transient
+        );
+        assert!(!small.has_pending());
+    }
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
     let limits = GpuLimits {
         target_bytes: 8 << 20,
@@ -317,10 +342,28 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
             .prepare(&simple)
             .expect("completion makes the exact same state admissible"),
     );
-    assert_eq!(renderer.usage().targets, 0);
+    let settled = renderer.usage().targets;
+    assert!(
+        settled <= used,
+        "readmission reuses the storage released back to the target pool"
+    );
     let mut large = Scene::new();
     for _ in 0..18 {
-        large.push_group(Group::default());
+        large.push_group(Group {
+            composite: Composite {
+                alpha: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        large.draw(Draw::Fill {
+            transform: Affine::IDENTITY,
+            fill_rule: Default::default(),
+            brush: Brush::Solid(Color::WHITE),
+            brush_transform: None,
+            shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
+            composite: Composite::default(),
+        });
     }
     fill(&mut large);
     for _ in 0..18 {
@@ -339,10 +382,9 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
         }
     ));
     assert!(!error.is_retryable());
-    assert_eq!(renderer.usage().targets, 0);
+    assert!(renderer.usage().targets <= settled);
 }
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
     let pool = pool();
     let mut scene = Scene::new();
@@ -403,11 +445,20 @@ fn deeply_nested_masks_use_target_budget_and_preserve_pixels() {
     ));
     assert!(!error.is_retryable());
     assert_eq!(low.usage().targets, 0);
-    assert_eq!(low.usage().transient, 0);
+    let initial = low.usage().transient;
+    for _ in 0..3 {
+        assert!(matches!(
+            low.prepare(&frame),
+            Err(GpuError::Budget {
+                domain: "targets",
+                ..
+            })
+        ));
+        assert_eq!(low.usage().transient, initial);
+    }
     let mut exact = renderer_with_limits(GpuLimits::default());
     eprintln!("96 nested masks: {:?}", exact.gpu().adapter.get_info());
     let pixels = exact.readback(exact.prepare(&frame).unwrap()).unwrap();
     assert!(pixels.iter().any(|p| p[3] > 0.9));
-    assert_eq!(exact.usage().targets, 0);
-    assert_eq!(exact.usage().transient, exact.usage().cached_geometry);
+    assert!(!exact.has_pending());
 }

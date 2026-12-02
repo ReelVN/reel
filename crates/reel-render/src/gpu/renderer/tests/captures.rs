@@ -3,7 +3,6 @@ use super::*;
 use reel_core::wake::WakeSignal;
 
 #[test]
-#[ignore = "requires native WGPU and REEL_R01_TEST_FONT"]
 fn thumbnail_keeps_live_targets_and_geometry_during_and_after_readback() {
     let (_pool, _registry, _font, frame, _bridge) = long_text_fixture();
     let mut subject = renderer(Default::default());
@@ -65,7 +64,6 @@ fn thumbnail_keeps_live_targets_and_geometry_during_and_after_readback() {
 }
 
 #[test]
-#[ignore = "requires native WGPU; exercises actual shared target pressure"]
 fn capture_reclaims_idle_live_targets_only_when_its_budget_requires_it() {
     let pool = pool();
     let frame = frame(workload(1, 0, Color::WHITE), &pool);

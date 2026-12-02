@@ -1,7 +1,7 @@
 //! Exact pixel and lifetime comparisons through production frame planning/replay.
 use super::*;
 #[path = "output_crop_tests.rs"]
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", feature = "gpu-tests"))]
 mod output_crop_tests;
 
 const SOURCE: [u32; 2] = [2048, 512];
@@ -293,7 +293,7 @@ fn unrelated_dynamic_storage_keeps_selected_crop_exact_and_replay_requirements_i
 }
 
 #[test]
-#[ignore = "actual adapter; strict RGBA8 readback and source allocation counts"]
+#[cfg(feature = "gpu-tests")]
 fn source_crop_preserves_raw_chain_pixels_and_reduces_real_backing() {
     for depth in [1, 2, 4] {
         for offset in [[-1200., -128.], [-1200.5, -128.25], [-1408., 0.]] {

@@ -474,8 +474,6 @@ fn glyph_alpha_padding_preserves_coverage_and_zero_border() {
 #[cfg(test)]
 mod stroke_tests {
     use super::*;
-    use std::hint::black_box;
-    use std::time::Instant;
 
     fn bitmap(
         path: impl zeno::PathData,
@@ -501,19 +499,16 @@ mod stroke_tests {
     }
 
     #[test]
-    #[ignore = "CPU glyph stroke measurement; set REEL_R01_TEST_FONT to an installed CJK font"]
-    fn stroke_expansion_pixels_and_cost() {
-        let bytes = std::fs::read(std::env::var("REEL_R01_TEST_FONT").unwrap()).unwrap();
-        let font = swash::FontRef::from_index(&bytes, 0).unwrap();
+    fn stroke_expansion_matches_direct_stroking() {
+        let font = swash::FontRef::from_index(crate::test_support::LATIN_FONT, 0).unwrap();
         let mut scale = ScaleContext::new();
         let mut scaler = scale.builder(font).size(40.).hint(true).build();
-        let outlines: Vec<_> = "历史文字设置音量自动播放存档读取标题返回继续游戏ABC123，。!?"
+        let outlines: Vec<_> = "A8g?"
             .chars()
-            .filter_map(|ch| scaler.scale_outline(font.charmap().map(ch)))
+            .map(|ch| scaler.scale_outline(font.charmap().map(ch)).unwrap())
             .collect();
         let mut scratch = zeno::Scratch::new();
         let budget = super::super::renderer::Budgets::new(Default::default()).transient;
-        let mut cases = 0;
         for width in [1.171875, 3.125, 6.25] {
             for join in [zeno::Join::Round, zeno::Join::Miter, zeno::Join::Bevel] {
                 for dashes in [&[][..], &[2., 3.][..]] {
@@ -536,42 +531,10 @@ mod stroke_tests {
                             "width={width} commands={}",
                             expanded.commands().len()
                         );
-                        cases += 1;
                     }
                 }
             }
         }
-        let style = zeno::Style::Stroke(zeno::Stroke {
-            width: 3.125,
-            join: zeno::Join::Round,
-            ..Default::default()
-        });
-        let mut times = [Vec::new(), Vec::new()];
-        for repetition in 0..20 {
-            for mode in [repetition % 2, 1 - repetition % 2] {
-                let began = Instant::now();
-                for outline in &outlines {
-                    let output = if mode == 0 {
-                        bitmap(outline.path(), style, &mut scratch)
-                    } else {
-                        let mut expanded = stroke::StrokePath::new(&budget, 1 << 20).unwrap();
-                        let fill = scratch.apply(outline.path(), style, None, &mut expanded);
-                        expanded.finish().unwrap();
-                        bitmap(expanded.commands(), fill.into(), &mut scratch)
-                    };
-                    black_box(output);
-                }
-                times[mode].push(began.elapsed().as_micros());
-            }
-        }
-        times.iter_mut().for_each(|samples| samples.sort_unstable());
         assert_eq!(budget.usage().bytes, 0);
-        eprintln!(
-            "stroke masks: cases={cases}, glyphs={} baseline_p50_us={} expanded_p50_us={} scratch_peak_bytes={}",
-            outlines.len(),
-            times[0][10],
-            times[1][10],
-            budget.usage().peak_bytes
-        );
     }
 }

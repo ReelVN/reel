@@ -3,7 +3,6 @@ use super::*;
 use crate::common::offscreen::test_support::{nested_sources, without_windows};
 
 #[test]
-#[ignore = "requires actual graphics adapter; no pixel readback"]
 fn nested_effect_sources_reduce_attachment_switches_within_the_admitted_budget() {
     let frame = nested_sources();
     let mut baseline = renderer(Default::default());

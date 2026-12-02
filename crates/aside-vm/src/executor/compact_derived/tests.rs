@@ -352,53 +352,6 @@ fn compact_fault_retains_the_logical_native_and_script_stack() {
     assert_eq!(stacks[0], stacks[1]);
 }
 #[test]
-#[ignore = "release differential standard derived execution measurement"]
-fn compact_derived_cost() {
-    for (generic, inline_commit) in [(true, false), (false, false), (false, true)] {
-        let (mut vm, output, _, _) = prepared(generic);
-        vm.native_parameters.data[0].standard_derived_commit = inline_commit;
-        let mut work = 0;
-        let mut instructions = 0;
-        let mut ranges = 0;
-        let mut frames = 0;
-        let base_ranges = vm.stats().slots.active_ranges;
-        let base_values = vm.stats().slots.active_values;
-        let sample = vm.start_derived(output, RootOwner(1)).unwrap();
-        let (result, _, _, r, f, values) = drive(&mut vm, sample, true);
-        ranges = ranges.max(r);
-        frames = frames.max(f);
-        let RunOutcome::Returned(delivery) = result else {
-            panic!("sample")
-        };
-        vm.discard_delivery(delivery).unwrap();
-        let entries = vm.native_entries;
-        let commits = vm.native_resumes;
-        let start = std::time::Instant::now();
-        for _ in 0..20000 {
-            let task = vm.start_derived(output, RootOwner(1)).unwrap();
-            let (result, w, i, r, f, _) = drive(&mut vm, task, false);
-            work += w;
-            instructions += i;
-            ranges = ranges.max(r);
-            frames = frames.max(f);
-            let RunOutcome::Returned(delivery) = result else {
-                panic!("derived result")
-            };
-            vm.discard_delivery(delivery).unwrap();
-        }
-        let elapsed = start.elapsed().as_micros();
-        let entries = vm.native_entries - entries;
-        let commits = vm.native_resumes - commits;
-        assert_eq!(entries, if generic { 20000 } else { 0 });
-        assert_eq!(commits, if inline_commit { 0 } else { 20000 });
-        eprintln!(
-            "compact_derived generic={generic} inline_commit={inline_commit} evaluations=20000 elapsed_us={} work={work} instructions={instructions} peak_ranges={ranges} peak_frames={frames} peak_root_values={values} base_ranges={base_ranges} base_root_values={base_values} entries={entries} commits={commits}",
-            elapsed
-        );
-    }
-}
-
-#[test]
 fn lazy_compact_reads_refresh_upstream_without_reentering_the_native() {
     let (mut vm, upstream, source, _) = prepared(false);
     let reference = vm

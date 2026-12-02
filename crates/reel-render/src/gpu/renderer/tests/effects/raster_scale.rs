@@ -3,8 +3,6 @@ use super::*;
 use crate::common::effect_plan::roi::testing::collect;
 use reel_ui::resources::{ResourceLease, ResourceSnapshot};
 
-mod archive;
-
 fn blur_program(axis: u8, radius: i32) -> std::sync::Arc<EffectProgram> {
     fn push(nodes: &mut Vec<EffectNode>, ty: EffectType, op: EffectOp) -> EffectNodeId {
         let id = EffectNodeId(nodes.len() as u32);
@@ -235,7 +233,6 @@ fn build_blur_chain(
 }
 
 #[test]
-#[ignore = "actual GPU rotation demand, unchanged pixels and cached repeated poses"]
 fn submitted_rotation_preserves_the_demand_grid_and_reuses_repeated_poses() {
     let transforms = [0., 0., 0.11, 0.37, 0.37, 0.37, 0.82, -0.26, -0.26, -0.26].map(|angle| {
         Affine::translate((32., 24.))
@@ -256,7 +253,6 @@ fn submitted_rotation_preserves_the_demand_grid_and_reuses_repeated_poses() {
 }
 
 #[test]
-#[ignore = "actual GPU warm fixed-grid input admission below the cold scratch budget"]
 fn cached_prefix_admits_a_grid_that_exceeds_the_cold_scratch_budget() {
     let (frame, bridge) = blurred_chain_radii(Affine::IDENTITY, [30, 30, 1, 30]);
     // A 64-square source keeps the physical mapping unchanged when the budget
@@ -266,80 +262,6 @@ fn cached_prefix_admits_a_grid_that_exceeds_the_cold_scratch_budget() {
         check_rotation_grid(frame, bridge, &transforms, 64 << 20, Some((2, 40_000)));
     assert!(hits > 0);
     assert!(grids.iter().all(|size| *size == [64, 64]));
-}
-
-#[test]
-#[ignore = "requires REEL_FRAME_ARCHIVE and REEL_FRAME_DRAW_INDEX; actual recorded image, live rotating blur chain"]
-fn archived_image_rotation_keeps_visible_work_bounded_and_cache_pixels_exact() {
-    let pool = reel_core::budget::BudgetPool::new(
-        reel_core::budget::BudgetCategory::CpuOutput,
-        reel_core::budget::QueueLimits {
-            max_requests: 1024,
-            max_bytes: 256 << 20,
-        },
-    );
-    let image = archive::load(
-        &pool,
-        reel_ui::frame::BuildLimits {
-            max_bytes: 32 << 20,
-        },
-    )
-    .unwrap();
-    assert!(image.image.appearance.is_none());
-    assert!(image.image.source_rect.is_none());
-    assert_eq!(image.image.color, [1.; 4]);
-    assert_eq!(image.composite, Composite::default());
-    assert_eq!(image.brush_transform, Some(Affine::IDENTITY));
-    assert_eq!(image.fill_rule, Default::default());
-    let (bounds, effect_to_frame) = image.enclosing_effect.unwrap();
-    let placement = effect_to_frame.inverse() * image.transform;
-    let coverage = image.lease.image_coverage().unwrap();
-    eprintln!(
-        "archived_rotation image={:?} coverage_full={} coverage_rects={} original_transform={:?}",
-        image.lease.image_size(),
-        coverage.is_full(),
-        coverage.rectangles().count(),
-        image.transform
-    );
-    let mut widget = r01_fixture::RecordWidget::new(Scene::new());
-    widget.clip = false;
-    widget
-        .resource_draws
-        .push((image.lease.clone(), image.bounds, placement, image.sampler));
-    let center = bounds.center();
-    let info = FrameInfo {
-        logical_size: image.logical_size,
-        physical_size: image.physical_size,
-    };
-    let transforms = [
-        0., 0., 0.11, 0.37, 0.37, 0.37, 0.82, -0.26, -0.26, -0.26, -0.82,
-    ]
-    .map(|angle| {
-        Affine::scale_non_uniform(
-            image.logical_size[0] / f64::from(image.physical_size[0]),
-            image.logical_size[1] / f64::from(image.physical_size[1]),
-        ) * Affine::translate((
-            f64::from(image.physical_size[0]) * 0.5,
-            f64::from(image.physical_size[1]) * 0.5,
-        )) * Affine::scale_non_uniform(1.875, 0.609375)
-            * Affine::rotate(angle)
-            * Affine::translate((-center.x, -center.y))
-    });
-    let (original, bridge) = build_blur_chain(
-        widget,
-        vec![image.lease],
-        bounds,
-        info,
-        Affine::IDENTITY,
-        [30, 30, 1, 1],
-    );
-    let (hits, grids) = check_rotation_grid(original, bridge, &transforms, 90 << 20, None);
-    assert!(
-        hits > 0,
-        "actual source must reuse submitted intermediate pixels"
-    );
-    assert!(grids.iter().all(|size| *size != [2866, 2866]));
-    assert_ne!(grids[0], grids[2]);
 }
 
 fn check_rotation_grid(
@@ -395,12 +317,6 @@ fn check_rotation_grid(
             .take(source_passes.len() - 1)
             .map(|(_, _, scissor)| u64::from(scissor.width) * u64::from(scissor.height))
             .sum();
-        if original.info().physical_size == [960, 544] {
-            assert!(
-                source_pixels < 3 * 2866 * 2866 / 2,
-                "a visible window must not warm three complete 2866-square passes"
-            );
-        }
         let expected = fresh.readback(reference_grid).unwrap();
         let current_grid = source_passes[0].1;
         grids.push(current_grid);

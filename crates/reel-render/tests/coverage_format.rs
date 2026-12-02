@@ -1,9 +1,8 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 //! Compare numeric coverage samples, without capturing or displaying a frame.
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits};
 
 #[test]
-#[ignore = "requires a WGPU adapter; reads only numeric mismatch counters"]
 fn single_channel_samples_match_alpha_at_centers_and_linear_intervals() {
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),

@@ -8,24 +8,33 @@ use reel_ui::frame::{FrameBuild, FrameInfo};
 use reel_ui::{
     imaging::{
         Composite,
-        record::{Clip, Draw, Geometry, Group, Scene},
+        record::{Clip, Draw, Geometry, Scene},
     },
     kurbo::{Affine, Rect, Shape},
     peniko::{Brush, Color},
 };
-use std::time::Instant;
 
+#[cfg(feature = "gpu-tests")]
 mod atlas;
+#[cfg(feature = "gpu-tests")]
 mod captures;
+#[cfg(feature = "gpu-tests")]
 mod effects;
 mod nine_slice;
+#[cfg(feature = "gpu-tests")]
 mod pipelines;
+#[cfg(feature = "gpu-tests")]
 mod textures;
+
+#[cfg(feature = "gpu-tests")]
+use reel_ui::imaging::record::Group;
 
 mod synthesis;
 
+#[cfg(feature = "gpu-tests")]
 mod glyph_gradient;
 
+#[cfg(feature = "gpu-tests")]
 fn renderer(limits: crate::gpu::GpuLimits) -> Renderer {
     Renderer::new(
         pollster::block_on(Gpu::request(
@@ -63,9 +72,11 @@ fn workload(solids: usize, clips: usize, color: Color) -> Scene {
     }
     scene
 }
+#[cfg(feature = "gpu-tests")]
 fn frame(scene: Scene, pool: &BudgetPool) -> RenderFrame {
     frame_with_snapshot(scene, empty_snapshot(pool), pool)
 }
+#[cfg(feature = "gpu-tests")]
 fn frame_with_snapshot(
     scene: Scene,
     snapshot: reel_ui::resources::ResourceSnapshot,
@@ -94,6 +105,7 @@ fn frame_from_widget(
     while !build.step(step_budget()).unwrap().complete {}
     build.finish().unwrap()
 }
+#[cfg(feature = "gpu-tests")]
 fn counts(renderer: &Renderer, textures: usize) {
     let white = usize::from(renderer.white.lock().unwrap().is_some());
     assert_eq!(
@@ -102,6 +114,7 @@ fn counts(renderer: &Renderer, textures: usize) {
     );
 }
 
+#[cfg(feature = "gpu-tests")]
 fn moving_triangle_fixture() -> (
     reel_ui::bridge::PresentationBridge,
     reel_ui::core::WidgetId,
@@ -162,7 +175,7 @@ fn long_text_fixture() -> (
         resources::{ResourceData, ResourceRegistry},
     };
     let pool = pool();
-    let bytes = std::fs::read(std::env::var("REEL_R01_TEST_FONT").unwrap()).unwrap();
+    let bytes = crate::test_support::LATIN_FONT.to_vec();
     let reservation = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
     let mut registry = ResourceRegistry::new(4, 65264).unwrap();
@@ -214,19 +227,40 @@ fn long_text_fixture() -> (
     (pool, registry, handle, frame, bridge)
 }
 
+#[cfg(feature = "gpu-tests")]
 fn usage(renderer: &Renderer) -> [u64; 3] {
     let u = renderer.usage();
     [u.targets, u.resources, u.transient]
 }
 
+#[cfg(feature = "gpu-tests")]
 fn empty(renderer: &Renderer) {
+    assert!(renderer.inflight.is_empty());
+    assert!(renderer.retained.pending.lock().unwrap().entries.is_empty());
+    renderer.retained.inputs.clear();
+    renderer.effect_results.clear();
+    renderer.effect_uniforms.clear();
     renderer.targets.clear();
+    renderer.coverage_targets.clear();
     renderer.geometry.clear();
     renderer.images.clear_idle();
-    let white = renderer.white.lock().unwrap().is_some();
-    assert_eq!(usage(renderer), [0, u64::from(white) * 8, 0]);
+    let (white, brush) = renderer
+        .white
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or((0, 0), |white| {
+            (
+                super::super::resources::WhiteTexture::BYTES,
+                white.brush.bytes(),
+            )
+        });
+    assert_eq!(usage(renderer), [0, white, brush]);
     assert_eq!(renderer.admission.usage().tickets, 0);
-    assert_eq!(renderer.budgets.resources.usage().tickets, u32::from(white));
+    assert_eq!(
+        renderer.budgets.resources.usage().tickets,
+        u32::from(white != 0)
+    );
 }
 
 #[test]
@@ -235,7 +269,7 @@ fn white_texture_upload_extent_cost() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_lazy_counts_and_crossfade_pixels() {
     let pool = pool();
     let mut renderer = renderer(Default::default());
@@ -293,7 +327,7 @@ fn white_texture_lazy_counts_and_crossfade_pixels() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_reuses_initialized_source_after_cancellation() {
     let pool = pool();
     let mut renderer = renderer(crate::gpu::GpuLimits {
@@ -339,7 +373,7 @@ fn white_texture_reuses_initialized_source_after_cancellation() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_releases_residency_under_pressure_after_gpu_completion() {
     use reel_core::{
         budget::OwnedBytes,
@@ -399,7 +433,7 @@ fn white_texture_releases_residency_under_pressure_after_gpu_completion() {
 
     let prepared = renderer.prepare(&picture).unwrap();
     assert!(renderer.white.lock().unwrap().is_none());
-    assert_eq!(renderer.usage().resources, 264);
+    assert_eq!(renderer.usage().resources, 256 + 8);
     assert_eq!(
         prepared.images[&handle].residency.as_ref().unwrap().bytes(),
         8
@@ -414,7 +448,7 @@ fn white_texture_releases_residency_under_pressure_after_gpu_completion() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_image_only_and_mixed_resources_are_independent() {
     use reel_core::{
         budget::OwnedBytes,
@@ -463,7 +497,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     let mut renderer = renderer(Default::default());
     let p = renderer.prepare(&image_only).unwrap();
     counts(&renderer, 1); // One image upload; an unused white slot creates nothing.
-    assert_eq!(renderer.usage().resources, 264);
+    assert_eq!(renderer.usage().resources, 256 + 4);
     drop(p);
     renderer
         .gpu
@@ -471,21 +505,21 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    assert_eq!(renderer.usage().resources, 8);
+    renderer.images.clear_idle();
+    assert_eq!(renderer.usage().resources, 4);
     let p = renderer.prepare(&mixed).unwrap();
     counts(&renderer, 2);
-    assert_eq!(renderer.usage().resources, 16);
+    assert_eq!(renderer.usage().resources, 4 + 8);
     let pixels = renderer.readback(p).unwrap();
     assert!(
         pixels
             .iter()
             .all(|p| p.iter().all(|c| (*c - 1.).abs() < 0.006))
     );
-    renderer.targets.clear();
-    assert_eq!(usage(&renderer), [0, 16, 0]);
+    assert_eq!(renderer.usage().resources, 4 + 8);
     let cached = renderer.prepare(&image_only).unwrap();
     counts(&renderer, 2);
-    assert_eq!(usage(&renderer)[1], 16);
+    assert_eq!(renderer.usage().resources, 4 + 8);
     drop(cached);
     renderer.retire(std::slice::from_ref(lease.version()));
     empty(&renderer);
@@ -496,6 +530,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     });
     let prepared = limited.prepare(&image_only).unwrap();
     limited.readback(prepared).unwrap();
+    limited.images.clear_idle();
     let held = limited.prepare(&image_only).unwrap();
     let other_residency = limited.budgets.resources.reserve(256).unwrap();
     let solid = frame(workload(1, 0, Color::WHITE), &pool);
@@ -513,7 +548,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn rectangle_clips_share_targets_and_preserve_group_opacity() {
     let pool = pool();
     let mut scene = Scene::new();
@@ -755,7 +790,7 @@ fn capture_plans_omit_excluded_image_uploads_and_isolated_targets() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_survives_cancelled_preparations_and_preserves_budget_limits() {
     let pool = pool();
     let good = frame(workload(100, 0, Color::WHITE), &pool);
@@ -775,13 +810,14 @@ fn white_texture_survives_cancelled_preparations_and_preserves_budget_limits() {
     bad.push_group(Group {
         composite: Composite {
             blend: reel_ui::peniko::BlendMode::new(
-                reel_ui::peniko::Mix::ColorDodge,
-                reel_ui::peniko::Compose::SrcOver,
+                reel_ui::peniko::Mix::Normal,
+                reel_ui::peniko::Compose::Clear,
             ),
             ..Default::default()
         },
         ..Default::default()
     });
+    fill(&mut bad, Color::WHITE);
     bad.pop_group();
     let bad = frame(bad, &pool);
     assert!(matches!(
@@ -817,16 +853,27 @@ fn white_texture_survives_cancelled_preparations_and_preserves_budget_limits() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_whole_frame_quality_and_budget_failures_release() {
     let pool = pool();
     let mut nested = workload(1, 0, Color::WHITE);
-    nested.push_group(Group::default());
-    nested.push_group(Group::default());
+    let group = || Group {
+        composite: Composite {
+            alpha: 0.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    nested.push_group(group());
+    fill(&mut nested, Color::WHITE);
+    nested.push_group(group());
+    fill(&mut nested, Color::WHITE);
+    fill(&mut nested, Color::WHITE);
     nested.pop_group();
     nested.pop_group();
     let nested = frame(nested, &pool);
-    let two_solids = frame(workload(2, 0, Color::WHITE), &pool);
+    let translucent = Color::from_rgba8(255, 255, 255, 128);
+    let many_solids = frame(workload(64, 0, translucent), &pool);
     let mut target_limited = renderer(crate::gpu::GpuLimits {
         target_bytes: 2 * 64 * 48 * 40,
         ..Default::default()
@@ -858,7 +905,7 @@ fn white_texture_whole_frame_quality_and_budget_failures_release() {
     ));
     counts(&target_limited, 0); // Admission fails before creating GPU resources.
     empty(&target_limited);
-    let one_solid = frame(workload(1, 0, Color::WHITE), &pool);
+    let one_solid = frame(workload(1, 0, translucent), &pool);
     let baseline = renderer(Default::default());
     drop(baseline.prepare(&one_solid).unwrap());
     let one_draw_peak = baseline.budgets.transient.usage().peak_bytes;
@@ -866,19 +913,27 @@ fn white_texture_whole_frame_quality_and_budget_failures_release() {
         transient_bytes: one_draw_peak,
         ..Default::default()
     });
-    assert!(matches!(
-        transient_limited.prepare(&two_solids),
-        Err(GpuError::Budget {
-            domain: "transient",
-            ..
-        })
-    ));
-    counts(&transient_limited, 1);
+    let error = transient_limited
+        .prepare(&many_solids)
+        .err()
+        .expect("many translucent draws must exceed a single draw's budget");
+    assert!(
+        matches!(
+            error,
+            GpuError::Budget {
+                category: Some(BudgetCategory::Temporary),
+                ..
+            }
+        ),
+        "expected per-frame transient budget rejection, got {error}"
+    );
+    empty(&transient_limited);
+    drop(transient_limited.prepare(&one_solid).unwrap());
     empty(&transient_limited);
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
     let pool = pool();
     let plain = frame(workload(1, 0, Color::WHITE), &pool);
@@ -947,7 +1002,7 @@ fn alternating_frame_quality_reuses_targets_and_preserves_pixels() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_concurrent_contexts_and_delayed_completion_keep_tickets() {
     let pool = pool();
     let frame = frame(workload(50, 25, Color::WHITE), &pool);
@@ -999,7 +1054,7 @@ fn white_texture_concurrent_contexts_and_delayed_completion_keep_tickets() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn white_texture_device_loss_foreign_submit_and_renderer_drop_release() {
     let pool = pool();
     let frame = frame(workload(100, 0, Color::WHITE), &pool);
@@ -1011,7 +1066,15 @@ fn white_texture_device_loss_foreign_submit_and_renderer_drop_release() {
     counts(&other, 0);
     let p = old.prepare(&frame).unwrap();
     old.gpu.device.destroy();
-    let _ = old.gpu.device.poll(wgpu::PollType::Poll);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = old.gpu.device.poll(wgpu::PollType::Poll);
+        if matches!(old.gpu.check(), Err(GpuError::DeviceLost(_))) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "device loss callback");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     assert!(matches!(old.submit(p), Err(GpuError::DeviceLost(_))));
     assert!(matches!(old.prepare(&frame), Err(GpuError::DeviceLost(_))));
     counts(&old, 1);
@@ -1035,48 +1098,6 @@ fn white_texture_device_loss_foreign_submit_and_renderer_drop_release() {
             .all(|b| b.usage().bytes == 0 && b.usage().tickets == 0)
     );
     assert_eq!(pool.usage().bytes, 0);
-}
-
-#[test]
-#[ignore = "requires actual graphics adapter; CPU measurement"]
-fn white_texture_cpu_measurement() {
-    let pool = pool();
-    let mut renderer = renderer(Default::default());
-    for (solids, clips) in [(128, 0), (64, 64)] {
-        let frame = frame(workload(solids, clips, Color::WHITE), &pool);
-        let warm = renderer.prepare(&frame).unwrap();
-        drop(warm); // Pipeline construction and driver first use excluded from timing.
-        let mut samples = Vec::new();
-        for _ in 0..30 {
-            let before = renderer.gpu.upload_creations.snapshot();
-            let start = Instant::now();
-            let prepared = renderer.prepare(&frame).unwrap();
-            samples.push(start.elapsed());
-            let after = renderer.gpu.upload_creations.snapshot();
-            assert_eq!(after, before);
-            assert_eq!(renderer.usage().resources, 8);
-            drop(prepared);
-            empty(&renderer);
-        }
-        let pixels = renderer
-            .readback(renderer.prepare(&frame).unwrap())
-            .unwrap();
-        assert!(
-            pixels
-                .iter()
-                .all(|p| p.iter().all(|c| (*c - 1.).abs() < 0.006))
-        );
-        empty(&renderer);
-        samples.sort_unstable();
-        eprintln!(
-            "adapter={:?}; load={solids} solids+{clips} clips size=64x48 samples=30 quality={:?} resource_bytes={} p50_us={:.3} p95_us={:.3}",
-            renderer.gpu.adapter.get_info(),
-            renderer.gpu.quality([64, 48]).unwrap(),
-            renderer.usage().resources,
-            samples[14].as_secs_f64() * 1e6,
-            samples[28].as_secs_f64() * 1e6
-        );
-    }
 }
 
 #[test]
@@ -1153,7 +1174,7 @@ fn capture_global_transition_keeps_old_content_when_new_content_is_excluded() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn retained_transition_reuploads_retired_images_and_releases_them_after_completion() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
     let pool = pool();
@@ -1257,7 +1278,9 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
 }
 
 mod geometry;
+#[cfg(feature = "gpu-tests")]
 mod instances;
+#[cfg(feature = "gpu-tests")]
 mod task_subgraphs;
 mod text;
 mod uploads;

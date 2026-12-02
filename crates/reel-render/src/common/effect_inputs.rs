@@ -136,7 +136,7 @@ pub(crate) struct Plan {
 }
 impl Plan {
     pub(super) fn diagnosed(self) -> Self {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "gpu-tests"))]
         testing::observe(&self);
         #[cfg(feature = "profiling")]
         crate::profiling::record_effect_input_plan(
@@ -284,7 +284,7 @@ pub(super) fn exclusions(candidates: &[Candidate], chosen: &[usize], out: &mut V
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod testing {
     use super::*;
     pub(crate) struct Sample {

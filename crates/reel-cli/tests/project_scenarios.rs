@@ -499,7 +499,7 @@ fn execute_project_with_capture(
 }
 
 #[test]
-#[ignore = "requires a GPU adapter for capture-gated pointer input"]
+#[cfg(feature = "native-tests")]
 fn project_scenario_pointer_clicks_reach_modal_buttons_after_accepted_frames() {
     let project = scenario_project();
     let source = project.path().join("src/main.aside");
@@ -543,7 +543,7 @@ fn project_scenario_pointer_clicks_reach_modal_buttons_after_accepted_frames() {
 }
 
 #[test]
-#[ignore = "requires a GPU adapter for real frame capture"]
+#[cfg(feature = "native-tests")]
 fn project_scenario_gpu_capture_restores_png_images_and_particles_at_canvas_size() {
     let project = scenario_project();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]))
@@ -820,7 +820,7 @@ fn project_scenario_rebuilds_transition_target_from_a_checkpoint_saved_during_pl
 }
 
 #[test]
-#[ignore = "requires a GPU adapter for transition pixels and current Root reconstruction"]
+#[cfg(feature = "native-tests")]
 fn project_scenario_gpu_transition_keeps_ancestor_opacity_after_root_reconstruction() {
     let project = scenario_project();
     for (name, color) in [("old.png", [255, 0, 0, 255]), ("new.png", [0, 0, 255, 255])] {
@@ -1209,26 +1209,4 @@ fn offline_audio_clock_preserves_fractional_time_and_releases_retired_outputs() 
         48_000,
         "clock retained a retired output"
     );
-}
-
-#[test]
-#[ignore = "requires REEL_SCENARIO pointing to a self-checking project directory"]
-fn external_project_scenario() {
-    let path =
-        std::env::var_os("REEL_SCENARIO").expect("set REEL_SCENARIO to a Reel project directory");
-    let timeout = std::env::var_os("REEL_SCENARIO_TIMEOUT_SECS")
-        .map(|value| {
-            let seconds = value
-                .to_str()
-                .and_then(|value| value.parse::<u64>().ok())
-                .filter(|&seconds| seconds > 0)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "REEL_SCENARIO_TIMEOUT_SECS must be a positive u64 integer, got {value:?}"
-                    )
-                });
-            Duration::from_secs(seconds)
-        })
-        .unwrap_or(Duration::from_secs(90));
-    execute_project(Path::new(&path), timeout);
 }

@@ -132,7 +132,6 @@ fn frame(lease: ResourceLease, variant: u32, pool: &BudgetPool) -> RenderFrame {
 }
 
 #[test]
-#[ignore = "requires actual BC-capable graphics adapter; submits without pixel readback"]
 fn direct_paint_submits_whole_and_regional_alpha_policies() {
     use std::sync::atomic::Ordering;
     let pool = BudgetPool::new(
@@ -160,6 +159,7 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
     renderer.sprite_instances_enabled = false;
     let mut expected = [0; 8];
     let mut opaque = [0; 3];
+    let mut versions = Vec::new();
     for (index, format) in [
         TextureFormat::Rgba8,
         TextureFormat::Bc1Rgb,
@@ -176,12 +176,14 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
             layout: TextureLayout::identity([32, 32]),
         };
         let bytes = descriptor.byte_len().unwrap();
+        let version = ResourceVersion {
+            key: AssetKey(format!("direct-paint-{index}")),
+            version: ContentVersion([index as u8; 32]),
+        };
+        versions.push(version.clone());
         let handle = registry
             .register_texture(
-                ResourceVersion {
-                    key: AssetKey(format!("direct-paint-{index}")),
-                    version: ContentVersion([index as u8; 32]),
-                },
+                version,
                 TexturePayload::new(
                     descriptor,
                     // Opaque blocks reach the paint path rather than alpha-coverage culling.
@@ -237,17 +239,11 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
     assert_eq!(expected, [2, 3, 2, 2, 2, 2, 0, 0]);
     assert_eq!(opaque, [1, 1, 0]);
     assert_eq!(renderer.pipelines.creations.snapshot(), [3, 2, 17, 17, 8]);
-    renderer.images.clear_idle();
-    assert_eq!(
-        renderer.usage().transient,
-        renderer.usage().cached_geometry
-            + renderer.targets.metadata_bytes()
-            + renderer.coverage_targets.metadata_bytes()
-    );
+    renderer.retire(&versions);
+    super::empty(&renderer);
 }
 
 #[test]
-#[ignore = "requires actual BC-capable graphics adapter"]
 fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
     use reel_ui::{
         frame::{FrameDraw, FrameOp},
@@ -430,7 +426,6 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
     );
 }
 #[test]
-#[ignore = "requires actual BC-capable graphics adapter"]
 fn prepared_bc_textures_submit_exact_storage_and_preserve_sampling_metadata() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -563,7 +558,6 @@ fn prepared_bc_textures_submit_exact_storage_and_preserve_sampling_metadata() {
 }
 
 #[test]
-#[ignore = "requires actual BC-capable graphics adapter; submits without pixel readback"]
 fn retired_texture_storage_reuses_exact_footprints_and_preserves_reader_pins() {
     use std::sync::atomic::Ordering;
     let pool = BudgetPool::new(
@@ -716,7 +710,6 @@ fn retired_texture_storage_reuses_exact_footprints_and_preserves_reader_pins() {
 }
 
 #[test]
-#[ignore = "actual adapter mip submission; no pixel readback"]
 fn mip_chains_submit_every_level_with_exact_residency() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -806,7 +799,6 @@ fn mip_chains_submit_every_level_with_exact_residency() {
 }
 
 #[test]
-#[ignore = "requires graphics adapter; compares synthetic numeric textures"]
 fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
     use reel_core::texture::ImageView;
     let pool = BudgetPool::new(
@@ -948,7 +940,6 @@ fn atlas_views_match_standalone_crop_repeat_slices_alpha_and_mask() {
 }
 
 #[test]
-#[ignore = "requires a graphics adapter for bounded upload and pixel readback"]
 fn packed_color_matches_rgba_after_row_bounded_uploads() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,
@@ -1081,7 +1072,6 @@ fn packed_color_matches_rgba_after_row_bounded_uploads() {
 }
 
 #[test]
-#[ignore = "requires graphics adapter; compares synthetic numeric textures"]
 fn odd_atlas_views_match_standalone_sampling() {
     use reel_core::texture::ImageView;
     let pool = BudgetPool::new(

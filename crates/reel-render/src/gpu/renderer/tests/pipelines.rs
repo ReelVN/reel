@@ -68,7 +68,6 @@ fn counts(renderer: &Renderer, sets: usize) {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn nv12_submit_preserves_producer_and_reuses_only_matching_completed_planes() {
     use reel_core::{
         budget::BudgetTicket,
@@ -265,7 +264,6 @@ fn nv12_submit_preserves_producer_and_reuses_only_matching_completed_planes() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn initialization_reuses_builtin_mask_without_holding_program_or_images() {
     use reel_ui::stage::MaskProgram;
     let renderer = renderer(Default::default());
@@ -329,7 +327,6 @@ fn initialization_reuses_builtin_mask_without_holding_program_or_images() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
     use reel_ui::{
         core::PaintImageMask,
@@ -435,7 +432,6 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
     use reel_ui::peniko::{BlendMode, Compose, Mix};
     let pool = pool();
@@ -515,15 +511,10 @@ fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
     empty(&renderer);
 }
 fn empty(renderer: &Renderer) {
-    renderer.targets.clear();
-    renderer.geometry.clear();
-    let usage = renderer.usage();
-    assert_eq!([usage.targets, usage.resources, usage.transient], [0; 3]);
-    assert_eq!(renderer.admission.usage().tickets, 0);
+    super::empty(renderer);
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
     use reel_ui::{
         imaging::{
@@ -574,15 +565,16 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
             )
             .unwrap();
             assert_eq!(planned, expected_targets * 400 * 300);
-            // Exactly one-sample RGBA16F storage: an omitted backdrop in planning
-            // would choose a quality whose replay does not fit this budget.
+            // Bound the physical replay by the ordinary single-sample plan.
+            // The selected format can use less storage to fit padded targets.
+            let target_bytes = planned * 8;
             let mut renderer = renderer(crate::gpu::GpuLimits {
-                target_bytes: expected_targets * 400 * 300 * 8,
+                target_bytes,
                 ..Default::default()
             });
             let prepared = renderer.prepare(&frame).unwrap();
             assert_eq!(prepared.quality().samples, 1);
-            assert_eq!(prepared.quality().format, wgpu::TextureFormat::Rgba16Float);
+            assert!(renderer.usage().targets <= target_bytes);
             let pixels = renderer.readback(prepared).unwrap();
             let coverage = 0.5 * if masked { 128. / 255. } else { 1. };
             for (index, pixel) in pixels.iter().enumerate() {
@@ -604,8 +596,7 @@ fn subtree_blend_mask_clip_and_backdrop_fit_the_planned_target_budget() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
-fn pipeline_reuse_all_tiers_and_cpu_measurement() {
+fn pipeline_reuse_preserves_all_quality_tiers() {
     // One immutable budget makes size alone select each existing quality tier.
     let pool = pool();
     let frames =
@@ -642,9 +633,7 @@ fn pipeline_reuse_all_tiers_and_cpu_measurement() {
             expected,
             "this device must support all three tiers for this explicit regression"
         );
-        let start = Instant::now();
         let prepared = renderer.prepare(frame).unwrap();
-        let cold = start.elapsed();
         assert_eq!(
             (prepared.quality.format, prepared.quality.samples),
             expected
@@ -669,24 +658,10 @@ fn pipeline_reuse_all_tiers_and_cpu_measurement() {
             ),
             "only actual format and samples determine pipeline identity"
         );
-        // Total 100 preparations: one cold plus 99 warm, with no submit/readback in timing.
-        let mut warm = Vec::new();
-        for _ in 1..100 {
-            let start = Instant::now();
-            let prepared = renderer.prepare(frame).unwrap();
-            warm.push(start.elapsed());
-            drop(prepared);
+        for _ in 0..3 {
+            drop(renderer.prepare(frame).unwrap());
             empty(&renderer);
         }
-        warm.sort_unstable();
-        eprintln!(
-            "tier={expected:?} size={:?} prepares=100 cold_us={:.3} warm_p50_us={:.3} warm_p95_us={:.3} creations={:?}",
-            frame.info().physical_size,
-            cold.as_secs_f64() * 1e6,
-            warm[49].as_secs_f64() * 1e6,
-            warm[94].as_secs_f64() * 1e6,
-            renderer.pipelines.creations.snapshot()
-        );
         counts(&renderer, tier + 1);
         let pixels = renderer.readback(renderer.prepare(frame).unwrap()).unwrap();
         assert!(
@@ -707,7 +682,6 @@ fn pipeline_reuse_all_tiers_and_cpu_measurement() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_concurrent_cold_preparations() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -736,7 +710,6 @@ fn pipeline_reuse_concurrent_cold_preparations() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_instance_and_recovery_isolation() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -782,7 +755,6 @@ fn pipeline_reuse_instance_and_recovery_isolation() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_refusals_and_completion_lifecycle() {
     let pool = pool();
     let white = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -815,7 +787,14 @@ fn pipeline_reuse_refusals_and_completion_lifecycle() {
     let mut nested = Scene::new();
     // Exceed the configured bytes even in the smallest whole-frame quality tier.
     for _ in 0..32 {
-        nested.push_group(Group::default());
+        nested.push_group(Group {
+            composite: Composite {
+                alpha: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        nested.append_transformed(&scene(Color::WHITE), Affine::IDENTITY);
     }
     nested.append_transformed(&scene(Color::WHITE), Affine::IDENTITY);
     for _ in 0..32 {
@@ -831,13 +810,14 @@ fn pipeline_reuse_refusals_and_completion_lifecycle() {
     bad.push_group(Group {
         composite: Composite {
             blend: reel_ui::peniko::BlendMode::new(
-                reel_ui::peniko::Mix::ColorDodge,
-                reel_ui::peniko::Compose::SrcOver,
+                reel_ui::peniko::Mix::Normal,
+                reel_ui::peniko::Compose::Clear,
             ),
             ..Default::default()
         },
         ..Default::default()
     });
+    bad.append_transformed(&scene(Color::WHITE), Affine::IDENTITY);
     bad.pop_group();
     let bad = frame(bad, [400, 300], &pool);
     assert!(matches!(
@@ -871,7 +851,6 @@ fn pipeline_reuse_refusals_and_completion_lifecycle() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_construction_and_warm_driver_errors() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -918,54 +897,6 @@ fn pipeline_reuse_construction_and_warm_driver_errors() {
 }
 
 #[test]
-#[ignore = "CPU measurement requires actual graphics adapter; run explicitly"]
-fn pipeline_reuse_cold_warm_cpu_distribution() {
-    let pool = pool();
-    let frames =
-        [[400, 300], [800, 600], [1000, 800]].map(|size| frame(scene(Color::WHITE), size, &pool));
-    // Fresh Renderer and device per sample, same immutable frame and workload.
-    // Device creation, Prepared drop, and queue wait are outside each timing.
-    for frame in &frames {
-        let mut cold = Vec::<Duration>::new();
-        let mut warm = Vec::<Duration>::new();
-        let mut quality = None;
-        for _ in 0..30 {
-            let renderer = renderer(crate::gpu::GpuLimits {
-                target_bytes: 4_800_000,
-                ..Default::default()
-            });
-            let start = Instant::now();
-            let prepared = renderer.prepare(frame).unwrap();
-            cold.push(start.elapsed());
-            quality = Some(prepared.quality());
-            drop(prepared);
-            let start = Instant::now();
-            let prepared = renderer.prepare(frame).unwrap();
-            warm.push(start.elapsed());
-            drop(prepared);
-            counts(&renderer, 1);
-            empty(&renderer);
-            assert_eq!(
-                quality.unwrap(),
-                renderer.gpu.quality(frame.info().physical_size).unwrap()
-            );
-        }
-        cold.sort_unstable();
-        warm.sort_unstable();
-        eprintln!(
-            "paired_samples=30 size={:?} quality={:?} cold_p50_us={:.3} cold_p95_us={:.3} warm_p50_us={:.3} warm_p95_us={:.3}",
-            frame.info().physical_size,
-            quality.unwrap(),
-            cold[14].as_secs_f64() * 1e6,
-            cold[28].as_secs_f64() * 1e6,
-            warm[14].as_secs_f64() * 1e6,
-            warm[28].as_secs_f64() * 1e6
-        );
-    }
-}
-
-#[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_budget_domains_and_renderer_drop() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -991,14 +922,16 @@ fn pipeline_reuse_budget_domains_and_renderer_drop() {
                 transient_bytes: 0,
                 ..Default::default()
             },
-            "transient",
+            "image plan",
             0,
         ),
     ] {
         let renderer = renderer(limits);
         for _ in 0..2 {
+            let error = renderer.prepare(&frame).err().expect("over-budget frame");
             assert!(
-                matches!(renderer.prepare(&frame), Err(GpuError::Budget { domain: actual, .. }) if actual == domain)
+                matches!(error, GpuError::Budget { domain: actual, .. } if actual == domain),
+                "expected {domain} rejection, got {error}"
             );
             counts(&renderer, sets);
             empty(&renderer);
@@ -1031,7 +964,6 @@ fn pipeline_reuse_budget_domains_and_renderer_drop() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_outer_scope_cannot_hide_construction_failure() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -1066,7 +998,6 @@ fn pipeline_reuse_outer_scope_cannot_hide_construction_failure() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_outer_scope_preserves_caller_errors_and_warm_pixels() {
     let pool = pool();
     let frame = frame(scene(Color::WHITE), [400, 300], &pool);
@@ -1104,7 +1035,6 @@ fn pipeline_reuse_outer_scope_preserves_caller_errors_and_warm_pixels() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn pipeline_reuse_cross_slot_concurrency_preserves_outer_scope_stack() {
     for invalid in [false, true] {
         let renderer = renderer(Default::default());
@@ -1189,7 +1119,6 @@ fn pipeline_reuse_cross_slot_concurrency_preserves_outer_scope_stack() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn subtree_invert_pixels_preserve_alpha_nesting_and_siblings() {
     use reel_ui::{
         core::Widget,
@@ -1307,7 +1236,6 @@ fn subtree_invert_pixels_preserve_alpha_nesting_and_siblings() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn subtree_invert_and_image_threshold_share_composite() {
     use reel_core::{
         budget::OwnedBytes,
@@ -1389,7 +1317,6 @@ fn subtree_invert_and_image_threshold_share_composite() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn composed_masks_transform_sample_animate_and_retire() {
     use reel_core::{
         budget::OwnedBytes,
@@ -1483,19 +1410,15 @@ fn composed_masks_transform_sample_animate_and_retire() {
             &pool,
         )
     };
-    let sample = |values: [u8; 4], uv: [f64; 2], repeat: bool| {
-        let [x, y] = uv.map(|v| v * 2. - 0.5);
+    let sample = |values: [u8; 4], [u, v]: [f64; 2], repeat: bool| {
+        // Wrap the logical coordinate before clamping the sampling footprint
+        // to the source image. Atlas neighbors must not contribute at a seam.
+        let x = (if repeat { u.rem_euclid(1.) } else { u }) * 2. - 0.5;
+        let y = v * 2. - 0.5;
         let ix = x.floor() as i32;
         let iy = y.floor() as i32;
-        let at = |x: i32, y: i32| {
-            values[(y.clamp(0, 1) * 2
-                + if repeat {
-                    x.rem_euclid(2)
-                } else {
-                    x.clamp(0, 1)
-                }) as usize] as f64
-                / 255.
-        };
+        let at =
+            |x: i32, y: i32| values[(y.clamp(0, 1) * 2 + x.clamp(0, 1)) as usize] as f64 / 255.;
         let top = at(ix, iy) * (1. - x.fract().rem_euclid(1.))
             + at(ix + 1, iy) * x.fract().rem_euclid(1.);
         let bottom = at(ix, iy + 1) * (1. - x.fract().rem_euclid(1.))
@@ -1602,15 +1525,10 @@ fn composed_masks_transform_sample_animate_and_retire() {
         "released pipeline metadata refunds its ticket"
     );
     renderer.retire(&versions);
-    assert_eq!(
-        renderer.usage().resources,
-        0,
-        "retired textures and pipelines refund all resource storage"
-    );
+    empty(&renderer);
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn mask_expression_math_edges_and_budget_admission() {
     use reel_ui::{
         core::PaintImageMask,

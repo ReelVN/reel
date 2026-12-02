@@ -1115,9 +1115,7 @@ fn io_completions_keep_their_request_identity_when_neighbours_are_cancelled() {
 
 #[test]
 fn concurrent_font_requests_share_one_resident_allocation() {
-    const FONT: &[u8] = include_bytes!(
-        "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-    );
+    const FONT: &[u8] = crate::TEST_LATIN_FONT;
     let assets = Assets::with_adapters(
         AssetOptions {
             resident_bytes: FONT.len() as u64,

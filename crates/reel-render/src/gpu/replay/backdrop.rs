@@ -170,7 +170,7 @@ impl Context<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     use crate::test_support::r01_fixture as f;
@@ -186,7 +186,6 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "requires graphics adapter; synthetic numeric values only"]
     fn transfer_matches_composite_for_cropped_and_full_backdrops() {
         use std::sync::atomic::Ordering;
         let pool = f::pool();
@@ -331,7 +330,6 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "actual adapter submission and accounting; no capture or pixel readback"]
     fn cropped_backdrops_submit_translucent_blends_in_bounded_storage() {
         let pool = f::pool();
         for (format, stride) in [

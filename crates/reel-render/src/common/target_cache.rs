@@ -45,7 +45,7 @@ impl<T> Cache<T> {
             visit(&slot.value, slot.age, slot.uses);
         }
     }
-    #[cfg(all(test, feature = "wgpu"))]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn capacity_bytes(&self) -> u64 {
         (self.slots.capacity() * size_of::<Slot<T>>()) as u64
     }

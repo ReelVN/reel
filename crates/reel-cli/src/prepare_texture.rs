@@ -844,39 +844,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "offline package measurement"]
-    fn morton_archive_measurement() {
-        use reel_core::texture::TextureStorageLayout;
-        use reel_package::archive::{ArchiveKind, ArchiveWriter, EntryStorage};
-        use std::io::Cursor;
-        let mut linear = vec![0u8; 1024 * 1024];
-        let mut morton = linear.clone();
-        for y in 0..256u32 {
-            for x in 0..256u32 {
-                let at = (y as usize * 256 + x as usize) * 16;
-                // Deterministic repeated 8x8-block material patches, not a photo corpus.
-                linear[at..at + 16].fill(((x / 8) * 7 + y / 8) as u8);
-                let dst = TextureStorageLayout::GxmBcMorton.block_offset([1024, 1024], 16, x, y);
-                morton[dst..dst + 16].copy_from_slice(&linear[at..at + 16]);
-            }
-        }
-        for (name, bytes) in [("linear", linear), ("morton", morton)] {
-            let mut writer =
-                ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
-            let entry = writer
-                .add("image.reel-texture", &mut bytes.as_slice())
-                .unwrap();
-            assert!(matches!(entry.storage, EntryStorage::Blocks { .. }));
-            let file = writer.finish().unwrap().into_inner();
-            eprintln!(
-                "{name}: logical {} bytes, block archive {} bytes",
-                bytes.len(),
-                file.len()
-            );
-        }
-    }
-
-    #[test]
     fn gxm_offline_blocks_match_linear_blocks_and_alpha_coverage() {
         use reel_core::{image_coverage::ImageCoverage, texture::TextureStorageLayout};
         let dir = tempfile::tempdir().unwrap();

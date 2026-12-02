@@ -173,39 +173,6 @@ fn compact_nested_native_fault_keeps_source_stack_and_cancellation_ends_capture(
 }
 
 #[test]
-#[ignore = "release differential branch and bound-native derived measurement"]
-fn compact_called_derived_cost() {
-    for generic in [true, false] {
-        let (mut vm, output, _, _) = prepared_expression(generic, true);
-        let entries = vm.native_entries;
-        let mut work = 0;
-        let mut instructions = 0;
-        let before = vm.heap.stats();
-        let start = std::time::Instant::now();
-        for _ in 0..20000 {
-            let task = vm.start_derived(output, RootOwner(1)).unwrap();
-            let (result, w, i, _, _, _) = drive(&mut vm, task, false);
-            work += w;
-            instructions += i;
-            let RunOutcome::Returned(delivery) = result else {
-                panic!("derive");
-            };
-            vm.discard_delivery(delivery).unwrap();
-        }
-        let elapsed = start.elapsed().as_micros();
-        assert_eq!(
-            vm.native_entries - entries,
-            if generic { 40000 } else { 20000 }
-        );
-        eprintln!(
-            "compact_called_derived generic={generic} evaluations=20000 elapsed_us={elapsed} work={work} instructions={instructions} native_entries={} added_heap_bytes={} added_heap_chunks={}",
-            vm.native_entries - entries,
-            vm.heap.stats().charged_bytes - before.charged_bytes,
-            vm.heap.stats().chunk_allocations - before.chunk_allocations
-        );
-    }
-}
-#[test]
 fn compact_dynamic_builtin_keeps_output_root_during_sliced_search() {
     for generic in [true, false] {
         let (mut vm, output, source, _) = prepared_expression(generic, true);

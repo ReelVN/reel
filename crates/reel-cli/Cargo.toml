@@ -10,6 +10,9 @@ default-run = "reel"
 [features]
 default = []
 window = ["reel-player/window"]
+native-tests = ["window", "reel-player/gpu-tests"]
+ffmpeg-tests = []
+vita-shader-tests = ["reel-render/vita-shader-tests"]
 scenario-profile = ["reel-render/profiling"]
 
 [[bin]]

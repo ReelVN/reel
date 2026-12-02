@@ -4,7 +4,7 @@ use crate::common::scissor::Scissor;
 use reel_ui::{frame::FrameGroup, resources::EffectSourceFootprint};
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, feature = "wgpu"))]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod testing {
     use super::*;
     pub type Invocation = ([u8; 32], [u32; 2], Scissor);

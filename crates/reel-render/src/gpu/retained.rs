@@ -25,7 +25,7 @@ impl TransitionRead {
         Self(allocation)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn allocation(&self) -> &Arc<Allocation> {
         &self.0
     }

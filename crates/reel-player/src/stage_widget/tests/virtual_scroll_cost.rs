@@ -27,12 +27,8 @@ fn settle(driver: &mut AsideSessionUi) {
     panic!("positioning did not settle");
 }
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; release far-target layout measurement"]
 fn virtual_scroll_to_far_target_has_bounded_actual_text_layout() {
-    let font: reel_ui::peniko::Blob<u8> =
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap())
-            .unwrap()
-            .into();
+    let font: reel_ui::peniko::Blob<u8> = crate::TEST_LATIN_FONT.to_vec().into();
     let mut counts = Vec::new();
     for total in [1000, 10_000, 100_000] {
         let code = format!(

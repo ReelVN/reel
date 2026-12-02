@@ -273,11 +273,9 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
             .complete
         {}
         let frame = build.finish().unwrap();
-        if std::env::var_os("REEL_SESSION_FONT").is_some() {
-            assert!(frame.commands().iter().any(|command| matches!(&command.op,
-                FrameOp::Draw(FrameDraw::GlyphRun(run)) if run.font_size == 40. && !run.glyphs.is_empty()
-            )), "the Chinese title must produce real glyphs from the supplied font");
-        }
+        assert!(frame.commands().iter().any(|command| matches!(&command.op,
+                FrameOp::Draw(FrameDraw::GlyphRun(run)) if run.font_size == 40. && !run.glyphs.is_empty() && run.glyphs.iter().all(|glyph| glyph.id != 0)
+            )), "the Chinese title must produce glyphs from the fixture font");
         assert!(frame.commands().iter().any(
             |command| matches!(&command.op, FrameOp::PushGroup(group) if group.composite.alpha < 1.)
         ));
@@ -364,8 +362,8 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
     );
     let mut registry = ResourceRegistry::new(16, 1 << 20).unwrap();
     let mut handles = Vec::new();
-    let font = std::env::var_os("REEL_SESSION_FONT").map(|path| {
-        let bytes = std::fs::read(path).unwrap();
+    let font = {
+        let bytes = crate::TEST_SHAPING_FONT.to_vec();
         let ticket = pool.reserve(bytes.len() as u64).unwrap();
         let handle = registry
             .register_font(
@@ -382,9 +380,9 @@ fn author_scene_renders_edits_original_nodes_and_keeps_final_picture() {
             unreachable!()
         };
         font.clone()
-    });
+    };
     let resources = (&registry, handles.as_slice());
-    let (mut bridge, root) = mount_with_font(driver.ui(), font);
+    let (mut bridge, root) = mount_with_font(driver.ui(), Some(font));
     let mut frame = 1;
     run_to_wait(&mut driver);
     let before = present(&mut driver, &mut bridge, root, frame, resources);

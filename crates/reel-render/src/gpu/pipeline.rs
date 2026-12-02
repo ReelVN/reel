@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use wgpu::util::DeviceExt;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 #[path = "pipeline/overwrite_tests.rs"]
 mod overwrite_tests;
 
@@ -22,21 +22,21 @@ pub(super) struct PipelineSlots {
     pub(super) creations: Arc<Creations>,
 }
 impl PipelineSlots {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn initialized_count(&self) -> usize {
         self.slots
             .iter()
             .filter(|slot| slot.lock().unwrap().is_some())
             .count()
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn coverage_count(&self) -> usize {
         self.coverage
             .iter()
             .filter(|slot| slot.lock().unwrap().is_some())
             .count()
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn bounded_count(&self) -> usize {
         self.slots
             .iter()
@@ -48,7 +48,7 @@ impl PipelineSlots {
             })
             .sum()
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn optional_composite_count(&self) -> usize {
         self.slots
             .iter()
@@ -154,7 +154,7 @@ pub(super) struct Creations {
     pub(super) invalid_shader: std::sync::atomic::AtomicBool,
     pub(super) invalid_worker_pipeline: std::sync::atomic::AtomicBool,
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 impl Creations {
     pub(super) fn snapshot(&self) -> [usize; 5] {
         use std::sync::atomic::Ordering;
@@ -775,7 +775,7 @@ impl Pipelines {
         Ok(slot.get_or_init(|| pipeline))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     fn optional_composite_count(&self) -> usize {
         self.effect_resample
             .iter()

@@ -229,7 +229,7 @@ impl CaptureBackend for WgpuBackend {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     use crate::test_support::r01_fixture::*;
@@ -248,7 +248,6 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "requires graphics adapter; synthetic numeric buffer comparison"]
     fn sliced_capture_matches_full_and_cancel_releases_output() {
         let mut renderer = Renderer::new(
             pollster::block_on(super::super::Gpu::request(

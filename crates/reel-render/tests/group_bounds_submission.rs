@@ -1,4 +1,4 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 //! Submit bounded isolated groups through production replay without reading pixels.
 #[allow(dead_code, reason = "shared UI fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
@@ -233,22 +233,17 @@ fn nested_isolation_frame() -> RenderFrame {
 const NESTED_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 64 * 4;
 const ATLAS_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 544 * 4;
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn wgpu_nested_isolation_keeps_only_required_targets() {
     wgpu_isolation(1, false);
 }
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn wgpu_independent_groups_batch_within_the_target_budget() {
     for width in [2, 4, 8] {
         wgpu_isolation(width, false);
     }
     wgpu_isolation(8, true);
 }
-#[cfg(feature = "wgpu")]
 fn wgpu_isolation(width: u64, atlas: bool) {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let frame = nested_isolation_frame();
@@ -273,6 +268,7 @@ fn wgpu_isolation(width: u64, atlas: bool) {
     let mut warm_bytes = 0;
     let mut warm_submit_us = 0;
     let mut peak_live = 0;
+    let mut resident = None;
     for index in 0..=8 {
         let region = Region::new(GLOBAL);
         let submitting = std::time::Instant::now();
@@ -302,7 +298,9 @@ fn wgpu_isolation(width: u64, atlas: bool) {
                 if index == 0 { GROUPS } else { 0 }
             );
         }
-        assert_eq!(renderer.usage().transient, renderer.usage().cached_geometry);
+        let usage = renderer.usage();
+        assert!(usage.transient >= usage.cached_geometry);
+        assert_eq!(*resident.get_or_insert(usage.transient), usage.transient);
         if index > 0 {
             let allocation = region.change();
             warm_allocations += allocation.allocations;
@@ -324,9 +322,7 @@ fn wgpu_isolation(width: u64, atlas: bool) {
     );
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn wgpu_source_over_containers_use_one_target() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let frame = source_over_frame();
@@ -359,9 +355,7 @@ fn wgpu_source_over_containers_use_one_target() {
     );
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn wgpu_bounded_groups_and_retained_masks_submit() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let frame = frame();
@@ -451,9 +445,7 @@ fn separable_modes() -> [reel_ui::frame::BlendMode; 7] {
     ]
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual WGPU adapter; submits without pixel readback"]
 fn wgpu_separable_blends_and_masks_submit() {
     use reel_render::gpu::{DeviceGeneration, Gpu, Renderer};
     let gpu = pollster::block_on(Gpu::request(

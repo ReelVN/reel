@@ -557,12 +557,10 @@ fn caption(runtime: &StoryRuntime) -> String {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT, an explicitly supplied TTF/OTF font"]
 fn text_input_ime_selection_cancel_submit_and_focus_use_the_real_stage() {
     use keyboard::{Key, KeyState, Modifiers, NamedKey};
     use reel_ui::core::Ime;
-    let font =
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("REEL_SESSION_FONT")).unwrap();
+    let font = crate::TEST_LATIN_FONT.to_vec();
     let mut runtime = runtime(
         r#"fn main() {
         game.configure(text_speed: 0);

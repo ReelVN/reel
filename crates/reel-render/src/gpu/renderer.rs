@@ -162,7 +162,7 @@ impl Renderer {
             .masks
             .prepare_builtin(&self.gpu, quality, &self.budgets.resources)
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn prepare_pipelines(&self) -> Result<(), GpuError> {
         for quality in self.gpu.supported_qualities() {
             self.prepare_quality(quality)?;

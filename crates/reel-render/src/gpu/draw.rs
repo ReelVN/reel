@@ -17,7 +17,7 @@ struct CachedBrush {
     _storage: reel_core::budget::BudgetTicket,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 impl BrushCache {
     pub(super) fn bytes(&self) -> u64 {
         self.0

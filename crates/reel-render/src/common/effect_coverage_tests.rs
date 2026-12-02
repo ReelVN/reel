@@ -88,7 +88,7 @@ fn full_target_changes_only_wrapper_discards_and_retains_local_entry_points() {
 }
 
 #[test]
-#[ignore = "requires Sony SDK offline compiler; no device or readback"]
+#[cfg(feature = "vita-shader-tests")]
 fn full_target_cg_fragments_compile_the_actual_entry_points() {
     let compiler = gxp_compiler::Compiler::new().unwrap();
     for program in coverage_programs() {

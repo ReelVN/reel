@@ -17,10 +17,7 @@ use reel_ui::{
 
 fn font_fixture() -> (BudgetPool, Blob<u8>, ResourceRegistry, ResourceHandle) {
     let pool = pool();
-    let bytes = std::fs::read(
-        std::env::var_os("REEL_R01_TEST_FONT").expect("REEL_R01_TEST_FONT with CJK and Latin"),
-    )
-    .unwrap();
+    let bytes = crate::test_support::SHAPING_FONT.to_vec();
     let ticket = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
     let mut registry = ResourceRegistry::new(1, 65264).unwrap();
@@ -128,7 +125,6 @@ fn color_centroid(pixels: &[[f32; 4]], channel: usize) -> Point {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and REEL_R01_TEST_FONT with CJK and Latin"]
 fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
     let (pool, font, registry, handle) = font_fixture();
     let mut renderer = renderer(Default::default());
@@ -220,7 +216,6 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and REEL_R01_TEST_FONT with CJK"]
 fn glyph_gradient_brush_transform_preserves_srgb_and_linear_midpoints() {
     let (pool, font, registry, handle) = font_fixture();
     let mut renderer = renderer(Default::default());

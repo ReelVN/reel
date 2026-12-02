@@ -24,11 +24,8 @@ ffmpeg -f lavfi -i "aevalsrc=0.35*sin(2*PI*440*t)|0.2*cos(2*PI*730*t):s=48000:d=
 ffmpeg -i stereo.opus -c:a pcm_f32le -f f32le stereo.f32le
 ```
 
-运行以下命令执行专项检查，或测量吞吐量和进程内存。
+运行 Opus 专项检查。
 
 ```sh
 cargo test --locked --offline -p reel-media --no-default-features --features encode opus
-cargo test --locked --offline -p reel-media --no-default-features --features encode --test opus_audio opus_measurement -- --ignored --exact --nocapture
 ```
-
-`REEL_OPUS_INPUT`、`REEL_OPUS_COPIES` 和 `REEL_OPUS_ROUNDS` 分别指定输入、同时保留的解码器数量和重复次数。设为 `REEL_OPUS_ENCODE=1` 会改为编码输入并将输出写入 sink。记账峰值只涉及自有的 PCM 和数据包存储。要计入 libopus 和 Rubato 的内部分配，需单独测量进程的峰值 RSS 或私有字节数。生成的输入和测量日志放在已忽略的 `target/reel-artifacts/` 下。

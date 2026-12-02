@@ -4,9 +4,11 @@ use reel_core::{
     budget::OwnedBytes,
     identity::{AssetKey, ContentVersion, ResourceVersion},
 };
+#[cfg(feature = "gpu-tests")]
+use reel_ui::frame::{FrameTransition, RetainBuild, SavedRetainedScene};
 use reel_ui::{
     core::NewWidget,
-    frame::{FrameDraw, FrameOp, FrameTransition, RetainBuild, SavedRetainedScene},
+    frame::{FrameDraw, FrameOp},
     kurbo::{Insets, Point, Size},
     peniko::{ImageAlphaType, ImageBrush, ImageFormat},
     properties::ObjectFit,
@@ -149,7 +151,7 @@ fn packed_alpha_natural_size_crop_and_retained_appearance_share_one_source() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn packed_alpha_uses_encoded_half_coverage_and_preserves_native_pixels() {
     use reel_core::image::YuvTransfer;
     use reel_ui::frame::ImageAlphaLayout;
@@ -283,6 +285,7 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
     )
 }
 
+#[cfg(feature = "gpu-tests")]
 fn assert_samples(pixels: &[[f32; 4]]) {
     let check = |x: usize, y: usize, expected: [f32; 4]| {
         let actual = pixels[y * 400 + x];
@@ -370,7 +373,7 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
     let pool = pool();
     let frame = sliced_frame(&pool);
@@ -426,6 +429,13 @@ fn zero_span_nine_slice_samples_lines_points_and_restored_pictures() {
     .unwrap();
     while !next.step(step_budget()).unwrap().complete {}
     let next = next.finish().unwrap();
+    assert!(matches!(renderer.prepare(&next), Err(GpuError::Preparing)));
+    renderer
+        .gpu()
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    renderer.poll().unwrap();
     let restored_pixels = renderer.readback(renderer.prepare(&next).unwrap()).unwrap();
     assert_samples(&restored_pixels);
     assert_eq!(

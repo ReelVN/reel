@@ -176,7 +176,7 @@ impl Target {
         }
     }
     pub fn attachment(&self, clear: bool) -> wgpu::RenderPassColorAttachment<'_> {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "gpu-tests"))]
         pass_trace::record(&self.texture, clear);
         wgpu::RenderPassColorAttachment {
             view: self.multisample.as_ref().unwrap_or(&self.view),
@@ -194,7 +194,7 @@ impl Target {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(super) mod pass_trace {
     use std::cell::{Cell, RefCell};
     thread_local! { static TRACE: RefCell<Option<Vec<wgpu::Texture>>> = const { RefCell::new(None) }; static CLEARS: Cell<usize> = const { Cell::new(0) }; }

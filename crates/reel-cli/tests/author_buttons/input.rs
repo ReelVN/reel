@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for real inline link hit geometry"]
 fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_story() {
     let source = r#"
     let d = game.dialogue(); let state = model({clicks: 0});
@@ -16,7 +15,7 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
         narrator("advanced");
     }"#;
     let font = reel_ui::peniko::Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
+        include_bytes!("../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf").to_vec(),
     );
     let checked = reel_cli::check(source, "rich-links.aside").unwrap();
     let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();

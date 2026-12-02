@@ -36,4 +36,12 @@ cargo build --locked --release -p reel-cli --features window
 - [浏览器预览](crates/reel-web/README.zh.md)介绍 WebGPU 播放器的构建和嵌入。
 - [贡献规则](AGENTS.zh.md)和[更新历史](CHANGELOG.zh.md)记录项目的开发约定和版本改动。
 
+用 `cargo test --locked --workspace --all-targets` 运行可移植测试。以下测试需要本机提供对应硬件或工具。
+
+| 测试 | 命令 | 需要 |
+| --- | --- | --- |
+| 图形、桌面窗口和音频 | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests,reel-render/profiling -- --test-threads=1` | WGPU 适配器、交互式桌面和默认音频输出 |
+| 音视频转换 | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | PATH 中的 FFmpeg 和 FFprobe |
+| Vita 着色器编译 | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | 通过 `REEL_PSP2CGC`、`SCE_PSP2_SDK_DIR` 或 PATH 查找 Sony SDK 着色器编译器 |
+
 [仓库许可证](LICENSE)说明 Reel 自有代码可在 MIT 与 Apache-2.0 中任选一种，并注明组件单独许可的范围。[Reel UI](crates/reel-ui/LICENSE)采用 Apache-2.0。第三方代码、测试样本和素材在各自目录保留原许可与版权声明。

@@ -1,4 +1,4 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 //! Native submission checks for scaled rectangular clip admission. No readback.
 #[allow(dead_code, reason = "shared UI fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
@@ -75,9 +75,8 @@ fn compile_scene(scene: Scene) -> RenderFrame {
     build.finish().unwrap()
 }
 
-#[cfg(all(feature = "wgpu", feature = "profiling"))]
+#[cfg(feature = "profiling")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn wgpu_effect_endpoints_reuse_scratch_targets() {
     use reel_core::profile::{Phase, Sample};
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
@@ -136,9 +135,7 @@ fn wgpu_effect_endpoints_reuse_scratch_targets() {
     );
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn single_sample_rect_clips_fit_one_target() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let gpu = pollster::block_on(Gpu::request(
@@ -176,9 +173,7 @@ fn single_sample_rect_clips_fit_one_target() {
     );
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual native WGPU adapter"]
 fn multisample_rect_clips_retain_coverage_targets() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let gpu = pollster::block_on(Gpu::request(
@@ -224,7 +219,6 @@ fn multisample_rect_clips_retain_coverage_targets() {
 }
 
 #[test]
-#[ignore = "requires a WGPU adapter; capacity and submission only"]
 fn multisample_clip_keeps_quality_at_single_channel_budget() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let exact = u64::from(SIZE[0]) * u64::from(SIZE[1]) * 90;
@@ -269,7 +263,6 @@ fn multisample_clip_keeps_quality_at_single_channel_budget() {
 }
 
 #[test]
-#[ignore = "requires a WGPU adapter; 8-bit coverage submission only"]
 fn single_sample_path_clip_uses_r8_when_color_is_rgba8() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let pixels = u64::from(SIZE[0]) * u64::from(SIZE[1]);

@@ -1,7 +1,6 @@
 use super::*;
 use crate::{Epoch, SessionId};
 use aside_vm::{GcBudget, GcPhase, HeapLimits, RootKind, RootOwner, SessionEpoch};
-use std::time::Instant;
 
 fn collect(heap: &mut Heap) {
     heap.begin_collection().unwrap();
@@ -62,14 +61,10 @@ fn retained_history(rows: usize) {
         .collect();
     let version = heap.info(original).unwrap().content_version;
 
-    let start = Instant::now();
     session.clear_history(37);
-    let trim = start.elapsed();
-    let start = Instant::now();
     history
         .sync(&mut heap, &session, None, Value::NULL, roots, 4096)
         .unwrap();
-    let sync = start.elapsed();
     assert!(history.value.same_bits(original));
     assert_eq!(heap.info(original).unwrap().content_version, version + 1);
     assert_eq!(heap.sequence_len(original).unwrap(), 37);
@@ -82,9 +77,7 @@ fn retained_history(rows: usize) {
     }
     assert_eq!(session.view().history.len(), 37);
     assert!(heap.collection_due());
-    let start = Instant::now();
     collect(&mut heap);
-    let gc = start.elapsed();
     assert!(
         removed
             .iter()
@@ -98,21 +91,6 @@ fn retained_history(rows: usize) {
     assert_eq!(after.pending_bytes, 0);
     // The append page retains capacity for future entries.
     assert!(session_after.reserved_history_slots < session_before.reserved_history_slots / 2);
-    eprintln!(
-        "history rows={rows} keep=37: trim={trim:?} sync={sync:?} gc={gc:?}; \
-         VM objects {} -> {}, payload {} -> {} bytes, charged {} -> {} bytes; \
-         Session backing {} -> {} bytes, retained text {} -> {} bytes",
-        before.live_objects,
-        after.live_objects,
-        before.payload_bytes,
-        after.payload_bytes,
-        before.charged_bytes,
-        after.charged_bytes,
-        session_before.allocated_capacity_bytes,
-        session_after.allocated_capacity_bytes,
-        session_before.retained_history_text_bytes,
-        session_after.retained_history_text_bytes,
-    );
 }
 
 #[test]
@@ -340,13 +318,5 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
                 .unwrap();
             assert!(heap.host_property(property).unwrap().same_bits(changed));
         }
-    }
-}
-
-#[test]
-#[ignore = "release history trim/sync/GC measurement; no UI or process-RSS claim"]
-fn history_retention_cost() {
-    for rows in [10_000, 100_000] {
-        retained_history(rows);
     }
 }

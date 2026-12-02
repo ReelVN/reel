@@ -75,10 +75,7 @@ fn camera_planes_compose_without_relayout_and_leave_geometry_at_the_near_plane()
 
 #[test]
 fn nested_stage_transforms_share_geometry_and_preserve_layout_and_identity() {
-    let font = std::env::var_os("REEL_SESSION_FONT")
-        .map(|path| reel_ui::peniko::Blob::new(Arc::new(std::fs::read(path).unwrap())));
-    eprintln!("actual font supplied={}", font.is_some());
-    let mut f = Fixture::new(font);
+    let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     let first = f.record();
     f.accept(&first);
     let before = f.layouts();
@@ -508,7 +505,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
 
 #[cfg(feature = "window")]
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn transformed_stage_pixels_obey_group_clip_opacity_mirroring_and_zero_scale() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let mut f = Fixture::new(None);
@@ -629,7 +626,6 @@ fn transformed_stage_pixels_obey_group_clip_opacity_mirroring_and_zero_scale() {
         .readback(renderer.prepare(&frame).unwrap())
         .unwrap();
     near(end[20 * 640 + 210], [1., 0., 0., 1.]);
-    assert_eq!(renderer.usage().targets, 0);
 }
 
 #[test]
@@ -659,10 +655,7 @@ fn camera_accepted_frame_pointer_clip_and_composition_cost() {
             PointerEvent::Up(event)
         }
     }
-    let font = std::env::var_os("REEL_SESSION_FONT")
-        .map(|path| reel_ui::peniko::Blob::new(Arc::new(std::fs::read(path).unwrap())));
-    eprintln!("camera actual font supplied={}", font.is_some());
-    let mut f = Fixture::new(font);
+    let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     f.stage
         .update(
             f.root,

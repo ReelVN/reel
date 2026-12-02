@@ -24,13 +24,12 @@ impl Allocation {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     use crate::common::renderer::Budgets;
 
     #[test]
-    #[ignore = "actual adapter; quality-tier reuse and physical reservations"]
     fn quality_tiers_preserve_allocations_and_share_the_original_budget() {
         let limits = super::super::GpuLimits {
             target_bytes: 1 << 20,
@@ -114,7 +113,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "actual adapter; cross-tier pressure keeps in-flight leases alive"]
     fn quality_tier_pressure_reclaims_idle_storage_after_live_owners_retire() {
         let limits = super::super::GpuLimits {
             target_bytes: 32 * 32 * 48,
@@ -188,7 +186,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires actual graphics adapter; validates allocation ownership"]
     fn retained_output_returns_to_scratch_after_its_last_reader() {
         let gpu = pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
@@ -261,7 +258,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires actual graphics adapter; no drawing or readback"]
     fn animated_bucket_crossings_reuse_storage_and_keep_actual_reservations() {
         let limits = super::super::GpuLimits::default();
         let gpu = pollster::block_on(Gpu::request(
@@ -352,7 +348,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires actual graphics adapter; allocates targets without drawing or readback"]
     fn effect_pin_prevents_scratch_reuse_until_last_guard_retires() {
         let limits = super::super::GpuLimits::default();
         let gpu = pollster::block_on(Gpu::request(
@@ -481,8 +476,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "native target allocation measurement; no drawing or readback"]
-    fn continuous_bounds_capacity_cost() {
+    fn changing_bounds_reuse_padded_and_resident_capacity() {
         use crate::common::{target_plan::Requirements, target_storage};
         let limits = super::super::GpuLimits::default();
         let gpu = pollster::block_on(Gpu::request(
@@ -523,9 +517,8 @@ mod tests {
                 );
                 cache.publish(root, quality, &used);
             }
-            let began = std::time::Instant::now();
-            for frame in 0..256 {
-                let logical = [481 + frame % 32, 384];
+            for width in 481..=512 {
+                let logical = [width, 384];
                 let exact = Requirements::collect([(logical, 1)].into_iter(), |_| Ok(())).unwrap();
                 let plan = if mode != "exact" {
                     target_storage::Plan::capacities(
@@ -568,12 +561,7 @@ mod tests {
                 );
                 cache.publish(root, quality, &used);
             }
-            println!(
-                "target_capacity mode={mode} frames=256 allocations={allocations} elapsed_us={} peak_bytes={}",
-                began.elapsed().as_micros(),
-                budgets.targets.usage().peak_bytes
-            );
-            assert_eq!(allocations, if mode == "exact" { 256 } else { 1 });
+            assert_eq!(allocations, if mode == "exact" { 32 } else { 1 });
             cache.clear();
             assert_eq!(budgets.targets.usage().bytes, 0);
         }
@@ -705,7 +693,7 @@ impl TargetCache {
         };
         tier.slots.capacities(|owner| !owner.is_pinned(), reserve)
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn metadata_bytes(&self) -> u64 {
         self.0.lock().unwrap().as_ref().map_or(0, |entries| {
             entries

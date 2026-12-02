@@ -146,7 +146,7 @@ impl State {
 #[derive(Default)]
 pub(super) struct Cache(Mutex<State>, #[cfg(test)] std::sync::atomic::AtomicBool);
 impl Cache {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn disable_for_test(&self, value: bool) {
         self.1.store(value, std::sync::atomic::Ordering::Relaxed);
         self.clear();
@@ -178,7 +178,7 @@ impl Cache {
         );
         released
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn test_len(&self) -> usize {
         self.0.lock().unwrap().slots.len()
     }

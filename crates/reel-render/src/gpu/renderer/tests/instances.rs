@@ -12,7 +12,6 @@ use reel_ui::{
 use std::sync::atomic::Ordering;
 
 #[test]
-#[ignore = "requires actual graphics adapter; validates lazy shader variants without readback"]
 fn sprite_instances_compile_the_original_fragment_variants_and_reuse_programs() {
     use crate::common::mesh::{DirectPaint as D, OpaquePaint as O};
     let renderer = renderer(Default::default());
@@ -58,7 +57,6 @@ fn sprite_instances_compile_the_original_fragment_variants_and_reuse_programs() 
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter; no pixel readback"]
 fn exact_sprite_instances_reduce_uploads_and_preserve_mixed_batches_and_retirement() {
     let pool = pool();
     let mut registry = ResourceRegistry::new(1, 1 << 20).unwrap();

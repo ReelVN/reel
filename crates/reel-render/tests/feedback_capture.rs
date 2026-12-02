@@ -1,4 +1,4 @@
-#![cfg(all(feature = "wgpu", not(target_arch = "wasm32")))]
+#![cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 
 #[allow(dead_code, reason = "shared UI fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
@@ -20,7 +20,6 @@ use reel_ui::{
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires a native WGPU adapter"]
 fn capture_rejects_excluded_pixels_in_nested_feedback_history() {
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),

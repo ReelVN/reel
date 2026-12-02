@@ -299,13 +299,3 @@ fn engine_test_scripts_preserve_tokens_cst_and_are_idempotent() {
         assert!(count > 0, "no Aside test scripts in {}", root.display());
     }
 }
-
-#[test]
-#[ignore = "requires an explicitly selected local author project"]
-fn external_author_corpus_preserves_tokens_cst_and_is_idempotent() {
-    let root = std::env::var_os("ASIDE_FORMAT_CORPUS")
-        .expect("ASIDE_FORMAT_CORPUS must name a source directory");
-    let count = corpus(std::path::Path::new(&root));
-    assert!(count > 0);
-    eprintln!("formatted {count} author files without changing their source");
-}

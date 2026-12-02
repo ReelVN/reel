@@ -3,7 +3,6 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 #[test]
-#[ignore = "actual GPU retired binding reclamation, exact budget and uniform reuse"]
 fn changing_rasters_reclaim_idle_bindings_without_replaying_the_frame() {
     let (old_frame, _old_recording) = transformed_chain([64, 48], Affine::IDENTITY, true);
     let (frame, _recording) = transformed_chain([96, 64], Affine::IDENTITY, true);

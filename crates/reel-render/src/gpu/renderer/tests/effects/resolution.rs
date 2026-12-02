@@ -1,7 +1,6 @@
 //! Full-grid reconstruction keeps logical sampling and target padding isolated.
 use super::*;
 #[test]
-#[ignore = "actual GPU reduced effect raster and pooled target lifetimes"]
 fn authored_resolution_preserves_constant_color_through_nested_effects() {
     use crate::common::effect_plan::roi::testing::collect;
     for size in [[69, 51], [160, 120]] {

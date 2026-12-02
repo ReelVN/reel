@@ -76,44 +76,22 @@ fn parameter_layout_bytes(program: &VerifiedProgram) -> usize {
 type Fixture = (&'static str, fn() -> BytecodePackage, &'static [u8]);
 
 #[test]
-#[ignore = "explicit code identity throughput measurement"]
-fn decoded_identity_cost() {
+fn decoded_identity_matches_the_canonical_encoding_without_allocating() {
     let mut package = fixtures::helper_native();
     let function = &mut package.functions[0];
-    function.code = vec![Instruction::new(Opcode::LoadConst, 0, 1, 0); 1_000_000];
+    function.code = vec![Instruction::new(Opcode::LoadConst, 0, 1, 0); 4096];
     function
         .code
         .push(Instruction::new(Opcode::Return, 0, 0, 0));
     function.source_map.clear();
     let bytes = encode(&package, limits()).unwrap();
-    let mut canonical = Vec::new();
-    let mut decoded = Vec::new();
-    for _ in 0..7 {
-        let start = std::time::Instant::now();
-        let original = super::codec::identity(std::hint::black_box(&package), limits()).unwrap();
-        canonical.push(start.elapsed());
-        let start = std::time::Instant::now();
-        let loaded =
-            super::codec::decoded_identity(std::hint::black_box(&bytes), limits()).unwrap();
-        decoded.push(start.elapsed());
-        assert_eq!(original, loaded);
-    }
-    canonical.sort();
-    decoded.sort();
+    let expected = super::codec::identity(&package, limits()).unwrap();
     let mut identity = None;
     let allocation = allocation_counter::measure(|| {
         identity = Some(super::codec::decoded_identity(&bytes, limits()).unwrap());
     });
-    assert!(identity.is_some());
+    assert_eq!(identity, Some(expected));
     assert_eq!(allocation.count_total, 0);
-    eprintln!(
-        "identity encoded_bytes={} instructions={} canonical_median={:?} decoded_median={:?} decoded_allocations={}",
-        bytes.len(),
-        package.functions[0].code.len(),
-        canonical[3],
-        decoded[3],
-        allocation.count_total
-    );
 }
 
 const FIXTURES: &[Fixture] = &[

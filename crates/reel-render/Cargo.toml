@@ -8,6 +8,8 @@ publish = false
 [features]
 default = []
 test-support = []
+gpu-tests = ["wgpu"]
+vita-shader-tests = []
 profiling = ["reel-core/profiling", "vita-native?/profiling"]
 # Opt-in current-pixel blending for device validation on RGBA8 targets.
 gxm-tile-destination = ["gxm"]

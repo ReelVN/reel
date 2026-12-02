@@ -2,9 +2,8 @@
 use super::*;
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for actual rich-text shaping"]
 fn virtual_list_rich_text_layout_cost_depends_on_mounted_rows() {
-    let bytes = std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap()).unwrap();
+    let bytes = crate::TEST_LATIN_FONT.to_vec();
     let mut counts = Vec::new();
     for total in [1000, 10_000, 100_000] {
         let (mut f, list, row) = virtual_fixture_with_font(total, Some(bytes.clone().into()));

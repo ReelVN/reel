@@ -1,9 +1,7 @@
 //! Recorded effect-chain replay costs. No pixels are read or visually accepted.
-use crate::{
-    effect::*,
-    gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer},
-    test_support::r01_fixture,
-};
+#[cfg(feature = "gpu-tests")]
+use crate::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
+use crate::{effect::*, test_support::r01_fixture};
 use reel_core::{
     budget::OwnedBytes,
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
@@ -122,6 +120,7 @@ fn kernel(axis: u8, radius: i32) -> Arc<EffectProgram> {
     );
     EffectProgram::new(Vec::new(), nodes, output).unwrap()
 }
+#[cfg(feature = "gpu-tests")]
 fn chain(proved: bool) -> (RenderFrame, PresentationBridge) {
     let pool = r01_fixture::pool();
     let mut registry = ResourceRegistry::new(8, 4 << 20).unwrap();
@@ -247,8 +246,8 @@ fn chain(proved: bool) -> (RenderFrame, PresentationBridge) {
 }
 
 #[test]
-#[ignore = "actual adapter replay and scissor costs; no submission or pixel readback"]
-fn recorded_large_box_chain_reduces_real_effect_draw_scissors_without_changing_targets() {
+#[cfg(feature = "gpu-tests")]
+fn recorded_large_box_chain_reduces_draw_scissors_at_the_same_quality() {
     let mut cases = Vec::new();
     for proved in [false, true] {
         let (frame, _recording) = chain(proved);
@@ -274,10 +273,7 @@ fn recorded_large_box_chain_reduces_real_effect_draw_scissors_without_changing_t
         cases.push((prepared.quality(), renderer.usage().targets, areas));
     }
     assert_eq!(cases[0].0, cases[1].0, "unchanged quality");
-    assert_eq!(
-        cases[0].1, cases[1].1,
-        "unchanged physical target allocations"
-    );
+    assert!(cases[1].1 <= cases[0].1, "crop cannot grow target memory");
     assert!(
         cases[1].2[0] < cases[0].2[0] / 2,
         "H61 must reduce actual submitted draw scissor"

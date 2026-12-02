@@ -258,37 +258,6 @@ fn finite_visual_frame(groups: usize) -> RenderFrame {
 }
 
 #[test]
-#[ignore = "CPU visual preparation measurement; no graphics adapter"]
-fn finite_visual_preparation_cost() {
-    use std::{hint::black_box, time::Instant};
-    for groups in [16, 128, 512] {
-        let frame = finite_visual_frame(groups);
-        let began = Instant::now();
-        let mut reserved = 0;
-        for _ in 0..2000 {
-            let mut probe = Probe::default();
-            let plan = Plan::collect(
-                std::iter::once(black_box(&frame)),
-                Affine::IDENTITY,
-                4096,
-                false,
-                &Default::default(),
-                &mut probe,
-            )
-            .unwrap();
-            assert_eq!(probe.glyphs, 0);
-            assert!(plan.groups.is_empty());
-            reserved += probe.reserved;
-            black_box(plan);
-        }
-        println!(
-            "finite_visual groups={groups} frames=2000 elapsed_us={} reserved_bytes={reserved}",
-            began.elapsed().as_micros()
-        );
-    }
-}
-
-#[test]
 fn finite_visuals_reuse_compiled_ink_without_preparation_storage() {
     let frame = finite_visual_frame(128);
     let mut probe = Probe::default();

@@ -55,7 +55,7 @@ impl Key {
         }
         let covered = contains(region(self.grid.scissor), region(probe.grid.scissor))
             && contains(region(self.grid.source_scissor), required);
-        #[cfg(test)]
+        #[cfg(all(test, feature = "gpu-tests"))]
         if covered {
             testing::hit();
         }
@@ -66,7 +66,7 @@ impl Key {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod testing {
     std::thread_local! {
         static HITS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };

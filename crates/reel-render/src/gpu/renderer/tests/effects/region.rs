@@ -3,7 +3,6 @@ use super::*;
 use reel_ui::{frame::FrameOp, resources::ResourceSnapshot};
 
 #[test]
-#[ignore = "actual GPU source coverage reuse and newly exposed pixels"]
 fn moved_viewport_reuses_only_covered_source_pixels() {
     let (original, mut bridge) = transformed_chain([64, 48], Affine::IDENTITY, true);
     let owner = original

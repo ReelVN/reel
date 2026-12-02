@@ -85,7 +85,7 @@ impl Cache {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn len(&self) -> usize {
         self.0.lock().unwrap().entries.len()
     }

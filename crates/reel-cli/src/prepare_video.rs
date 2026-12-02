@@ -589,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FFmpeg/FFprobe with libx264 or libopenh264 and AAC on PATH"]
+    #[cfg(feature = "ffmpeg-tests")]
     fn external_conversion_preserves_timing_and_packed_layout() {
         let tools = Tools::discover().unwrap();
         assert!(external_tools_identity().unwrap().contains(tools.encoder));

@@ -5,14 +5,11 @@ use crate::{
     core::{DefaultProperties, NewWidget},
     dpi::PhysicalSize,
     imaging::record::{Command, Draw},
-    peniko::Blob,
 };
 use std::sync::Arc;
 
 fn root(label: NewWidget<Label>, width: u32, height: u32) -> RenderRoot {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real CJK font")).unwrap(),
-    );
+    let font = crate::test_fonts::shaping();
     RenderRoot::new(
         label,
         |_| {},
@@ -28,7 +25,6 @@ fn root(label: NewWidget<Label>, width: u32, height: u32) -> RenderRoot {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; CPU paint and layout cache only"]
 fn text_gradient_keeps_inline_colors_shadow_and_cached_layout() {
     use crate::core::{TextGradient, TextGradientSpace};
     use crate::peniko::{Brush, Color};
@@ -92,7 +88,6 @@ fn text_gradient_keeps_inline_colors_shadow_and_cached_layout() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with CJK and Latin; CPU glyph records only"]
 fn vertical_columns_wrap_at_height_and_keep_upright_and_sideways_outlines() {
     for mode in [
         crate::WritingMode::VerticalRl,
@@ -180,7 +175,6 @@ fn vertical_columns_wrap_at_height_and_keep_upright_and_sideways_outlines() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with CJK and Latin; CPU ruby/link/fade geometry only"]
 fn vertical_ruby_reveal_links_outline_shadow_and_viewport_share_cached_geometry() {
     for mode in [
         crate::WritingMode::VerticalRl,

@@ -1,6 +1,6 @@
 use super::*;
 
-fn fonts(bytes: Vec<u8>) -> (FontContext, StyleSet) {
+fn fonts(font: crate::peniko::Blob<u8>) -> (FontContext, StyleSet) {
     let mut fonts = FontContext {
         collection: reel_text::fontique::Collection::new(reel_text::fontique::CollectionOptions {
             system_fonts: false,
@@ -8,9 +8,7 @@ fn fonts(bytes: Vec<u8>) -> (FontContext, StyleSet) {
         }),
         source_cache: Default::default(),
     };
-    let families = fonts
-        .collection
-        .register_fonts(crate::peniko::Blob::from(bytes), None);
+    let families = fonts.collection.register_fonts(font, None);
     let family = fonts
         .collection
         .family_name(families[0].0)
@@ -80,8 +78,8 @@ fn assert_paragraph(actual: &Paragraph, expected: &Paragraph) {
     assert_eq!(actual.text_caret(), expected.text_caret());
 }
 
-fn reflow_contract(bytes: Vec<u8>) {
-    let (mut fonts, styles) = fonts(bytes);
+fn reflow_contract(font: crate::peniko::Blob<u8>) {
+    let (mut fonts, styles) = fonts(font);
     let mut context = LayoutContext::new();
     let source = Text::parse("[link=entry][ruby=reading][b]Base[/b][/ruby][/link] [size=36]Large[/size] [em]ffi marked text[/em] العربية שלום. ".repeat(8)).unwrap();
     for mode in [
@@ -119,17 +117,16 @@ fn reflow_contract(bytes: Vec<u8>) {
 
 #[test]
 fn cached_width_changes_match_fresh_ruby_and_vertical_shaping() {
-    reflow_contract(
+    reflow_contract(crate::peniko::Blob::from(
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/font-weight/400.ttf"
         ))
         .to_vec(),
-    );
+    ));
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with Latin, Arabic and Hebrew shaping"]
 fn real_font_width_changes_match_fresh_shaping() {
-    reflow_contract(std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap()).unwrap());
+    reflow_contract(crate::test_fonts::shaping());
 }

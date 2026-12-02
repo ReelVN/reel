@@ -312,14 +312,31 @@ fn streaming_queue_preserves_current_item_remaining_order_pause_and_content_rest
 }
 
 #[test]
-#[ignore = "requires REEL_LONG_AUDIO pointing to an original full long track"]
-fn external_long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
-    let path =
-        std::path::PathBuf::from(std::env::var_os("REEL_LONG_AUDIO").expect("REEL_LONG_AUDIO"));
-    let source = path.file_name().unwrap().to_str().unwrap().to_owned();
-    let root = path.parent().unwrap().to_path_buf();
+fn long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
+    use std::io::Write;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().to_owned();
+    let source = "long.wav".to_owned();
+    let mut file = std::fs::File::create(root.join(&source)).unwrap();
+    let sample_rate = 22_050u32;
+    let data_len = sample_rate * 34 * 2;
+    file.write_all(b"RIFF").unwrap();
+    file.write_all(&(data_len + 36).to_le_bytes()).unwrap();
+    // PCM, mono, 16-bit. The decoded stream exceeds the PCM budget.
+    file.write_all(b"WAVEfmt \x10\0\0\0\x01\0\x01\0").unwrap();
+    file.write_all(&sample_rate.to_le_bytes()).unwrap();
+    file.write_all(&(sample_rate * 2).to_le_bytes()).unwrap();
+    file.write_all(b"\x02\0\x10\0data").unwrap();
+    file.write_all(&data_len.to_le_bytes()).unwrap();
+    let second = [0, 64].repeat(sample_rate as usize);
+    for _ in 0..34 {
+        file.write_all(&second).unwrap();
+    }
+    drop(file);
     let options = MediaOptions {
         pcm_bytes: 2 << 20,
+        static_pcm_threshold_bytes: 2 << 20,
         stream_window_frames: 4096,
         ..Default::default()
     };
@@ -421,10 +438,8 @@ fn external_long_audio_streams_seeks_restores_and_retires_with_bounded_pcm() {
         !looping.cleanup_pending()
     });
     assert_eq!(looping.pcm_usage().bytes, 0);
-    eprintln!(
-        "original long track: first_peak_pcm={first_peak}, restored_peak_pcm={}, final_pcm=0, audible_peak={peak}, restored_position={position:?}",
-        restored.pcm_usage().peak_bytes
-    );
+    assert!(first_peak <= 2 << 20);
+    assert!(restored.pcm_usage().peak_bytes <= 2 << 20);
 }
 
 fn queue_restore(options: MediaOptions) {

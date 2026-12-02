@@ -85,7 +85,7 @@ You'll only need to use this if you're making your own implementation of
 
 This macro call...
 
-```ignore
+```text
 command_writers_and_readers! {
 	set_phase: f64,
 	set_frequency: ValueChangeCommand<f64>,
@@ -94,7 +94,7 @@ command_writers_and_readers! {
 
 ...will produce this code:
 
-```ignore
+```text
 pub(crate) struct CommandWriters {
 	set_phase: reel_audio::command::CommandWriter<f64>,
 	set_frequency: reel_audio::command::CommandWriter<ValueChangeCommand<f64>>,

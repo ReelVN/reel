@@ -302,9 +302,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "CPU lifetime planner measurement; no graphics adapter"]
-    fn sequential_lifetime_planning_cost() {
-        use std::{hint::black_box, time::Instant};
+    fn sequential_scratch_classes_share_the_largest_live_capacity() {
         for count in [32, 128, 512] {
             let root = [960, 544];
             let mut events = vec![event(root, true)];
@@ -317,25 +315,12 @@ mod tests {
                     event(size, false),
                 ]);
             }
-            let began = Instant::now();
-            let mut checksum = 0;
-            for _ in 0..200 {
-                let (plan, _) = Plan::from_lifetimes(
-                    black_box(&events),
-                    root,
-                    &|size| Ok(area(size) * 4),
-                    |_| Ok(()),
-                )
-                .unwrap();
-                assert_eq!(
-                    plan.bytes(),
-                    (area(root) + 2 * area([511 + count, 400])) * 4
-                );
-                checksum += black_box(plan.bytes());
-            }
-            println!(
-                "lifetime_plan classes={count} frames=200 elapsed_us={} checksum={checksum}",
-                began.elapsed().as_micros()
+            let (plan, _) =
+                Plan::from_lifetimes(&events, root, &|size| Ok(area(size) * 4), |_| Ok(()))
+                    .unwrap();
+            assert_eq!(
+                plan.bytes(),
+                (area(root) + 2 * area([511 + count, 400])) * 4
             );
         }
     }

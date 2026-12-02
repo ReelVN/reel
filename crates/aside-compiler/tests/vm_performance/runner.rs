@@ -56,25 +56,20 @@ pub struct Row {
     #[cfg(feature = "execution-counts")]
     pub counts: aside_vm::executor::ExecutionCounts,
     pub value: i64,
-    pub wall_ns: u128,
-    pub gc_ns: u128,
     pub instructions: u64,
+    #[cfg(feature = "execution-counts")]
     pub work: u64,
+    #[cfg(feature = "execution-counts")]
     pub slices: u64,
     pub host_entries: u64,
     pub derived_starts: u64,
-    pub collections: u64,
     pub gc_units: u64,
-    pub charged_before: u64,
-    pub charged_after: u64,
-    pub peak_charged: u64,
     pub clock_queries: u64,
 }
 
 #[derive(Default)]
 struct Progress {
     slices: u64,
-    gc_ns: u128,
     clock_queries: u64,
 }
 
@@ -195,15 +190,12 @@ impl Fixture {
         }
     }
 
-    pub fn load(&self, encoded: bool) -> (Vm, [u128; 3]) {
-        let start = Instant::now();
+    pub fn load(&self, encoded: bool) -> Vm {
         let program = if encoded {
             bc::VerifiedProgram::decode(&self.encoded, bc::Limits::default()).unwrap()
         } else {
             self.program.clone()
         };
-        let decode = start.elapsed().as_nanos();
-        let start = Instant::now();
         let mut vm = Vm::load(
             program,
             self.support.clone(),
@@ -211,12 +203,9 @@ impl Fixture {
             SessionEpoch(1),
         )
         .unwrap();
-        let load = start.elapsed().as_nanos();
-        let start = Instant::now();
         let task = vm.start(self.init, &[], OWNER, bc::Context::Init).unwrap();
         Self::finish(&mut vm, task, Mode::Batch, &mut Progress::default());
-        let init = start.elapsed().as_nanos();
-        (vm, [decode, load, init])
+        vm
     }
 
     pub fn run(&self, vm: &mut Vm, name: &str, n: i64, mode: Mode) -> Row {
@@ -232,31 +221,25 @@ impl Fixture {
         #[cfg(feature = "execution-counts")]
         let counts_before = vm.execution_counts();
         let mut progress = Progress::default();
-        let start = Instant::now();
         let task = vm
             .start(function, &[Value::int(n)], OWNER, bc::Context::Ordinary)
             .unwrap();
         let value = Self::finish(vm, task, mode, &mut progress)
             .as_int()
             .unwrap();
-        let wall_ns = start.elapsed().as_nanos();
         let after = vm.stats();
         Row {
             #[cfg(feature = "execution-counts")]
             counts: vm.execution_counts().checked_delta(&counts_before).unwrap(),
             value,
-            wall_ns,
-            gc_ns: progress.gc_ns,
             instructions: after.cumulative_instructions - before.cumulative_instructions,
+            #[cfg(feature = "execution-counts")]
             work: after.cumulative_work - before.cumulative_work,
+            #[cfg(feature = "execution-counts")]
             slices: after.slices - before.slices,
             host_entries: after.native_entries - before.native_entries,
             derived_starts: after.derived_starts - before.derived_starts,
-            collections: after.heap.collections - before.heap.collections,
             gc_units: after.heap.gc_units - before.heap.gc_units,
-            charged_before: before.heap.charged_bytes,
-            charged_after: after.heap.charged_bytes,
-            peak_charged: after.heap.peak_charged_bytes,
             clock_queries: progress.clock_queries,
         }
     }
@@ -280,7 +263,6 @@ impl Fixture {
             if mode == Mode::IncrementalGc
                 && (progress.slices == 1 || progress.slices.is_multiple_of(8))
             {
-                let start = Instant::now();
                 if vm.heap().phase() == GcPhase::Idle {
                     vm.begin_collection().unwrap();
                 }
@@ -289,7 +271,6 @@ impl Fixture {
                     ..Default::default()
                 })
                 .unwrap();
-                progress.gc_ns += start.elapsed().as_nanos();
             }
             match outcome {
                 RunOutcome::BudgetYield(usage) => {
@@ -345,18 +326,6 @@ impl Fixture {
                 }
                 other => panic!("unexpected VM kernel result: {other:?}"),
             }
-        }
-    }
-
-    pub fn collect(&self, vm: &mut Vm) {
-        if vm.heap().phase() != GcPhase::Idle {
-            while vm.heap().phase() != GcPhase::Idle {
-                vm.gc_step(GcBudget::default()).unwrap();
-            }
-        }
-        vm.begin_collection().unwrap();
-        while vm.heap().phase() != GcPhase::Idle {
-            vm.gc_step(GcBudget::default()).unwrap();
         }
     }
 }

@@ -157,6 +157,38 @@ fn virtual_list_scroll_to_far_window_is_bounded_without_reindexing() {
 }
 
 #[test]
+fn far_scroll_preserves_a_virtual_list_index_built_from_model_keys() {
+    let code = r#"
+        let state=model({items:[],status:"waiting"}); let mut keys=0;
+        fn opening() {
+            for i in 0..10000 {state.items.append({id:i});}
+            let items=list(||state.items,key:|item|{keys+=1;item.id},virtual:true,
+                build:|row|column(height:20+(row.value.id%3)*20){text(f"row {row.value.id}")});
+            stage.replace(column{
+                scroll(width:320,height:120){items};text(value:derive(||state.status));
+                button("jump",on_click:||{await items.scroll_to(9980,align:"center");state.status="done";});
+                button("check",on_click:||{if keys!=10000{throw "source was reindexed";}});
+            });
+            narrator("ready");
+        }
+    "#;
+    let (mut session, mut vm) = models::prepared(code, true);
+    drive(&mut vm, &mut session);
+    layout(&mut vm, &mut session);
+    click(&mut vm, &mut session, "jump");
+    for _ in 0..8 {
+        layout(&mut vm, &mut session);
+        accept(&mut vm, &mut session);
+        if status(&vm, "done") {
+            break;
+        }
+    }
+    assert!(status(&vm, "done"), "far window did not settle");
+    click(&mut vm, &mut session, "check");
+    assert!(vm.stage().nodes().count() < 80);
+}
+
+#[test]
 fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
     let (mut session, mut vm) = setup(1000, true);
     let initial = vm.stage().nodes().count();
@@ -601,82 +633,5 @@ fn virtual_list_scroll_to_does_not_disarm_plain_presentation_with_the_same_owner
             accept(&mut vm, &mut session);
             assert!(status(&vm, "done"));
         }
-    }
-}
-
-#[test]
-#[ignore = "release measurement of model-field source dependencies"]
-fn virtual_list_scroll_to_model_key_dependency_cost() {
-    for n in std::env::var("REEL_COST_ROWS")
-        .unwrap_or_else(|_| "1000,10000,100000".into())
-        .split(',')
-        .map(|s| s.parse::<usize>().unwrap())
-    {
-        let code = format!(
-            r#"
-            let state=model({{items:[],status:"waiting"}});let mut keys=0;
-            fn opening(){{
-                let mut i=0;while i<{n}{{state.items.append({{id:i}});i+=1;}}
-                stage.replace(button("build",on_click:||{{
-                let items=list(||state.items,key:|item|{{keys+=1;item.id}},virtual:true,
-                    build:|row|column(height:20+(row.value.id%3)*20){{text(f"row {{row.value.id}}")}});
-                stage.replace(column{{scroll(width:320,height:120){{items}};text(value:derive(||state.status));
-                    button("jump",on_click:||{{await items.scroll_to({n}-20,align:"center");state.status="done";}});
-                    button("check",on_click:||{{if keys!={n}{{throw "source was reindexed";}}}});
-                }});
-                }}));narrator("ready");
-            }}"#
-        );
-        let (mut session, mut vm) = models::prepared(&code, true);
-        let source_start = std::time::Instant::now();
-        eprintln!("model-key rows={n} phase=source-generation");
-        drive(&mut vm, &mut session);
-        eprintln!(
-            "model-key rows={n} source-generation={:?}",
-            source_start.elapsed()
-        );
-        let index_start = std::time::Instant::now();
-        eprintln!("model-key rows={n} phase=index");
-        click(&mut vm, &mut session, "build");
-        eprintln!("model-key rows={n} index={:?}", index_start.elapsed());
-        let window_start = std::time::Instant::now();
-        layout(&mut vm, &mut session);
-        eprintln!(
-            "model-key rows={n} first-window={:?} charge={} peak_charge={}",
-            window_start.elapsed(),
-            vm.vm.heap().stats().charged_bytes,
-            vm.vm.heap().stats().peak_charged_bytes
-        );
-        let (list, _) = ids(&vm);
-        let host = vm.stage.value(vm.vm.heap(), list).unwrap();
-        let observer = vm.vm.heap().host_payload(host, 3).unwrap();
-        let query_start = std::time::Instant::now();
-        assert!(vm.vm.heap_mut().derived_is_current(observer, None).unwrap());
-        let first_query = query_start.elapsed();
-        let stable_start = std::time::Instant::now();
-        for _ in 0..9 {
-            assert!(vm.vm.heap_mut().derived_is_current(observer, None).unwrap());
-        }
-        let stable_query = stable_start.elapsed() / 9;
-        let query = query_start.elapsed() / 10;
-        let start = std::time::Instant::now();
-        click(&mut vm, &mut session, "jump");
-        layout(&mut vm, &mut session);
-        accept(&mut vm, &mut session);
-        let elapsed = start.elapsed();
-        assert!(status(&vm, "done"));
-        click(&mut vm, &mut session, "check");
-        assert!(vm.stage().nodes().count() < 80);
-        let peak = vm.vm.heap().stats().peak_charged_bytes;
-        let before_gc = vm.vm.heap().stats().charged_bytes;
-        let gc_start = std::time::Instant::now();
-        collect(&mut vm);
-        let gc = gc_start.elapsed();
-        assert!(status(&vm, "done"));
-        eprintln!(
-            "model-key rows={n} freshness={query:?} freshness_first={first_query:?} freshness_stable={stable_query:?} far-position={elapsed:?} nodes={} charge_before_gc={before_gc} charge_after_gc={} peak_charge={peak} gc={gc:?}",
-            vm.stage().nodes().count(),
-            vm.vm.heap().stats().charged_bytes
-        );
     }
 }

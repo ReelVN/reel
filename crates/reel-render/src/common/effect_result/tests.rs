@@ -461,54 +461,6 @@ fn candidates_stay_private_and_distinct_content_tokens_never_repeat() {
 }
 
 #[test]
-#[ignore = "repeatable CPU-only effect key hit cost; does not execute GPU passes"]
-fn effect_key_hot_hit_cost() {
-    use std::{hint::black_box, time::Instant};
-    let pool = pool();
-    let effect = effect();
-    let scene = Arc::new(Scene::new());
-    let key = Key::new(probe(&effect, grid(), scene.clone()), &pool).unwrap();
-    let retained = pool.usage().bytes;
-    let started = Instant::now();
-    let mut hits = 0;
-    for _ in 0..100_000 {
-        hits +=
-            usize::from(black_box(&key).matches(&probe(black_box(&effect), grid(), scene.clone())));
-    }
-    println!(
-        "effect_key hits={hits} iterations=100000 elapsed_ns={} retained_bytes={} additional_budget_bytes={}",
-        started.elapsed().as_nanos(),
-        retained,
-        pool.usage().bytes - retained
-    );
-    assert_eq!(hits, 100_000);
-    assert_eq!(pool.usage().bytes, retained);
-    let cache = Cache::<Arc<()>>::default();
-    let candidate = cache
-        .prepare(probe(&effect, grid(), scene.clone()), &pool)
-        .unwrap();
-    assert!(cache.publish(candidate.finish(Arc::new(())), &pool));
-    let admitted = pool.usage().bytes;
-    let started = Instant::now();
-    let mut hits = 0;
-    for _ in 0..100_000 {
-        hits += usize::from(
-            cache
-                .lookup(&probe(black_box(&effect), grid(), scene.clone()))
-                .is_some(),
-        );
-    }
-    println!(
-        "effect_cache hits={hits} iterations=100000 elapsed_ns={} cache_bytes={} additional_budget_bytes={}",
-        started.elapsed().as_nanos(),
-        admitted - retained,
-        pool.usage().bytes - admitted
-    );
-    assert_eq!(hits, 100_000);
-    assert_eq!(pool.usage().bytes, admitted);
-}
-
-#[test]
 fn changing_parameters_keep_bounded_observations_until_dependencies_stabilize() {
     let pool = pool();
     let cache = Cache::<Arc<()>>::default();

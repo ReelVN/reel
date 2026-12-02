@@ -133,7 +133,6 @@ fn panned_image(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
 }
 
 #[test]
-#[ignore = "actual GPU numeric sampling; no visual acceptance"]
 fn atlas_repeat_seams_identity_alias_and_direct_paths_match_their_numeric_contract() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,

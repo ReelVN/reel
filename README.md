@@ -36,4 +36,13 @@ This builds `reel`, the `reel-lsp` language server, and the desktop player `reel
 - [Browser preview](crates/reel-web/README.md) covers building and embedding the WebGPU player.
 - [Contribution rules](AGENTS.md) and the [changelog](CHANGELOG.md) record how the project is developed and what changed.
 
+Run the workspace's portable tests with `cargo test --locked --workspace --all-targets`.
+The following suites require local hardware or tools.
+
+| Suite | Command | Requires |
+| --- | --- | --- |
+| Graphics, desktop window and audio | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests,reel-render/profiling -- --test-threads=1` | WGPU adapter, interactive desktop and default audio output |
+| Audio and video conversion | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | FFmpeg and FFprobe on PATH |
+| Vita shader compilation | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | Sony SDK shader compiler, discoverable via `REEL_PSP2CGC`, `SCE_PSP2_SDK_DIR` or PATH |
+
 The [repository license](LICENSE) describes the MIT or Apache-2.0 choice for original Reel code and the scope of component-specific terms. [Reel UI](crates/reel-ui/LICENSE) uses Apache-2.0. Third-party code, test fixtures, and assets retain their license and copyright notices alongside the material.

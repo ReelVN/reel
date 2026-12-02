@@ -1,4 +1,4 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 #[allow(dead_code, reason = "independent reference shared with contract tests")]
 #[path = "support/color.rs"]
 mod color;
@@ -36,7 +36,6 @@ fn fill(scene: &mut Scene, color: Color) {
 }
 
 #[test]
-#[ignore = "requires an actual GPU adapter for a same-precision sampling comparison"]
 fn single_sample_and_msaa_match_aligned_rectangles_but_change_rotated_edges() {
     let instance = wgpu::Instance::default();
     let pool = pool();
@@ -117,7 +116,6 @@ fn single_sample_and_msaa_match_aligned_rectangles_but_change_rotated_edges() {
 }
 
 #[test]
-#[ignore = "requires actual Vulkan/Metal/DX12 adapter; run explicitly"]
 fn linear_pixels_completion_and_frozen_crossfade() {
     let instance = wgpu::Instance::default();
     let gpu = pollster::block_on(Gpu::request(
@@ -203,7 +201,6 @@ fn read_frame(renderer: &mut Renderer, frame: &reel_ui::frame::RenderFrame) -> V
     }
 }
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn whole_group_opacity_and_nested_masks_clips() {
     use reel_ui::imaging::{
         MaskMode,
@@ -436,7 +433,6 @@ fn whole_group_opacity_and_nested_masks_clips() {
     );
 }
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn bounded_admission_and_completion_preserve_frame_lease() {
     let mut renderer = device();
     let pool = pool();
@@ -470,7 +466,6 @@ fn bounded_admission_and_completion_preserve_frame_lease() {
 }
 
 #[test]
-#[ignore = "requires adapter and REEL_R01_TEST_FONT"]
 fn image_linear_upload_retirement_and_actual_parley_glyphs() {
     use reel_core::{
         budget::OwnedBytes,
@@ -535,8 +530,10 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
     );
     assert!(weak.is_released());
 
-    let data =
-        std::fs::read(std::env::var("REEL_R01_TEST_FONT").expect("provide a real font")).unwrap();
+    let data = include_bytes!(
+        "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+    )
+    .to_vec();
     let bytes = data.len();
     let font = Blob::from(data);
     let handle = registry
@@ -592,7 +589,6 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
 }
 
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn explicit_quality_downgrade_and_device_loss() {
     let instance = wgpu::Instance::default();
     for (budget, expected_format) in [
@@ -634,7 +630,6 @@ fn explicit_quality_downgrade_and_device_loss() {
 }
 
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn localized_refusal_and_foreign_prepared_device() {
     let mut renderer = device();
     let pool = pool();
@@ -690,7 +685,6 @@ fn localized_refusal_and_foreign_prepared_device() {
 }
 
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn transformed_path_clip_has_geometric_coverage() {
     use reel_ui::{
         imaging::record::Clip,
@@ -774,7 +768,6 @@ fn transformed_path_clip_has_geometric_coverage() {
 }
 
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
     use reel_core::{
         budget::OwnedBytes,
@@ -922,7 +915,6 @@ fn transition_frame(
     builder.finish().unwrap()
 }
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels() {
     use reel_ui::{
         core::Widget,
@@ -995,7 +987,6 @@ fn retained_transition_uses_current_parent_backdrop_and_replaces_linear_pixels()
     }
 }
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
     use reel_ui::{
         core::PaintImageMask,
@@ -1084,7 +1075,6 @@ fn retained_transition_mask_endpoints_and_nested_midpoint_survive_new_frames() {
 }
 
 #[test]
-#[ignore = "requires an actual graphics adapter"]
 fn retained_transition_hidden_target_keeps_empty_subtree_boundary() {
     use reel_ui::{
         core::Widget,

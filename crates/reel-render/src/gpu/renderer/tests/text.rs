@@ -1,8 +1,9 @@
 //! Glyph rasterization, atlas reuse and text batches.
 use super::*;
+#[cfg(feature = "gpu-tests")]
+use std::time::Instant;
 
 #[test]
-#[ignore = "requires REEL_R01_TEST_FONT; CPU batch parity and cost"]
 fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
     use crate::common::glyph::{RasterLimits, RasterRun, Rasterizer};
     let (_pool, _registry, _handle, frame, _bridge) = long_text_fixture();
@@ -14,8 +15,6 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
     };
     let mut serial = Rasterizer::default();
     let batch_context = crate::common::glyph::Rasterizers::default();
-    let mut serial_time = std::time::Duration::ZERO;
-    let mut parallel_time = std::time::Duration::ZERO;
     let mut glyphs = 0;
     for command in frame.commands() {
         let reel_ui::frame::FrameOp::Draw(reel_ui::frame::FrameDraw::GlyphRun(run)) = &command.op
@@ -35,15 +34,11 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
             }
         }
         let raster = RasterRun::new(frame.drawing(), run, 1., command.origin.at).unwrap();
-        let start = Instant::now();
         let expected: Vec<_> = indices
             .iter()
             .map(|&index| raster.glyph(&mut serial, index, limits.clone()).unwrap())
             .collect();
-        serial_time += start.elapsed();
-        let start = Instant::now();
         let actual = raster.batch(&batch_context, &indices, limits.clone());
-        parallel_time += start.elapsed();
         glyphs += indices.len();
         for (actual, expected) in actual.into_iter().zip(expected) {
             let pixels = |bitmap: Option<crate::common::glyph::GlyphBitmap>| {
@@ -63,15 +58,10 @@ fn parallel_glyph_batches_preserve_pixels_errors_and_budget_ownership() {
         assert_eq!(budgets.transient.usage().bytes, 0);
     }
     assert!(glyphs > 32);
-    eprintln!(
-        "glyph_batch glyphs={glyphs} serial_us={} parallel_us={}",
-        serial_time.as_micros(),
-        parallel_time.as_micros()
-    );
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and REEL_R01_TEST_FONT"]
+#[cfg(feature = "gpu-tests")]
 fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
     let (pool, registry, handle, frame, mut bridge) = long_text_fixture();
@@ -164,8 +154,7 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
 }
 
 #[test]
-#[ignore = "requires REEL_R01_TEST_FONT; alternating font raster cost and pixel equivalence"]
-fn alternating_font_raster_cost() {
+fn alternating_font_handles_preserve_rasterized_pixels() {
     use reel_ui::{
         app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
         core::*,
@@ -174,13 +163,13 @@ fn alternating_font_raster_cost() {
         resources::{ResourceData, ResourceRegistry},
     };
     let pool = pool();
-    let bytes = std::fs::read(std::env::var("REEL_R01_TEST_FONT").unwrap()).unwrap();
+    let bytes = crate::test_support::LATIN_FONT;
     let mut registry = ResourceRegistry::new(2, 65264).unwrap();
     let mut handles = Vec::new();
     let mut fonts = Vec::new();
     for index in 0..2 {
         let storage = pool.reserve(bytes.len() as u64).unwrap();
-        let font = Blob::from(bytes.clone());
+        let font = Blob::from(bytes.to_vec());
         handles.push(
             registry
                 .register(
@@ -227,9 +216,8 @@ fn alternating_font_raster_cost() {
     run.hint = true;
     let mut raster = crate::common::glyph::Rasterizer::default();
     let mut reference = None;
-    let began = std::time::Instant::now();
-    for iteration in 0..2000 {
-        run.font = handles[iteration % 2];
+    for handle in handles.iter().copied().cycle().take(8) {
+        run.font = handle;
         let bitmap = crate::common::glyph::rasterize(
             &mut raster,
             frame.drawing(),
@@ -252,14 +240,9 @@ fn alternating_font_raster_cost() {
             reference = Some(value);
         }
     }
-    println!(
-        "alternating_font_raster glyphs=2000 elapsed_us={}",
-        began.elapsed().as_micros()
-    );
 }
 
 #[test]
-#[ignore = "requires REEL_R01_TEST_FONT; CPU only, no graphics adapter"]
 fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
     use reel_ui::{
         app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
@@ -269,7 +252,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
         resources::{ResourceData, ResourceRegistry},
     };
     let pool = pool();
-    let bytes = std::fs::read(std::env::var("REEL_R01_TEST_FONT").unwrap()).unwrap();
+    let bytes = crate::test_support::LATIN_FONT.to_vec();
     let reservation = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
     let mut registry = ResourceRegistry::new(1, 65264).unwrap();
@@ -374,7 +357,7 @@ fn transformed_text_raster_keeps_logical_metrics_and_scales_fill_and_outline() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and REEL_R01_TEST_FONT"]
+#[cfg(feature = "gpu-tests")]
 fn long_text_reuses_atlas_and_batches_glyphs_across_frames_and_aborted_preparations() {
     use std::sync::atomic::Ordering;
     let (pool, mut registry, handle, frame, _bridge) = long_text_fixture();
@@ -525,7 +508,7 @@ fn long_text_reuses_atlas_and_batches_glyphs_across_frames_and_aborted_preparati
     );
 }
 #[test]
-#[ignore = "requires native WGPU and REEL_R01_TEST_FONT; no pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn long_text_single_channel_atlas_submits_and_reuses_coverage() {
     use std::sync::atomic::Ordering;
     let (_pool, _registry, _handle, frame, _bridge) = long_text_fixture();

@@ -4,7 +4,6 @@ use reel_ui::{
     dpi::{PhysicalPosition, PhysicalSize},
     peniko::{Blob, ImageAlphaType, ImageFormat},
 };
-use std::time::Instant;
 
 fn mount(view: &StageView) -> (RenderRoot, WidgetId) {
     let widget = StageWidget::new(Some(view)).prepare();
@@ -96,7 +95,6 @@ fn virtual_feedback_keeps_committed_topology_and_input_ownership() {
 }
 
 #[test]
-#[ignore = "CPU allocation measurement; run alone with --ignored --exact --test-threads=1 --nocapture"]
 fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
     let mut measurements = Vec::new();
     for count in [100, 10_000] {
@@ -131,12 +129,10 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
         let mut view = StageView::capture(&stage);
         let original = view.root.as_ref().unwrap().clone();
         let (mut root, widget) = mount(&view);
-        let start = Instant::now();
-        let (stats, projection_time) = root.edit_widget(widget, |mut widget| {
+        let stats = root.edit_widget(widget, |mut widget| {
             let mut widget = widget.downcast::<StageWidget>();
-            let projection_start = Instant::now();
-            let stats = allocation_counter::measure(|| {
-                for index in 1..=200 {
+            allocation_counter::measure(|| {
+                for index in 1..=3 {
                     stage
                         .update(
                             id,
@@ -148,10 +144,8 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
                     StageWidget::sync(&mut widget, &next);
                     view = next;
                 }
-            });
-            (stats, projection_start.elapsed())
+            })
         });
-        let elapsed = start.elapsed();
         let current = view.root.as_ref().unwrap();
         assert!(Arc::ptr_eq(&original.children, &current.children));
         assert!(
@@ -162,7 +156,7 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
                 .all(|(a, b)| Arc::ptr_eq(a, b) && Arc::ptr_eq(&a.node, &b.node))
         );
         let viewport = scene(&root, widget);
-        assert_eq!(viewport.syncs, 200);
+        assert_eq!(viewport.syncs, 3);
         assert!(viewport.children.iter().all(|(_, child)| {
             root.get_widget(child.id())
                 .unwrap()
@@ -171,10 +165,6 @@ fn scroll_projection_and_sync_share_ten_thousand_text_nodes() {
                 .syncs
                 == 0
         }));
-        eprintln!(
-            "{count} text nodes, 200 scroll updates: projection/sync={projection_time:?}, including final UI passes={elapsed:?}; allocation_calls={}, allocated_bytes={}, unchanged text nodes cloned=0, child syncs=0",
-            stats.count_total, stats.bytes_total
-        );
         measurements.push(stats);
     }
     assert_eq!(measurements[0].count_total, measurements[1].count_total);

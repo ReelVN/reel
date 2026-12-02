@@ -5,7 +5,6 @@ use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_ui::frame::FrameOp;
 
 #[test]
-#[ignore = "actual GPU multi-image cache, pixel, pass and source-budget checks"]
 fn ordered_image_compositions_reuse_exact_pixels_and_release_source_metadata() {
     let mut control = renderer(64 << 20);
     let mut subject = renderer(64 << 20);

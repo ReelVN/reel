@@ -1,4 +1,4 @@
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 //! Submit every register-bank capacity with the complete public mask operation set.
 #[allow(dead_code, reason = "shared UI fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
@@ -25,9 +25,7 @@ use reel_ui::{
 mod mask_dag;
 use mask_dag::operations;
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires an actual WGPU adapter"]
 fn split_masks_submit_parameter_updates_with_wgpu() {
     submit_masks();
 }

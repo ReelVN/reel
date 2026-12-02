@@ -1515,15 +1515,13 @@ fn nonfinite_record_has_a_localized_failure() {
     assert_eq!(bridge.pending_count(), 0);
 }
 #[test]
-#[ignore = "set REEL_R01_TEST_FONT to an installed font; no font source is vendored"]
 fn actual_parley_label_glyphs_are_copied_without_reshaping() {
     use reel_ui::{
         app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
         dpi::PhysicalSize,
     };
-    let data =
-        std::fs::read(std::env::var("REEL_R01_TEST_FONT").expect("provide a real test font path"))
-            .unwrap();
+    let data = include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf")
+        .to_vec();
     let bytes = data.len();
     let font = Blob::from(data);
     let root = RenderRoot::new(
@@ -1582,11 +1580,6 @@ fn actual_parley_label_glyphs_are_copied_without_reshaping() {
         })
         .collect();
     assert_eq!(actual, expected);
-    println!(
-        "actual Parley Label: {} runs, {} positioned glyphs; font version pre-registered",
-        actual.len(),
-        actual.iter().map(|g| g.0.len()).sum::<usize>()
-    );
 }
 
 #[test]

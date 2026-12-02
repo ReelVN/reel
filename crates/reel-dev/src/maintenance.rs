@@ -462,14 +462,6 @@ pub fn measure(build: &Path, target: &str, arguments: &[String]) -> Result<()> {
         )),
         "measurement must run tests with their named results"
     );
-    ensure!(
-        control
-            || target != "r01_measurements"
-            || arguments
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "--ignored" | "--include-ignored")),
-        "r01_measurements requires --ignored or --include-ignored"
-    );
     let metadata: serde_json::Value =
         serde_json::from_str(&output(Command::new("cargo").current_dir(root()).args([
             "metadata",

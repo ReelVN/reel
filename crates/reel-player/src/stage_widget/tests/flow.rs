@@ -2,9 +2,8 @@ use super::*;
 use reel_ui::stage::{FlowOptions, GridOptions, Justify};
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for actual paragraph measurement"]
 fn flow_remaining_width_wraps_real_text_and_reuses_shaping() {
-    let font = std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap()).unwrap();
+    let font = crate::TEST_LATIN_FONT.to_vec();
     let mut f = Fixture::new(Some(font.into()));
     let voice = cell(&mut f, Some(40.), 24., 0.);
     let speaker = cell(&mut f, Some(100.), 24., 0.);
@@ -56,104 +55,6 @@ fn flow_remaining_width_wraps_real_text_and_reuses_shaping() {
     assert_eq!(narrow.width, 136.);
     assert!(narrow.height > wide.height);
     assert_eq!(bounds(&f, &frame, root).0.height, narrow.height);
-}
-
-#[test]
-#[ignore = "serial release measurement of actual grid construction, resize, idle and retirement"]
-fn flow_grid_runtime_cost() {
-    use std::time::Instant;
-    for (count, automatic) in [(12, false), (12, true), (120, false), (120, true)] {
-        let mut f = Fixture::new(None);
-        let cells = (0..count)
-            .map(|_| cell(&mut f, Some(120.), 40., 0.))
-            .collect::<Vec<_>>();
-        let kind = if automatic {
-            NodeKind::Grid(GridOptions {
-                columns: 4,
-                column_width: Some(120.),
-                row_height: Some(40.),
-                ..Default::default()
-            })
-        } else {
-            for (index, &cell) in cells.iter().enumerate() {
-                f.edit(cell, |p| {
-                    p.x = (index % 4) as f64 * 128.;
-                    p.y = (index / 4) as f64 * 48.;
-                });
-            }
-            NodeKind::Stack
-        };
-        let root = f
-            .stage
-            .create(
-                kind,
-                NodeProps {
-                    width: Some(520.),
-                    height: (!automatic).then_some(f64::from(count / 4) * 48. - 8.),
-                    gap: 8.,
-                    ..Default::default()
-                },
-                cells,
-            )
-            .unwrap();
-        f.stage.replace(root).unwrap();
-        let started = Instant::now();
-        let mounted = allocation_counter::measure(|| {
-            let frame = f.record();
-            f.accept(&frame);
-            drop(frame);
-        });
-        let mount_us = started.elapsed().as_micros();
-        let layouts = f.layouts();
-        let started = Instant::now();
-        let idle = allocation_counter::measure(|| {
-            for _ in 0..120 {
-                let frame = f.record();
-                f.accept(&frame);
-            }
-        });
-        let idle_us = started.elapsed().as_micros();
-        assert_eq!(
-            layouts,
-            f.layouts(),
-            "stable presentation does not recalculate layout"
-        );
-        let started = Instant::now();
-        let resize = allocation_counter::measure(|| {
-            for index in 0..60 {
-                f.edit(root, |p| p.width = Some(520. + f64::from(index % 2)));
-                let frame = f.record();
-                f.accept(&frame);
-            }
-        });
-        let resize_us = started.elapsed().as_micros();
-        let retirement = allocation_counter::measure(|| {
-            let empty = f
-                .stage
-                .create(NodeKind::Stack, NodeProps::default(), vec![])
-                .unwrap();
-            f.stage.replace(empty).unwrap();
-            let frame = f.record();
-            f.accept(&frame);
-            drop(frame);
-            assert_eq!(f.layouts().len(), 1);
-        });
-        let retired = mounted.bytes_current
-            + idle.bytes_current
-            + resize.bytes_current
-            + retirement.bytes_current;
-        eprintln!(
-            "grid automatic={automatic} cells={count} node_props_bytes={} mounted_us={mount_us} mounted_allocations={} mounted_bytes={} idle_120_us={idle_us} idle_allocations={} idle_bytes={} resize_60_us={resize_us} resize_allocations={} resize_bytes={} retired_net_bytes={}",
-            size_of::<NodeProps>(),
-            mounted.count_total,
-            mounted.bytes_total,
-            idle.count_total,
-            idle.bytes_total,
-            resize.count_total,
-            resize.bytes_total,
-            retired
-        );
-    }
 }
 
 fn cell(f: &mut Fixture, width: Option<f64>, height: f64, flex: f64) -> NodeId {

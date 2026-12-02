@@ -1,13 +1,6 @@
-//! Real storage and accepted CPU projection; no window or device timing claims.
-//! Run alone: `REEL_COST_ROWS=1000,10000 cargo test --locked --release -p
-//! reel-player --lib save_flow_cost -- --ignored --nocapture --test-threads=1`.
-//! Stage timings include the named tick's work; capture finish includes its final
-//! step and queue submission. Host tick and storage worker allocations are
-//! measured independently on their executing threads, including transient peaks.
-//! The host drains work without frame pacing; no GPU or image/audio preparation.
+//! Save and restore through storage, presented input and checkpoint scheduling.
 use super::*;
 use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage, StorageError};
-use crate::test_cost::measure;
 use reel_core::{
     budget::QueueLimits,
     identity::{FrameId, SurfaceEpoch},
@@ -31,46 +24,19 @@ use reel_ui::{
 };
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy)]
-struct StorageSpan {
-    operation: &'static str,
-    start: Instant,
-    end: Instant,
-    live_delta: i64,
-    peak_bytes: u64,
-}
-
-struct MeasuredStorage {
+struct CountingStorage {
     directory: DirectorySaves,
-    spans: Mutex<Vec<StorageSpan>>,
     data_writes: AtomicUsize,
 }
-impl MeasuredStorage {
-    fn measure<T>(&self, operation: &'static str, f: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let (result, allocation) = measure(f);
-        let end = Instant::now();
-        self.spans.lock().unwrap().push(StorageSpan {
-            operation,
-            start,
-            end,
-            live_delta: allocation.bytes_current,
-            peak_bytes: allocation.bytes_max,
-        });
-        result
-    }
-}
-impl SaveStorage for MeasuredStorage {
+impl SaveStorage for CountingStorage {
     fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError> {
-        self.measure("copy_slot_publish", || {
-            self.directory.copy(source, destination)
-        })
+        self.directory.copy(source, destination)
     }
     fn write(
         &self,
@@ -78,12 +44,10 @@ impl SaveStorage for MeasuredStorage {
         checkpoint: &CheckpointRecord,
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError> {
-        self.measure("encode_compress_publish", || {
-            self.directory.write(slot, checkpoint, thumbnail)
-        })
+        self.directory.write(slot, checkpoint, thumbnail)
     }
     fn read(&self, slot: &str) -> Result<CheckpointRecord, StorageError> {
-        self.measure("read_decompress_decode", || self.directory.read(slot))
+        self.directory.read(slot)
     }
     fn thumbnail(&self, slot: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.directory.thumbnail(slot)
@@ -103,106 +67,6 @@ impl SaveStorage for MeasuredStorage {
     }
     fn delete_data(&self, key: &str) -> Result<(), StorageError> {
         self.directory.delete_data(key)
-    }
-}
-
-#[derive(Default)]
-struct Samples {
-    count: usize,
-    total: Duration,
-    maximum: Duration,
-}
-impl Samples {
-    fn add(&mut self, duration: Duration) {
-        self.count += 1;
-        self.total += duration;
-        self.maximum = self.maximum.max(duration);
-    }
-    fn report(&self, rows: usize, phase: &str) {
-        eprintln!(
-            "save_flow,rows={rows},phase={phase},ticks={},tick_wall_ns={},max_tick_ns={}",
-            self.count,
-            self.total.as_nanos(),
-            self.maximum.as_nanos()
-        );
-    }
-}
-
-struct Flow {
-    ticks: [Samples; 7],
-    live: i64,
-    peak_live: i64,
-    frozen_at: Option<Instant>,
-    frozen: Duration,
-    switched_at: Option<Instant>,
-}
-impl Flow {
-    fn new() -> Self {
-        Self {
-            ticks: Default::default(),
-            live: 0,
-            peak_live: 0,
-            frozen_at: None,
-            frozen: Duration::ZERO,
-            switched_at: None,
-        }
-    }
-    fn tick(&mut self, runtime: &mut StoryRuntime) {
-        let capturing = runtime.capturing();
-        let restoring = runtime.saves.as_ref().is_some_and(|s| s.restore.is_some());
-        let candidate = runtime
-            .saves
-            .as_ref()
-            .is_some_and(|s| s.candidate.is_some());
-        let identity = runtime.driver().ui().session().identity();
-        let start = Instant::now();
-        let (_, allocation) = measure(|| runtime.tick(SliceBudget::default(), || 0).unwrap());
-        self.peak_live = self.peak_live.max(self.live + allocation.bytes_max as i64);
-        self.live += allocation.bytes_current;
-        let elapsed = start.elapsed();
-        let switched = runtime.driver().ui().session().identity() != identity;
-        let phase = if switched {
-            self.switched_at = Some(Instant::now());
-            5
-        } else if restoring || candidate {
-            4
-        } else if runtime.saves.as_ref().is_some_and(|s| s.restore.is_some()) {
-            3
-        } else if !capturing && runtime.capturing() {
-            self.frozen_at = Some(start);
-            0
-        } else if capturing {
-            if runtime.capturing() { 1 } else { 2 }
-        } else {
-            6
-        };
-        if capturing && !runtime.capturing() {
-            self.frozen += self.frozen_at.take().unwrap().elapsed();
-        }
-        self.ticks[phase].add(elapsed);
-    }
-    fn report(&self, rows: usize, operation: &str, elapsed: Duration) {
-        for (name, sample) in [
-            "capture_begin",
-            "capture_step",
-            "capture_last_step_finish_submit",
-            "restore_begin_and_first_step",
-            "restore_steps_and_prepare",
-            "restore_finish_prepare_switch",
-            "execution_gc_or_io_poll",
-        ]
-        .into_iter()
-        .zip(&self.ticks)
-        {
-            sample.report(rows, name);
-        }
-        eprintln!(
-            "save_flow,rows={rows},operation={operation},wall_ns={},frozen_ns={},host_tick_live_delta_bytes={},host_tick_peak_delta_bytes={}",
-            elapsed.as_nanos(),
-            self.frozen.as_nanos(),
-            self.live,
-            self.peak_live
-        );
     }
 }
 
@@ -319,11 +183,11 @@ impl Screen {
     }
 }
 
-fn drain(runtime: &mut StoryRuntime, flow: &mut Flow) {
+fn drain(runtime: &mut StoryRuntime) {
     let deadline = Instant::now() + Duration::from_secs(120);
     while runtime.needs_tick() {
         assert!(Instant::now() < deadline, "save/load did not settle");
-        flow.tick(runtime);
+        runtime.tick(SliceBudget::default(), || 0).unwrap();
         std::thread::yield_now();
     }
 }
@@ -339,11 +203,10 @@ pub(super) fn has_text(runtime: &StoryRuntime, expected: &str) {
     );
 }
 
-fn save_flow(rows: usize, report: bool) {
+fn save_flow(rows: usize) {
     let folder = tempfile::tempdir().unwrap();
-    let storage = Arc::new(MeasuredStorage {
+    let storage = Arc::new(CountingStorage {
         directory: DirectorySaves::new(folder.path(), 256 << 20),
-        spans: Mutex::new(Vec::with_capacity(2)),
         data_writes: AtomicUsize::new(0),
     });
     let source = format!(
@@ -362,12 +225,15 @@ fn save_flow(rows: usize, report: bool) {
             flow("cost-story");
             point("complete");choose([{{key:"complete",label:"Complete"}}]);
             data.clicks+=1;data.done=true;
-            if data.items.len() != {rows} || data.items[{last}].amount != {rows} || game.history().len() != {rows} {{ throw "restored data changed"; }}
+            if data.items.len() != {rows} {{ throw f"restored item count: {{data.items.len()}}"; }}
+            if data.items[{last}].amount != {rows} {{ throw "restored inventory changed"; }}
+            let history = game.history();
+            if history.len() != {rows} {{ throw f"restored history count: {{history.len()}}"; }}
             await stage.presented();
             if data.resumes != 1 || data.clicks != 1 {{ throw "continuation repeated"; }}
         }}
         fn main(data:World=model(World())) {{
-            game.configure(width: 800, height: 600);
+            game.configure(width: 800, height: 600, history_limit: {rows}, history_bytes: 8 * 1024 * 1024);
             if data.bootstraps==0 {{
                 for i in 0..{rows} {{
                     data.items.append({{id: i, name: f"Inventory {{i}}: the observatory map and a brass key.", amount: i + 1}});
@@ -412,77 +278,42 @@ fn save_flow(rows: usize, report: bool) {
         WakeSignal::new(|| {}),
     );
     let mut runtime = StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 256 << 20));
-    drain(&mut runtime, &mut Flow::new());
+    drain(&mut runtime);
     let mut screen = Screen::new(&runtime);
     assert!(screen.present(&mut runtime));
-    drain(&mut runtime, &mut Flow::new());
+    drain(&mut runtime);
 
-    let mut save = Flow::new();
-    let save_start = Instant::now();
     screen.click(&mut runtime, 40.);
-    drain(&mut runtime, &mut save);
-    let save_elapsed = save_start.elapsed();
+    drain(&mut runtime);
     has_text(&runtime, "resumes=1 restored=false clicks=0 done=false");
     assert_eq!(storage.data_writes.load(Ordering::Relaxed), 1);
-    let slot_bytes = std::fs::read_dir(folder.path())
-        .unwrap()
-        .map(|e| e.unwrap())
-        .find(|e| e.path().extension().is_some_and(|s| s == "save"))
-        .unwrap()
-        .metadata()
-        .unwrap()
-        .len();
-    if report {
-        save.report(rows, "save", save_elapsed);
-    }
     assert!(screen.present(&mut runtime));
 
-    let mut load = Flow::new();
-    let load_start = Instant::now();
+    let old_identity = runtime.driver().ui().session().identity();
     screen.click(&mut runtime, 140.);
     let deadline = Instant::now() + Duration::from_secs(120);
-    while load.switched_at.is_none() {
+    while runtime.driver().ui().session().identity() == old_identity {
         assert!(Instant::now() < deadline, "load did not switch sessions");
-        load.tick(&mut runtime);
+        runtime.tick(SliceBudget::default(), || 0).unwrap();
         std::thread::yield_now();
     }
     has_text(&runtime, "resumes=1 restored=true clicks=0 done=false");
-    let first_frame = Instant::now();
     assert!(screen.present(&mut runtime));
-    let first_frame_elapsed = first_frame.elapsed();
-    let accepted_elapsed = load_start.elapsed();
-    drain(&mut runtime, &mut load);
+    drain(&mut runtime);
     has_text(&runtime, "resumes=1 restored=true clicks=0 done=false");
     assert_eq!(
         storage.data_writes.load(Ordering::Relaxed),
         1,
         "external write replayed"
     );
-    if report {
-        load.report(rows, "load_until_resumed", load_start.elapsed());
-        eprintln!(
-            "save_flow,rows={rows},slot_bytes={slot_bytes},load_to_first_accepted_ns={},first_sync_record_accept_ns={}",
-            accepted_elapsed.as_nanos(),
-            first_frame_elapsed.as_nanos()
-        );
-        for span in storage.spans.lock().unwrap().iter() {
-            eprintln!(
-                "save_flow,rows={rows},worker={},wall_ns={},thread_live_delta_bytes={},thread_peak_delta_bytes={}",
-                span.operation,
-                span.end.duration_since(span.start).as_nanos(),
-                span.live_delta,
-                span.peak_bytes
-            );
-        }
-    }
     assert!(screen.present(&mut runtime));
     screen.click(&mut runtime, 240.);
-    drain(&mut runtime, &mut Flow::new());
+    drain(&mut runtime);
     has_text(&runtime, "resumes=1 restored=true clicks=1 done=true");
     assert!(screen.present(&mut runtime));
-    drain(&mut runtime, &mut Flow::new());
+    drain(&mut runtime);
     runtime.close().unwrap();
-    drain(&mut runtime, &mut Flow::new());
+    drain(&mut runtime);
     assert!(runtime.close_complete());
     assert_eq!(storage.data_writes.load(Ordering::Relaxed), 1);
     storage.delete("slot").unwrap();
@@ -492,7 +323,9 @@ fn save_flow(rows: usize, report: bool) {
 
 #[test]
 fn save_flow_restores_input_wait_and_external_write_once() {
-    save_flow(32, false);
+    for rows in [32, 10_000] {
+        save_flow(rows);
+    }
 }
 
 #[test]
@@ -549,10 +382,10 @@ fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
         );
         let mut runtime =
             StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 64 << 20));
-        drain(&mut runtime, &mut Flow::new());
+        drain(&mut runtime);
         let mut screen = Screen::new(&runtime);
         assert!(screen.present(&mut runtime));
-        drain(&mut runtime, &mut Flow::new());
+        drain(&mut runtime);
         screen.click(&mut runtime, 40.);
         for _ in 0..1000 {
             if runtime.capturing() {
@@ -638,17 +471,4 @@ fn capture_reuses_the_host_deadline_without_changing_single_slice_hosts() {
         "capture_schedule,single_slice_work_grant_upper={},deadline_work_unchanged=true",
         results[0].0 * 256
     );
-}
-
-#[test]
-#[ignore = "real save/load stage costs; run alone with --test-threads=1"]
-fn save_flow_cost() {
-    for rows in std::env::var("REEL_COST_ROWS")
-        .unwrap_or_else(|_| "1000,10000".into())
-        .split(',')
-        .map(|s| s.parse::<usize>().unwrap())
-    {
-        assert!(rows >= 12);
-        save_flow(rows, true);
-    }
 }

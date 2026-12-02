@@ -30,16 +30,8 @@ ffmpeg -f lavfi -i "aevalsrc=0.35*sin(2*PI*440*t)|0.2*cos(2*PI*730*t):s=48000:d=
 ffmpeg -i stereo.opus -c:a pcm_f32le -f f32le stereo.f32le
 ```
 
-Focused checks and the explicit throughput/process-memory probe:
+Run the Opus checks:
 
 ```sh
 cargo test --locked --offline -p reel-media --no-default-features --features encode opus
-cargo test --locked --offline -p reel-media --no-default-features --features encode --test opus_audio opus_measurement -- --ignored --exact --nocapture
 ```
-
-`REEL_OPUS_INPUT`, `REEL_OPUS_COPIES` and `REEL_OPUS_ROUNDS` select the probe's
-source, simultaneously retained decoders and repeat count. `REEL_OPUS_ENCODE=1`
-instead converts the source to a sink. Its ledger peak covers owned PCM/packet
-storage; measure this test process's OS peak RSS/private bytes separately to
-include libopus and Rubato internal allocations. Store generated sources and
-measurement logs under ignored `target/reel-artifacts/`.

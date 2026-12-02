@@ -37,7 +37,7 @@ pub(super) struct UploadCreations {
     pub(super) backdrop_copies: std::sync::atomic::AtomicUsize,
     pub(super) disable_backdrop_copy: std::sync::atomic::AtomicBool,
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 impl UploadCreations {
     pub(super) fn snapshot(&self) -> [usize; 3] {
         use std::sync::atomic::Ordering;

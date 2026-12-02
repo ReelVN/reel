@@ -44,6 +44,29 @@ fn frame(ui: &SessionUi, bridge: &mut PresentationBridge, id: u64) -> RenderFram
     build.finish().unwrap()
 }
 
+fn prepare_frame(renderer: &mut Renderer, frame: &RenderFrame) -> reel_render::gpu::Prepared {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match renderer.prepare(frame) {
+            Ok(prepared) => return prepared,
+            Err(GpuError::Preparing) if Instant::now() < deadline => {
+                renderer
+                    .gpu()
+                    .device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                renderer.poll().unwrap();
+            }
+            Err(error) => panic!("image preparation failed: {error:?}"),
+        }
+    }
+}
+
+fn read_pixels(renderer: &mut Renderer, frame: &RenderFrame) -> Vec<[f32; 4]> {
+    let prepared = prepare_frame(renderer, frame);
+    renderer.readback(prepared).unwrap()
+}
+
 fn scene(
     directory: &std::path::Path,
     tiled: bool,
@@ -125,7 +148,6 @@ fn scene(
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn image_corners_match_a_translucent_image_through_rotated_camera() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path();
@@ -143,26 +165,9 @@ fn image_corners_match_a_translucent_image_through_rotated_camera() {
     ))
     .unwrap();
     let mut renderer = Renderer::new(gpu);
-    let readback = |renderer: &mut Renderer, frame: &RenderFrame| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match renderer.prepare(frame) {
-                Ok(prepared) => break renderer.readback(prepared).unwrap(),
-                Err(GpuError::Preparing) if Instant::now() < deadline => {
-                    renderer
-                        .gpu()
-                        .device
-                        .poll(wgpu::PollType::wait_indefinitely())
-                        .unwrap();
-                    renderer.poll().unwrap();
-                }
-                Err(error) => panic!("image preparation failed: {error:?}"),
-            }
-        }
-    };
     let (mut ui, mut bridge, widget, mut stage, camera, wake) = scene(directory, false);
     settle(&mut ui, &mut bridge, widget, &wake);
-    let direct = readback(&mut renderer, &frame(&ui, &mut bridge, 1));
+    let direct = read_pixels(&mut renderer, &frame(&ui, &mut bridge, 1));
 
     let id = stage.node(camera).unwrap().children[0];
     let node = stage.node(id).unwrap();
@@ -177,7 +182,7 @@ fn image_corners_match_a_translucent_image_through_rotated_camera() {
     stage.update(id, kind, props).unwrap();
     ui.set_stage(&stage);
     settle(&mut ui, &mut bridge, widget, &wake);
-    let warped = readback(&mut renderer, &frame(&ui, &mut bridge, 2));
+    let warped = read_pixels(&mut renderer, &frame(&ui, &mut bridge, 2));
     // The camera rotates and crops both frames. In particular the warped
     // half-transparent image cannot blend twice on its diagonal.
     let error = direct
@@ -191,7 +196,6 @@ fn image_corners_match_a_translucent_image_through_rotated_camera() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
 fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path();
@@ -302,26 +306,30 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
             settle(ui, bridge, widget, wake);
         }
         let tiled_frame = frame(&tiled, &mut tiles_bridge, index as u64 + 1);
-        let prepared = renderer.prepare(&tiled_frame).unwrap();
+        let prepared = prepare_frame(&mut renderer, &tiled_frame);
         gpu_peak = gpu_peak.max(renderer.usage().resources);
         let actual = renderer.readback(prepared).unwrap();
         assert!(
             (actual[210 * 640 + 250][0] - actual[210 * 640 + 350][0]).abs() > 0.01,
             "the compared viewport contains the patterned image"
         );
-        let resident = renderer.usage().resources;
+        let resident = renderer.usage();
         let loads = tiled.images.loads;
-        let warm = renderer.prepare(&tiled_frame).unwrap();
-        // Ordinary clip masks share one per-preparation 1x1 white texture:
-        // two padded staging rows plus three unpadded RGBA16 rows = 536 bytes.
-        // Every tile is cached; none contributes an additional upload here.
-        assert_eq!(renderer.usage().resources - resident, 2 * 256 + 3 * 8);
+        let warm = prepare_frame(&mut renderer, &tiled_frame);
+        assert_eq!(
+            renderer.usage().resources,
+            resident.resources,
+            "warm frame uploads no tiles"
+        );
         assert_eq!(renderer.readback(warm).unwrap(), actual);
+        assert_eq!(
+            renderer.usage().targets,
+            resident.targets,
+            "warm frame reuses its attachments"
+        );
         assert_eq!(tiled.images.loads, loads);
         let direct_frame = frame(&direct, &mut direct_bridge, index as u64 + 1);
-        let expected = oracle_renderer
-            .readback(oracle_renderer.prepare(&direct_frame).unwrap())
-            .unwrap();
+        let expected = read_pixels(&mut oracle_renderer, &direct_frame);
         for y in 4..416 {
             for x in 4..636 {
                 for channel in 0..4 {
@@ -347,11 +355,10 @@ fn prepared_tiles_match_contiguous_image_through_rotated_camera() {
             tiled.images.loaded.len(),
             tiled.images.pool.usage().bytes,
             tiled.images.pool.usage().peak_bytes,
-            resident,
+            resident.resources,
             gpu_peak
         );
     }
     assert!(tiled.images.pool.usage().peak_bytes < 8 << 20);
     assert!(gpu_peak < 32 << 20);
-    assert_eq!(renderer.usage().targets, 0);
 }

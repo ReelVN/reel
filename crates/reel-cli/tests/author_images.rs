@@ -551,10 +551,11 @@ mod author_geometry {
         }
     }
     #[test]
-    #[ignore = "requires REEL_SESSION_FONT; CPU layout only"]
     fn text_endpoint_follows_layout_reveal_padding_and_reference_transforms() {
-        let font =
-            std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("configured font")).unwrap();
+        let font = include_bytes!(
+            "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+        )
+        .to_vec();
         run_with_font(
             r#"
     fn near(a,b){if a-b>0.01 || b-a>0.01 {throw f"endpoint expected {b}, got {a}";}}

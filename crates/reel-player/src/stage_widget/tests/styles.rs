@@ -100,11 +100,8 @@ fn box_styles_reuse_geometry_and_keep_inside_borders_bounded() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with Latin glyphs"]
 fn editor_styles_reach_initial_and_retained_widgets() {
-    let font = reel_ui::peniko::Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = reel_ui::peniko::Blob::from(crate::TEST_LATIN_FONT.to_vec());
     let mut fixture = Fixture::new(Some(font));
     fixture.edit(fixture.root, |props| {
         *props = NodeProps {

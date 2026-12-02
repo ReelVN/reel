@@ -27,9 +27,8 @@ cargo build --locked -p aside-compiler --release --example lowering_probe
 cargo run --locked -p reel-dev -- compiler-probe lowering
 ```
 
-编译器探针命令目前按 Unix 路径查找可执行文件。测量 UI 时，用
-`--ignored` 或 `--include-ignored` 选择标记为忽略的用例。日志和测量结果
-写入 `target/reel-artifacts/`。
+编译器探针命令目前按 Unix 路径查找可执行文件。UI 测量使用常规的 Release
+测试程序。日志和测量结果写入 `target/reel-artifacts/`。
 
 ## 包体与存档检查
 
@@ -47,15 +46,6 @@ cargo run --locked -p reel-dev -- compiler-probe lowering
 - `vita32_projection`：按当前 Vita Release ELF 校准的 ARM32 布局推算（若宿主结构形态发生漂移则报告不可用）。
 
 在 Vita 上，归档元数据上限为 32 MiB（含挂载/解析峰值），并与已解码资产共享 96 MiB 预算组。`package-size` 只统计静态字节码与归档索引，不计入 VM 堆、资源载荷或设备 RAM，请检查 JSON 中的准入字段而非仅看命令退出码。
-
-针对实际导出包的按需检查，`published_resources` 中提供两个默认忽略的集成探针（均需设置 `REEL_EXPORTED_ASB` 与 `REEL_EXPORT_INSPECTION_DIR`）：
-
-- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`
-  可选变量：`REEL_INSPECT_NAMES`（待列出基本文件名的 JSON 数组）、`REEL_INSPECT_EXTRACT`（逻辑路径到输出文件名的映射，单文件上限 32 MiB）、`REEL_INSPECT_EXPECTED_FILES`（与本地原始文件校验字节相等）。
-- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_font_coverage`
-  需额外设置 `REEL_INSPECT_FONT` 与 `REEL_FONT_REQUIRED_TEXT`，通过 `REEL_PYTHON`（默认 `python`）调用 fontTools 报告缺失码位及可选的 `REEL_FONT_PROBE_CHARACTERS`。
-
-缺少必需环境变量直接运行这两个探针会立即报错失败。
 
 `frame-cost` 读取最新的完整版本 1 帧报告（若更新的报告尚未写完则报错）。可选阈值表为微秒单位的 JSON，如 `{"session_us":6000,"vm_slice_us":3000}`。开头不完整区间与含多次提交的循环会分开统计，嵌套阶段百分位数单独报告，GPU 与显示节奏需单独测量。
 

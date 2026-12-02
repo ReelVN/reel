@@ -198,7 +198,7 @@ fn diagonal_dot_coordinates_and_unorm_pixels_match_with_crop_padding_and_signed_
 }
 
 #[test]
-#[ignore = "requires Sony SDK offline compiler; no device or readback"]
+#[cfg(feature = "vita-shader-tests")]
 fn diagonal_cg_compiles_both_fixed_axes_with_the_real_entry_point() {
     let compiler = gxp_compiler::Compiler::new().unwrap();
     for axis in 0..2 {
@@ -209,16 +209,5 @@ fn diagonal_cg_compiles_both_fixed_axes_with_the_real_entry_point() {
             .compile(gxp_compiler::Stage::Fragment, &fragment.source)
             .unwrap();
         assert_eq!(&binary[..4], b"GXP\0");
-        if let Some(directory) = std::env::var_os("REEL_EFFECT_SHADER_DIR") {
-            let directory = std::path::PathBuf::from(directory);
-            std::fs::create_dir_all(&directory).unwrap();
-            let name = if axis == 0 { "vertical" } else { "horizontal" };
-            std::fs::write(
-                directory.join(format!("{name}-diagonal.cg")),
-                &fragment.source,
-            )
-            .unwrap();
-            std::fs::write(directory.join(format!("{name}-diagonal.gxp")), &binary).unwrap();
-        }
     }
 }

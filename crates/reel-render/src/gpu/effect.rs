@@ -543,7 +543,7 @@ impl Context<'_> {
         if self.scissor.empty() {
             return Ok(output);
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "gpu-tests"))]
         crate::common::effect_plan::roi::testing::observe(
             effect.definition,
             self.size,

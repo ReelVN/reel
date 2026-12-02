@@ -64,7 +64,6 @@ fn adjusted_frame(
 }
 
 #[test]
-#[ignore = "actual GPU readback against independent f64 color and alpha oracle"]
 fn zero_gain_preserves_filtered_alpha_for_native_and_packed_images() {
     let pool = BudgetPool::new(
         BudgetCategory::CpuOutput,

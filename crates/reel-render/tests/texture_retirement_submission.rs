@@ -1,6 +1,6 @@
 //! Existing frame leases keep bounded uploads and warm textures reusable after
 //! registry retirement. These checks submit and wait without reading pixels.
-#![cfg(feature = "wgpu")]
+#![cfg(feature = "gpu-tests")]
 #[allow(dead_code, reason = "shared UI fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]
 mod fixture;
@@ -29,8 +29,10 @@ fn font_frame() -> (
         widgets::Label,
     };
     let pool = pool();
-    let bytes =
-        std::fs::read(std::env::var_os("REEL_R01_TEST_FONT").expect("REEL_R01_TEST_FONT")).unwrap();
+    let bytes = include_bytes!(
+        "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+    )
+    .to_vec();
     let ticket = pool.reserve(bytes.len() as u64).unwrap();
     let font = Blob::from(bytes);
     let mut registry = ResourceRegistry::new(1, 65264).unwrap();
@@ -78,9 +80,7 @@ fn close_font(
     assert!(registry.acquire(handle).is_err());
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
-#[ignore = "requires native WGPU and REEL_R01_TEST_FONT; no pixel readback"]
 fn wgpu_glyph_cache_borrows_font_until_final_completed_frame() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let _serial = SUBMISSIONS.lock().unwrap();

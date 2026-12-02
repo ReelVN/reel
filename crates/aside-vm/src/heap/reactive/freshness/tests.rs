@@ -391,28 +391,3 @@ fn freshness_shared_ancestors_are_visited_once_and_marks_expire_between_queries(
     heap.invalidate_reactive(source, Some(0)).unwrap();
     assert!(!heap.derived_is_current(output, None).unwrap());
 }
-
-#[test]
-#[ignore = "release derived freshness traversal measurement"]
-fn derived_freshness_chain_cost() {
-    for depth in [32, 128, 512] {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let source = model(&mut heap);
-        let mut output = source;
-        for _ in 0..depth {
-            output = derived(&mut heap, output, 0);
-        }
-        assert!(heap.derived_is_current(output, None).unwrap());
-        let before = heap.stats();
-        let start = std::time::Instant::now();
-        for _ in 0..256 {
-            assert!(heap.derived_is_current(output, None).unwrap());
-        }
-        eprintln!(
-            "freshness_chain depth={depth} rounds=256 elapsed_us={} added_bytes={} added_chunks={}",
-            start.elapsed().as_micros(),
-            heap.stats().charged_bytes - before.charged_bytes,
-            heap.stats().chunk_allocations - before.chunk_allocations
-        );
-    }
-}

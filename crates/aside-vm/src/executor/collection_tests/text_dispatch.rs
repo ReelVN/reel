@@ -172,39 +172,6 @@ fn text_dispatch_uses_final_word_pcs_and_accepts_segmented_heap_reads() {
 }
 
 #[test]
-#[ignore = "release differential text dispatch measurement"]
-fn packed_text_dispatch_cost() {
-    let keys = (0..373)
-        .map(|i| format!("assets/components/example/{i:04}.png"))
-        .collect::<Vec<_>>();
-    let cases = keys.iter().map(String::as_str).collect::<Vec<_>>();
-    let bytes = packed(&cases, false);
-    for indexed in [false, true, true, false] {
-        let budget = SliceBudget::default();
-        let mut vm = load_packed(&bytes, indexed);
-        let values = cases
-            .iter()
-            .map(|key| vm.heap.alloc_string(key).unwrap())
-            .collect::<Vec<_>>();
-        run(&mut vm, values[372], budget);
-        let started = std::time::Instant::now();
-        let mut instructions = 0;
-        let mut work = 0;
-        for i in 0..8192 {
-            let index = (i * 53) % values.len();
-            let (result, steps, charged_work) = run(&mut vm, values[index], budget);
-            assert_eq!(result, index as i64);
-            instructions += steps;
-            work += charged_work;
-        }
-        eprintln!(
-            "packed_text_dispatch indexed={indexed} elapsed_us={} instructions={instructions} work={work}",
-            started.elapsed().as_micros()
-        );
-    }
-}
-
-#[test]
 fn literal_type_check_charges_payload_only_when_string_length_matches() {
     let expected = "a".repeat(64);
     let run = |subject: &str, accepted| {

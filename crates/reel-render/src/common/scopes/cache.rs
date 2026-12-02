@@ -63,7 +63,7 @@ pub(crate) struct Cache {
     disabled: bool,
 }
 impl Cache {
-    #[cfg(all(test, feature = "wgpu"))]
+    #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn metadata_bytes(&self) -> u64 {
         self.entry
             .as_ref()

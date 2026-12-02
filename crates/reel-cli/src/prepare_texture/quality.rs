@@ -7,9 +7,6 @@ mod color;
 mod peak;
 pub(super) mod precision;
 
-#[cfg(test)]
-mod probe;
-
 const MAX_TEXEL_ERROR: u16 = 24;
 const TEXEL_P99_LIMIT: u16 = 8;
 const PERCEPTUAL_P99_LIMIT: u16 = 4;

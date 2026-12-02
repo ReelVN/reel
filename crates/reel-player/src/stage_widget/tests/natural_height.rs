@@ -419,85 +419,15 @@ fn actual_rows(
 }
 #[test]
 fn virtual_list_natural_real_host_drag_frames_keep_displayed_rows_stable() {
-    natural_scroll_motion(false, false);
+    natural_scroll_motion(false);
 }
 
 #[test]
 fn virtual_list_natural_wheel_frames_keep_displayed_rows_stable() {
-    natural_scroll_motion(true, false);
+    natural_scroll_motion(true);
 }
 
-#[test]
-// The external fixture idles with its first virtual list in a 1313x920 scroll
-// at the origin under a 0.6666667 scale, matching the built-in motion fixture.
-#[ignore = "requires REEL_SCROLL_ASB, REEL_SCROLL_ASSETS and REEL_SESSION_FONT"]
-fn virtual_list_natural_external_wheel_frames() {
-    natural_scroll_motion(true, true);
-}
-
-#[test]
-#[ignore = "requires REEL_SCROLL_ASB, REEL_SCROLL_ASSETS and REEL_SESSION_FONT"]
-fn virtual_list_natural_external_drag_frames() {
-    natural_scroll_motion(false, true);
-}
-
-#[derive(Default)]
-struct MotionCosts {
-    count: [usize; 8],
-    total: [std::time::Duration; 8],
-    max: [std::time::Duration; 8],
-    at: [String; 8],
-    slow: Vec<(usize, std::time::Duration, String)>,
-}
-impl MotionCosts {
-    fn add(&mut self, phase: usize, elapsed: std::time::Duration, at: &str) {
-        if at != "warm" && elapsed.as_millis() >= 2 {
-            self.slow.push((phase, elapsed, at.to_owned()));
-        }
-        self.count[phase] += 1;
-        self.total[phase] += elapsed;
-        if elapsed > self.max[phase] {
-            self.max[phase] = elapsed;
-            self.at[phase] = at.to_owned();
-        }
-    }
-    fn report(&self) {
-        for (phase, time, at) in &self.slow {
-            eprintln!("slow phase={phase} elapsed={time:?} at={at}");
-        }
-        for (phase, name) in [
-            "input",
-            "settle",
-            "sync",
-            "record",
-            "geometry_assert",
-            "resolve",
-            "presented",
-            "sleep",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            eprintln!(
-                "phase={name} count={} total={:?} max={:?} at={}",
-                self.count[phase], self.total[phase], self.max[phase], self.at[phase]
-            );
-        }
-    }
-}
-fn measured<R>(
-    costs: &std::cell::RefCell<MotionCosts>,
-    phase: usize,
-    at: &str,
-    body: impl FnOnce() -> R,
-) -> R {
-    let start = std::time::Instant::now();
-    let value = body();
-    costs.borrow_mut().add(phase, start.elapsed(), at);
-    value
-}
-
-fn natural_scroll_motion(wheel: bool, external: bool) {
+fn natural_scroll_motion(wheel: bool) {
     let code = r#"
         fn main(){
             let items=[];for id in 0..80 {items.append({id:id,height:if id==0 {217} else if id%10==0 {277} else {187}});}
@@ -512,15 +442,8 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
         }
     "#;
     for encoded in [false, true] {
-        if external && encoded {
-            continue;
-        }
-        let mut compiled = if external {
-            let bytes = std::fs::read(std::env::var_os("REEL_SCROLL_ASB").unwrap()).unwrap();
-            crate::distribution::decode_story(&bytes).unwrap()
-        } else {
-            reel_engine::aside::source::compile_story(code, "list", 1, "main").unwrap()
-        };
+        let mut compiled =
+            reel_engine::aside::source::compile_story(code, "list", 1, "main").unwrap();
         if encoded {
             use aside_vm::bytecode as bc;
             let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
@@ -537,12 +460,6 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
             VmLimits::default(),
         )
         .unwrap();
-        if external {
-            d = d.with_asset_options(crate::assets::AssetOptions {
-                root: std::env::var_os("REEL_SCROLL_ASSETS").unwrap().into(),
-                ..Default::default()
-            });
-        }
         settle(&mut d);
         let widget = d.widget().prepare();
         let root = widget.id();
@@ -555,15 +472,7 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
                 size_policy: WindowSizePolicy::User,
                 size: PhysicalSize::new(1600, 1000),
                 scale_factor: 1.,
-                default_font: if external {
-                    Some(
-                        std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap())
-                            .unwrap()
-                            .into(),
-                    )
-                } else {
-                    None
-                },
+                default_font: None,
             },
         );
         let mut bridge = PresentationBridge::new(
@@ -577,67 +486,20 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
             },
         )
         .unwrap();
-        let costs = std::cell::RefCell::new(MotionCosts::default());
         let mut frame = 0;
-        let mut resource_wait: Option<(std::time::Instant, String, usize, std::time::Duration)> =
-            None;
-        let cadence = std::time::Duration::from_secs_f64(
-            std::env::var("REEL_SCROLL_FRAME_MS")
-                .ok()
-                .map(|s| s.parse::<f64>().unwrap())
-                .unwrap_or(1000. / 60.)
-                / 1000.,
-        );
-        let mut last_accepted = std::time::Instant::now();
-        let mut next_frame = last_accepted;
-        let mut blocked = false;
-        let mut render = |d: &mut AsideSessionUi, bridge: &mut PresentationBridge, step: &str| {
-            loop {
-                measured(&costs, 2, step, || d.sync(bridge, root).unwrap());
-                if external && d.ui().images_pending() && resource_wait.is_none() {
-                    resource_wait = Some((
-                        std::time::Instant::now(),
-                        step.to_owned(),
-                        0,
-                        std::time::Duration::ZERO,
-                    ));
-                }
-                if !external || std::time::Instant::now() >= next_frame {
-                    break;
-                }
-                // Resource completions and VM feedback keep progressing between
-                // display deadlines, as they do on the window host's wake path.
-                measured(&costs, 1, step, || settle(d));
-                std::thread::sleep(
-                    std::time::Duration::from_millis(1)
-                        .min(next_frame.saturating_duration_since(std::time::Instant::now())),
-                );
-            }
+        let mut render = |d: &mut AsideSessionUi, bridge: &mut PresentationBridge| {
+            d.sync(bridge, root).unwrap();
             let accepted = bridge.accepted_key().map(|key| key.frame_id());
             let pending = bridge.pending_count();
             frame += 1;
-            let Some((source, receipt)) = measured(&costs, 3, step, || {
-                d.record(bridge, root, FrameId(frame)).unwrap()
-            }) else {
+            let Some((source, receipt)) = d.record(bridge, root, FrameId(frame)).unwrap() else {
                 assert!(d.has_runnable_tasks() || d.ui().images_pending());
                 assert_eq!(bridge.pending_count(), pending);
                 assert_eq!(bridge.accepted_key().map(|key| key.frame_id()), accepted);
-                if external && !blocked {
-                    eprintln!(
-                        "blocked step={step} stage_ready={} images_pending={} images_block={}",
-                        d.adapter().stage_ready(),
-                        d.ui().images_pending(),
-                        d.ui().images_block_presentation()
-                    );
-                    blocked = true;
-                }
-                measured(&costs, 1, step, || settle(d));
-                if external {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
+                settle(d);
                 return None;
             };
-            let rows = measured(&costs, 4, step, || actual_rows(d, bridge, root, &source));
+            let rows = actual_rows(d, bridge, root, &source);
             assert_eq!(
                 bridge.resolve(PresentationNotice::new(
                     source.key(),
@@ -646,32 +508,14 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
                 )),
                 NoticeResult::Accepted
             );
-            let now = std::time::Instant::now();
-            if let Some((start, label, frames, longest)) = &mut resource_wait {
-                *longest = (*longest).max(now - last_accepted);
-                if !receipt.current {
-                    *frames += 1;
-                } else {
-                    eprintln!(
-                        "resources step={label} pending={:?} retained_accepted={} longest_accept_gap={:?}",
-                        start.elapsed(),
-                        frames,
-                        longest
-                    );
-                    resource_wait = None;
-                }
-            }
-            last_accepted = now;
-            next_frame = now + cadence;
-            blocked = false;
-            measured(&costs, 6, step, || d.presented(bridge, &receipt).unwrap());
-            measured(&costs, 1, step, || settle(d));
+            d.presented(bridge, &receipt).unwrap();
+            settle(d);
             Some(rows)
         };
         let mut previous_rows = BTreeMap::new();
         let mut warm_frames = 0;
         for _ in 0..2000 {
-            if let Some(rows) = render(&mut d, &mut bridge, "warm") {
+            if let Some(rows) = render(&mut d, &mut bridge) {
                 previous_rows = rows;
                 warm_frames = if d.ui().images_pending() {
                     0
@@ -684,17 +528,7 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
             }
         }
         assert!(!previous_rows.is_empty());
-        if external && !wheel {
-            d.handle_pointer(
-                &mut bridge,
-                super::cursor::pointer(PointerType::Mouse, (876., 20.), Some(true)),
-            )
-            .unwrap();
-            settle(&mut d);
-        }
-        let motion_started = std::time::Instant::now();
-        for jump in 0..if wheel || external { 180 } else { 6 } {
-            let input_started = std::time::Instant::now();
+        for jump in 0..if wheel { 180 } else { 6 } {
             if wheel {
                 d.handle_pointer(
                     &mut bridge,
@@ -713,17 +547,6 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
                             if jump < 90 { 40.25 } else { -37.25 },
                         )),
                     }),
-                )
-                .unwrap();
-            } else if external {
-                let y = if jump < 90 {
-                    20. + (jump + 1) as f64 * 3.
-                } else {
-                    290. - (jump - 89) as f64 * 3.
-                };
-                d.handle_pointer(
-                    &mut bridge,
-                    super::cursor::pointer(PointerType::Mouse, (876., y), None),
                 )
                 .unwrap();
             } else {
@@ -751,33 +574,13 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
                     .unwrap();
                 }
             }
-            costs
-                .borrow_mut()
-                .add(0, input_started.elapsed(), &format!("input:{jump}"));
-            measured(&costs, 1, &format!("input:{jump}"), || settle(&mut d));
+            settle(&mut d);
             let mut before: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
             let mut accepted = 0;
-            let started = std::time::Instant::now();
-            let mut waiting_images = 0;
-            for phase in 0..if external { 1000 } else { 5 } {
-                let Some(rows) = render(
-                    &mut d,
-                    &mut bridge,
-                    &format!(
-                        "{}-{}:{jump}",
-                        if wheel { "wheel" } else { "drag" },
-                        if jump < 90 { "down" } else { "up" }
-                    ),
-                ) else {
-                    waiting_images += usize::from(d.ui().images_pending());
+            for phase in 0..5 {
+                let Some(rows) = render(&mut d, &mut bridge) else {
                     continue;
                 };
-                if external && accepted == 0 && waiting_images > 0 {
-                    eprintln!(
-                        "wheel={jump} image_wait_frames={waiting_images} accepted_after={:?}",
-                        started.elapsed()
-                    );
-                }
                 accepted += 1;
                 if wheel {
                     let motion = if accepted == 1 {
@@ -818,41 +621,12 @@ fn natural_scroll_motion(wheel: bool, external: bool) {
                         );
                     }
                 }
-                if external && !wheel && jump == 89 {
-                    assert!(
-                        rows.keys().next().copied().unwrap() > 0,
-                        "drag must move to a later window"
-                    );
-                }
                 before = rows;
                 if accepted == 3 {
                     break;
                 }
             }
             assert!(accepted >= 2, "far window did not become ready");
-        }
-        if external {
-            eprintln!(
-                "motion kind={} cadence={cadence:?} duration={:?}",
-                if wheel { "wheel" } else { "drag" },
-                motion_started.elapsed()
-            );
-            if !wheel {
-                d.handle_pointer(
-                    &mut bridge,
-                    super::cursor::pointer(PointerType::Mouse, (876., 20.), Some(false)),
-                )
-                .unwrap();
-                settle(&mut d);
-            }
-            for _ in 0..1000 {
-                render(&mut d, &mut bridge, "drain");
-                if !d.ui().images_pending() {
-                    break;
-                }
-            }
-            assert!(!d.ui().images_pending());
-            costs.borrow().report();
         }
     }
 }

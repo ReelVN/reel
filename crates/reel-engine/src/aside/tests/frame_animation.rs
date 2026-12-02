@@ -1,84 +1,5 @@
 use super::*;
 use reel_ui::stage::NodeKind;
-use std::time::Instant;
-
-fn source(clock: bool, noise: bool) -> String {
-    let setup = if noise {
-        r#"let frames=["frame-a.png","frame-b.png","frame-c.png","frame-d.png"];
-        let owner=stack(width:64,height:64);"#
-    } else {
-        r#"let frames=["frame-a.png","frame-b.png"];
-        let owner=cursor(width:64,height:64);"#
-    };
-    let body = if clock {
-        r#"let timer=clock(interval:0.125,paused:true,owner:owner);
-        owner.add(image(source:derive(||frames[timer.ticks%frames.len()]),width:64,height:64));
-        stage.replace(owner);timer.resume();"#
-    } else if noise {
-        r#"let images=[];
-        for index in 0..frames.len() {
-            let picture=image(frames[index],width:64,height:64,visible:index==0);
-            images.append(picture);owner.add(picture);
-        }
-        stage.replace(owner);
-        spawn(|| {let mut frame=0;loop {
-            await delay(0.125).run();images[frame].visible=false;
-            frame=(frame+1)%frames.len();images[frame].visible=true;
-        }},owner:owner);"#
-    } else {
-        r#"let picture=image(frames[0],width:64,height:64);owner.add(picture);
-        stage.replace(owner);
-        spawn(|| {loop {
-            await delay(0.125).run();picture.source=frames[1];
-            await delay(0.125).run();picture.source=frames[0];
-        }},owner:owner);"#
-    };
-    format!("fn opening() {{{setup}{body}narrator(\"running\");}}")
-        .replace("frames.len()", if noise { "4" } else { "2" })
-}
-
-#[derive(Debug, Default)]
-struct Work {
-    slices: u64,
-    native_calls: u64,
-    activity_units: u64,
-}
-
-fn settle(vm: &mut SessionVm, session: &mut Session, work: &mut Work) {
-    for _ in 0..100_000 {
-        work.slices += 1;
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                work.native_calls += 1;
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
-                    .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
-            }
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("animation did not settle");
-}
 
 fn shown(vm: &SessionVm) -> String {
     vm.stage()
@@ -131,7 +52,16 @@ fn frame_animation_example_runs_from_source_and_asb() {
 
 #[test]
 fn frame_animation_coalesces_missed_frames_and_reuses_the_image_node() {
-    let (mut session, mut vm) = models::prepared(&source(true, true), false);
+    let code = r#"fn opening() {
+        let frames=["frame-a.png","frame-b.png","frame-c.png","frame-d.png"];
+        let owner=stack(width:64,height:64);
+        let timer=clock(interval:0.125,paused:true,owner:owner);
+        owner.add(image(source:derive(||frames[timer.ticks%4]),width:64,height:64));
+        stage.replace(owner);
+        timer.resume();
+        narrator("running");
+    }"#;
+    let (mut session, mut vm) = models::prepared(code, false);
     models::drive(&mut vm, &mut session, false);
     let image = vm
         .stage()
@@ -220,95 +150,29 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
 }
 
 #[test]
-#[ignore = "release comparison: cargo test --release --locked -p reel-engine --lib frame_animation_cost -- --ignored --nocapture --test-threads=1"]
-fn frame_animation_cost() {
-    for noise in [false, true] {
-        for clock in [false, true] {
-            let (mut session, mut vm) = models::prepared(&source(clock, noise), true);
-            let before = vm.vm.heap().stats();
-            let mut init = Work::default();
-            settle(&mut vm, &mut session, &mut init);
-            collect(&mut vm);
-            let start = vm.vm.heap().stats();
-            let mut work = Work::default();
-            let began = Instant::now();
-            for tick in 1..=6000 {
-                work.activity_units += u64::from(
-                    activities::advance_clock(&mut vm, &session, f64::from(tick) * 0.125, 64).work,
-                );
-                settle(&mut vm, &mut session, &mut work);
-                // Include regular collection for both variants without collecting
-                // every frame or letting the allocating baseline grow unchecked.
-                if tick % 60 == 0 {
-                    collect(&mut vm);
-                }
-            }
-            let elapsed = began.elapsed();
-            assert_eq!(shown(&vm), "frame-a.png");
-            let end = vm.vm.heap().stats();
-            let idle_start = Instant::now();
-            let mut idle = Work::default();
-            for _ in 0..6000 {
-                idle.activity_units +=
-                    u64::from(activities::advance_clock(&mut vm, &session, 750., 64).work);
-                settle(&mut vm, &mut session, &mut idle);
-            }
-            println!(
-                "kind={} mode={} init_chunks={} init_work={init:?} chunks={} live={}->{} bytes={}->{} peak={} gc_units={} work={work:?} elapsed_us={} idle={idle:?} idle_us={}",
-                if noise { "noise" } else { "cursor" },
-                if clock { "clock" } else { "delay" },
-                start.chunk_allocations - before.chunk_allocations,
-                end.chunk_allocations - start.chunk_allocations,
-                start.live_objects,
-                end.live_objects,
-                start.charged_bytes,
-                end.charged_bytes,
-                end.peak_charged_bytes,
-                end.gc_units - start.gc_units,
-                elapsed.as_micros(),
-                idle_start.elapsed().as_micros()
-            );
+fn derived_animation_publishes_one_stage_update_per_tick() {
+    let code = r#"fn opening() {
+        let root=stack(width:960,height:544);
+        let timer=clock(interval:0.016,owner:root);
+        root.add(text("Animated scenery",x:derive(||timer.ticks*1.0)));
+        for i in 0..29 {
+            root.add(button("Menu",x:i%6*100,y:i/6*28));
         }
-    }
-}
-
-#[test]
-#[ignore = "release CPU measurement of normal animated scenes and explicit stage publication"]
-fn derived_animation_stage_sync_cost() {
-    for nodes in [31, 203] {
-        let source = format!(
-            r#"fn opening() {{
-                let root=stack(width:960,height:544);
-                let timer=clock(interval:0.016,owner:root);
-                let moving=text("Animated scenery",x:derive(|| timer.ticks*1.0));
-                root.add(moving);
-                for i in 0..{buttons} {{
-                    root.add(button("Menu",x:i%6*100,y:i/6*28));
-                }}
-                stage.replace(root);
-                narrator("A conversation stays visible while the scenery moves.");
-            }}"#,
-            buttons = nodes - 2,
-        );
-        let (mut session, mut vm) = models::prepared(&source, false);
+        stage.replace(root);
+        narrator("A conversation stays visible while the scenery moves.");
+    }"#;
+    let (mut session, mut vm) = models::prepared(code, false);
+    models::drive(&mut vm, &mut session, false);
+    let moving = vm
+        .stage()
+        .node(vm.stage().root().unwrap())
+        .unwrap()
+        .children[0];
+    let before = vm.stage.sync_count;
+    for frame in 1..=24 {
+        activities::advance_clock(&mut vm, &session, f64::from(frame) * 0.016 + 0.001, 64);
         models::drive(&mut vm, &mut session, false);
-        let moving = vm
-            .stage()
-            .node(vm.stage().root().unwrap())
-            .unwrap()
-            .children[0];
-        let before = vm.stage.sync_count;
-        let started = Instant::now();
-        for frame in 1..=600 {
-            activities::advance_clock(&mut vm, &session, frame as f64 * 0.016 + 0.001, 64);
-            models::drive(&mut vm, &mut session, false);
-            assert_eq!(vm.stage().node(moving).unwrap().props.x, frame as f64);
-        }
-        println!(
-            "derived_animation nodes={nodes} frames=600 syncs={} elapsed_us={}",
-            vm.stage.sync_count - before,
-            started.elapsed().as_micros(),
-        );
-        assert_eq!(vm.stage.sync_count - before, 600);
+        assert_eq!(vm.stage().node(moving).unwrap().props.x, f64::from(frame));
     }
+    assert_eq!(vm.stage.sync_count - before, 24);
 }

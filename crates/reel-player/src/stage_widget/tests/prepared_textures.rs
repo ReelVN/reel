@@ -243,7 +243,7 @@ fn particle_resource_draws_preserve_background_alpha_geometry_and_lifetime() {
 
 #[cfg(feature = "window")]
 #[test]
-#[ignore = "requires actual BC-capable graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn particle_raster_and_bc_resources_submit_without_expansion() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let gpu = pollster::block_on(Gpu::request(

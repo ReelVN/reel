@@ -399,11 +399,10 @@ impl Buffer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu-tests"))]
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "actual adapter; bounded capacity-aware upload cache"]
     fn small_upload_returns_preserve_large_reusable_buffers() {
         let gpu = pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),
@@ -441,7 +440,6 @@ mod tests {
         gpu.check().unwrap();
     }
     #[test]
-    #[ignore = "requires actual graphics adapter; buffer submission only, no pixel readback"]
     fn completed_texture_upload_buffers_reuse_mapping_allocation_and_reservation() {
         let gpu = pollster::block_on(Gpu::request(
             &wgpu::Instance::default(),

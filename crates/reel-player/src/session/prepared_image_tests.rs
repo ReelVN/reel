@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "window")]
+#[cfg(feature = "gpu-tests")]
 #[path = "prepared_image_gpu_tests.rs"]
 mod gpu_tests;
 

@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[ignore = "requires REEL_LATIN_FONT without CJK and REEL_CJK_FONT covering Latin and CJK"]
 fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_identity() {
     use reel_ui::{
         frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
@@ -17,14 +16,16 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
             max_bytes: 64 << 20,
         },
     );
-    let assets = crate::assets::Assets::directory(Default::default());
+    let assets = crate::assets::Assets::directory(crate::assets::AssetOptions {
+        root: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
+        ..Default::default()
+    });
     let (send, receive) = std::sync::mpsc::channel();
     assets.set_waker(std::sync::Arc::new(move || {
         let _ = send.send(());
     }));
-    let font = |key| {
-        let path = std::env::var_os(key).expect(key);
-        let id = assets.request(path.to_str().unwrap(), crate::assets::AssetKind::Font);
+    let font = |path| {
+        let id = assets.request(path, crate::assets::AssetKind::Font);
         let lease = loop {
             if let Some(lease) = assets.poll(id).unwrap() {
                 break lease;
@@ -38,8 +39,8 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
         };
         (data.clone(), lease)
     };
-    let (latin, latin_lease) = font("REEL_LATIN_FONT");
-    let (cjk, cjk_lease) = font("REEL_CJK_FONT");
+    let (latin, latin_lease) = font("fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf");
+    let (cjk, cjk_lease) = font("fonts/reel-shaping/ReelShaping-Regular.ttf");
     let mut collection = Collection::new(CollectionOptions {
         system_fonts: false,
         ..Default::default()
@@ -128,13 +129,10 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with Latin glyphs for real wrapping geometry"]
 fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     use reel_ui::imaging::record::{Command, Draw};
 
-    let font = reel_ui::peniko::Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = reel_ui::peniko::Blob::from(crate::TEST_LATIN_FONT.to_vec());
     let mut f = Fixture::new(Some(font));
     f.edit(f.root, |props| {
         *props = NodeProps {
@@ -346,9 +344,8 @@ fn dialogue_reveal_keeps_text_identity_and_layout() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for wrapped text measurement"]
 fn authored_text_width_controls_scroll_extent_independently_of_parent_width() {
-    let font = std::fs::read(std::env::var_os("REEL_SESSION_FONT").unwrap()).unwrap();
+    let font = crate::TEST_LATIN_FONT.to_vec();
     let mut f = Fixture::new(Some(font.into()));
     f.edit(f.red, |p| p.visible = false);
     f.edit(f.blue, |p| {

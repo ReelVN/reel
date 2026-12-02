@@ -1,12 +1,20 @@
 use super::diagnostic::Diagnostic;
 use crate::hal::{Host, PlatformHost};
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 use crate::player::build_frame;
 use crate::player::{PlayerOptions, PointerKind};
 use crate::session::SessionHostDiagnostic;
 use crate::{aside_session::AsideSessionUi, player::session::PlayerSession};
 use crate::{platform::winit::WinitHost, presentation::Presentation};
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 use reel_core::identity::FrameId;
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
@@ -14,14 +22,16 @@ use reel_core::{
     identity::{AssetKey, ContentVersion, ResourceVersion, SurfaceEpoch},
     wake::WakeSignal,
 };
-#[cfg(test)]
-use reel_render::RenderEvent;
 use reel_render::{
     AlphaMode, RenderBackend, SurfaceInfo,
     gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, WgpuBackend},
 };
 use reel_ui::bridge::{BridgeLimits, PresentationBridge};
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 use reel_ui::frame::RenderFrame;
 use reel_ui::resources::ResourceRegistry;
 use reel_ui::{
@@ -33,8 +43,6 @@ use std::{sync::Arc, time::Instant};
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
 type Error = Box<dyn std::error::Error>;
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
-mod scroll_cost;
 
 /// Desktop windows allow 1 GiB each for GPU resources and offscreen targets,
 /// 64 MiB for transient rendering data and 64 MiB per image upload preparation.
@@ -284,6 +292,11 @@ impl State {
                 max_bytes: 64 << 20,
             },
         );
+        #[cfg(test)]
+        let font_path = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf",
+        ));
+        #[cfg(not(test))]
         let font_path = if session.is_some() {
             Some(std::path::PathBuf::from(std::env::var_os("REEL_SESSION_FONT").or_else(|| std::env::var_os("REEL_DIAGNOSTIC_FONT"))
                 .ok_or("set REEL_SESSION_FONT to a TTF/OTF file for the Rust session host diagnostic")?))
@@ -562,7 +575,11 @@ impl State {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 impl State {
     fn build_frame(&mut self) -> Result<RenderFrame, Error> {
         self.player.presentation.frame += 1;
@@ -581,8 +598,18 @@ impl State {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 mod tests;
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
+pub(super) use tests::exercise_native_windows;
 
 impl State {
     fn publish_window_info(&mut self) -> Result<(), Error> {
@@ -624,7 +651,11 @@ impl State {
     pub(crate) fn tick_story(&mut self) -> Result<(), Error> {
         self.player.tick(&mut self.host)
     }
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        feature = "gpu-tests",
+        any(target_os = "linux", target_os = "windows")
+    ))]
     fn apply_game_settings(&mut self) -> Result<bool, Error> {
         self.player.apply_game_settings(&mut self.host)
     }

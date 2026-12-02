@@ -546,14 +546,9 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
 }
 
 #[test]
-#[ignore = "reproducible reading-page navigation, retained history and idle storage measurement"]
-fn reading_context_storage_cost() {
-    let pages = std::env::var("REEL_READING_PAGES")
-        .map(|s| s.parse::<usize>().unwrap())
-        .unwrap_or(100);
-    let history = std::env::var("REEL_READING_HISTORY")
-        .map(|s| s.parse::<usize>().unwrap())
-        .unwrap_or(1000);
+fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
+    let pages = 8;
+    let history = 64;
     let code = format!(
         r#"fn opening() {{
         let parent=game.reading();let retained=game.history();
@@ -581,14 +576,13 @@ fn reading_context_storage_cost() {
     let parent_pointer =
         std::ptr::from_ref(session.parked_readings[0].data.history.first().unwrap());
     let stable_capacity = session.storage_usage();
-    for _ in 0..120 {
+    for _ in 0..8 {
         vm.sync_stage(&session).unwrap();
         vm.sync_reading(&session).unwrap();
     }
     let idle = vm.vm.heap().stats();
     assert_eq!(idle.chunk_allocations, mounted.chunk_allocations);
     assert_eq!(session.storage_usage(), stable_capacity);
-    let started = std::time::Instant::now();
     for visit in 0..pages {
         let id = vm
             .stage()
@@ -601,8 +595,6 @@ fn reading_context_storage_cost() {
             })
             .unwrap();
         vm.click(&mut session, id).unwrap();
-        // Collection is measured at explicit checkpoints, rather than forced
-        // after every model-copy slice by the behavioral test helper.
         models::drive(&mut vm, &mut session, false);
         if visit + 1 < pages {
             assert_eq!(session.parked_readings.len(), 1);
@@ -617,7 +609,6 @@ fn reading_context_storage_cost() {
             collect(&mut vm);
         }
     }
-    let elapsed = started.elapsed();
     collect(&mut vm);
     let retired = vm.vm.heap().stats();
     assert!(
@@ -641,16 +632,5 @@ fn reading_context_storage_cost() {
     assert!(
         retired.roots < mounted.roots,
         "reading/page roots survived retirement"
-    );
-    println!(
-        "reading,pages={pages},history={history},navigation_ns={},mounted_bytes={},retired_bytes={},mounted_objects={},retired_objects={},mounted_roots={},retired_roots={},parent_history_capacity={parent_capacity},idle_chunks={}",
-        elapsed.as_nanos(),
-        mounted.charged_bytes,
-        retired.charged_bytes,
-        mounted.live_objects,
-        retired.live_objects,
-        mounted.roots,
-        retired.roots,
-        idle.chunk_allocations - mounted.chunk_allocations
     );
 }

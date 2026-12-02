@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-#[ignore = "requires actual graphics adapter; submits without pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn retired_decoded_images_reuse_completed_storage_across_resource_versions() {
     let mut renderer = renderer(Default::default());
     for _ in 0..8 {
@@ -92,7 +92,7 @@ fn image_plan_deduplicates_both_transition_inputs_before_admission() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn raster_uploads_share_one_mapped_buffer_without_overwriting_spans() {
     use reel_ui::resources::ColorEncoding;
 
@@ -125,7 +125,7 @@ fn raster_uploads_share_one_mapped_buffer_without_overwriting_spans() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn smallest_cold_images_take_whole_spans_before_large_images_split() {
     let (frame, _, _) = image_restore_fixture_with_packed(
         [[64, 24], [64, 2], [64, 2]],
@@ -145,7 +145,7 @@ fn smallest_cold_images_take_whole_spans_before_large_images_split() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
     use reel_core::{
         budget::OwnedBytes,
@@ -243,7 +243,7 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter and pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
     use reel_core::{
         budget::OwnedBytes,
@@ -329,7 +329,7 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
     let size = [1920, 1080];
     let (frame, mut registry, handles) = image_restore_fixture(size, true);
@@ -414,7 +414,7 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn cold_upload_progress_with_one_submission_slot() {
     let (frame, mut registry, handles) = image_restore_fixture([4, 4], true);
     // Retirement prevents new registry leases, not rendering with the immutable
@@ -448,7 +448,7 @@ fn cold_upload_progress_with_one_submission_slot() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn image_upload_slices_share_one_prepare_quota_and_release_abandoned_work() {
     let (frame, mut registry, handles) = image_restore_fixture([64, 64], true);
     let mut renderer = renderer(crate::gpu::GpuLimits {
@@ -533,7 +533,7 @@ fn image_upload_slices_share_one_prepare_quota_and_release_abandoned_work() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter; submits without pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn retired_image_cooling_keeps_source_leases_until_the_last_reader_retires() {
     let mut renderer = renderer(Default::default());
     let (source, mut registry, handles) = image_restore_fixture([8, 8], true);
@@ -577,7 +577,7 @@ fn retired_image_cooling_keeps_source_leases_until_the_last_reader_retires() {
 }
 
 #[test]
-#[ignore = "requires graphics adapter; no pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn submitted_cached_images_release_and_restore_before_reupload() {
     use reel_core::{
         budget::OwnedBytes,

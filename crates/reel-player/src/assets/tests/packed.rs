@@ -627,28 +627,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
 }
 
 #[test]
-#[ignore = "uses an existing real RPK; set REEL_RPK_PATH"]
-fn real_rpk_media_preempts_large_reads_through_the_actual_io_worker() {
-    let path = PathBuf::from(std::env::var("REEL_RPK_PATH").expect("set REEL_RPK_PATH"));
-    let index = reel_package::archive::ArchiveIndex::read(&mut File::open(&path).unwrap()).unwrap();
-    let large = index
-        .entries()
-        .filter(|entry| entry.path.ends_with(".png"))
-        .max_by_key(|entry| entry.length)
-        .unwrap();
-    let media = index
-        .entries()
-        .find(|entry| {
-            [".mp3", ".ogg", ".wav"]
-                .iter()
-                .any(|suffix| entry.path.ends_with(suffix))
-                && entry.length >= 65536
-        })
-        .unwrap();
-    verify_preemption(path, large.path, media.path);
-}
-
-#[test]
 fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     use reel_package::archive::{BLOCK_BYTES, SCRATCH_BYTES};
     let fixture = Fixture::new();

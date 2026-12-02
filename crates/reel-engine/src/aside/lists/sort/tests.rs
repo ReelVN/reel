@@ -182,5 +182,3 @@ fn one_value_heap_windows_preserve_batch_prefix_and_cursor_state() {
     assert_values(&values(&heap, result), &expected);
     assert_values(&values(&heap, input), &keys);
 }
-
-mod cost;

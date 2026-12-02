@@ -1,21 +1,19 @@
-//! CPU-only text-editor storage and stable-frame allocation measurement.
+//! Text editor allocations are counted in this isolated test process.
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     core::{DefaultProperties, NewWidget},
     dpi::PhysicalSize,
     peniko::Blob,
     properties::Dimensions,
-    stage::{NodeKind, NodeProps, StageNode},
     widgets::TextInput,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
-use std::{alloc::System, sync::Arc, time::Instant};
+use std::{alloc::System, sync::Arc};
 #[global_allocator]
 static ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[test]
-#[ignore = "isolated text editor allocation probe; no window or graphics device"]
-fn text_input_storage_and_stable_layout_cost() {
+fn text_input_releases_storage_without_reallocating_a_retained_placeholder() {
     let font = Blob::new(Arc::new(
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -23,13 +21,6 @@ fn text_input_storage_and_stable_layout_cost() {
         ))
         .to_vec(),
     ));
-    println!(
-        "sizes,editor={},kind={},props={},node={}",
-        size_of::<TextInput>(),
-        size_of::<NodeKind>(),
-        size_of::<NodeProps>(),
-        size_of::<StageNode>()
-    );
     let mut stable_baseline = None;
     for (value, hint) in [("", ""), ("AAA", "AAA"), ("", "AAA")] {
         let region = Region::new(ALLOCATOR);
@@ -55,13 +46,10 @@ fn text_input_storage_and_stable_layout_cost() {
         for _ in 0..8 {
             drop(root.redraw());
         }
-        let mounted = region.change();
         let stable = Region::new(ALLOCATOR);
-        let started = Instant::now();
-        for _ in 0..120 {
+        for _ in 0..8 {
             drop(root.redraw());
         }
-        let elapsed = started.elapsed();
         let stable = stable.change();
         drop(root);
         let retired = region.change();
@@ -74,14 +62,6 @@ fn text_input_storage_and_stable_layout_cost() {
         assert_eq!(
             retired.bytes_allocated, retired.bytes_deallocated,
             "the retired editor must release its layout and input state"
-        );
-        println!(
-            "editor,value={value:?},hint={hint:?},mounted_bytes={},stable_allocations={},stable_bytes={},stable_ns={},retired_bytes={}",
-            mounted.bytes_allocated as i64 - mounted.bytes_deallocated as i64,
-            stable.allocations,
-            stable.bytes_allocated,
-            elapsed.as_nanos(),
-            retired.bytes_allocated as i64 - retired.bytes_deallocated as i64
         );
     }
 }

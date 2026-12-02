@@ -160,31 +160,4 @@ mod tests {
         assert!(!heap.derived_pending());
         assert!(heap.reactive_head.is_none() && heap.reactive_tail.is_none());
     }
-
-    #[test]
-    #[ignore = "release lazy derived claiming measurement"]
-    fn derived_claim_queue_cost() {
-        for count in [128, 1024, 4096] {
-            let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-            let outputs: Vec<_> = (0..count)
-                .map(|_| heap.alloc_derived(Value::NULL).unwrap())
-                .collect();
-            let mut elapsed = std::time::Duration::ZERO;
-            for _ in 0..32 {
-                for &output in &outputs {
-                    heap.schedule_derived(output).unwrap();
-                }
-                let start = std::time::Instant::now();
-                for &output in outputs.iter().rev() {
-                    heap.claim_derived(output).unwrap();
-                }
-                elapsed += start.elapsed();
-                assert!(heap.next_derived().unwrap().is_none());
-            }
-            eprintln!(
-                "derived_claim count={count} rounds=32 elapsed_us={}",
-                elapsed.as_micros()
-            );
-        }
-    }
 }

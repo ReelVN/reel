@@ -271,7 +271,6 @@ fn same_pixels(expected: &[[f32; 4]], actual: &[[f32; 4]]) {
 }
 
 #[test]
-#[ignore = "actual GPU effect-cache passes and sibling transition pixels"]
 fn independent_transition_keeps_static_effect_source_cached() {
     use reel_ui::frame::{FrameTransition, RetainBuild};
     use reel_ui::resources::ResourceSnapshot;
@@ -332,7 +331,6 @@ fn independent_transition_keeps_static_effect_source_cached() {
 }
 
 #[test]
-#[ignore = "finite actual GPU local-grid versus legacy-coordinate pixel comparison"]
 fn same_domain_local_coordinates_preserve_moving_scaled_rotated_chain_pixels() {
     use crate::common::effect_plan::{roi::testing::collect, testing::with_legacy};
     let mut control = renderer(64 << 20);
@@ -384,7 +382,6 @@ fn same_domain_local_coordinates_preserve_moving_scaled_rotated_chain_pixels() {
 }
 
 #[test]
-#[ignore = "actual GPU frozen source-input lifetimes, pixels and exact-budget admission"]
 fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     use crate::common::{
         effect_inputs::testing::collect,
@@ -585,7 +582,6 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
 }
 
 #[test]
-#[ignore = "actual GPU cold exact-budget bootstrap, cancellation and pixel comparison"]
 fn sealed_effect_tail_bootstraps_without_an_extra_physical_owner() {
     let (frame, _recording) = transformed_chain([64, 48], Affine::IDENTITY, true);
     let mut gpu = pollster::block_on(Gpu::request(
@@ -671,7 +667,6 @@ fn sealed_effect_tail_bootstraps_without_an_extra_physical_owner() {
 }
 
 #[test]
-#[ignore = "finite actual GPU cache admission and numeric comparison"]
 fn optional_effect_outputs_leave_the_original_scratch_peak_and_quality_available() {
     let (frame, _recording) = chain([64, 48]);
     let mut control = renderer(64 << 20);
@@ -815,7 +810,6 @@ fn optional_effect_outputs_leave_the_original_scratch_peak_and_quality_available
 }
 
 #[test]
-#[ignore = "finite actual GPU animation, stable-cache recovery and numeric comparison"]
 fn animated_effects_recycle_pixels_and_resume_retention_when_settled() {
     use reel_ui::{frame::FrameOp, resources::ResourceSnapshot};
     let (original, mut bridge) = chain([64, 48]);

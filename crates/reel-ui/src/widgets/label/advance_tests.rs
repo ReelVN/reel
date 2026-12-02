@@ -1,6 +1,5 @@
 //! Full advances size fragments and fit text; alignment retains visible-line semantics.
 use super::*;
-use crate::peniko::Blob;
 
 fn contexts() -> (FontContext, LayoutContext<BrushIndex>, String) {
     let mut fonts = FontContext {
@@ -10,16 +9,7 @@ fn contexts() -> (FontContext, LayoutContext<BrushIndex>, String) {
         }),
         source_cache: Default::default(),
     };
-    let blob = if let Some(path) = std::env::var_os("REEL_SESSION_FONT") {
-        std::fs::read(path).unwrap().into()
-    } else {
-        Blob::from(
-            include_bytes!(
-                "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-            )
-            .to_vec(),
-        )
-    };
+    let blob = crate::test_fonts::latin();
     let family = fonts.collection.register_fonts(blob, None)[0].0;
     let name = fonts.collection.family_name(family).unwrap().to_owned();
     (fonts, LayoutContext::new(), name)

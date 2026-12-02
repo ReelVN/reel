@@ -28,7 +28,7 @@ use reel_ui::{
     kurbo::{Affine, Rect},
     stage::NodeProps,
 };
-#[cfg(feature = "window")]
+#[cfg(feature = "gpu-tests")]
 use reel_ui::{
     frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
     resources::ResourceSnapshot,
@@ -276,7 +276,7 @@ impl Fixture {
         );
         work
     }
-    #[cfg(feature = "window")]
+    #[cfg(feature = "gpu-tests")]
     fn render_frame(&mut self) -> RenderFrame {
         let source = self.record();
         self.accept(&source);
@@ -324,10 +324,7 @@ fn affine(actual: Affine, expected: [f64; 6]) {
 
 #[test]
 fn structural_edits_keep_retained_widgets_and_remove_retired_geometry() {
-    let font = std::env::var_os("REEL_SESSION_FONT")
-        .map(|path| reel_ui::peniko::Blob::new(Arc::new(std::fs::read(path).unwrap())));
-    eprintln!("actual font supplied={}", font.is_some());
-    let mut f = Fixture::new(font);
+    let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     let first = f.record();
     f.accept(&first);
     let original = f.layouts();
@@ -932,9 +929,7 @@ fn same_parent_reorder_preserves_widgets_focus_and_presented_hit_order() {
     };
     use reel_ui::dpi::PhysicalPosition;
     use reel_ui::stage::NodeEvent;
-    let font = std::env::var_os("REEL_SESSION_FONT")
-        .map(|path| reel_ui::peniko::Blob::new(Arc::new(std::fs::read(path).unwrap())));
-    let mut f = Fixture::new(font);
+    let mut f = Fixture::new(Some(crate::TEST_LATIN_FONT.to_vec().into()));
     f.edit(f.root, |props| {
         *props = NodeProps {
             width: Some(180.),

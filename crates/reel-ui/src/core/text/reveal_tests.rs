@@ -7,7 +7,6 @@ use crate::peniko::{Blob, Color};
 use crate::reel_text::{FontContext, LayoutContext};
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; shaping clusters and CPU draw records only"]
 fn reveal_fade_keeps_ligatures_atomic_in_logical_rtl_order() {
     let source = "لا لا office ffi e\u{301}";
     let layout = layout(source, false);
@@ -62,10 +61,10 @@ fn layout(text: &str, styled: bool) -> Layout<BrushIndex> {
     weighted_layout(text, styled, 400.)
 }
 fn weighted_layout(text: &str, styled: bool, weight: f32) -> Layout<BrushIndex> {
-    let bytes = std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect(
-        "set REEL_SESSION_FONT to a real font with Latin ligatures and Hebrew/Arabic glyphs",
-    ))
-    .unwrap();
+    layout_with_font(text, styled, weight, crate::test_fonts::shaping())
+}
+
+fn layout_with_font(text: &str, styled: bool, weight: f32, font: Blob<u8>) -> Layout<BrushIndex> {
     let mut fonts = FontContext {
         collection: reel_text::fontique::Collection::new(reel_text::fontique::CollectionOptions {
             system_fonts: false,
@@ -73,7 +72,7 @@ fn weighted_layout(text: &str, styled: bool, weight: f32) -> Layout<BrushIndex> 
         }),
         source_cache: Default::default(),
     };
-    let families = fonts.collection.register_fonts(Blob::from(bytes), None);
+    let families = fonts.collection.register_fonts(font, None);
     let family = fonts
         .collection
         .family_name(families[0].0)
@@ -152,7 +151,6 @@ fn glyphs(scene: &Scene) -> Vec<(Glyph, Brush)> {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT containing a single Regular face"]
 fn synthetic_bold_preserves_shaping_and_reveal_in_fill_and_outline() {
     fn runs(scene: &Scene) -> Vec<&crate::imaging::record::GlyphRun> {
         scene
@@ -214,9 +212,10 @@ fn synthetic_bold_preserves_shaping_and_reveal_in_fill_and_outline() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT containing a single Bold face"]
 fn real_bold_face_does_not_receive_synthetic_weight() {
-    let layout = weighted_layout("Real bold", false, 700.);
+    let font =
+        Blob::from(include_bytes!("../../../../../tests/fixtures/font-weight/700.ttf").to_vec());
+    let layout = layout_with_font("AAAAAA", false, 700., font);
     let mut count = 0;
     for scene in [painted(&layout, None), outlined(&layout, 0..4)] {
         for command in scene.commands() {
@@ -232,7 +231,6 @@ fn real_bold_face_does_not_receive_synthetic_weight() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with real Latin ligatures and Hebrew glyphs"]
 fn complete_clusters_and_ligatures_keep_original_glyph_positions_including_rtl_and_styles() {
     for text in [
         "e\u{301}x",
@@ -304,7 +302,6 @@ fn complete_clusters_and_ligatures_keep_original_glyph_positions_including_rtl_a
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with real Latin and Arabic ligature shaping"]
 fn arbitrary_ranges_never_paint_a_partial_ltr_or_rtl_ligature() {
     for (text, rtl, continuations) in [
         ("fi", false, 1),
@@ -358,16 +355,11 @@ fn arbitrary_ranges_never_paint_a_partial_ltr_or_rtl_ligature() {
                     }
                 }
             }
-            eprintln!(
-                "arbitrary-range atomic font case: {text:?}, rtl={rtl}, continuations={continuations}, styled={styled}, glyphs={}",
-                original.len()
-            );
         }
     }
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with real Latin and Arabic ligature shaping"]
 fn mixed_direction_ranges_paint_only_complete_units_at_original_positions_and_styles() {
     // These units have independently known atomic boundaries. Selection of
     // any strict subrange of fi/ffi/lam-alef/combining clusters must hide that
@@ -442,34 +434,25 @@ fn mixed_direction_ranges_paint_only_complete_units_at_original_positions_and_st
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT with real ligature shaping"]
 fn many_ligatures_use_one_visibility_entry_per_logical_cluster() {
+    const REPETITIONS: usize = 256;
     for pattern in ["fi ffi ", "fi ffi لا ل\u{64e}ا "] {
-        let text = pattern.repeat(8192);
+        let text = pattern.repeat(REPETITIONS);
         let layout = layout(&text, false);
         for visible in [
-            0..pattern.len() * 4096,
-            pattern.len() * 2048..pattern.len() * 6144,
+            0..pattern.len() * (REPETITIONS / 2),
+            pattern.len() * (REPETITIONS / 4)..pattern.len() * (REPETITIONS * 3 / 4),
         ] {
             let mut cluster_count = 0;
             let mut mask_count = 0;
-            let mut rtl_clusters = 0;
             for line in layout.lines() {
                 for run in line.runs() {
                     cluster_count += run.len();
-                    if run.is_rtl() {
-                        rtl_clusters += run.len();
-                    }
                     mask_count += revealed_clusters(&run, &visible).len();
                 }
             }
             assert_eq!(cluster_count, mask_count);
-            let partial = glyphs(&painted(&layout, Some(visible.clone())));
-            assert!(!partial.is_empty());
-            eprintln!(
-                "linear reveal projection: {cluster_count} clusters ({rtl_clusters} RTL), {mask_count} masks, {} painted glyphs, range={visible:?}",
-                partial.len()
-            );
+            assert!(!glyphs(&painted(&layout, Some(visible))).is_empty());
         }
     }
 }

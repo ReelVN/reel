@@ -3,7 +3,11 @@ use crate::hal::PlatformHost;
 mod diagnostic;
 #[cfg(feature = "performance")]
 mod performance;
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[cfg(all(
+    test,
+    feature = "gpu-tests",
+    any(target_os = "linux", target_os = "windows")
+))]
 mod tests;
 mod window;
 use crate::player::{PlayerOptions, PointerKind};

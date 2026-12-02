@@ -45,12 +45,14 @@ pub(crate) fn without_windows<T>(work: impl FnOnce() -> T) -> T {
     let _reset = Reset(DISABLED.with(|flag| flag.replace(true)));
     work()
 }
+#[cfg(feature = "gpu-tests")]
 pub(crate) fn nested_sources() -> RenderFrame {
     nested_sources_transformed(Affine::IDENTITY)
 }
 fn nested_sources_transformed(transform: Affine) -> RenderFrame {
     source_recording(transform, false, None)
 }
+#[cfg(feature = "gpu-tests")]
 pub(crate) fn terminal_sources(transform: Affine) -> RenderFrame {
     source_recording(transform, true, None)
 }

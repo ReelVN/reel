@@ -18,8 +18,6 @@ pub mod presentation;
 pub use performance::set_vm_profiling_enabled;
 pub mod story_runtime;
 #[cfg(test)]
-mod test_cost;
-#[cfg(test)]
 mod test_image;
 
 pub mod artwork;
@@ -34,3 +32,11 @@ pub mod saves;
 pub mod session;
 mod stage_widget;
 mod transitions;
+
+#[cfg(test)]
+pub(crate) const TEST_LATIN_FONT: &[u8] = include_bytes!(
+    "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+);
+#[cfg(test)]
+pub(crate) const TEST_SHAPING_FONT: &[u8] =
+    include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf");

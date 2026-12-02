@@ -580,6 +580,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-mod cost;

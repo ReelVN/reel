@@ -5,6 +5,14 @@ mod recording;
 
 pub use recording::{ConsumerLimits, NullBackend, RecordingBackend};
 
+#[cfg(all(test, any(feature = "wgpu", feature = "gxm")))]
+pub(crate) const LATIN_FONT: &[u8] = include_bytes!(
+    "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+);
+#[cfg(all(test, feature = "wgpu"))]
+pub(crate) const SHAPING_FONT: &[u8] =
+    include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf");
+
 #[cfg(test)]
 #[allow(dead_code, reason = "shared UI recording fixture")]
 #[path = "../../reel-ui/tests/support/fixture.rs"]

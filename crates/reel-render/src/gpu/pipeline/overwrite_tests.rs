@@ -12,7 +12,6 @@ fn clear(encoder: &mut wgpu::CommandEncoder, target: &Target, color: wgpu::Color
 }
 
 #[test]
-#[ignore = "requires graphics adapter; synthetic numeric attachment comparison"]
 fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),

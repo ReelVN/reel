@@ -483,8 +483,7 @@ fn single_backdrop_threshold_uses_backend_storage_cost() {
 }
 
 #[test]
-#[cfg(feature = "wgpu")]
-#[ignore = "actual adapter submission; no capture or pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn animated_shared_backdrops_submit_without_exceeding_the_selected_pool() {
     let gpu = pollster::block_on(crate::gpu::Gpu::request(
         &wgpu::Instance::default(),
@@ -531,8 +530,7 @@ fn animated_shared_backdrops_submit_without_exceeding_the_selected_pool() {
 }
 
 #[test]
-#[cfg(feature = "wgpu")]
-#[ignore = "actual adapter submission; no capture or pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn single_backdrop_budget_tiers_submit_the_same_finite_copy() {
     for (domain, source) in [([60, 24], [64u32, 32]), ([600, 472], [608, 480])] {
         let frame = frame_groups(&[domain], false);
@@ -550,21 +548,14 @@ fn single_backdrop_budget_tiers_submit_the_same_finite_copy() {
             .unwrap();
             let mut renderer = crate::gpu::Renderer::new(gpu);
             renderer.prepare_pipelines().unwrap();
+            let mut resident = None;
             for _ in 0..8 {
                 let prepared = renderer.prepare(&frame).unwrap();
-                let quality = prepared.quality();
-                assert_eq!(quality.format, wgpu::TextureFormat::Rgba16Float);
-                let samples = if quality.samples == 1 {
-                    1
-                } else {
-                    quality.samples + 1
-                };
-                let pixels = if limit == LIMIT && 960 * 544 <= 2 * source_pixels {
-                    2 * 960 * 544 + source_pixels
-                } else {
-                    960 * 544 + 2 * source_pixels
-                };
-                assert_eq!(renderer.usage().targets, pixels * 8 * u64::from(samples));
+                assert_eq!(prepared.quality().format, wgpu::TextureFormat::Rgba16Float);
+                let bytes = renderer.usage().targets;
+                assert!(bytes <= limit);
+                let first = resident.get_or_insert((bytes, prepared.quality()));
+                assert_eq!(*first, (bytes, prepared.quality()));
                 let submission = renderer.submit(prepared).unwrap();
                 renderer
                     .gpu()

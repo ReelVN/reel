@@ -100,6 +100,18 @@ fn virtual_list_materializes_a_small_buffer_and_covers_large_viewport_jumps() {
             list.rows.len()
         );
     }
+    click(&mut vm, &mut session, "jump");
+    for _ in 0..8 {
+        settle_layout(&mut vm, &mut session);
+        vm.accept_presentation(&session, vm.presentation_request())
+            .unwrap();
+        drive(&mut vm, &mut session);
+        if scroll_to::status(&vm, "done") {
+            break;
+        }
+    }
+    assert!(scroll_to::status(&vm, "done"));
+    click(&mut vm, &mut session, "check");
 }
 
 #[test]
@@ -153,83 +165,6 @@ fn virtual_list_natural_height_keeps_anchor_on_measurement_resize_and_rejects_ol
         800.,
         "old measurement cannot move a newer user scroll"
     );
-}
-
-#[test]
-#[ignore = "release measurement: 100k natural-height index, first window and far jump"]
-fn virtual_list_natural_height_cost() {
-    use std::time::Instant;
-    {
-        let (mut session, mut vm) = gallery(100_000, true);
-        let generation = Instant::now();
-        let mut index_start = None;
-        loop {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 1000,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                    let p = vm.vm.program().package();
-                    if index_start.is_none()
-                        && p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list"
-                    {
-                        eprintln!(
-                            "natural-height rows=100000 generated_cpu={:?} charged={}",
-                            generation.elapsed(),
-                            vm.vm.heap().stats().charged_bytes
-                        );
-                        index_start = Some(Instant::now());
-                    }
-                    vm.dispatch(&mut session, t, "en", NativeBudget::Exact(32))
-                        .unwrap();
-                }
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap()
-                }
-                SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                    if !vm.has_runnable_tasks() =>
-                {
-                    vm.sync_stage(&session).unwrap();
-                    break;
-                }
-                SessionStep::Vm(RunOutcome::Fault(id)) => {
-                    panic!("{:?}", vm.vm.delivery_fault(id).unwrap())
-                }
-                _ => {}
-            }
-        }
-        let index = index_start.unwrap().elapsed();
-        let start = Instant::now();
-        settle_layout(&mut vm, &mut session);
-        let first = start.elapsed();
-        let entries = vm.vm.stats().native_entries;
-        let start = Instant::now();
-        click(&mut vm, &mut session, "jump");
-        settle_layout(&mut vm, &mut session);
-        vm.accept_presentation(&session, vm.presentation_request())
-            .unwrap();
-        drive(&mut vm, &mut session);
-        let jump = start.elapsed();
-        assert!(scroll_to::status(&vm, "done"));
-        click(&mut vm, &mut session, "check");
-        assert!(view(&vm).rows.len() < 25);
-        let charged = vm.vm.heap().stats().charged_bytes;
-        collect(&mut vm);
-        eprintln!(
-            "natural-height index_cpu={index:?} first_cpu={first:?} jump_cpu={jump:?} jump_native={} rows={} nodes={} charged_before_gc={charged} charged_after_gc={}",
-            vm.vm.stats().native_entries - entries,
-            view(&vm).rows.len(),
-            vm.stage().nodes().count(),
-            vm.vm.heap().stats().charged_bytes
-        );
-    }
 }
 
 #[test]

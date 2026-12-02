@@ -209,14 +209,14 @@ mod tests {
             "measure",
             "build.json",
             "contracts",
-            "--ignored",
+            "--test-threads=1",
             "--nocapture",
         ])
         .unwrap();
         let Action::Measure { arguments, .. } = parsed.command else {
             panic!("measure");
         };
-        assert_eq!(arguments, ["--ignored", "--nocapture"]);
+        assert_eq!(arguments, ["--test-threads=1", "--nocapture"]);
         assert!(
             Cli::try_parse_from(["reel-dev", "perf", "--help"])
                 .is_err_and(|e| e.kind() == clap::error::ErrorKind::DisplayHelp)

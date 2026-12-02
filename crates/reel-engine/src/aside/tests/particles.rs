@@ -627,15 +627,11 @@ fn particle_failed_admission_keeps_old_batch_and_sequence() {
 }
 
 #[test]
-#[ignore = "release CPU and separately charged VM/projection residency probe"]
-fn particle_repeated_small_emissions_cost_and_retirement() {
-    use std::{
-        collections::VecDeque,
-        time::{Duration, Instant},
-    };
+fn repeated_particle_emissions_release_projection_storage() {
+    use std::collections::VecDeque;
     let code = r#"fn opening() {
         let p=particles("spark.png",seed:42); stage.replace(p);
-        emit(p,burst:1000,lifetime:0.4,lifetime_spread:0.15,size_end:0);
+        emit(p,burst:64,lifetime:0.4,lifetime_spread:0.15,size_end:0);
         for vx in [-300,-100,100,300] {
             emit(p,burst:0,rate:120,duration:0.25,lifetime:0.4,
                 lifetime_spread:0.15,velocity_x:vx,velocity_y:-200,
@@ -643,7 +639,7 @@ fn particle_repeated_small_emissions_cost_and_retirement() {
         }
         let rng=random(seed:19);
         let mut i=0;
-        while i<1200 {
+        while i<120 {
             if rng.float()<0.25 {
                 emit(p,lifetime:0.4,lifetime_spread:0.15,
                     velocity_y:100,acceleration_y:800,size_end:0);
@@ -657,27 +653,14 @@ fn particle_repeated_small_emissions_cost_and_retirement() {
         let (mut session, mut vm) = models::prepared(code, true);
         models::drive(&mut vm, &mut session, false);
         let mut retained = VecDeque::new();
-        let mut peak_live = 0;
-        let mut samples = 0;
         let mut checksum = 0.;
-        let mut advance_cpu = Duration::ZERO;
-        let mut script_cpu = Duration::ZERO;
-        let mut sample_cpu = Duration::ZERO;
-        for frame in 1..=1300 {
-            let started = Instant::now();
+        for frame in 1..=185 {
             activities::advance_clock(&mut vm, &session, f64::from(frame) * 0.01, 8);
-            advance_cpu += started.elapsed();
-            let started = Instant::now();
             models::drive(&mut vm, &mut session, false);
-            script_cpu += started.elapsed();
             let view = batch(&vm);
-            peak_live = peak_live.max(view.batches.len());
-            let started = Instant::now();
             for sprite in view.samples() {
-                samples += 1;
                 checksum += sprite.position[0] + sprite.position[1] + sprite.size;
             }
-            sample_cpu += started.elapsed();
             if retained_frames > 0 {
                 retained.push_back(view);
                 if retained.len() > retained_frames {
@@ -698,14 +681,8 @@ fn particle_repeated_small_emissions_cost_and_retirement() {
             projection.bytes, 0,
             "all dead batch arrays actually dropped"
         );
-        let before_gc = vm.vm.heap().stats().charged_bytes;
         collect(&mut vm);
-        let after_gc = vm.vm.heap().stats().charged_bytes;
         assert_eq!(vm.stage().nodes().count(), 1);
-        eprintln!(
-            "particle repeated: retained_frames={retained_frames} frames=1300 peak_live_batches={peak_live} samples={samples} advance_cpu={advance_cpu:?} script_cpu={script_cpu:?} sample_cpu={sample_cpu:?} VM_before_gc={before_gc} VM_after_gc={after_gc} projection_peak={} projection_final={} (charged bytes; not RSS)",
-            projection.peak_bytes, projection.bytes
-        );
     }
 }
 

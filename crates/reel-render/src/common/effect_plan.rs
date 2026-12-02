@@ -5,7 +5,7 @@ mod raster_tests;
 pub(crate) mod roi;
 #[cfg(test)]
 mod terminal_tests;
-#[cfg(all(test, feature = "wgpu"))]
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod testing {
     std::thread_local! {
         static LEGACY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -102,7 +102,7 @@ pub(crate) fn output_transform(
     parent: Option<(&reel_ui::frame::FrameGroup, Affine)>,
     outer: Affine,
 ) -> Affine {
-    #[cfg(all(test, feature = "wgpu"))]
+    #[cfg(all(test, feature = "gpu-tests"))]
     if testing::legacy() {
         return outer * group.effect_to_target;
     }

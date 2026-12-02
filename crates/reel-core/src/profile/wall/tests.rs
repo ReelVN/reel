@@ -82,29 +82,3 @@ fn opt_in_is_thread_local_and_restarting_invalidates_deltas_and_old_guards() {
     assert_eq!(next.errors, 0);
     closed(&next);
 }
-
-#[test]
-#[ignore = "timing calibration; run --release --ignored --nocapture"]
-fn wall_ledger_overhead() {
-    const N: usize = 100_000;
-    for enabled in [false, true, true, false, false, true, true, false] {
-        let recording = enabled.then(WallRecording::start);
-        let start = Instant::now();
-        for _ in 0..N {
-            let _parent = crate::profile::Scope::new(Phase::Session);
-            let _child = crate::profile::Scope::new(Phase::VmSlice);
-            std::hint::black_box(1);
-        }
-        let elapsed = start.elapsed().as_nanos();
-        let sample = WallSnapshot::capture();
-        if let Some(s) = &sample {
-            closed(s);
-            assert_eq!(s.errors, 0);
-        }
-        eprintln!(
-            "wall_ledger enabled={enabled} scopes={} elapsed_ns={elapsed}",
-            N * 2
-        );
-        drop(recording);
-    }
-}

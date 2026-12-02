@@ -3,7 +3,6 @@ use crate::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     core::{DefaultProperties, Widget},
     dpi::PhysicalSize,
-    peniko::Blob,
 };
 use std::sync::Arc;
 
@@ -87,12 +86,7 @@ fn reveal_fade_ranges_keep_scalar_cuts_inside_combining_graphemes_atomic() {
 #[test]
 fn reveal_fade_ranges_paint_ruby_outline_and_hard_prefix_without_relayout() {
     use crate::core::{RevealFade, RevealFadeRange};
-    let font = Blob::from(
-        include_bytes!(
-            "../../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-        )
-        .to_vec(),
-    );
+    let font = crate::test_fonts::latin();
     let source = Text::parse("[link=entry][u]A[ruby=XY]BC[/ruby]DE[/u][/link]").unwrap();
     let ranges: Arc<[RevealFadeRange]> = Arc::from([
         RevealFadeRange {
@@ -281,11 +275,8 @@ fn rich_text_and_fade_builder_order_share_graphemes_and_disabling_releases_index
     assert_eq!(disabled.fade_graphemes.capacity(), 0);
 }
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; CPU glyph primitives only"]
 fn reveal_fade_records_alpha_and_keeps_cached_layout_and_grapheme_index() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let label = Label::new("ABCDE")
         .with_reveal_fade(Some(crate::core::RevealFade {
             from: 0,
@@ -362,11 +353,8 @@ fn reveal_fade_records_alpha_and_keeps_cached_layout_and_grapheme_index() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; CPU shadow and shared glyph layout only"]
 fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let shadow_color = crate::peniko::Color::from_rgb8(13, 29, 71);
     let label = Label::new("")
         .with_rich_text(Text::parse("[color=#ff0000][u][ruby=xy]AB[/ruby]CD[/u][/color]").unwrap())
@@ -452,11 +440,8 @@ fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; CPU rich glyph primitives and hit geometry only"]
 fn reveal_fade_ruby_outline_decorations_and_link_visibility_share_alpha() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let source =
         Text::parse("[link=entry][u][s][em][ruby=XY]AB[/ruby]CD[/em][/s][/u][/link]").unwrap();
     let label = Label::new("")
@@ -560,11 +545,8 @@ fn reveal_fade_ruby_outline_decorations_and_link_visibility_share_alpha() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT; CPU scene recording only"]
 fn moving_long_text_refreshes_visible_glyphs_without_rebuilding_layout() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let label = crate::core::NewWidget::new(Label::new("A line of history\n".repeat(2000)))
         .with_props(LineBreaking::WordWrap);
     let id = label.id();
@@ -649,11 +631,8 @@ fn moving_long_text_refreshes_visible_glyphs_without_rebuilding_layout() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for shaping ruby and styled paragraphs"]
 fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let source = Text::parse("[link=entry][ruby=reading][b]Base[/b][/ruby][/link] [size=36]Large[/size] [em]ffi marked text[/em] across several lines").unwrap();
     let label = crate::core::NewWidget::new(
         Label::new("")
@@ -859,11 +838,8 @@ fn visible_ranges_keep_utf8_boundaries_bounds_and_empty_range_contract() {
 }
 
 #[test]
-#[ignore = "requires REEL_SESSION_FONT for a real cached Parley layout"]
 fn reveal_changes_paint_without_rebuilding_full_text_layout() {
-    let font = Blob::from(
-        std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap(),
-    );
+    let font = crate::test_fonts::latin();
     let text = "office ffi لا ل\u{64e}ا e\u{301} stable line breaks for full text";
     let label = Label::new(text).with_visible_bytes(0..0).prepare();
     let id = label.id();

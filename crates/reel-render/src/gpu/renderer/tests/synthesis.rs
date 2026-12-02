@@ -1,4 +1,4 @@
-//! CPU-only coverage regression using the selected real font and shaped runs.
+//! CPU-only coverage regression using the CJK shaping font.
 use super::*;
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
@@ -9,10 +9,8 @@ use reel_ui::{
 };
 
 #[test]
-#[ignore = "requires REEL_R01_TEST_FONT set to SimSun.ttf; CPU only, no graphics adapter"]
 fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
-    let bytes = std::fs::read(std::env::var("REEL_R01_TEST_FONT").unwrap()).unwrap();
-    let font = Blob::from(bytes);
+    let font = Blob::from(crate::test_support::SHAPING_FONT.to_vec());
     let pool = pool();
     let mut registry = ResourceRegistry::new(1, 65264).unwrap();
     let handle = registry
@@ -34,7 +32,7 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
         let root = RenderRoot::new(
             NewWidget::new(
                 reel_ui::widgets::Label::new(text)
-                    .with_style(StyleProperty::FontFamily("SimSun".into()))
+                    .with_style(StyleProperty::FontFamily("Reel Shaping Fixture".into()))
                     .with_style(StyleProperty::FontSize(30.))
                     .with_style(StyleProperty::FontWeight(
                         reel_ui::reel_text::FontWeight::new(700.),
@@ -105,10 +103,6 @@ fn cjk_synthetic_bold_expands_every_glyph_and_reuses_raster_scratch() {
                     assert!(
                         bold_coverage > raw_coverage,
                         "glyph {} became thinner: {raw_coverage} -> {bold_coverage}",
-                        glyph.id
-                    );
-                    println!(
-                        "{text} glyph={} density={density} raw={raw_coverage} bold={bold_coverage}",
                         glyph.id
                     );
                     count += 1;

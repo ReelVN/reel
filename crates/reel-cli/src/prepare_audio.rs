@@ -244,11 +244,11 @@ impl Drop for Decoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ffmpeg-tests"))]
 mod tests {
     use super::*;
     use reel_media::decode::{AudioDecoderFactory, SoftwareAudioDecoderFactory};
-    use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+    use std::sync::Arc;
 
     fn pool() -> BudgetPool {
         BudgetPool::new(
@@ -309,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires FFmpeg/FFprobe on PATH"]
     fn mp4_import_uses_bounded_pcm_and_reaps_failed_or_cancelled_children() {
         let tools = Tools::discover().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -392,57 +391,6 @@ mod tests {
         assert_eq!(budget.usage().bytes, 0);
         eprintln!(
             "AAC import: {frames} audible frames, {peak} peak Reel PCM/encoder bytes; cancellation and failure reaped"
-        );
-    }
-
-    #[test]
-    #[ignore = "set REEL_AUDIO_PROJECT to an existing private project; requires FFmpeg/FFprobe"]
-    fn real_selected_audio_prepares_once_and_preserves_decoded_lengths() {
-        let root =
-            PathBuf::from(std::env::var_os("REEL_AUDIO_PROJECT").expect("REEL_AUDIO_PROJECT"));
-        let mut selected = BTreeMap::new();
-        for file in std::fs::read_dir(root.join("resources/audio")).unwrap() {
-            let file = file.unwrap().path();
-            if uses_external(&file) {
-                selected.insert(
-                    format!("audio/{}", file.file_name().unwrap().to_str().unwrap()),
-                    file,
-                );
-            }
-        }
-        assert!(!selected.is_empty());
-        let target = reel_package::resource_target::ResourceTarget::parse("vita").unwrap();
-        let prepared =
-            crate::resource_conversion::prepare_selected(&root, &target, selected.clone()).unwrap();
-        assert_eq!(
-            prepared.report.converted + prepared.report.reused,
-            selected.len()
-        );
-        let mut total_frames = 0;
-        let mut output_bytes = 0;
-        for (logical, source) in &selected {
-            let output = &prepared.files[logical];
-            let budget = pool();
-            let (info, frames) = decoded_frames(output, &budget);
-            assert_eq!(info.sample_rate, 48_000);
-            assert_eq!(info.frames, Some(frames));
-            assert_eq!(frames, source_frames(source), "{logical}");
-            assert_eq!(budget.usage().bytes, 0);
-            total_frames += frames;
-            output_bytes += output.metadata().unwrap().len();
-            eprintln!(
-                "{logical}: {frames} frames, {} output bytes",
-                output.metadata().unwrap().len()
-            );
-        }
-        let cached =
-            crate::resource_conversion::prepare_selected(&root, &target, selected).unwrap();
-        assert_eq!(cached.report.converted, 0);
-        assert_eq!(cached.report.reused, prepared.files.len());
-        eprintln!(
-            "real audio: {} files, {total_frames} audible frames, {output_bytes} output bytes, {} peak Reel bytes; second pass reused all",
-            prepared.files.len(),
-            prepared.report.workspace_bytes
         );
     }
 }

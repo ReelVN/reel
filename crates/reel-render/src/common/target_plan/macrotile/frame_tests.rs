@@ -44,6 +44,7 @@ fn make_frame(chains: &[(usize, [u32; 2], Boundary)]) -> RenderFrame {
     make_frame_with_pattern(chains, false).0
 }
 
+#[cfg(feature = "gpu-tests")]
 pub(crate) fn warm_terminal_sources() -> (RenderFrame, reel_ui::bridge::PresentationBridge) {
     make_frame_with_pattern(&[(4, [137, 93], Boundary::None); 3], true)
 }

@@ -925,14 +925,9 @@ fn apply(
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
-    use crate::{
-        imaging::record::{Command, Draw, Scene},
-        peniko::Blob,
-    };
-    use std::time::Instant;
+    use crate::imaging::record::{Command, Draw, Scene};
 
     #[test]
-    #[ignore = "requires two configured fonts; CPU font identity and line metrics only"]
     fn rich_fonts_restore_nested_runs_and_absolute_empty_line_metrics() {
         let mut fonts = FontContext {
             collection: reel_text::fontique::Collection::new(
@@ -945,9 +940,7 @@ mod viewport_tests {
         };
         let mut names = Vec::new();
         let mut ids = Vec::new();
-        for key in ["REEL_SESSION_FONT", "REEL_SESSION_SECOND_FONT"] {
-            let blob =
-                Blob::from(std::fs::read(std::env::var_os(key).expect("configured font")).unwrap());
+        for blob in [crate::test_fonts::latin(), crate::test_fonts::shaping()] {
             ids.push(blob.id());
             let family = fonts.collection.register_fonts(blob, None)[0].0;
             names.push(fonts.collection.family_name(family).unwrap().to_owned());
@@ -1004,8 +997,6 @@ mod viewport_tests {
     }
 
     fn paragraph(text: &Text) -> Paragraph {
-        let bytes =
-            std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real font")).unwrap();
         let mut fonts = FontContext {
             collection: reel_text::fontique::Collection::new(
                 reel_text::fontique::CollectionOptions {
@@ -1015,7 +1006,9 @@ mod viewport_tests {
             ),
             source_cache: Default::default(),
         };
-        let families = fonts.collection.register_fonts(Blob::from(bytes), None);
+        let families = fonts
+            .collection
+            .register_fonts(crate::test_fonts::shaping(), None);
         let family = fonts
             .collection
             .family_name(families[0].0)
@@ -1074,7 +1067,6 @@ mod viewport_tests {
     }
 
     #[test]
-    #[ignore = "requires REEL_SESSION_FONT; CPU paragraph viewport coverage"]
     fn horizontally_hidden_paragraphs_skip_glyphs_and_preserve_overhanging_ink() {
         let source = Text::parse("[i]Italic[/i] [b]Bold[/b] [u]Underline[/u] [s]Strike[/s] [em]Marked[/em] [ruby=a much longer annotation]字[/ruby]").unwrap();
         let mut paragraph = paragraph(&source);
@@ -1120,19 +1112,12 @@ mod viewport_tests {
     }
 
     #[test]
-    #[ignore = "requires REEL_SESSION_FONT; CPU retained-scene cost and rich-text viewport regression"]
     fn long_paragraph_records_only_visible_lines_without_changing_rich_paint() {
-        let source = Text::parse("[b]Speaker:[/b] [u]office ffi[/u] [s]old[/s] [em]marked[/em] [ruby=reading]base[/ruby] [size=36]Large[/size] [color=#ff3399]color[/color]\n".repeat(2000)).unwrap();
-        let build_started = Instant::now();
+        let source = Text::parse("[b]Speaker:[/b] [u]office ffi[/u] [s]old[/s] [em]marked[/em] [ruby=reading]base[/ruby] [size=36]Large[/size] [color=#ff3399]color[/color]\n".repeat(256)).unwrap();
         let mut paragraph = paragraph(&source);
-        eprintln!(
-            "rich paragraph construction: {} ruby boxes, {:?}",
-            paragraph.boxes.len(),
-            build_started.elapsed()
-        );
         let full = scene(&mut paragraph, None, Affine::IDENTITY, 0..source.len());
         let total = glyph_count(&full);
-        let center = paragraph.layout.get(1000).unwrap().metrics().baseline as f64;
+        let center = paragraph.layout.get(128).unwrap().metrics().baseline as f64;
         let viewport = Rect::new(0., center - 140., 840., center + 140.);
         let lines = paragraph.visible_lines(Some(viewport), Affine::IDENTITY, None);
         assert!(lines.start > 0 && lines.len() < 30);
@@ -1169,31 +1154,5 @@ mod viewport_tests {
                 "unclipped painting must remain byte-for-byte identical"
             );
         }
-        let iterations = 20;
-        let started = Instant::now();
-        for _ in 0..iterations {
-            std::hint::black_box(scene(
-                &mut paragraph,
-                None,
-                Affine::IDENTITY,
-                0..source.len(),
-            ));
-        }
-        let full_time = started.elapsed();
-        let started = Instant::now();
-        for _ in 0..iterations {
-            std::hint::black_box(scene(
-                &mut paragraph,
-                Some(viewport),
-                Affine::IDENTITY,
-                0..source.len(),
-            ));
-        }
-        eprintln!(
-            "history paint: {} lines, {total} -> {visible} glyphs, {iterations} full recordings {full_time:?}, visible recordings {:?}; line index {} bytes",
-            paragraph.layout.len(),
-            started.elapsed(),
-            paragraph.paint_lines.len() * std::mem::size_of::<(f32, f32)>()
-        );
     }
 }

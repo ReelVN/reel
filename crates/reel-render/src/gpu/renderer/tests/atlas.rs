@@ -82,7 +82,6 @@ fn fixture() -> (
     )
 }
 #[test]
-#[ignore = "requires graphics adapter; synthetic texture values only"]
 fn shared_page_uploads_once_and_views_keep_color() {
     let (frame, _registry, _handles) = fixture();
     let plan = crate::gpu::image_plan::collect(
@@ -119,7 +118,6 @@ fn shared_page_uploads_once_and_views_keep_color() {
 }
 
 #[test]
-#[ignore = "requires graphics adapter; synthetic texture values only"]
 fn shared_page_reloads_once_after_gpu_eviction() {
     let (frame, registry, handles) = fixture();
     let page = registry

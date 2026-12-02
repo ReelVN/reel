@@ -4,7 +4,6 @@ use crate::common::offscreen::test_support::{
 };
 
 #[test]
-#[ignore = "actual GPU repeated-source pixels, pass removal and frame-local recycling"]
 fn repeated_source_windows_keep_ordered_pixels_and_remove_duplicate_passes() {
     use crate::common::offscreen::{reuse, test_support::without_atlas};
     let mut control = renderer(1_200_000);
@@ -52,7 +51,6 @@ fn repeated_source_windows_keep_ordered_pixels_and_remove_duplicate_passes() {
 }
 
 #[test]
-#[ignore = "actual GPU terminal order, original grids, pixels and attachment changes"]
 fn terminal_source_windows_keep_pixels_and_reduce_parent_visits() {
     let mut control = renderer(1_200_000);
     let mut subject = renderer(1_200_000);
@@ -103,7 +101,6 @@ fn terminal_source_windows_keep_pixels_and_reduce_parent_visits() {
 }
 
 #[test]
-#[ignore = "actual GPU mixed terminal and source-free parent painter order"]
 fn terminal_windows_keep_source_free_parent_and_nested_effect_pixels_exact() {
     let mut control = renderer(1_200_000);
     let mut subject = renderer(1_200_000);
@@ -135,7 +132,6 @@ fn terminal_windows_keep_source_free_parent_and_nested_effect_pixels_exact() {
 }
 
 #[test]
-#[ignore = "actual GPU warm inputs and deferred multi-chain scratch retirement"]
 fn warm_terminal_chain_windows_keep_input_hits_budget_and_pixels_exact() {
     use crate::common::{
         effect_inputs::testing::collect, target_plan::macrotile::warm_terminal_sources,

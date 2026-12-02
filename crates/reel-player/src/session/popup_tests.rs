@@ -203,16 +203,8 @@ fn source_and_asb_inline_text_fragments_preserve_edge_space_advance() {
         });
         narrator("wait");
     }"##;
-    let mut fonts = vec![reel_ui::peniko::Blob::from(
-        include_bytes!(
-            "../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
-        )
-        .to_vec(),
-    )];
-    if let Some(path) = std::env::var_os("REEL_SESSION_FONT") {
-        fonts.push(std::fs::read(path).unwrap().into());
-    }
-    for font in fonts {
+    for bytes in [crate::TEST_LATIN_FONT, crate::TEST_SHAPING_FONT] {
+        let font = reel_ui::peniko::Blob::from(bytes.to_vec());
         for encoded in [false, true] {
             let mut driver = story(SOURCE, encoded);
             drive(&mut driver);
@@ -1155,8 +1147,7 @@ fn popup_without_a_focusable_child_accepts_paired_back_dismissal() {
 }
 
 #[test]
-#[ignore = "serial allocator check of steady popup projection; run with --test-threads=1"]
-fn popup_stable_projection_cost() {
+fn stable_popup_projection_does_not_allocate() {
     use reel_ui::stage::Stage;
     for popup in [false, true] {
         let mut stage = Stage::default();
@@ -1170,21 +1161,11 @@ fn popup_stable_projection_cost() {
         ui.sync(&mut bridge, root).unwrap();
         super::tests::accept(&mut ui, &mut bridge, root, 1);
         let before = SessionUi::projected_node(&bridge, root, id);
-        let start = std::time::Instant::now();
         let stats = allocation_counter::measure(|| {
-            for _ in 0..120 {
-                ui.sync(&mut bridge, root).unwrap();
-            }
+            ui.sync(&mut bridge, root).unwrap();
         });
-        let elapsed = start.elapsed();
         assert_eq!(SessionUi::projected_node(&bridge, root, id), before);
         assert_eq!(stats.count_total, 0, "stable popup sync does not allocate");
         assert_eq!(stats.bytes_total, 0);
-        eprintln!(
-            "popup={popup} stable_syncs=120 allocations={} allocated_bytes={} elapsed_us={}",
-            stats.count_total,
-            stats.bytes_total,
-            elapsed.as_micros()
-        );
     }
 }

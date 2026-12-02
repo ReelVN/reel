@@ -1,9 +1,11 @@
 //! GPU geometry reuse and ordered batches.
 use super::*;
+#[cfg(feature = "gpu-tests")]
+use std::time::Instant;
 
 #[test]
-#[ignore = "requires actual graphics adapter; measures ordered clips without pixel readback"]
-fn clipped_material_preparation_cost() {
+#[cfg(feature = "gpu-tests")]
+fn stable_clipped_fills_reuse_material_bindings() {
     use std::sync::atomic::Ordering;
     let mut scene = Scene::new();
     for index in 0..256 {
@@ -35,11 +37,8 @@ fn clipped_material_preparation_cost() {
         .brush_groups
         .load(Ordering::Relaxed);
     let before_draws = renderer.gpu.upload_creations.draws.load(Ordering::Relaxed);
-    let mut prepare_time = std::time::Duration::ZERO;
-    for _ in 0..64 {
-        let start = std::time::Instant::now();
+    for _ in 0..3 {
         let prepared = renderer.prepare(&frame).unwrap();
-        prepare_time += start.elapsed();
         renderer.submit(prepared).unwrap();
         renderer
             .gpu
@@ -55,12 +54,8 @@ fn clipped_material_preparation_cost() {
         .load(Ordering::Relaxed)
         - before_groups;
     let draws = renderer.gpu.upload_creations.draws.load(Ordering::Relaxed) - before_draws;
-    assert_eq!(draws, 256 * 64);
+    assert_eq!(draws, 256 * 3);
     assert_eq!(groups, 0, "stable fills reuse their binding across frames");
-    eprintln!(
-        "frames=64 clipped_draws={draws} material_groups={groups} prepare_us={}",
-        prepare_time.as_micros()
-    );
 }
 
 #[test]
@@ -148,7 +143,7 @@ fn recording_geometry_borrows_stable_data_and_bounds_changing_candidates() {
 }
 
 #[test]
-#[ignore = "requires native WGPU; no pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn one_moving_triangle_updates_one_aligned_range_without_splitting_the_draw() {
     use std::sync::atomic::Ordering;
     let (mut bridge, middle, pool) = moving_triangle_fixture();
@@ -195,7 +190,7 @@ fn one_moving_triangle_updates_one_aligned_range_without_splitting_the_draw() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter; submits without pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn ordered_draw_segments_share_uploads_across_scissors_and_stop_at_groups() {
     use std::sync::atomic::Ordering;
     let mut scene = workload(10, 0, Color::WHITE);
@@ -412,7 +407,7 @@ fn ordered_draw_segments_share_uploads_across_scissors_and_stop_at_groups() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter; submits without pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn geometry_staging_yields_to_whole_frame_admission() {
     use std::sync::atomic::Ordering;
     let mut scene = Scene::new();
@@ -498,7 +493,7 @@ fn geometry_staging_yields_to_whole_frame_admission() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn sprite_batches_share_uploads_and_respect_paint_boundaries() {
     use reel_core::{
         budget::OwnedBytes,
@@ -605,7 +600,7 @@ fn sprite_batches_share_uploads_and_respect_paint_boundaries() {
 }
 
 #[test]
-#[ignore = "requires actual graphics adapter; submits without pixel readback"]
+#[cfg(feature = "gpu-tests")]
 fn image_sampling_changes_split_batches_and_share_resident_texture() {
     use reel_ui::peniko::{ImageBrush, ImageQuality};
     use std::sync::atomic::Ordering;

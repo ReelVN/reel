@@ -344,7 +344,7 @@ fn cursor_leave_touch_override_visibility_and_retirement_follow_current_ownershi
 
 #[cfg(feature = "window")]
 #[test]
-#[ignore = "requires an actual graphics adapter"]
+#[cfg(feature = "gpu-tests")]
 fn cursor_offscreen_pixels_keep_hotspot_above_parent_clip_and_opacity() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let (mut f, _, _, _, _) = fixture();

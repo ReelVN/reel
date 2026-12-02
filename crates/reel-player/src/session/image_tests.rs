@@ -860,7 +860,7 @@ fn cancelled_story_sync_clears_published_images_and_keeps_only_submitted_leases(
 
 #[cfg(feature = "window")]
 #[test]
-#[ignore = "requires actual graphics adapter; run explicitly"]
+#[cfg(feature = "gpu-tests")]
 fn author_image_gpu_fit_alpha_and_clip_pixels() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
     let (mut driver, mut bridge, root, wake) = fixture();

@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[ignore = "actual GPU; intermediate ROI backing, blur halos and warm content reuse"]
 fn intermediate_backing_preserves_pixels_and_warm_source_reuse() {
     use crate::common::{effect_inputs::testing::collect, effect_output::testing::without};
     let transforms = [

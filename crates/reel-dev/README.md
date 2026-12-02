@@ -27,9 +27,9 @@ cargo build --locked -p aside-compiler --release --example lowering_probe
 cargo run --locked -p reel-dev -- compiler-probe lowering
 ```
 
-The compiler probe command currently resolves Unix executable paths. For UI
-measurements, select ignored cases with `--ignored` or `--include-ignored`.
-Logs and measurements are written under `target/reel-artifacts/`.
+The compiler probe command currently resolves Unix executable paths. UI
+measurements use the regular release test executables. Logs and measurements
+are written under `target/reel-artifacts/`.
 
 ## Package and save inspection
 
@@ -47,15 +47,6 @@ Pass `--resources DATA_ROOT` when the input ASB sits directly inside an exported
 - `vita32_projection`: ARM32 layout projection calibrated against the current Vita Release ELF (reported as unavailable if host layout shapes drift).
 
 On Vita, archive metadata is capped at 32 MiB (including mount/parse peaks) and shares a 96 MiB budget group with decoded assets. Because `package-size` only inspects static bytecode and archive indexes—excluding the VM heap, assets, and device RAM—check the admission fields in the JSON output rather than relying on command exit status alone.
-
-For ad-hoc inspection of exported bundles, two ignored integration probes live in `published_resources` (`REEL_EXPORTED_ASB` and `REEL_EXPORT_INSPECTION_DIR` required):
-
-- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_resources`
-  Optional: `REEL_INSPECT_NAMES` (JSON array of basenames), `REEL_INSPECT_EXTRACT` (logical-path-to-filename map, 32 MiB cap per entry), `REEL_INSPECT_EXPECTED_FILES` (byte-equality check against local files).
-- `cargo test --release --locked -p reel-dev --test published_resources -- --ignored --exact inspect_published_font_coverage`
-  Requires `REEL_INSPECT_FONT` and `REEL_FONT_REQUIRED_TEXT`; runs fontTools via `REEL_PYTHON` (default `python`) to report missing code points and optional `REEL_FONT_PROBE_CHARACTERS`.
-
-Running either ignored probe without its required environment variables fails immediately.
 
 `frame-cost` reads the latest complete version-1 frame report (failing if a newer report is still incomplete). Limits are an optional JSON map in microseconds, such as `{"session_us":6000,"vm_slice_us":3000}`. Leading partial intervals and loops with multiple submissions are separated; nested phase percentiles are reported individually, and GPU/display pacing require separate measurement.
 

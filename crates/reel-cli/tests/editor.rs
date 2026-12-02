@@ -1,9 +1,5 @@
 //! The public editor adapter serves the actual registered engine API.
-use std::{
-    fmt::Write as _,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fmt::Write as _, path::Path, time::Duration};
 
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
@@ -24,136 +20,6 @@ fn request(connection: &Connection, id: i32, method: &str, params: Value) -> Val
             return response.result.unwrap();
         }
     }
-}
-
-/// Measure editor work against an existing project without running its game.
-#[test]
-#[ignore = "set REEL_EDITOR_FILE and REEL_EDITOR_URI to an existing project source"]
-fn existing_project_editor_cost() {
-    let path = std::env::var("REEL_EDITOR_FILE").unwrap();
-    let uri = std::env::var("REEL_EDITOR_URI").unwrap();
-    let source = std::fs::read_to_string(&path).unwrap();
-    let started = Instant::now();
-    let options = reel_cli::editor::options();
-    let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let (server, client) = Connection::memory();
-    let thread = std::thread::spawn(move || aside_lsp::run_connection(server, options).unwrap());
-    request(&client, 1, "initialize", json!({"capabilities":{}}));
-    client
-        .sender
-        .send(Notification::new("initialized".into(), json!({})).into())
-        .unwrap();
-    let query = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":0}});
-    let barrier = |id: i32, version: i32| {
-        client
-            .sender
-            .send(Request::new(id.into(), "textDocument/hover".into(), query.clone()).into())
-            .unwrap();
-        let mut failures = Vec::new();
-        let mut documents = 0;
-        let mut answered = false;
-        let mut published = false;
-        let mut fence_sent = false;
-        loop {
-            match client
-                .receiver
-                .recv_timeout(Duration::from_secs(60))
-                .unwrap()
-            {
-                Message::Response(response) if response.id == id.into() => {
-                    assert!(response.error.is_none(), "{:?}", response.error);
-                    answered = true;
-                }
-                Message::Response(response) if response.id == (id + 1000).into() => {
-                    assert!(response.error.is_none(), "{:?}", response.error);
-                    return (documents, failures);
-                }
-                Message::Notification(notification)
-                    if notification.method == "textDocument/publishDiagnostics" =>
-                {
-                    documents += 1;
-                    published |= notification.params["uri"] == uri
-                        && notification.params["version"] == version;
-                    for diagnostic in notification.params["diagnostics"].as_array().unwrap() {
-                        if diagnostic["severity"] == 1 {
-                            failures.push(
-                                json!({"uri":notification.params["uri"],"diagnostic":diagnostic}),
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if answered && published && !fence_sent {
-                // The server sends the complete diagnostic batch before it
-                // handles this fence, including modules sorted after the entry.
-                client
-                    .sender
-                    .send(
-                        Request::new(
-                            (id + 1000).into(),
-                            "textDocument/hover".into(),
-                            query.clone(),
-                        )
-                        .into(),
-                    )
-                    .unwrap();
-                fence_sent = true;
-            }
-        }
-    };
-    let started = Instant::now();
-    client
-        .sender
-        .send(
-            Notification::new(
-                "textDocument/didOpen".into(),
-                json!({"textDocument":{
-                    "uri":uri,"languageId":"aside","version":1,"text":source
-                }}),
-            )
-            .into(),
-        )
-        .unwrap();
-    let (documents, failures) = barrier(2, 1);
-    let open_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut queries = Vec::new();
-    let mut completion_bytes = 0;
-    for id in 10..60 {
-        let started = Instant::now();
-        let response = request(&client, id, "textDocument/completion", query.clone());
-        assert!(!response.as_array().unwrap().is_empty());
-        queries.push(started.elapsed().as_secs_f64() * 1000.0);
-        if id == 10 {
-            completion_bytes = serde_json::to_vec(&response).unwrap().len();
-        }
-    }
-    queries.sort_by(f64::total_cmp);
-    let started = Instant::now();
-    client.sender.send(Notification::new("textDocument/didChange".into(), json!({
-        "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":format!("{source}\n")}]
-    })).into()).unwrap();
-    let (_, edited_failures) = barrier(60, 2);
-    let edit_ms = started.elapsed().as_secs_f64() * 1000.0;
-    request(&client, 61, "shutdown", Value::Null);
-    client
-        .sender
-        .send(Notification::new("exit".into(), Value::Null).into())
-        .unwrap();
-    thread.join().unwrap();
-    println!(
-        "{}",
-        json!({"file":path,"source_bytes":source.len(),"documents":documents,
-        "setup_ms":setup_ms,"open_ms":open_ms,"edit_ms":edit_ms,
-        "cached_completion_median_ms":queries[25],"cached_completion_p95_ms":queries[47],
-        "completion_bytes":completion_bytes,
-        "errors":failures,"edited_errors":edited_failures})
-    );
-    assert!(failures.is_empty(), "project diagnostics above");
-    assert!(
-        edited_failures.is_empty(),
-        "edited project diagnostics above"
-    );
 }
 
 fn diagnostics(connection: &Connection, uri: &str) -> Value {
@@ -713,21 +579,6 @@ mod editor_stdio {
             server.notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}));
         }
         server.stop();
-    }
-
-    #[test]
-    #[ignore = "set REEL_EDITOR_SNIPPETS to the expanded editor snippet fixtures"]
-    fn shipped_editor_snippets_use_registered_author_interfaces() {
-        let path = std::env::var_os("REEL_EDITOR_SNIPPETS").unwrap();
-        let cases: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        for case in cases.as_array().unwrap() {
-            let name = case["name"].as_str().unwrap();
-            let source = case["source"].as_str().unwrap();
-            reel_cli::check(source, "snippet.aside")
-                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-            eprintln!("{name}: compiled");
-        }
     }
 }
 

@@ -300,7 +300,7 @@ impl PlayerSession {
 
     #[cfg(all(
         test,
-        feature = "window",
+        feature = "gpu-tests",
         any(target_os = "linux", target_os = "windows")
     ))]
     pub(crate) fn diagnostic_step(&self) -> u8 {

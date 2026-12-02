@@ -97,10 +97,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires REEL_SESSION_FONT with CJK vertical alternates and Latin; shaping only"]
     fn vertical_cjk_uses_font_alternates_and_bidi_sideways_runs() {
         let (mut fonts, family) = fonts(
-            std::fs::read(std::env::var_os("REEL_SESSION_FONT").expect("real CJK font")).unwrap(),
+            include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf")
+                .to_vec(),
         );
         let source = "星「ー」ABאב";
         let horizontal = layout(&mut fonts, &family, source, WritingMode::HorizontalTb);

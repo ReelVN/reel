@@ -11,14 +11,15 @@ use winit::platform::x11::EventLoopBuilderExtX11;
 use winit::window::Window;
 
 #[test]
-#[ignore = "requires a native event loop and creates one hidden window"]
-fn background_work_wakes_an_idle_window_without_redrawing() {
+fn native_windows_wake_present_and_recover() {
     const NOTIFICATIONS_PER_BATCH: usize = 1024;
     struct Harness {
         wake: WakeSignal,
         host: Option<WinitHost>,
+        wake_window: Option<WindowId>,
         worker: Option<JoinHandle<()>>,
         deadline: Instant,
+        window_checks: Duration,
         batches: usize,
         native_wakes: usize,
         redraws: usize,
@@ -28,6 +29,7 @@ fn background_work_wakes_an_idle_window_without_redrawing() {
             let window = event_loop
                 .create_window(Window::default_attributes().with_visible(false))
                 .unwrap();
+            self.wake_window = Some(window.id());
             let mut host = WinitHost::new(Arc::new(window)).with_event_wake(self.wake.clone());
             host.wait_until(Some(self.deadline));
             host.apply(event_loop);
@@ -39,8 +41,8 @@ fn background_work_wakes_an_idle_window_without_redrawing() {
             }
             self.native_wakes += 1;
         }
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-            if matches!(event, WindowEvent::RedrawRequested) {
+        fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            if self.wake_window == Some(id) && matches!(event, WindowEvent::RedrawRequested) {
                 self.redraws += 1;
             }
         }
@@ -48,6 +50,11 @@ fn background_work_wakes_an_idle_window_without_redrawing() {
             if self.native_wakes >= 2 || Instant::now() >= self.deadline {
                 let host = self.host.as_mut().unwrap();
                 host.request_exit();
+                if self.native_wakes >= 2 {
+                    let started = Instant::now();
+                    super::window::exercise_native_windows(event_loop);
+                    self.window_checks = started.elapsed();
+                }
                 host.apply(event_loop);
             } else if self.worker.is_none() {
                 self.wake.acknowledge();
@@ -72,8 +79,10 @@ fn background_work_wakes_an_idle_window_without_redrawing() {
     let mut harness = Harness {
         wake: event_wake(event_loop.create_proxy()),
         host: None,
+        wake_window: None,
         worker: None,
         deadline: Instant::now() + Duration::from_secs(10),
+        window_checks: Duration::ZERO,
         batches: 0,
         native_wakes: 0,
         redraws: 0,
@@ -83,7 +92,7 @@ fn background_work_wakes_an_idle_window_without_redrawing() {
     assert_eq!(harness.native_wakes, harness.batches, "one wake per batch");
     assert_eq!(harness.redraws, 0);
     assert!(
-        Instant::now() < harness.deadline,
+        Instant::now() < harness.deadline + harness.window_checks,
         "native exit waited for the previous deadline"
     );
 }

@@ -1,0 +1,17 @@
+use crate::peniko::Blob;
+
+pub(crate) fn latin() -> Blob<u8> {
+    Blob::from(
+        include_bytes!(
+            "../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf"
+        )
+        .to_vec(),
+    )
+}
+
+pub(crate) fn shaping() -> Blob<u8> {
+    Blob::from(
+        include_bytes!("../../../tests/fixtures/fonts/reel-shaping/ReelShaping-Regular.ttf")
+            .to_vec(),
+    )
+}

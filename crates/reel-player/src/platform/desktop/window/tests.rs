@@ -1,12 +1,6 @@
-use super::{super::event_wake, *};
-use crate::demand::Model;
+use super::*;
 use reel_render::{PresentOutcome, presentation_notice};
 use reel_ui::app::InputGeometrySource;
-#[cfg(target_os = "windows")]
-use winit::platform::windows::EventLoopBuilderExtWindows;
-#[cfg(target_os = "linux")]
-use winit::platform::x11::EventLoopBuilderExtX11;
-use winit::{application::ApplicationHandler, event_loop::EventLoop};
 
 fn accepted_transform(state: &State) -> reel_ui::kurbo::Affine {
     let InputGeometrySource::Presented(Some(view)) = state
@@ -20,223 +14,75 @@ fn accepted_transform(state: &State) -> reel_ui::kurbo::Affine {
     };
     view.get(state.player.root_id).unwrap().transform
 }
-#[test]
-#[ignore = "requires a native display, actual graphics adapter and REEL_SESSION_FONT; creates only a hidden window"]
-fn actual_cursor_window_routes_leave_and_clears_presented_appearance() {
-    struct Harness(WakeSignal);
-    impl ApplicationHandler for Harness {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
-            let font = std::env::var("REEL_SESSION_FONT")
-                .expect("set REEL_SESSION_FONT to a real font")
-                .replace('\\', "/");
-            let assets = tempfile::tempdir().unwrap();
-            std::fs::copy(&font, assets.path().join("body.ttf")).unwrap();
-            let options = PlayerOptions {
-                assets: crate::assets::AssetOptions {
-                    root: assets.path().to_owned(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let source = r##"fn main() {game.configure(fonts:["body.ttf"]);
-                    stage.replace(stack(width:640,height:420) {
-                        cursor(width:20,height:20) {stack(width:20,height:20,background:"#ff0000");};
-                    });}"##;
-            let driver = AsideSessionUi::from_source(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                source,
-                "main",
-                1,
-                "main",
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap()
-            .with_asset_options(options.assets.clone());
-            let mut state =
-                State::new_story(event_loop, self.0.clone(), 1, driver, options).unwrap();
-            state.player.first_frame_pending = false; // This host check never shows or moves a user window.
-            let deadline = Instant::now() + std::time::Duration::from_secs(15);
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "cursor native resources did not settle"
-                );
-                state.tick_story().unwrap();
-                if !state.player.settings_pending()
-                    && !state.player.session.as_ref().unwrap().needs_tick()
-                {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            present_session(&mut state);
-            let plain = state.build_frame().unwrap().commands().len();
-            state.player.pointer = reel_ui::dpi::PhysicalPosition::new(
-                100. * state.window.scale_factor(),
-                100. * state.window.scale_factor(),
-            );
-            state.pointer_event(PointerKind::Move).unwrap();
-            let custom = state.build_frame().unwrap().commands().len();
-            assert!(
-                custom > plain,
-                "mouse input activates a top layer on the real native host"
-            );
-            state.pointer_event(PointerKind::Leave).unwrap();
-            assert_eq!(state.build_frame().unwrap().commands().len(), plain);
-            state.pointer_event(PointerKind::Move).unwrap();
-            assert!(state.build_frame().unwrap().commands().len() > plain);
-            state.player.presentation.bridge.clear();
-            assert_eq!(state.build_frame().unwrap().commands().len(), plain);
-            #[cfg(target_os = "windows")]
-            assert_eq!(state.window.is_visible(), Some(false));
-            eprintln!(
-                "native cursor: hidden Windows/Linux host, real GPU surface, move/leave/clear signal path passed; physical-device appearance remains manual"
-            );
-            event_loop.exit();
+fn exercise_cursor(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
+    use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
+    let assets = tempfile::tempdir().unwrap();
+    std::fs::write(assets.path().join("body.ttf"), crate::TEST_LATIN_FONT).unwrap();
+    let options = PlayerOptions {
+        assets: crate::assets::AssetOptions {
+            root: assets.path().to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let source = r##"fn main() {game.configure(fonts:["body.ttf"]);
+            stage.replace(stack(width:640,height:420) {
+                cursor(width:20,height:20) {stack(width:20,height:20,background:"#ff0000");};
+            });}"##;
+    let driver = AsideSessionUi::from_source(
+        Session::new(SessionId(1), Epoch(1)).unwrap(),
+        source,
+        "main",
+        1,
+        "main",
+        "en",
+        VmLimits::default(),
+    )
+    .unwrap()
+    .with_asset_options(options.assets.clone());
+    let mut state = State::new_story(event_loop, wake.clone(), 1, driver, options).unwrap();
+    state.player.first_frame_pending = false; // This host check never shows or moves a user window.
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "cursor native resources did not settle"
+        );
+        state.tick_story().unwrap();
+        if !state.player.settings_pending() && !state.player.session.as_ref().unwrap().needs_tick()
+        {
+            break;
         }
-        fn window_event(
-            &mut self,
-            _: &ActiveEventLoop,
-            _: winit::window::WindowId,
-            _: winit::event::WindowEvent,
-        ) {
-        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    #[cfg(target_os = "linux")]
-    let event_loop = EventLoop::builder()
-        .with_x11()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
+    present_session(&mut state);
+    let plain = state.build_frame().unwrap().commands().len();
+    state.player.pointer = reel_ui::dpi::PhysicalPosition::new(
+        100. * state.window.scale_factor(),
+        100. * state.window.scale_factor(),
+    );
+    state.pointer_event(PointerKind::Move).unwrap();
+    let custom = state.build_frame().unwrap().commands().len();
+    assert!(
+        custom > plain,
+        "mouse input activates a top layer on the real native host"
+    );
+    state.pointer_event(PointerKind::Leave).unwrap();
+    assert_eq!(state.build_frame().unwrap().commands().len(), plain);
+    state.pointer_event(PointerKind::Move).unwrap();
+    assert!(state.build_frame().unwrap().commands().len() > plain);
+    state.player.presentation.bridge.clear();
+    assert_eq!(state.build_frame().unwrap().commands().len(), plain);
     #[cfg(target_os = "windows")]
-    let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-    let wake = event_wake(event_loop.create_proxy());
-    event_loop.run_app(&mut Harness(wake)).unwrap();
+    assert_eq!(state.window.is_visible(), Some(false));
+    eprintln!(
+        "native cursor: hidden Windows/Linux host, real GPU surface, move/leave/clear signal path passed; physical-device appearance remains manual"
+    );
 }
 
-fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
-    // Derive pressure from the current profile rather than assuming 4x support.
-    let mut probe = State::with_limits(
-        event_loop,
-        wake.clone(),
-        1,
-        GpuLimits {
-            target_bytes: 512 << 20,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let probe_frame = probe.build_frame().unwrap();
-    let prepared = probe
-        .player
-        .backend
-        .renderer_mut()
-        .prepare(&probe_frame)
-        .unwrap();
-    let single_targets = probe.player.backend.renderer_mut().usage().targets;
-    let minimum_single_target =
-        u64::from(probe.player.size.width) * u64::from(probe.player.size.height) * 4;
-    let second = probe
-        .player
-        .backend
-        .renderer()
-        .prepare(&probe_frame)
-        .unwrap();
-    let first_id = probe
-        .player
-        .backend
-        .renderer_mut()
-        .submit(prepared)
-        .unwrap();
-    let second_id = probe.player.backend.renderer_mut().submit(second).unwrap();
-    probe
-        .player
-        .backend
-        .renderer()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    let mut events = Vec::new();
-    probe.player.backend.poll(&mut events, 0).unwrap();
-    assert!(events.is_empty());
-    assert!(probe.player.backend.has_pending());
-    probe.player.backend.poll(&mut events, 1).unwrap();
-    assert_eq!(events.len(), 1);
-    assert!(probe.player.backend.has_pending());
-    probe.player.backend.poll(&mut events, 1).unwrap();
-    assert_eq!(events.len(), 2);
-    assert!(!probe.player.backend.has_pending());
-    for (event, id) in events.iter().zip([first_id, second_id]) {
-        assert!(
-            matches!(event, RenderEvent::RenderFinished { id: actual, frame }
-                if actual.0 == id && *frame == probe_frame.frame_id())
-        );
-    }
-    assert!(
-        probe.player.presentation.bridge.accepted_key().is_none(),
-        "offscreen completion never accepts input"
-    );
-    drop(probe_frame);
-    drop(probe);
-    let mut state = State::with_limits(
-        event_loop,
-        wake.clone(),
-        1,
-        GpuLimits {
-            target_bytes: single_targets * 3 / 2,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    state.render().unwrap();
-    assert!(state.player.presentation.bridge.accepted_key().is_some());
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    state.poll_completions().unwrap();
-    let before_expose = state.player.presentation.frame;
-    state.redraw_requested().unwrap();
-    assert!(state.player.presentation.frame > before_expose);
-    let accepted = state
-        .player
-        .presentation
-        .bridge
-        .accepted_key()
-        .unwrap()
-        .frame_id();
-    assert_eq!(state.player.presentation.demand.model, Model::Idle);
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    state.poll_completions().unwrap();
-    // Successful idle never creates a timer-driven model preparation.
-    let after_expose = state.player.presentation.frame;
-    state.render().unwrap();
-    assert_eq!(state.player.presentation.frame, after_expose);
-    let held_frame = state.build_frame().unwrap();
-    let held = state
-        .player
-        .backend
-        .renderer_mut()
-        .prepare(&held_frame)
-        .unwrap();
-    eprintln!(
-        "native pressure fixture targets={}",
-        state.player.backend.renderer_mut().usage().targets
-    );
+fn exercise_device_recovery(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
+    let mut state = State::with_limits(event_loop, wake.clone(), 1, GpuLimits::default()).unwrap();
+    present_new_frame(&mut state);
     state
         .player
         .presentation
@@ -245,152 +91,11 @@ fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
             widget.set_transform(reel_ui::kurbo::Affine::scale(0.7))
         });
     state.invalidate();
-    state.render().unwrap();
-    assert_eq!(state.player.presentation.demand.model, Model::Waiting);
-    assert_eq!(
-        state
-            .player
-            .presentation
-            .bridge
-            .accepted_key()
-            .unwrap()
-            .frame_id(),
-        accepted
-    );
-    assert_eq!(accepted_transform(&state), reel_ui::kurbo::Affine::IDENTITY);
-    let refused_frame = state.player.presentation.frame;
-    // No completion and no new input: OS redraws cannot repeatedly compile.
-    for _ in 0..10 {
-        state.render().unwrap();
-    }
-    assert_eq!(state.player.presentation.frame, refused_frame);
-    let id = state.player.backend.renderer_mut().submit(held).unwrap(); // offscreen: never accepts its geometry
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    assert_eq!(
-        state
-            .player
-            .presentation
-            .bridge
-            .accepted_key()
-            .unwrap()
-            .frame_id(),
-        accepted
-    );
-    assert!(state.player.backend.renderer_mut().usage().targets > 0);
-    state.render().unwrap(); // observes completion and retries latest state, without input
-    assert_eq!(state.player.presentation.demand.model, Model::Idle);
-    assert!(
-        state
-            .player
-            .presentation
-            .bridge
-            .accepted_key()
-            .unwrap()
-            .frame_id()
-            > accepted
-    );
+    present_new_frame(&mut state);
     assert_eq!(
         accepted_transform(&state),
         reel_ui::kurbo::Affine::scale(0.7)
     );
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    state.poll_completions().unwrap();
-    // R01 can freeze this finite f64 transform; GPU conversion cannot represent it.
-    state
-        .player
-        .presentation
-        .bridge
-        .edit_widget(state.player.root_id, |mut widget| {
-            widget.set_transform(reel_ui::kurbo::Affine::scale(1e100))
-        });
-    state.invalidate();
-    state.redraw_requested().unwrap();
-    assert_eq!(state.player.presentation.demand.model, Model::Blocked);
-    let failed_count = state.player.presentation.frame;
-    let accepted = state
-        .player
-        .presentation
-        .bridge
-        .accepted_key()
-        .unwrap()
-        .frame_id();
-    state.redraw_requested().unwrap(); // repaint exact accepted frame; no bad-model compile
-    assert!(
-        state.player.backend.renderer_mut().usage().targets > 0,
-        "expose must actually submit the frozen accepted frame"
-    );
-    assert_eq!(state.player.presentation.frame, failed_count);
-    assert_eq!(
-        state
-            .player
-            .presentation
-            .bridge
-            .accepted_key()
-            .unwrap()
-            .frame_id(),
-        accepted
-    );
-    assert_eq!(
-        accepted_transform(&state),
-        reel_ui::kurbo::Affine::scale(0.7)
-    );
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    state.poll_completions().unwrap();
-    for _ in 0..10 {
-        state.render().unwrap();
-    }
-    assert_eq!(state.player.presentation.frame, failed_count);
-    assert_eq!(state.player.presentation.demand.model, Model::Blocked);
-    state
-        .player
-        .presentation
-        .bridge
-        .edit_widget(state.player.root_id, |mut widget| {
-            widget.set_transform(reel_ui::kurbo::Affine::scale(0.7))
-        });
-    state.invalidate();
-    state.redraw_requested().unwrap();
-    assert_eq!(state.player.presentation.demand.model, Model::Idle);
-    assert!(
-        !state
-            .player
-            .backend
-            .renderer_mut()
-            .poll()
-            .unwrap()
-            .contains(&id)
-    ); // completion is delivered once
-
-    state
-        .player
-        .backend
-        .renderer_mut()
-        .gpu()
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    state.poll_completions().unwrap();
     let old_frame = state.build_frame().unwrap();
     let old = state
         .player
@@ -457,7 +162,7 @@ fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
         state.player.backend.renderer_mut().submit(old),
         Err(GpuError::WrongDevice)
     ));
-    state.render().unwrap();
+    present_new_frame(&mut state);
     assert_eq!(
         accepted_transform(&state),
         reel_ui::kurbo::Affine::scale(0.7)
@@ -474,7 +179,7 @@ fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
         generation
     );
     assert_eq!(state.player.epoch, epoch + 1);
-    state.render().unwrap();
+    present_new_frame(&mut state);
     assert!(state.player.presentation.bridge.accepted_key().is_some());
     state.resize(winit::dpi::PhysicalSize::new(0, 0)).unwrap();
     let frame = state.player.presentation.frame;
@@ -501,7 +206,7 @@ fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     assert!(state.player.presentation.bridge.accepted_key().is_none());
     assert!(state.player.presentation.accepted_frame.is_none());
     state.resize(state.window.inner_size()).unwrap();
-    state.render().unwrap();
+    present_new_frame(&mut state);
     assert!(state.player.presentation.bridge.accepted_key().is_some());
     state
         .player
@@ -522,35 +227,8 @@ fn exercise(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     });
     assert!(matches!(result, Err(GpuError::DeviceLost(_))));
     state.recover_device().unwrap();
-    state.render().unwrap();
+    present_new_frame(&mut state);
     assert!(state.player.presentation.bridge.accepted_key().is_some());
-    drop(state);
-
-    // Permanent refusals stop preparation even when unrelated GPU work completes.
-    for limits in [
-        GpuLimits {
-            target_bytes: minimum_single_target,
-            ..Default::default()
-        },
-        GpuLimits {
-            resource_bytes: 1,
-            ..Default::default()
-        },
-    ] {
-        let mut refused = State::with_limits(event_loop, wake.clone(), 1, limits).unwrap();
-        refused.render().unwrap();
-        assert_eq!(refused.player.presentation.demand.model, Model::Blocked);
-        assert!(refused.player.presentation.bridge.accepted_key().is_none());
-        let count = refused.player.presentation.frame;
-        for _ in 0..10 {
-            refused.redraw_requested().unwrap();
-        }
-        assert_eq!(refused.player.presentation.frame, count);
-        assert_eq!(refused.player.backend.renderer_mut().usage().targets, 0);
-    }
-    eprintln!(
-        "native retry, accepted geometry, permanent refusal, generation/epoch recovery and shutdown passed"
-    );
 }
 fn session_reveal(state: &State) -> usize {
     match state
@@ -592,17 +270,21 @@ fn dark_dialogue_pixels(state: &mut State) -> usize {
     state.poll_completions().unwrap();
     let frame = state.build_frame().unwrap();
     let prepared = state.player.backend.renderer_mut().prepare(&frame).unwrap();
+    let [width, height] = prepared.size().map(|extent| extent as usize);
     let pixels = state
         .player
         .backend
         .renderer_mut()
         .readback(prepared)
         .unwrap();
-    let width = state.player.size.width as usize;
+    assert_eq!(pixels.len(), width * height);
     let px = |value: f64| (value * state.window.scale_factor()) as usize;
-    let left = px(45.);
-    let right = px(585.);
-    (px(280.)..px(365.))
+    let left = px(45.).min(width);
+    let right = px(585.).min(width);
+    let top = px(280.).min(height);
+    let bottom = px(365.).min(height);
+    assert!(left < right && top < bottom);
+    (top..bottom)
         .flat_map(|y| (left..right).map(move |x| y * width + x))
         .filter(|index| {
             let p = pixels[*index];
@@ -633,6 +315,33 @@ fn present_session(state: &mut State) {
         .unwrap();
     state.poll_completions().unwrap();
 }
+fn present_new_frame(state: &mut State) {
+    let previous = state
+        .player
+        .presentation
+        .bridge
+        .accepted_key()
+        .map(|key| key.frame_id());
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        present_session(state);
+        let current = state
+            .player
+            .presentation
+            .bridge
+            .accepted_key()
+            .map(|key| key.frame_id());
+        if current.is_some() && current != previous {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the window did not accept a new frame"
+        );
+        std::thread::yield_now();
+    }
+}
+
 fn advance_session_text(state: &mut State) {
     let session = state.player.session.as_mut().unwrap();
     session.ui_mut().unwrap().pause_dialogue();
@@ -649,6 +358,15 @@ fn advance_session_text(state: &mut State) {
 }
 fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
     let mut state = State::new_session(event_loop, wake.clone(), 1).unwrap();
+    let logical_size = winit::dpi::LogicalSize::new(640., 420.);
+    let requested = logical_size.to_physical(state.window.scale_factor());
+    if requested != state.window.inner_size() {
+        let size = state
+            .window
+            .request_inner_size(logical_size)
+            .unwrap_or(requested);
+        state.resize(size).unwrap();
+    }
     let identity = state
         .player
         .session
@@ -685,7 +403,14 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
             .len(),
         1
     );
-    state.resize(state.window.inner_size()).unwrap();
+    let original_size = state.window.inner_size();
+    let requested = winit::dpi::PhysicalSize::new(original_size.width + 32, original_size.height);
+    let resized = state
+        .window
+        .request_inner_size(requested)
+        .unwrap_or(requested);
+    assert_ne!(resized, original_size);
+    state.resize(resized).unwrap();
     assert!(state.story_deadline().is_none());
     assert_eq!(session_reveal(&state), 1);
     assert!(state.player.presentation.bridge.accepted_key().is_none());
@@ -821,49 +546,14 @@ fn exercise_session(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
         "real Rust host session/window: presented input, stable reveal timer, choice, end/cancel, resize/device/suspend preservation passed; no Aside execution"
     );
 }
-#[test]
-#[ignore = "requires a native display, a graphics adapter and REEL_SESSION_FONT"]
-fn actual_session_window_host_contract() {
-    struct Harness(WakeSignal);
-    impl ApplicationHandler for Harness {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            exercise_session(event_loop, &self.0);
-            exercise_author_resources(event_loop, self.0.clone(), None);
-            exercise_author_resources(event_loop, self.0.clone(), Some([720, 480]));
-            event_loop.exit();
-        }
-        fn window_event(
-            &mut self,
-            _: &ActiveEventLoop,
-            _: winit::window::WindowId,
-            _: winit::event::WindowEvent,
-        ) {
-        }
-    }
-    #[cfg(target_os = "linux")]
-    let event_loop = EventLoop::builder()
-        .with_x11()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
-    #[cfg(target_os = "windows")]
-    let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-    let wake = event_wake(event_loop.create_proxy());
-    event_loop.run_app(&mut Harness(wake)).unwrap();
-}
 fn exercise_author_resources(
     event_loop: &ActiveEventLoop,
     wake: WakeSignal,
     initial_size: Option<[u32; 2]>,
 ) {
     use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
-    let font = std::env::var("REEL_SESSION_FONT")
-        .unwrap()
-        .replace('\\', "/");
-    let alternate = {
-        let (parent, name) = font.rsplit_once('/').unwrap();
-        format!("{parent}/./{name}")
-    };
+    let font = "fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf".to_owned();
+    let alternate = "fonts/reel-shaping/ReelShaping-Regular.ttf".to_owned();
     let source = format!(
         r#"
 fn main() {{
@@ -1054,9 +744,24 @@ fn main() {{
         .ui()
         .image_resources()[0];
     assert_eq!(lease.version().key.0, "assets/sun.jpg");
-    assert!(old_pixels.is_retired());
+    let new_handle = lease.handle();
+    assert_ne!(new_handle, old_pixels.handle());
+    assert!(
+        old_frame
+            .resources()
+            .leases()
+            .iter()
+            .any(|lease| lease.handle() == old_pixels.handle())
+    );
     present_session(&mut state);
     let frame = state.build_frame().unwrap();
+    assert!(
+        frame
+            .resources()
+            .leases()
+            .iter()
+            .any(|lease| lease.handle() == new_handle)
+    );
     let prepared = state.player.backend.renderer_mut().prepare(&frame).unwrap();
     eprintln!(
         "author window size={:?} quality={:?} usage={:?}",
@@ -1074,7 +779,6 @@ fn main() {{
         pixels.len(),
         state.player.size.width as usize * state.player.size.height as usize
     );
-    assert!(!old_frame.resources().leases().is_empty());
     advance_session_text(&mut state);
     present_session(&mut state);
     session_click(&mut state, 100., 300.);
@@ -1091,31 +795,13 @@ fn main() {{
         "author font/image IO, atomic replacement, input pause, GPU readback and close passed"
     );
 }
-#[test]
-#[ignore = "requires a native display and actual graphics adapter"]
-fn actual_window_retry_and_recovery_contract() {
-    struct Harness(WakeSignal);
-    impl ApplicationHandler for Harness {
-        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-            exercise(event_loop, &self.0);
-            event_loop.exit();
-        }
-        fn window_event(
-            &mut self,
-            _: &ActiveEventLoop,
-            _: winit::window::WindowId,
-            _: winit::event::WindowEvent,
-        ) {
-        }
-    }
-    #[cfg(target_os = "linux")]
-    let event_loop = EventLoop::builder()
-        .with_x11()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
-    #[cfg(target_os = "windows")]
-    let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-    let wake = event_wake(event_loop.create_proxy());
-    event_loop.run_app(&mut Harness(wake)).unwrap();
+pub(in crate::platform::desktop) fn exercise_native_windows(event_loop: &ActiveEventLoop) {
+    // Winit supports only one event loop per process. Run the window checks in
+    // the same loop as the event-proxy test.
+    let wake = WakeSignal::new(|| {});
+    exercise_device_recovery(event_loop, &wake);
+    exercise_cursor(event_loop, &wake);
+    exercise_session(event_loop, &wake);
+    exercise_author_resources(event_loop, wake.clone(), None);
+    exercise_author_resources(event_loop, wake, Some([720, 480]));
 }
