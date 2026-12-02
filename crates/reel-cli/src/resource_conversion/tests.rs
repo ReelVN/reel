@@ -667,6 +667,67 @@ fn development_uses_lazy_or_prepared_resources_without_publishing_an_index() {
 }
 
 #[test]
+fn exact_preview_uses_prepared_files_before_loose_target_resources() {
+    use reel_player::{assets::AssetKind, player::PlayerOptions};
+    use std::time::{Duration, Instant};
+
+    let (directory, _, _) = fixture();
+    let root = directory.path();
+    let resources = root.join("resources");
+    fs::create_dir_all(resources.join("@windows/images")).unwrap();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]))
+        .save(resources.join("@windows/images/room.png"))
+        .unwrap();
+    fs::write(resources.join("@windows/plain.txt"), b"target override").unwrap();
+    fs::write(
+        root.join("resources.toml"),
+        r#"
+[[targets.windows]]
+match = "images/room.png"
+convert = "qoi"
+[[targets.desktop]]
+match = "images/room.png"
+convert = "copy"
+[[targets.desktop]]
+match = "images/ROOM.png"
+convert = "copy"
+"#,
+    )
+    .unwrap();
+    let target = ResourceTarget::parse("windows").unwrap();
+    let (root, files) =
+        crate::playback::prepare_story_assets(root, None, &target, &Default::default()).unwrap();
+    let files = files.unwrap();
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["images/room.png"]
+    );
+    assert_eq!(files["images/room.png"].extension().unwrap(), "qoi");
+    let mut options = PlayerOptions::default();
+    options.assets.root = root;
+    options.resource_target = "windows".into();
+    options.resource_files = Some(files);
+    let assets = options.open_assets().unwrap();
+    let read = |path| {
+        let request = assets.request(path, AssetKind::Bytes);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assets.maintain();
+            if let Some((_, bytes)) = assets.poll_bytes(request).unwrap() {
+                return bytes.as_slice().to_vec();
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let image = read("images/room.png");
+    assert_eq!(&image[..4], b"qoif");
+    assert_eq!(&image[4..8], &3_u32.to_be_bytes());
+    assert_eq!(read("plain.txt"), b"target override");
+    assets.close();
+}
+
+#[test]
 fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     use reel_player::assets::{AssetKind, AssetOptions, Assets};
     use std::time::{Duration, Instant};

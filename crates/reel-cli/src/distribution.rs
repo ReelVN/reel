@@ -385,6 +385,7 @@ fn stage_export(
             &artifact.effects,
             crate::prepare_effects::Target::for_export(target.as_str()),
         )?,
+        None,
     )?;
     if resources.values().any(|path| path.starts_with(output)) {
         return Err(io::Error::other(

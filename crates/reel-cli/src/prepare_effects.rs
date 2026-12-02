@@ -7,6 +7,7 @@
 use crate::resource_conversion::{Prepared, Report};
 use reel_engine::aside::source::{EffectDefinition, EffectProducts};
 use reel_package::archive::{ArchiveKind, ArchiveWriter};
+use reel_package::resource_target::ResourceDirectory;
 pub use reel_render::effect::MAX_SHADER_BYTES;
 use reel_render::effect::gxp_compiler::{Compiler, Stage};
 use reel_render::effect::{ShaderTarget, prepare_shader};
@@ -254,9 +255,16 @@ fn publish(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
 
 /// Combine generated shaders with a selected resource view, rejecting author
 /// files that occupy the same reserved logical names.
-pub fn merge(files: &mut BTreeMap<String, PathBuf>, prepared: Prepared) -> io::Result<()> {
+pub fn merge(
+    files: &mut BTreeMap<String, PathBuf>,
+    prepared: Prepared,
+    loose: Option<&ResourceDirectory>,
+) -> io::Result<()> {
     for (name, path) in prepared.files {
-        if files.contains_key(&name) {
+        if files.contains_key(&name)
+            || loose
+                .is_some_and(|directory| directory.resolve(&name).is_ok_and(|path| path.is_file()))
+        {
             return Err(io::Error::other(format!(
                 "resource conflicts with generated effect shader: {name}"
             )));

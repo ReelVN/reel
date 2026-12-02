@@ -25,15 +25,22 @@ pub(super) struct Files {
     open: lru::LruCache<String, OpenFile>,
 }
 enum Source {
-    Directory(ResourceDirectory),
+    Directory {
+        directory: ResourceDirectory,
+        prepared: BTreeMap<String, PathBuf>,
+    },
     Selected(BTreeMap<String, PathBuf>),
 }
 impl Source {
     fn resolve(&self, logical: &str) -> Result<Cow<'_, Path>, IoError> {
         match self {
-            Self::Directory(directory) => {
-                directory.resolve(logical).map(Cow::Owned).map_err(io_error)
-            }
+            Self::Directory {
+                directory,
+                prepared,
+            } => match prepared.get(logical) {
+                Some(path) => Ok(Cow::Borrowed(path)),
+                None => directory.resolve(logical).map(Cow::Owned).map_err(io_error),
+            },
             Self::Selected(files) => files
                 .get(logical)
                 .map(|path| Cow::Borrowed(path.as_path()))
@@ -46,21 +53,41 @@ impl Source {
 }
 impl Files {
     pub(super) fn new(root: PathBuf, capacity: usize) -> Self {
-        Self::with_target(root, capacity, ResourceTarget::default())
+        Self::with_target(root, capacity, ResourceTarget::default(), BTreeMap::new())
     }
     pub(super) fn for_target(
         root: PathBuf,
         capacity: usize,
         target: String,
     ) -> Result<Self, IoError> {
+        Self::with_prepared(root, capacity, target, BTreeMap::new())
+    }
+    pub(super) fn with_prepared(
+        root: PathBuf,
+        capacity: usize,
+        target: String,
+        prepared: BTreeMap<String, PathBuf>,
+    ) -> Result<Self, IoError> {
         Ok(Self::with_target(
             root,
             capacity,
             ResourceTarget::parse(&target).map_err(io_error)?,
+            prepared,
         ))
     }
-    fn with_target(root: PathBuf, capacity: usize, target: ResourceTarget) -> Self {
-        Self::from_source(Source::Directory(target.directory(root)), capacity)
+    fn with_target(
+        root: PathBuf,
+        capacity: usize,
+        target: ResourceTarget,
+        prepared: BTreeMap<String, PathBuf>,
+    ) -> Self {
+        Self::from_source(
+            Source::Directory {
+                directory: target.directory(root),
+                prepared,
+            },
+            capacity,
+        )
     }
     pub(super) fn selected(files: BTreeMap<String, PathBuf>, capacity: usize) -> Self {
         Self::from_source(Source::Selected(files), capacity)

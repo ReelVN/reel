@@ -1,5 +1,5 @@
 //! Shared entry for author commands and the exported platform player.
-use reel_engine::aside::{source::CompiledStory, visual_plan::VisualPlan};
+use reel_engine::aside::source::CompiledStory;
 use reel_package::resource_target::ResourceTarget;
 use std::{
     collections::BTreeMap,
@@ -39,24 +39,23 @@ pub fn prepare_story_assets(
     target: &ResourceTarget,
     effects: &reel_engine::aside::source::EffectProducts,
 ) -> io::Result<(PathBuf, Option<ResourceFiles>)> {
-    let (root, files) = prepare_assets(project_root, explicit, target)?;
-    if effects.is_empty() {
-        return Ok((root, files));
+    let root = explicit.unwrap_or_else(|| project_root.join("resources"));
+    let mut files = crate::resource_conversion::prepare_preview(project_root, &root, target)?
+        .map(|prepared| prepared.files)
+        .unwrap_or_default();
+    if !effects.is_empty() {
+        let loose = target.clone().directory(root.clone());
+        crate::prepare_effects::merge(
+            &mut files,
+            crate::prepare_effects::prepare(
+                project_root,
+                effects,
+                crate::prepare_effects::Target::Desktop,
+            )?,
+            Some(&loose),
+        )?;
     }
-    let mut files = match files {
-        Some(files) => files,
-        None if root.is_dir() => crate::resource_files::selected(&root, target)?,
-        None => BTreeMap::new(),
-    };
-    crate::prepare_effects::merge(
-        &mut files,
-        crate::prepare_effects::prepare(
-            project_root,
-            effects,
-            crate::prepare_effects::Target::Desktop,
-        )?,
-    )?;
-    Ok((root, Some(files)))
+    Ok((root, (!files.is_empty()).then_some(files)))
 }
 
 /// Refresh source preview hints for the actual selected or prepared resources.
@@ -66,18 +65,11 @@ pub fn select_story_image_hints(
     target: &ResourceTarget,
     files: Option<&ResourceFiles>,
 ) {
-    story.visual_plan = if let Some(files) = files {
-        VisualPlan::compile_with_filter(
-            &story.program,
-            reel_package::MAX_VISUAL_PLAN_BYTES,
-            |path| files.contains_key(path),
-        )
-    } else {
-        crate::directory_visual_plan(
-            &story.program,
-            &target.clone().directory(root.to_path_buf()),
-        )
-    }
+    story.visual_plan = crate::directory_visual_plan(
+        &story.program,
+        &target.clone().directory(root.to_path_buf()),
+        files,
+    )
     .map(Arc::new);
 }
 
@@ -174,6 +166,31 @@ pub fn launch(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn shader_preview_maps_only_products_and_rejects_loose_conflicts() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let resources = root.join("resources");
+        fs::create_dir(&resources).unwrap();
+        fs::write(resources.join("ordinary.txt"), "loose source").unwrap();
+        let checked = crate::check(
+            "fn sample(pixel, amount: float = 0.5) -> float { amount }\nfn main() { effect(sample); }",
+            "src/main.aside",
+        )
+        .unwrap();
+        let target = ResourceTarget::parse("windows").unwrap();
+        let preview = || prepare_story_assets(root, None, &target, &checked.effects);
+        let (_, files) = preview().unwrap();
+        let files = files.unwrap();
+        assert_eq!(files.len(), 1);
+        let (name, shader) = files.first_key_value().unwrap();
+        assert!(shader.is_file());
+        let conflict = resources.join("@windows").join(name);
+        fs::create_dir_all(conflict.parent().unwrap()).unwrap();
+        fs::write(conflict, "loose resource with a reserved name").unwrap();
+        assert!(preview().unwrap_err().to_string().contains(name));
+    }
 
     #[test]
     fn playback_resolves_project_standalone_export_and_explicit_asset_roots() {

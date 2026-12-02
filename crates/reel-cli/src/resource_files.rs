@@ -99,14 +99,16 @@ pub(crate) fn complete_path(root: &Path, target: &ResourceTarget, prefix: &str) 
 fn visit_files(
     root: &Path,
     skip_overlays: bool,
+    include: impl Fn(&walkdir::DirEntry) -> bool,
     mut visit: impl FnMut(String, PathBuf) -> io::Result<()>,
 ) -> io::Result<()> {
     let entries = walkdir::WalkDir::new(root).min_depth(usize::from(!skip_overlays));
     for entry in entries.into_iter().filter_entry(|entry| {
-        !(skip_overlays
-            && entry.depth() == 1
-            && entry.file_type().is_dir()
-            && entry.file_name().as_encoded_bytes().starts_with(b"@"))
+        include(entry)
+            && !(skip_overlays
+                && entry.depth() == 1
+                && entry.file_type().is_dir()
+                && entry.file_name().as_encoded_bytes().starts_with(b"@"))
     }) {
         let entry = entry?;
         if entry.file_type().is_dir() {
@@ -125,15 +127,20 @@ fn visit_files(
             )));
         }
         let file = entry.into_path();
-        let key = file
-            .strip_prefix(root)
-            .expect("walked file under the resource root")
-            .to_str()
-            .ok_or_else(|| io::Error::other("resource path must be UTF-8"))?
-            .replace('\\', "/");
+        let key = logical_name(root, &file)
+            .ok_or_else(|| io::Error::other("resource path must be UTF-8"))?;
         visit(key, file)?;
     }
     Ok(())
+}
+
+fn logical_name(root: &Path, file: &Path) -> Option<String> {
+    Some(
+        file.strip_prefix(root)
+            .expect("walked file under the resource root")
+            .to_str()?
+            .replace('\\', "/"),
+    )
 }
 
 /// Select common files and then replace exact matches with higher-priority
@@ -141,6 +148,33 @@ fn visit_files(
 pub(crate) fn selected(
     root: &Path,
     target: &ResourceTarget,
+) -> io::Result<BTreeMap<String, PathBuf>> {
+    select(root, target, |_, _| true)
+}
+
+/// Visit only ancestors of the requested literal paths. Walking directory
+/// entries keeps their actual spelling even on case-insensitive file systems.
+pub(crate) fn selected_exact(
+    root: &Path,
+    target: &ResourceTarget,
+    names: &BTreeSet<&str>,
+) -> io::Result<BTreeMap<String, PathBuf>> {
+    let directories: BTreeSet<_> = names
+        .iter()
+        .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
+        .collect();
+    select(root, target, |base, entry| {
+        entry.depth() == 0
+            || logical_name(base, entry.path()).is_some_and(|key| {
+                names.contains(key.as_str()) || directories.contains(key.as_str())
+            })
+    })
+}
+
+fn select(
+    root: &Path,
+    target: &ResourceTarget,
+    include: impl Fn(&Path, &walkdir::DirEntry) -> bool,
 ) -> io::Result<BTreeMap<String, PathBuf>> {
     let mut files = BTreeMap::new();
     let mut select = |key: String, file| {
@@ -151,11 +185,18 @@ pub(crate) fn selected(
         files.insert(key, file);
         Ok(())
     };
-    visit_files(root, true, &mut select)?;
+    visit_files(root, true, |entry| include(root, entry), &mut select)?;
     for name in target.overlays().rev() {
         let overlay = root.join(format!("@{name}"));
         match fs::metadata(&overlay) {
-            Ok(metadata) if metadata.is_dir() => visit_files(&overlay, false, &mut select)?,
+            Ok(metadata) if metadata.is_dir() => {
+                visit_files(
+                    &overlay,
+                    false,
+                    |entry| include(&overlay, entry),
+                    &mut select,
+                )?;
+            }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -192,6 +233,6 @@ pub(crate) fn mount(
         }
         Ok(())
     } else {
-        visit_files(root, false, add)
+        visit_files(root, false, |_| true, add)
     }
 }

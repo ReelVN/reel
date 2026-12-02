@@ -6,6 +6,8 @@
 
 ## 未发布
 
+- 缩短只生成着色器或按精确路径配置素材转换的项目的试玩启动时间。
+
 - `audio.group_volume(group)` 可读取音频组上次设定的目标音量，`random().float_range(min, max)` 可从指定数值区间抽样。
 - 新增 `wait(seconds)` 简化计时动作，播放句柄可直接调用 `volume`、`stop(fade:)` 等音频控制。多行对白可指定共用语音和头像。
 - 闭包可直接返回非空对象字面量。`min`、`max`、`clamp` 和 `PI` 无需导入即可使用。`rich_concat` 可拼接普通字符串和富文本。

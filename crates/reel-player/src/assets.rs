@@ -277,11 +277,18 @@ impl Assets {
     }
     /// Uses a resource target overlay with the current platform's image decoder.
     pub fn directory_for_target(options: AssetOptions, target: String) -> Result<Self, IoError> {
+        Self::directory_with_prepared(options, target, BTreeMap::new())
+    }
+    pub(crate) fn directory_with_prepared(
+        options: AssetOptions,
+        target: String,
+        files: BTreeMap<String, PathBuf>,
+    ) -> Result<Self, IoError> {
         let limits = options.queue_limits();
         let root = options.root.clone();
-        Self::with_image_executor(options, |wake, _temporary, _metadata| {
-            Ok(Box::new(DirectoryIo::for_target(
-                root, target, limits, wake,
+        Self::with_image_executor(options, |wake, _, _| {
+            Ok(Box::new(DirectoryIo::with_prepared(
+                root, target, files, limits, wake,
             )?))
         })
     }

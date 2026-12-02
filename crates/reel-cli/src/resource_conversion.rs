@@ -647,11 +647,41 @@ pub fn prepare_directory_if_configured(
     resources: &Path,
     target: &ResourceTarget,
 ) -> io::Result<Option<Prepared>> {
+    prepare_directory(project_root, resources, target, false)
+}
+
+pub(crate) fn prepare_preview(
+    project_root: &Path,
+    resources: &Path,
+    target: &ResourceTarget,
+) -> io::Result<Option<Prepared>> {
+    prepare_directory(project_root, resources, target, true)
+}
+
+fn prepare_directory(
+    project_root: &Path,
+    resources: &Path,
+    target: &ResourceTarget,
+    preview: bool,
+) -> io::Result<Option<Prepared>> {
     let rules = rules(project_root, target)?;
     if rules.is_empty() {
         return Ok(None);
     }
-    let selected = directory_files(target, resources)?;
+    let exact = preview
+        .then(|| {
+            rules
+                .iter()
+                .map(exact_preview_path)
+                .collect::<Option<BTreeSet<_>>>()
+        })
+        .flatten();
+    let selected = match exact {
+        Some(names) if resources.is_dir() => {
+            resource_files::selected_exact(&resources.canonicalize()?, target, &names)?
+        }
+        _ => directory_files(target, resources)?,
+    };
     prepare_with_rules(
         project_root,
         target,
@@ -661,6 +691,21 @@ pub fn prepare_directory_if_configured(
         converter_identity,
     )
     .map(Some)
+}
+
+fn exact_preview_path(rule: &Rule) -> Option<&str> {
+    // Multi-file products need the full inventory to detect generated-name
+    // conflicts and to preserve atlas membership.
+    if matches!(
+        rule.recipe,
+        Recipe::Atlas { .. } | Recipe::Tiles { .. } | Recipe::Texture { repack: true, .. }
+    ) {
+        return None;
+    }
+    let path = rule.matcher.glob().glob();
+    (!path.contains(['*', '?', '[', ']', '{', '}'])
+        && reel_package::resource_target::validate_logical_path(path).is_ok())
+    .then_some(path)
 }
 
 /// Prepare the project with an explicit workspace limit in bytes.

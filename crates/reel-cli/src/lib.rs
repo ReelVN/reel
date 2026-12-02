@@ -9,7 +9,8 @@ use reel_package::resource_target::ResourceDirectory;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
     sync::{Arc, OnceLock},
 };
 mod input;
@@ -87,7 +88,7 @@ impl Checked {
             .get_or_init(|| {
                 let program = &self.compilation.program;
                 match &self.visual_resources {
-                    Some(resources) => directory_visual_plan(program, resources),
+                    Some(resources) => directory_visual_plan(program, resources, None),
                     None => VisualPlan::compile(program, reel_package::MAX_VISUAL_PLAN_BYTES),
                 }
                 .map(Arc::new)
@@ -99,11 +100,15 @@ impl Checked {
 fn directory_visual_plan(
     program: &bc::VerifiedProgram,
     resources: &ResourceDirectory,
+    prepared: Option<&BTreeMap<String, PathBuf>>,
 ) -> Option<VisualPlan> {
     // A path can recur at many wait sites. Probe each one without walking the
     // directory tree, and bound the temporary cache when compiling large stories.
     let found = RefCell::new(HashMap::<String, bool>::new());
     VisualPlan::compile_with_filter(program, reel_package::MAX_VISUAL_PLAN_BYTES, |path| {
+        if prepared.is_some_and(|files| files.contains_key(path)) {
+            return true;
+        }
         let mut found = found.borrow_mut();
         if let Some(&exists) = found.get(path) {
             return exists;

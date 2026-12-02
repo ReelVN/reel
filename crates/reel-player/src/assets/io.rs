@@ -137,7 +137,17 @@ impl DirectoryIo {
         limits: QueueLimits,
         wake: WakeSignal,
     ) -> Result<Self, IoError> {
-        let files = directory::Files::for_target(root, limits.max_requests as usize, target)?;
+        Self::with_prepared(root, target, BTreeMap::new(), limits, wake)
+    }
+    pub(super) fn with_prepared(
+        root: PathBuf,
+        target: String,
+        files: BTreeMap<String, PathBuf>,
+        limits: QueueLimits,
+        wake: WakeSignal,
+    ) -> Result<Self, IoError> {
+        let files =
+            directory::Files::with_prepared(root, limits.max_requests as usize, target, files)?;
         Ok(Self(FileIo::new(Files::Directory(files), limits, wake)))
     }
     /// Reads logical resources from selected physical files, retaining ordinary

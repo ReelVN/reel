@@ -42,7 +42,8 @@ pub struct PlayerOptions {
     /// This selects assets independently of the player platform.
     pub resource_target: String,
     /// Prepared logical-to-physical resources supplied by authoring tools.
-    /// The player opens these files directly and leaves archive-only entries available.
+    /// Unmapped resources use the loose directory for source preview, or archives
+    /// when an archive selection is supplied.
     pub resource_files: Option<std::collections::BTreeMap<String, std::path::PathBuf>>,
     /// Canonical language tags resolved through the same asset service as images and media.
     pub catalogs: crate::localization::CatalogIndex,
@@ -88,13 +89,20 @@ impl Default for PlayerOptions {
 
 impl PlayerOptions {
     /// Open one shared asset service for rendering, localization and media.
-    /// Prepared files take precedence over archives; otherwise the configured
-    /// directory or archive overlay is resolved for the selected resource target.
+    /// Prepared files take precedence over the directory or archives.
     /// Transfers prepared file mappings to the service without duplicating them.
     pub fn open_assets(&mut self) -> Result<crate::assets::Assets, reel_core::io::IoError> {
         use crate::assets::Assets;
         if let Some(files) = self.resource_files.take() {
-            Assets::selected(self.assets.clone(), files, self.asset_packages.clone())
+            if let Some(packages) = &self.asset_packages {
+                Assets::selected(self.assets.clone(), files, Some(packages.clone()))
+            } else {
+                Assets::directory_with_prepared(
+                    self.assets.clone(),
+                    self.resource_target.clone(),
+                    files,
+                )
+            }
         } else if let Some(packages) = &self.asset_packages {
             Assets::packaged_for_target(
                 self.assets.clone(),

@@ -126,6 +126,8 @@ Both backends share the offscreen planning contract while isolating native handl
 
 Resources resolve through `AssetIo` and background workers with fixed logical paths throughout a run (`resources/@<target>/` overlays common `resources/`). Mounted archives read compact indexes into the `Metadata` ledger and stream content ranges in bounded chunks (decoding 64 KiB LZ4HC blocks with reusable scratch, or reading contiguous unfragmented MP4 ranges directly).
 
+Source preview can supply prepared files over the loose resource directory. Prepared paths take precedence, and other requests use ordinary target resolution. Explicit resource preparation and export inventory the complete selected resource tree.
+
 Media streams publish soft deadlines from buffered playback duration so real-time audio and video block reads take priority over ordinary assets and prefetch. When speculative work becomes visible demand, queued reads and decodes promote to `Visible` priority without restarting work.
 
 ### Resource prefetch contract
