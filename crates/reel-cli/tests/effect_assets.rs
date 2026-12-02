@@ -7,12 +7,14 @@ use reel_package::{
     archive::{ArchiveIndex, ReadScratch},
     resource_target::ResourceTarget,
 };
+use reel_player::{assets::AssetKind, player::PlayerOptions};
 use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     path::Path,
     process::Command,
+    time::{Duration, Instant},
 };
 
 const SOURCE: &str = r#"
@@ -158,7 +160,7 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
         keys(&original),
         "names/defaults change definitions while keeping compiled code identity"
     );
-    let (_, files) = reel_cli::playback::prepare_story_assets(
+    let (resources, files) = reel_cli::playback::prepare_story_assets(
         root,
         None,
         &ResourceTarget::parse("vita").unwrap(),
@@ -166,7 +168,7 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
     )
     .unwrap();
     let files = files.unwrap();
-    assert!(files.contains_key("marker"));
+    assert!(!files.contains_key("marker"));
     assert_eq!(
         files
             .keys()
@@ -181,6 +183,23 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
             .all(|name| name.ends_with("/wgsl.reel-effect")),
         "preview assets cannot change the desktop shader backend"
     );
+    let mut options = PlayerOptions::default();
+    options.assets.root = resources;
+    options.resource_target = "vita".into();
+    options.resource_files = Some(files);
+    let assets = options.open_assets().unwrap();
+    let marker = assets.request("marker", AssetKind::Bytes);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assets.maintain();
+        if let Some((_, bytes)) = assets.poll_bytes(marker).unwrap() {
+            assert_eq!(bytes.as_slice(), b"ordinary resource");
+            break;
+        }
+        assert!(Instant::now() < deadline, "preview marker read timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assets.close();
 }
 
 fn archive_products(archive: &Path) -> Vec<EffectShaderDescriptor> {
