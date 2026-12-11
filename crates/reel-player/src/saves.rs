@@ -10,14 +10,17 @@ use reel_engine::aside::{
     data::DataDocument,
     saves::SaveRequest,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     fs,
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) struct Capture {
     driver: Option<Box<AsideSessionUi>>,
@@ -184,28 +187,18 @@ pub trait SaveStorage: Send + Sync + 'static {
     fn delete_data(&self, key: &str) -> Result<(), StorageError>;
 }
 
-/// Host-selected storage directory, independent of the game's read-only assets.
-pub struct DirectorySaves {
-    root: PathBuf,
+/// Bounded save and system record format shared by native and browser storage.
+/// The host publishes each successfully encoded record in one atomic operation.
+pub struct SaveCodec {
     max_snapshot_bytes: u64,
 }
-impl DirectorySaves {
-    pub fn new(root: impl Into<PathBuf>, max_snapshot_bytes: u64) -> Self {
-        Self {
-            root: root.into(),
-            max_snapshot_bytes,
-        }
+
+impl SaveCodec {
+    /// Bound uncompressed records, metadata and attachments.
+    pub fn new(max_snapshot_bytes: u64) -> Self {
+        Self { max_snapshot_bytes }
     }
-    fn path(&self, slot: &str) -> PathBuf {
-        // Slot names are logical keys, including Unicode and slashes. They never
-        // become paths supplied by script or escape the host-selected directory.
-        self.root
-            .join(format!("{}.save", blake3::hash(slot.as_bytes()).to_hex()))
-    }
-    fn data_path(&self, key: &str) -> PathBuf {
-        self.root
-            .join(format!("{}.data", blake3::hash(key.as_bytes()).to_hex()))
-    }
+
     fn write_slot_header(&self, file: &mut dyn Write, id: &str, slot: &SaveSlot) -> io::Result<()> {
         let metadata = (id, &slot.title, slot.saved_at);
         let len = postcard::experimental::serialized_size(&metadata).map_err(io::Error::other)?;
@@ -219,7 +212,7 @@ impl DirectorySaves {
     }
     fn metadata(
         &self,
-        file: &mut fs::File,
+        file: &mut (impl Read + Seek),
     ) -> Result<(SaveSlot, Option<Range<u64>>), StorageError> {
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
@@ -252,7 +245,10 @@ impl DirectorySaves {
     }
     // An optional indexed attachment follows the gzip stream. Listing only reads
     // metadata and this fixed-size footer; loading the checkpoint never reads PNG data.
-    fn thumbnail_range(&self, file: &mut fs::File) -> Result<Option<Range<u64>>, StorageError> {
+    fn thumbnail_range(
+        &self,
+        file: &mut (impl Read + Seek),
+    ) -> Result<Option<Range<u64>>, StorageError> {
         let position = file.stream_position()?;
         let footer = file.seek(SeekFrom::End(-16))?;
         let mut index = [0; 16];
@@ -277,7 +273,7 @@ impl DirectorySaves {
     // checkpoint. The optional thumbnail and footer follow the gzip member.
     fn copy_payload(
         &self,
-        input: &mut fs::File,
+        input: &mut (impl Read + Seek),
         output: &mut dyn Write,
         thumbnail: Option<Range<u64>>,
     ) -> io::Result<()> {
@@ -287,7 +283,12 @@ impl DirectorySaves {
         });
         let end = match &thumbnail {
             Some(range) => range.start,
-            None => input.metadata()?.len(),
+            None => {
+                let position = input.stream_position()?;
+                let end = input.seek(SeekFrom::End(0))?;
+                input.seek(SeekFrom::Start(position))?;
+                end
+            }
         };
         let mut remaining = end
             .checked_sub(input.stream_position()?)
@@ -311,52 +312,53 @@ impl DirectorySaves {
         }
         Ok(())
     }
-}
-impl SaveStorage for DirectorySaves {
-    fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError> {
-        let mut input = reel_storage::open(&self.path(source))?;
-        let (slot, thumbnail) = self.metadata(&mut input)?;
+
+    /// Read the slot identity and attachment flag without decoding the checkpoint.
+    pub fn slot(&self, file: &mut (impl Read + Seek)) -> Result<SaveSlot, StorageError> {
+        self.metadata(file).map(|(slot, _)| slot)
+    }
+
+    /// Validate the existing slot and copy its payload without rebuilding the checkpoint.
+    /// Equal identifiers verify the source without writing any output.
+    pub fn copy(
+        &self,
+        input: &mut (impl Read + Seek),
+        output: &mut dyn Write,
+        source: &str,
+        destination: &str,
+    ) -> Result<(), StorageError> {
+        let (slot, thumbnail) = self.metadata(input)?;
         if slot.id != source {
             return Err("slot identity mismatch".into());
         }
         if source == destination {
-            self.copy_payload(&mut input, &mut io::sink(), thumbnail)?;
-            return Ok(());
-        }
-        let published = reel_storage::publish(&self.path(destination), true, |output| {
+            self.copy_payload(input, &mut io::sink(), thumbnail)?;
+        } else {
             self.write_slot_header(output, destination, &slot)?;
-            self.copy_payload(&mut input, output, thumbnail)
-        })?;
-        publication_warnings(published);
+            self.copy_payload(input, output, thumbnail)?;
+        }
         Ok(())
     }
 
-    fn write_data(&self, key: &str, data: &DataDocument) -> Result<(), StorageError> {
-        fs::create_dir_all(&self.root)?;
-        let published = reel_storage::publish(&self.data_path(key), true, |file| {
-            file.write_all(b"REELDATA\x01")?;
-            let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
-            let mut writer = LimitedWriter {
-                inner: BufWriter::new(compressed),
-                remaining: self.max_snapshot_bytes,
-            };
-            data.write_to(&mut writer).map_err(io::Error::other)?;
-            writer
-                .inner
-                .into_inner()
-                .map_err(|e| e.into_error())?
-                .finish()?;
-            Ok(())
-        })?;
-        publication_warnings(published);
+    /// Encode one named data record with the system data header.
+    pub fn write_data(&self, file: &mut dyn Write, data: &DataDocument) -> io::Result<()> {
+        file.write_all(b"REELDATA\x01")?;
+        let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut writer = LimitedWriter {
+            inner: BufWriter::new(compressed),
+            remaining: self.max_snapshot_bytes,
+        };
+        data.write_to(&mut writer).map_err(io::Error::other)?;
+        writer
+            .inner
+            .into_inner()
+            .map_err(|e| e.into_error())?
+            .finish()?;
         Ok(())
     }
-    fn read_data(&self, key: &str) -> Result<Option<DataDocument>, StorageError> {
-        let mut file = match reel_storage::open(&self.data_path(key)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+
+    /// Decode one system record and check its retained memory cost.
+    pub fn read_data(&self, file: &mut impl Read) -> Result<DataDocument, StorageError> {
         let mut magic = [0; 9];
         file.read_exact(&mut magic)?;
         if &magic != b"REELDATA\x01" {
@@ -373,7 +375,143 @@ impl SaveStorage for DirectorySaves {
         if data.retained_bytes() > self.max_snapshot_bytes {
             return Err("system data exceeds storage budget".into());
         }
-        Ok(Some(data))
+        Ok(data)
+    }
+
+    /// Encode the slot header, checkpoint and optional PNG attachment.
+    pub fn write(
+        &self,
+        file: &mut dyn Write,
+        slot: &SaveSlot,
+        checkpoint: &CheckpointRecord,
+        thumbnail: Option<&[u8]>,
+    ) -> io::Result<()> {
+        if thumbnail.is_some_and(|bytes| !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
+            return Err(io::Error::other("save thumbnail requires PNG data"));
+        }
+        let thumbnail = thumbnail.unwrap_or_default();
+        if thumbnail.len() as u64 > self.max_snapshot_bytes {
+            return Err(io::Error::other("thumbnail exceeds storage budget"));
+        }
+        self.write_slot_header(file, &slot.id, slot)?;
+        let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut writer = LimitedWriter {
+            // Postcard emits small scalar writes. Batch those before compression,
+            // while charging the original uncompressed byte limit.
+            inner: BufWriter::new(compressed),
+            remaining: self.max_snapshot_bytes,
+        };
+        checkpoint.write_to(&mut writer).map_err(io::Error::other)?;
+        let file = writer
+            .inner
+            .into_inner()
+            .map_err(|e| e.into_error())?
+            .finish()?;
+        if !thumbnail.is_empty() {
+            file.write_all(thumbnail)?;
+            file.write_all(&(thumbnail.len() as u64).to_le_bytes())?;
+            file.write_all(b"REELTHMB")?;
+        }
+        Ok(())
+    }
+
+    /// Return only the optional PNG attachment of the selected slot.
+    pub fn thumbnail(
+        &self,
+        file: &mut (impl Read + Seek),
+        slot: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let (metadata, thumbnail) = self.metadata(file)?;
+        if metadata.id != slot {
+            return Err("slot identity mismatch".into());
+        }
+        let Some(thumbnail) = thumbnail else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(thumbnail.start))?;
+        let mut bytes = vec![0; (thumbnail.end - thumbnail.start) as usize];
+        file.read_exact(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    /// Decode a checkpoint after checking its slot identity and size.
+    pub fn read(
+        &self,
+        file: &mut (impl Read + Seek),
+        slot: &str,
+    ) -> Result<CheckpointRecord, StorageError> {
+        let (metadata, _) = self.metadata(file)?;
+        if metadata.id != slot {
+            return Err("slot identity mismatch".into());
+        }
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(file)
+            .take(self.max_snapshot_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > self.max_snapshot_bytes {
+            return Err("checkpoint exceeds storage budget".into());
+        }
+        CheckpointRecord::decode(&bytes)
+    }
+}
+
+/// Host-selected storage directory, independent of the game's read-only assets.
+pub struct DirectorySaves {
+    root: PathBuf,
+    codec: SaveCodec,
+}
+impl DirectorySaves {
+    pub fn new(root: impl Into<PathBuf>, max_snapshot_bytes: u64) -> Self {
+        Self {
+            root: root.into(),
+            codec: SaveCodec::new(max_snapshot_bytes),
+        }
+    }
+    fn path(&self, slot: &str) -> PathBuf {
+        // Slot names are logical keys, including Unicode and slashes. They never
+        // become paths supplied by script or escape the host-selected directory.
+        self.root
+            .join(format!("{}.save", blake3::hash(slot.as_bytes()).to_hex()))
+    }
+    fn data_path(&self, key: &str) -> PathBuf {
+        self.root
+            .join(format!("{}.data", blake3::hash(key.as_bytes()).to_hex()))
+    }
+}
+
+impl SaveStorage for DirectorySaves {
+    fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError> {
+        let mut input = reel_storage::open(&self.path(source))?;
+        if source == destination {
+            return self
+                .codec
+                .copy(&mut input, &mut io::sink(), source, destination);
+        }
+        let published = reel_storage::publish(&self.path(destination), true, |output| {
+            self.codec
+                .copy(&mut input, output, source, destination)
+                .map_err(io::Error::other)
+        })?;
+        publication_warnings(published);
+        Ok(())
+    }
+
+    fn write_data(&self, key: &str, data: &DataDocument) -> Result<(), StorageError> {
+        fs::create_dir_all(&self.root)?;
+        let published = reel_storage::publish(&self.data_path(key), true, |file| {
+            self.codec.write_data(file, data)
+        })?;
+        publication_warnings(published);
+        Ok(())
+    }
+
+    fn read_data(&self, key: &str) -> Result<Option<DataDocument>, StorageError> {
+        let mut file = match reel_storage::open(&self.data_path(key)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        self.codec.read_data(&mut file).map(Some)
     }
     fn delete_data(&self, key: &str) -> Result<(), StorageError> {
         match reel_storage::remove(&self.data_path(key)) {
@@ -391,67 +529,20 @@ impl SaveStorage for DirectorySaves {
         checkpoint: &CheckpointRecord,
         thumbnail: Option<&[u8]>,
     ) -> Result<(), StorageError> {
-        if thumbnail.is_some_and(|bytes| !bytes.starts_with(b"\x89PNG\r\n\x1a\n")) {
-            return Err("save thumbnail requires PNG data".into());
-        }
-        let thumbnail = thumbnail.unwrap_or_default();
-        if thumbnail.len() as u64 > self.max_snapshot_bytes {
-            return Err("thumbnail exceeds storage budget".into());
-        }
         fs::create_dir_all(&self.root)?;
         let published = reel_storage::publish(&self.path(&slot.id), true, |file| {
-            self.write_slot_header(file, &slot.id, &slot)?;
-            let compressed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
-            let mut writer = LimitedWriter {
-                // Postcard emits small scalar writes. Batch those before compression,
-                // while charging the original uncompressed byte limit.
-                inner: BufWriter::new(compressed),
-                remaining: self.max_snapshot_bytes,
-            };
-            checkpoint.write_to(&mut writer).map_err(io::Error::other)?;
-            let file = writer
-                .inner
-                .into_inner()
-                .map_err(|e| e.into_error())?
-                .finish()?;
-            if !thumbnail.is_empty() {
-                file.write_all(thumbnail)?;
-                file.write_all(&(thumbnail.len() as u64).to_le_bytes())?;
-                file.write_all(b"REELTHMB")?;
-            }
-            Ok(())
+            self.codec.write(file, &slot, checkpoint, thumbnail)
         })?;
         publication_warnings(published);
         Ok(())
     }
     fn thumbnail(&self, slot: &str) -> Result<Option<Vec<u8>>, StorageError> {
         let mut file = reel_storage::open(&self.path(slot))?;
-        let (metadata, thumbnail) = self.metadata(&mut file)?;
-        if metadata.id != slot {
-            return Err("slot identity mismatch".into());
-        }
-        let Some(thumbnail) = thumbnail else {
-            return Ok(None);
-        };
-        file.seek(SeekFrom::Start(thumbnail.start))?;
-        let mut bytes = vec![0; (thumbnail.end - thumbnail.start) as usize];
-        file.read_exact(&mut bytes)?;
-        Ok(Some(bytes))
+        self.codec.thumbnail(&mut file, slot)
     }
     fn read(&self, slot: &str) -> Result<CheckpointRecord, StorageError> {
         let mut file = reel_storage::open(&self.path(slot))?;
-        let (metadata, _) = self.metadata(&mut file)?;
-        if metadata.id != slot {
-            return Err("slot identity mismatch".into());
-        }
-        let mut bytes = Vec::new();
-        flate2::read::GzDecoder::new(file)
-            .take(self.max_snapshot_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > self.max_snapshot_bytes {
-            return Err("checkpoint exceeds storage budget".into());
-        }
-        CheckpointRecord::decode(&bytes)
+        self.codec.read(&mut file, slot)
     }
     fn delete(&self, slot: &str) -> Result<(), StorageError> {
         match reel_storage::remove(&self.path(slot)) {
@@ -474,7 +565,7 @@ impl SaveStorage for DirectorySaves {
         let mut slots = Vec::new();
         for entry in entries {
             let (_, mut file) = entry?;
-            let (slot, _) = self.metadata(&mut file)?;
+            let slot = self.codec.slot(&mut file)?;
             slots.push(slot);
         }
         slots.sort_by(|a, b| a.id.cmp(&b.id));
@@ -626,6 +717,8 @@ impl SaveService {
     }
     pub fn drain(&mut self, events: &mut Vec<StorageEvent>, limit: usize) {
         self.wake.acknowledge();
+        #[cfg(target_arch = "wasm32")]
+        self.worker.advance(limit.min(1) as u32);
         self.worker.drain(events, limit);
     }
     pub fn is_idle(&self) -> bool {
@@ -790,8 +883,8 @@ mod tests {
 
         let mut input = fs::File::open(storage.path(&source.id)).unwrap();
         let mut output = fs::File::open(storage.path("backup")).unwrap();
-        storage.metadata(&mut input).unwrap();
-        storage.metadata(&mut output).unwrap();
+        storage.codec.slot(&mut input).unwrap();
+        storage.codec.slot(&mut output).unwrap();
         let mut source_payload = Vec::new();
         let mut copied_payload = Vec::new();
         input.read_to_end(&mut source_payload).unwrap();
