@@ -10,8 +10,56 @@ concurrency:
   group: desktop-release-${{ github.ref }}
 
 jobs:
+  runtimes:
+    name: Build Web and Android runtimes
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      NDK_VERSION: 27.0.12077973
+      CMAKE_VERSION: 3.22.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cross-compilation tools
+        run: |
+          rustup target add wasm32-unknown-unknown aarch64-linux-android
+          sdkmanager "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Web player
+        run: |
+          cargo build --locked --release -p reel-web --target wasm32-unknown-unknown
+          wasm-bindgen --target web --remove-name-section --no-typescript \
+            --out-dir target/shared-runtimes/web \
+            target/wasm32-unknown-unknown/release/reel_web.wasm
+          cp crates/reel-web/web/preview.js target/shared-runtimes/web/
+
+      - name: Build Android player
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin:$PATH"
+          export CMAKE_GENERATOR=Ninja
+          cargo ndk -t arm64-v8a -P 28 build --locked --release -p reel-android
+          mkdir -p target/shared-runtimes/android/arm64-v8a
+          cp target/aarch64-linux-android/release/libreel_android.so target/shared-runtimes/android/arm64-v8a/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shared-runtimes
+          path: target/shared-runtimes/
+          if-no-files-found: error
+          overwrite: true
+
   build:
     name: Build ${{ matrix.target }}
+    needs: runtimes
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -37,6 +85,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       RUST_TARGET: ${{ matrix.target }}
+      BINARY_DIRECTORY: target/desktop-build/${{ matrix.target }}/release
       ARCHIVE: ${{ matrix.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,10 +116,15 @@ jobs:
       - name: Build the desktop tools
         run: cargo build --locked --release -p reel-cli --features window --target $env:RUST_TARGET --target-dir target/desktop-build
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shared-runtimes
+          path: ${{ env.BINARY_DIRECTORY }}/runtimes
+
       - name: Smoke-test and package the desktop tools
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $binaries = "target/desktop-build/$env:RUST_TARGET/release"
+          $binaries = $env:BINARY_DIRECTORY
           $suffix = if ($IsWindows) { '.exe' } else { '' }
           $reel = (Resolve-Path -LiteralPath (Join-Path $binaries "reel$suffix")).Path
           & $reel --version
@@ -79,6 +133,12 @@ jobs:
           $project = Join-Path $env:RUNNER_TEMP 'Reel Starter'
           & $reel init $project
           & $reel check $project --entry main::main
+          Push-Location -LiteralPath $project
+          try {
+            & $reel export --release -t web
+          } finally {
+            Pop-Location
+          }
 
           ./.github/scripts/package-desktop.ps1 -BinaryDirectory $binaries -Archive "target/desktop-release/$env:ARCHIVE"
 
