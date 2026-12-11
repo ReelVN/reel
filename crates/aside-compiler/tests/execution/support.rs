@@ -5,12 +5,10 @@ use aside_vm::{
 };
 
 pub(super) fn compile_source(source: &str) -> lowering::Compilation {
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    let analysis = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
+    assert!(analysis.is_ok(), "{source}\n{:?}", analysis.diagnostics);
     lowering::compile(
-        &module,
+        analysis.module().unwrap(),
         &lowering::Linkage::default(),
         &[],
         lowering::Options::default(),

@@ -1,5 +1,4 @@
 use super::*;
-use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
 
 #[test]
 fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
@@ -30,19 +29,7 @@ fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
             add(...values) + supplied[0] + nested[0][0] + rejected
         }
     "#;
-    let analyzed = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
-    assert!(
-        analyzed.diagnostics.is_empty(),
-        "{:?}",
-        analyzed.diagnostics
-    );
-    let compiled = lowering::compile(
-        &analyzed.into_module().unwrap(),
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let package = compiled.program.package();
     let entry = function_id(package, "main");
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
