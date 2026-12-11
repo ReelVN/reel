@@ -661,21 +661,29 @@ fn diagnostic_data(
     diagnostics: &[reel_cli::ReportedDiagnostic],
     code: Option<&str>,
 ) -> Vec<Value> {
+    // A single script may have hundreds of missing paths. Index its UTF-8
+    // line boundaries once, and only for files that produced diagnostics.
+    let mut files = std::collections::HashMap::new();
     diagnostics
         .iter()
         .map(|d| {
-            let input = sources
-                .iter()
-                .find(|input| d.source.as_deref() == input.source_path.as_deref())
-                .unwrap_or(&sources[0]);
-            let mut value =
-                diagnostic_json_with(&d.diagnostic, &SourceMap::new(&input.source), |path| {
-                    sources
-                        .iter()
-                        .find(|source| source.source_path.as_deref() == Some(path))
-                        .map(|source| source.source.as_ref())
-                });
-            value["source"] = json!(input.source_path.as_deref().unwrap_or(path));
+            let (name, map) = files.entry(d.source.as_deref()).or_insert_with(|| {
+                let input = sources
+                    .iter()
+                    .find(|input| d.source.as_deref() == input.source_path.as_deref())
+                    .unwrap_or(&sources[0]);
+                (
+                    input.source_path.as_deref().unwrap_or(path),
+                    SourceMap::new(&input.source),
+                )
+            });
+            let mut value = diagnostic_json_with(&d.diagnostic, map, |path| {
+                sources
+                    .iter()
+                    .find(|source| source.source_path.as_deref() == Some(path))
+                    .map(|source| source.source.as_ref())
+            });
+            value["source"] = json!(name);
             if let Some(code) = code {
                 value["code"] = json!(code);
             }
