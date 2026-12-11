@@ -649,6 +649,7 @@ fn external_texture_programs() -> Vec<(String, Arc<EffectProgram>)> {
 
 /// Every operation is the root of its own graph: dead-code elimination cannot
 /// hide an unsupported spelling or overload from the real shader compilers.
+#[cfg(any(feature = "wgpu", feature = "vita-shader-tests"))]
 fn operation_programs() -> Vec<(String, Arc<EffectProgram>)> {
     let mut programs = Vec::new();
     for ty in [

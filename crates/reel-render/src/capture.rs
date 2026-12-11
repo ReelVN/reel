@@ -145,8 +145,18 @@ mod tests {
         }
         assert_eq!(polls, 8);
     }
+    fn reference_channel(value: u8) -> u8 {
+        let x = f32::from(value) / 255.;
+        let s = if x <= 0.0031308 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1. / 2.4) - 0.055
+        };
+        (s.clamp(0., 1.) * 255.).round() as u8
+    }
+
     #[test]
-    fn worker_conversion_preserves_storage_and_existing_srgb() {
+    fn in_place_conversion_matches_srgb_for_every_byte_and_is_idempotent() {
         let pool = pool();
         let input = (0..=255)
             .flat_map(|i| [i, 255 - i, i ^ 0x55, i])
@@ -157,10 +167,12 @@ mod tests {
         assert_eq!(pixels.encoding, CaptureEncoding::Srgb);
         assert_eq!(pixels.rgba.as_slice().as_ptr(), ptr);
         let mut expected = input;
-        assert!(crate::capture_color::encode_rgba_cancellable(
-            &mut expected,
-            || false
-        ));
+        for pixel in expected.as_chunks_mut::<4>().0 {
+            for value in &mut pixel[..3] {
+                *value = reference_channel(*value);
+            }
+            pixel[3] = 255;
+        }
         assert_eq!(pixels.rgba.as_slice(), expected);
         let unchanged = pixels.into_srgb(|| false).unwrap();
         assert_eq!(unchanged.rgba.as_slice().as_ptr(), ptr);

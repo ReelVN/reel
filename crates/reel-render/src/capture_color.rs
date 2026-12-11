@@ -29,37 +29,3 @@ pub(crate) fn encode_rgba_cancellable(
     }
     true
 }
-
-#[cfg(test)]
-fn encode_rgba(bytes: &mut [u8]) {
-    assert!(encode_rgba_cancellable(bytes, || false));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reference_channel(value: u8) -> u8 {
-        let x = f32::from(value) / 255.;
-        let s = if x <= 0.0031308 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1. / 2.4) - 0.055
-        };
-        (s.clamp(0., 1.) * 255.).round() as u8
-    }
-
-    #[test]
-    fn all_input_values_and_alpha_match_existing_formula() {
-        let mut data: Vec<u8> = (0..=255).flat_map(|i| [i, 255 - i, i ^ 0x55, i]).collect();
-        let mut expected = data.clone();
-        for pixel in expected.as_chunks_mut::<4>().0 {
-            for value in &mut pixel[..3] {
-                *value = reference_channel(*value);
-            }
-            pixel[3] = 255;
-        }
-        encode_rgba(&mut data);
-        assert_eq!(data, expected);
-    }
-}
