@@ -1,11 +1,8 @@
-use reel::types::{ Node, Scope };
-
-/// Return the confirmed option; dismissing the menu leaves the caller's value unchanged.
+/// Return the confirmed option or null when the menu is dismissed.
 fn choose_option(anchor: Node, options: array, selected: int) -> int | null {
-    scope(
-        owner: anchor,
-        body: |menu: Scope| {
-            let panel = popup(offset: 4, on_dismiss: || menu.finish(null));
+    stage.show(
+        anchor,
+        |menu| {
             let rows = list(
                 || options, key: |option| option.id, virtual: true,
                 build: |row| {
@@ -35,13 +32,11 @@ fn choose_option(anchor: Node, options: array, selected: int) -> int | null {
                     control
                 }
             );
-            panel.add(
+            popup(offset: 4, on_dismiss: || menu.finish(null)) {
                 scroll(width: 260, height: 220, background: "#243247") {
                     rows;
-                }
-            );
-            menu.add(anchor, panel);
-            await completion()
+                };
+            }
         }
     )
 }

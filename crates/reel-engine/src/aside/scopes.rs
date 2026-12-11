@@ -107,6 +107,9 @@ aside_host::native_documentation! {
         /// Run `body(scope)` in the current task and return its result. Work created
         /// inside inherits the scope. Leaving the body retires its unfinished activities,
         /// tasks, owned nodes and overrides. `owner` optionally anchors it to a stage node.
+        /// Use `stage.show` for a temporary page that waits for input as soon as it
+        /// appears. Use `scope` to mount several nodes separately or start work
+        /// after mounting.
         "reel::scope";
         /// Show a temporary page under `parent` and return the value passed to
         /// `page.finish(value)`. Call `stage.show` directly, without `await`.
@@ -115,6 +118,8 @@ aside_host::native_documentation! {
         /// node's ordinary input properties to decide whether the page is modal.
         /// Finishing removes the page and retires its scoped work. Removing the
         /// parent cancels the scope. Builder errors propagate to the caller.
+        /// To focus a control or run an entrance animation after mounting, use
+        /// `page.add(parent, node)` inside `scope`, then call `page.wait()` when ready.
         ///
         /// ```aside
         /// fn main() {
@@ -141,7 +146,6 @@ aside_host::native_documentation! {
         ///         game.reading().set_auto(condition: false).pause(false);
         ///         narrator("A page with its own dialogue and history.");
         ///         page.finish("title");
-        ///         await completion();
         ///     });
         ///     if destination != "title" || game.reading() != parent {
         ///         throw "reading page did not restore its parent";
@@ -149,7 +153,7 @@ aside_host::native_documentation! {
         /// }
         /// ```
         "reel::reading";
-        /// Request scope retirement. The first request returns true; repeated requests
+        /// Request scope retirement. The first request returns true. Repeated requests
         /// and calls through an extracted bound method after retirement return false.
         /// The scope handle retires on exit. Cancellation revokes its native region,
         /// nested scopes and owned work, then raises ScopeCancelled outside scope.
@@ -159,7 +163,7 @@ aside_host::native_documentation! {
         /// fn main() {
         ///     let mut cancel = null;
         ///     try {
-        ///         scope(body: |s| { cancel = s.cancel; cancel(); await completion(); });
+        ///         scope(body: |s| { cancel = s.cancel; cancel(); });
         ///     } catch error {
         ///         if error != "ScopeCancelled" { throw; }
         ///     }
@@ -168,7 +172,7 @@ aside_host::native_documentation! {
         /// ```
         "reel::scope::cancel";
         /// End this scope and return `value` from its original call. The first finish
-        /// or cancel request returns true; later requests return false. This call
+        /// or cancel request returns true. Later requests return false. This call
         /// responds before the body, nested scopes and owned work are retired.
         /// Remaining body statements and finally blocks are skipped. Await saves
         /// and exit animations before finishing, or perform them after scope returns.
@@ -177,15 +181,16 @@ aside_host::native_documentation! {
         /// ```aside
         /// fn main() {
         ///     let result = scope(body: |s| {
-        ///         s.finish("continue");
-        ///         await completion();
+        ///         s.spawn(|| s.finish("continue"));
+        ///         s.wait();
         ///     });
         ///     if result != "continue" { throw "scope result"; }
         /// }
         /// ```
         "reel::scope::finish";
-        /// Park the current scope body until a callback finishes or cancels it.
-        /// The original scope call receives the finish result.
+        /// Call `s.wait()` directly in the current scope body to wait for a callback
+        /// to call `s.finish(value)` or `s.cancel()`. The enclosing `scope` call
+        /// receives the value or raises `ScopeCancelled`. The body never resumes.
         "reel::scope::wait";
         /// Start a zero-argument task owned by this scope. Its result is awaitable.
         "reel::scope::spawn";
