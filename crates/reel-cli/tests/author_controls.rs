@@ -1,13 +1,6 @@
 //! Author controls use the same state, geometry and VM tasks from source and ASB.
 #[path = "support/author.rs"]
-mod support;
-use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{
-        VmLimits,
-        source::{CompiledStory, compile_story},
-    },
-};
+pub mod support;
 use reel_player::aside_session::AsideSessionUi;
 use reel_ui::{core::*, dpi::PhysicalPosition, stage::NodeKind};
 use support::*;
@@ -44,25 +37,6 @@ fn main() {
     narrator("Controls must consume their input without advancing this dialogue.");
 }
 "#;
-fn stories(source: &str) -> [CompiledStory; 2] {
-    let checked = reel_cli::check(source, "controls.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    [
-        compile_story(source, "main", 1, "main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ]
-}
-fn driver(story: CompiledStory) -> AsideSessionUi {
-    let mut driver = AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
-        story,
-        "en",
-        VmLimits::default(),
-    )
-    .unwrap();
-    settle(&mut driver);
-    driver
-}
 fn values(driver: &AsideSessionUi) -> (f64, bool, f64) {
     let stage = driver.adapter().stage();
     let value = stage
@@ -119,8 +93,8 @@ fn main() {
     await completion(owner: view);
 }
 "#;
-    for story in stories(source) {
-        let driver = driver(story);
+    for story in standalone_and_asb(source, "controls.aside") {
+        let driver = settled_ui(story);
         let stage = driver.adapter().stage();
         let root = stage.node(stage.root().unwrap()).unwrap();
         let labels = root
@@ -196,8 +170,8 @@ fn main() {
             .unwrap();
         (bar.id, bar.children[0], value)
     };
-    for story in stories(source) {
-        let mut driver = driver(story);
+    for story in standalone_and_asb(source, "controls.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         let (id, child, value) = measure(&driver);
@@ -244,8 +218,8 @@ fn pointer(kind: PointerType, x: f64, down: Option<bool>) -> PointerEvent {
 fn source_and_asb_controls_keep_dragging_and_commit_values_before_callbacks() {
     // The same contract is exercised by distinct mouse and touch contacts.
     for kind in [PointerType::Mouse, PointerType::Touch] {
-        for story in stories(SOURCE) {
-            let mut driver = driver(story);
+        for story in standalone_and_asb(SOURCE, "controls.aside") {
+            let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             present(&mut driver, &mut bridge, root, 1);
             let interaction = driver.ui().session().view().interaction.unwrap().id();
@@ -329,11 +303,6 @@ fn source_and_asb_controls_keep_dragging_and_commit_values_before_callbacks() {
 mod author_bindings {
     //! One source/ASB workflow covers aliasing, transactions and real control input.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
-    use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{core::PointerType, stage::NodeKind};
     use support::*;
 
@@ -382,20 +351,8 @@ fn main() {
 
     #[test]
     fn stable_bindings_drive_controls_from_source_and_asb() {
-        let checked = reel_cli::check(SOURCE, "bindings.aside").unwrap();
-        let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-        for story in [
-            compile_story(SOURCE, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
+        for story in standalone_and_asb(SOURCE, "bindings.aside") {
+            let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             present(&mut driver, &mut bridge, root, 1);
             click_at(&mut driver, &mut bridge, 110., 80.);
@@ -498,10 +455,6 @@ fn main() {
 mod author_control_states {
     //! Input ownership, read-only feedback and authored visuals through the real UI/VM.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{core::*, dpi::PhysicalPosition, input::*, stage::NodeKind};
     use support::*;
@@ -592,20 +545,8 @@ fn main() {
 
     #[test]
     fn source_and_asb_interaction_feedback_survives_presentation_and_cancels_with_ownership() {
-        let checked = reel_cli::check(SOURCE, "control_states.aside").unwrap();
-        let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-        for story in [
-            compile_story(SOURCE, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
+        for story in standalone_and_asb(SOURCE, "control_states.aside") {
+            let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             let mut frame = 0;
             let mut show =
@@ -737,20 +678,8 @@ fn main() {
             "visible: bind(control.pressed)",
             "visible: derive(|| control.pressed)",
         );
-        let checked = reel_cli::check(&source, "derived_controls.aside").unwrap();
-        let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-        for story in [
-            compile_story(&source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
+        for story in standalone_and_asb(&source, "derived_controls.aside") {
+            let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             let mut frame = 1;
             present(&mut driver, &mut bridge, root, frame);
@@ -776,10 +705,6 @@ fn main() {
 mod author_selection {
     //! Shared business values keep author-owned controls exclusive from source and ASB.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{
         core::*,
@@ -821,26 +746,10 @@ fn main() {
 }
 "##;
 
-    fn drivers(source: &str) -> Vec<AsideSessionUi> {
-        let checked = reel_cli::check(source, "selection.aside").unwrap();
-        let bytes = reel_cli::build(&checked, Some("main::main")).unwrap().bytes;
-        [
-            compile_story(source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&bytes).unwrap(),
-        ]
-        .into_iter()
-        .map(|story| {
-            let mut d = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut d);
-            d
-        })
-        .collect()
+    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+        standalone_and_asb(source, "selection.aside")
+            .into_iter()
+            .map(settled_ui)
     }
     fn radio(driver: &AsideSessionUi, label: &str) -> (NodeId, bool, u64) {
         driver
@@ -981,10 +890,6 @@ fn main() {
 mod author_text_area {
     //! Source and actual ASB use the same editor, accepted input and model commits.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{core::*, stage::NodeKind};
     use support::*;
@@ -1012,26 +917,10 @@ fn main() {
 }
 "#;
 
-    fn drivers(source: &str) -> Vec<AsideSessionUi> {
-        let checked = reel_cli::check(source, "text_area.aside").unwrap();
-        let bytes = reel_cli::build(&checked, Some("main::main")).unwrap().bytes;
-        [
-            compile_story(source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&bytes).unwrap(),
-        ]
-        .into_iter()
-        .map(|story| {
-            let mut d = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut d);
-            d
-        })
-        .collect()
+    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+        standalone_and_asb(source, "text_area.aside")
+            .into_iter()
+            .map(settled_ui)
     }
     fn key(key: keyboard::Key, modifiers: keyboard::Modifiers) -> TextEvent {
         TextEvent::Keyboard(keyboard::KeyboardEvent {
@@ -1081,7 +970,7 @@ fn main() {
                 "/../../tests/fixtures/font-weight/400.ttf"
             ))
             .to_vec();
-            let (mut bridge, root) = bridge_with_font(&d, Some(font.into()));
+            let (mut bridge, root) = bridge_with_options(&d, Some(font.into()), None);
             present(&mut d, &mut bridge, root, 1);
             let interaction = d.ui().session().view().interaction.unwrap().id();
             let mut frame = 1;

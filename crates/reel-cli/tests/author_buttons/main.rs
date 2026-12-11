@@ -1,13 +1,10 @@
 //! Source and ASB execute the same interactive scene without a window/GPU adapter.
-use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{SliceBudget, VmLimits, source::CompiledStory},
-};
+use reel_engine::aside::{SliceBudget, source::CompiledStory};
 use reel_player::aside_session::{AsideSessionUi, StoryState};
 use reel_ui::{bridge::PresentationBridge, core::*, dpi::PhysicalPosition, stage::NodeKind};
 
 #[path = "../support/author.rs"]
-mod support;
+pub mod support;
 use support::*;
 
 const SOURCE: &str = include_str!("../fixtures/scripts/author_buttons.aside");
@@ -27,20 +24,8 @@ fn conditional_table_tails_configure_input_from_source_and_asb() {
         }
         stage.replace(stack());
     }"#;
-    let checked = reel_cli::check(source, "conditional-input.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in support::project_and_asb(source, "conditional-input.aside") {
+        let driver = support::settled_ui(story);
         assert_eq!(driver.state(), StoryState::Finished);
     }
 }
@@ -59,20 +44,8 @@ fn source_and_asb_retire_a_batch_of_live_completion_owners() {
             if request.pending {throw "retired owner retained result";}
         }
     }"#;
-    let checked = reel_cli::check(source, "completion-batch.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in support::standalone_and_asb(source, "completion-batch.aside") {
+        let driver = support::settled_ui(story);
         assert_eq!(driver.state(), StoryState::Finished);
     }
 }
@@ -98,20 +71,8 @@ fn bound_class_method_keeps_its_receiver_after_entry_returns() {
                 on_click: counter.click);
         });
     }"#;
-    let checked = reel_cli::check(source, "class-callback.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in support::standalone_and_asb(source, "class-callback.aside") {
+        let mut driver = support::settled_ui(story);
         assert_eq!(driver.state(), StoryState::Running);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
@@ -130,14 +91,7 @@ fn bound_class_method_keeps_its_receiver_after_entry_returns() {
 }
 
 fn run(story: CompiledStory, pointer_type: Option<PointerType>) {
-    let mut driver = AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
-        story,
-        "en",
-        VmLimits::default(),
-    )
-    .unwrap();
-    settle(&mut driver);
+    let mut driver = support::settled_ui(story);
     assert_eq!(
         driver.state(),
         StoryState::Running,
@@ -222,11 +176,8 @@ mod author_exit {
     //! Author shutdown uses the same cleanup path in source and encoded projects.
     use super::support;
 
-    use reel_engine::{
-        Epoch, OwnerLifecycle, Session, SessionId,
-        aside::{SliceBudget, VmLimits, source::compile_story},
-    };
-    use reel_player::{aside_session::AsideSessionUi, story_runtime::StoryRuntime};
+    use reel_engine::{OwnerLifecycle, aside::SliceBudget};
+    use reel_player::story_runtime::StoryRuntime;
 
     #[test]
     fn source_and_asb_exit_from_story_or_waiting_callback_retire_the_session() {
@@ -248,19 +199,8 @@ mod author_exit {
                 throw "main continued after exit";
             }"#
             };
-            let checked = reel_cli::check(source, "main.aside").unwrap();
-            let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-            for story in [
-                compile_story(source, "main", 1, "main").unwrap(),
-                reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-            ] {
-                let mut driver = AsideSessionUi::from_compiled(
-                    Session::new(SessionId(1), Epoch(1)).unwrap(),
-                    story,
-                    "en",
-                    VmLimits::default(),
-                )
-                .unwrap();
+            for story in support::standalone_and_asb(source, "main.aside") {
+                let mut driver = support::session_ui(story);
                 let owner = driver.ui().session().root_owner();
                 if callback {
                     support::settle(&mut driver);
@@ -303,14 +243,12 @@ mod author_pointer {
     //! Source and actual ASB exercise the example through accepted UI input.
     //! Host completion is covered by the engine contract checks; this has no native window.
     use super::support;
-    use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
-    use reel_player::aside_session::AsideSessionUi;
     use reel_ui::stage::NodeKind;
     use support::*;
 
     #[test]
     fn source_and_asb_handle_refusal_and_destination_pointer_input() {
-        let checked = reel_cli::check(
+        for story in support::project_and_asb(
             r#"fn main() {
     game.configure(width: 640, height: 360, fonts: ["fonts/body.ttf"]);
     let status = text("Click Move while using a mouse.", x: 24, y: 24);
@@ -341,21 +279,8 @@ mod author_pointer {
 }
 "#,
             "author_pointer.aside",
-        )
-        .unwrap();
-        let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-        for story in [
-            reel_cli::into_story(checked, "main::main").unwrap(),
-            reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
+        ) {
+            let mut driver = support::settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             present(&mut driver, &mut bridge, root, 1);
             click_at(&mut driver, &mut bridge, 30., 110.);
@@ -379,6 +304,7 @@ mod author_pointer {
 
 mod dynamic_stage {
     //! Real source/ASB editing changes published geometry without replacing its root.
+    use super::support;
     use reel_core::{
         budget::{BudgetCategory, BudgetPool, QueueLimits},
         identity::{FrameId, SurfaceEpoch},
@@ -389,17 +315,11 @@ mod dynamic_stage {
     };
     use reel_player::aside_session::{AsideSessionUi, StoryProgress};
     use reel_ui::{
-        app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
-        bridge::{
-            BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
-        },
-        core::{DefaultProperties, Widget},
-        dpi::PhysicalSize,
-        frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
+        bridge::{NoticeResult, PresentationNotice, PresentationOutcome},
+        frame::{FrameDraw, FrameOp},
         peniko::Brush,
         resources::ResourceSnapshot,
     };
-    use std::sync::Arc;
 
     #[test]
     fn children_compose_owned_subtrees_without_duplicate_mounting() {
@@ -439,12 +359,7 @@ mod dynamic_stage {
         result.add(text("replacement"));
         narrator("cleared");
     }"#;
-        let checked = reel_cli::check(source, "composition.aside").unwrap();
-        let bytes = reel_cli::build(&checked, Some("main::main")).unwrap().bytes;
-        for story in [
-            reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&bytes).unwrap(),
-        ] {
+        for story in support::standalone_and_asb(source, "composition.aside") {
             let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
             let mut vm =
                 reel_engine::aside::SessionVm::load(&session, story.program, VmLimits::default())
@@ -581,40 +496,10 @@ mod dynamic_stage {
     }
     type Fill = ([u8; 4], [f64; 6]);
     fn frames(story: CompiledStory) -> Vec<Vec<Fill>> {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
+        let mut driver = support::session_ui(story);
         wait(&mut driver);
         let node_id = driver.adapter().stage().root();
-        let widget = driver.widget().prepare();
-        let root_id = widget.id();
-        let root = RenderRoot::new(
-            widget,
-            |_| {},
-            RenderRootOptions {
-                default_properties: Arc::new(DefaultProperties::new()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(640, 420),
-                scale_factor: 1.,
-                default_font: None,
-            },
-        );
-        let mut bridge = PresentationBridge::new(
-            root,
-            SurfaceEpoch(1),
-            BridgeLimits {
-                geometry: GeometryLimits { max_bytes: 1 << 20 },
-                max_candidates: 4,
-                max_bridge_bytes: 64 << 10,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .unwrap();
+        let (mut bridge, root_id) = support::bridge(&driver);
         let pool = BudgetPool::new(
             BudgetCategory::CpuOutput,
             QueueLimits {
@@ -635,27 +520,13 @@ mod dynamic_stage {
                 .expect("settled frame");
             let key = recording.key();
 
-            let mut build = FrameBuild::new(
+            let frame = support::build_frame(
                 recording,
                 ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap(),
-                FrameInfo {
-                    logical_size: [640., 420.],
-                    physical_size: [640, 420],
-                },
-                BuildLimits { max_bytes: 8 << 20 },
                 &pool,
-            )
-            .unwrap();
-            while !build
-                .step(StepBudget {
-                    max_commands: 64,
-                    max_units: 8192,
-                    max_bytes: 64 << 10,
-                })
-                .unwrap()
-                .complete
-            {}
-            let frame = build.finish().unwrap();
+                [640, 420],
+                &[],
+            );
             let fills = frame
                 .commands()
                 .iter()

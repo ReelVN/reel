@@ -1,7 +1,6 @@
 //! Real source/ASB, accepted geometry and portable input for keyed author UI.
 #[path = "support/author.rs"]
-mod support;
-use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
+pub mod support;
 use reel_player::aside_session::AsideSessionUi;
 use reel_ui::{input::GamepadButton, stage::NodeKind};
 use support::*;
@@ -32,20 +31,8 @@ fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
             narrator("ready");
         }
     "#;
-    let checked = reel_cli::check(source, "virtual.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "virtual.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
         let mut flush = |driver: &mut AsideSessionUi,
@@ -113,20 +100,8 @@ fn source_and_asb_reorder_preserves_focus_and_reads_the_replacement_record() {
         });
         narrator("waiting");
     }"#;
-    let checked = reel_cli::check(source, "list.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "list.aside") {
+        let mut driver = settled_ui(story);
         let id = driver
             .adapter()
             .stage()
@@ -170,20 +145,8 @@ fn opaque_choice_ids_work_as_list_keys_through_source_and_asb() {
         stage.replace(text(selected));
         narrator("selected");
     }"#;
-    let checked = reel_cli::check(source, "choices.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "choices.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         click_at(&mut driver, &mut bridge, 20., 75.);
@@ -210,20 +173,8 @@ fn keyboard_edges_repeat_and_cancel_while_focused_editors_keep_ime() {
                 on_click: |event| { data.log += "button;"; });
         });
     }"#;
-    let checked = reel_cli::check(source, "keys.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "keys.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         let mut frame = 1;
@@ -362,20 +313,8 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
             text(value:derive(||if data.done{"done"}else{"waiting"}),y:240);
         });narrator("ready");
     }"#;
-    let checked = reel_cli::check(source, "position.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "position.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         for frame in 1..6 {
             present(&mut driver, &mut bridge, root, frame);
@@ -427,24 +366,11 @@ fn virtual_scroll_to_source_and_asb_complete_only_after_real_layout_and_acceptan
 
 #[test]
 fn natural_gallery_example_source_and_asb_measure_only_the_window() {
-    let checked = reel_cli::check(
+    for story in project_and_asb(
         include_str!("fixtures/scripts/author_list_gallery.aside"),
         "natural-gallery.aside",
-    )
-    .unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    ) {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         for frame in 1..5 {
             present(&mut driver, &mut bridge, root, frame);
@@ -477,34 +403,14 @@ fn natural_gallery_example_source_and_asb_measure_only_the_window() {
 mod author_radio_navigation {
     //! Radio keyboard semantics execute through real source/ASB sessions and accepted frames.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{bridge::PresentationBridge, core::*, stage::NodeKind};
     use support::*;
 
-    fn drivers(source: &str) -> Vec<AsideSessionUi> {
-        let checked = reel_cli::check(source, "radio.aside").unwrap();
-        let asb = reel_cli::build(&checked, Some("main::main")).unwrap().bytes;
-        [
-            compile_story(source, "main", 1, "main").unwrap(),
-            reel_player::distribution::decode_story(&asb).unwrap(),
-        ]
-        .into_iter()
-        .map(|story| {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
-            driver
-        })
-        .collect()
+    fn drivers(source: &str) -> impl Iterator<Item = AsideSessionUi> {
+        standalone_and_asb(source, "radio.aside")
+            .into_iter()
+            .map(settled_ui)
     }
 
     fn press(

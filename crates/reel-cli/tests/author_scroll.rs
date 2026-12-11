@@ -1,11 +1,7 @@
 //! Long author menus run through the VM and accepted UI geometry.
 #[path = "support/author.rs"]
-mod support;
-use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{VmLimits, source::compile_story},
-};
-use reel_player::aside_session::AsideSessionUi;
+pub mod support;
+use reel_engine::aside::source::compile_story;
 use reel_ui::{core::*, dpi::PhysicalPosition, input::*, stage::NodeKind};
 use support::*;
 
@@ -57,20 +53,8 @@ fn wheel(y: f64) -> PointerEvent {
 #[test]
 fn source_and_asb_long_choices_scroll_without_activating_the_dragged_button() {
     let source = include_str!("fixtures/scripts/author_scroll.aside");
-    let checked = reel_cli::check(source, "author_scroll.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        compile_story(source, "main", 1, "main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(source, "author_scroll.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         // Starting on a button still permits panning. A drag never chooses it.
@@ -157,14 +141,7 @@ fn main() {
 }
 "#;
     let story = compile_story(source, "main", 1, "main").unwrap();
-    let mut driver = AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
-        story,
-        "en",
-        VmLimits::default(),
-    )
-    .unwrap();
-    settle(&mut driver);
+    let mut driver = settled_ui(story);
     let (mut bridge, root) = bridge(&driver);
     present(&mut driver, &mut bridge, root, 1);
     for i in 0..20 {
@@ -211,14 +188,7 @@ fn scroll_preserves_exclusive_slider_drag_and_rejects_invalid_axis_writes() {
         narrator("drag");
     }"#;
     let story = compile_story(source, "main", 1, "main").unwrap();
-    let mut driver = AsideSessionUi::from_compiled(
-        Session::new(SessionId(1), Epoch(1)).unwrap(),
-        story,
-        "en",
-        VmLimits::default(),
-    )
-    .unwrap();
-    settle(&mut driver);
+    let mut driver = settled_ui(story);
     let (mut bridge, root) = bridge(&driver);
     present(&mut driver, &mut bridge, root, 1);
     driver
@@ -266,20 +236,8 @@ fn custom_nvl_taps_advance_but_pans_preserve_the_current_dialogue() {
         });
         narrator("first"); narrator("second"); narrator("third");
     }"#;
-    let checked = reel_cli::check(source, "nvl_scroll.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        compile_story(source, "main", 1, "main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(source, "nvl_scroll.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         // First tap reveals, second advances, even though no default dialogue widget exists.
@@ -326,10 +284,7 @@ fn custom_nvl_taps_advance_but_pans_preserve_the_current_dialogue() {
 mod author_scroll_composition {
     //! Scroll feedback and captured local dragging work through source and ASB.
     use super::support;
-    use reel_engine::{
-        Epoch, Session, SessionId,
-        aside::{VmLimits, source::compile_story},
-    };
+    use reel_engine::aside::source::compile_story;
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{core::*, dpi::PhysicalPosition, stage::NodeKind};
     use support::*;
@@ -430,14 +385,7 @@ fn main() {
                 compile_story(SOURCE, "main", 1, "main").unwrap(),
                 reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
             ] {
-                let mut driver = AsideSessionUi::from_compiled(
-                    Session::new(SessionId(1), Epoch(1)).unwrap(),
-                    story,
-                    "en",
-                    VmLimits::default(),
-                )
-                .unwrap();
-                settle(&mut driver);
+                let mut driver = settled_ui(story);
                 let (mut bridge, root) = bridge(&driver);
                 let mut frame = 0;
                 flush(&mut driver, &mut bridge, root, &mut frame);
@@ -550,14 +498,7 @@ fn main() {
             compile_story(source, "main", 1, "main").unwrap(),
             reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
         ] {
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
+            let mut driver = settled_ui(story);
             let (mut bridge, root) = bridge(&driver);
             for frame in 1..16 {
                 present(&mut driver, &mut bridge, root, frame);

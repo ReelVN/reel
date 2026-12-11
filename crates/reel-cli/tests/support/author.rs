@@ -1,15 +1,69 @@
-use reel_core::identity::{FrameId, SurfaceEpoch};
-use reel_engine::aside::SliceBudget;
+use reel_core::{
+    budget::{BudgetCategory, BudgetPool, QueueLimits},
+    identity::{FrameId, SurfaceEpoch},
+};
+use reel_engine::{
+    Epoch, Session, SessionId,
+    aside::{
+        SliceBudget, VmLimits,
+        source::{CompiledStory, compile_story},
+    },
+};
 use reel_player::aside_session::{AsideSessionUi, StoryProgress};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{
         BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
+        RecordedSource,
     },
     core::*,
     dpi::{PhysicalPosition, PhysicalSize},
+    frame::{BuildLimits, FrameBuild, FrameInfo, FrameTransition, RenderFrame, StepBudget},
+    resources::ResourceSnapshot,
 };
 use std::sync::Arc;
+
+/// Run the CLI's checked project both in memory and through the package loader.
+#[track_caller]
+pub fn project_and_asb(source: &str, path: &str) -> [CompiledStory; 2] {
+    let checked = reel_cli::check(source, path).unwrap();
+    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
+    [
+        reel_cli::into_story(checked, "main::main").unwrap(),
+        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
+    ]
+}
+
+/// Compare the engine's single-file compiler with a separately built CLI package.
+#[track_caller]
+pub fn standalone_and_asb(source: &str, path: &str) -> [CompiledStory; 2] {
+    let checked = reel_cli::check(source, path).unwrap();
+    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
+    [
+        compile_story(source, "main", 1, "main").unwrap(),
+        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
+    ]
+}
+
+#[track_caller]
+pub fn session_ui(story: CompiledStory) -> AsideSessionUi {
+    AsideSessionUi::from_compiled(
+        Session::new(SessionId(1), Epoch(1)).unwrap(),
+        story,
+        "en",
+        VmLimits::default(),
+    )
+    .unwrap()
+}
+
+#[track_caller]
+pub fn settled_ui(story: CompiledStory) -> AsideSessionUi {
+    let mut driver = session_ui(story);
+    settle(&mut driver);
+    driver
+}
+
+#[track_caller]
 pub fn settle(driver: &mut AsideSessionUi) {
     for _ in 0..100_000 {
         match driver
@@ -37,6 +91,42 @@ pub fn settle(driver: &mut AsideSessionUi) {
     panic!("scene did not suspend");
 }
 
+#[track_caller]
+pub fn build_frame(
+    recording: RecordedSource,
+    resources: ResourceSnapshot,
+    pool: &BudgetPool,
+    size: [u32; 2],
+    transitions: &[FrameTransition],
+) -> RenderFrame {
+    let mut build = FrameBuild::new(
+        recording,
+        resources,
+        FrameInfo {
+            logical_size: size.map(f64::from),
+            physical_size: size,
+        },
+        BuildLimits { max_bytes: 8 << 20 },
+        pool,
+    )
+    .unwrap();
+    build.set_transitions(transitions.to_vec()).unwrap();
+    let mut budget = StepBudget {
+        max_commands: 64,
+        max_units: 8192,
+        max_bytes: 64 << 10,
+    };
+    loop {
+        let progress = build.step(budget).unwrap();
+        if progress.complete {
+            break;
+        }
+        budget.max_units = budget.max_units.max(progress.minimum_units);
+        budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
+    }
+    build.finish().unwrap()
+}
+
 pub fn present(
     driver: &mut AsideSessionUi,
     bridge: &mut PresentationBridge,
@@ -48,11 +138,6 @@ pub fn present(
         return;
     };
     let (drawing, _recording) = if stamp.needs_transition_drawing() {
-        use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
-        use reel_ui::{
-            frame::{BuildLimits, FrameBuild, FrameInfo, StepBudget},
-            resources::ResourceSnapshot,
-        };
         let pool = BudgetPool::new(
             BudgetCategory::CpuOutput,
             QueueLimits {
@@ -74,34 +159,8 @@ pub fn present(
             .game_settings()
             .canvas_size
             .unwrap_or([640, 420]);
-        let mut build = FrameBuild::new(
-            recording,
-            resources,
-            FrameInfo {
-                logical_size: size.map(f64::from),
-                physical_size: size,
-            },
-            BuildLimits { max_bytes: 8 << 20 },
-            &pool,
-        )
-        .unwrap();
-        build
-            .set_transitions(stamp.frame_transitions().to_vec())
-            .unwrap();
-        let mut budget = StepBudget {
-            max_commands: 64,
-            max_units: 8192,
-            max_bytes: 64 << 10,
-        };
-        loop {
-            let progress = build.step(budget).unwrap();
-            if progress.complete {
-                break;
-            }
-            budget.max_units = budget.max_units.max(progress.minimum_units);
-            budget.max_bytes = budget.max_bytes.max(progress.minimum_bytes);
-        }
-        (Some(build.finish().unwrap()), None)
+        let frame = build_frame(recording, resources, &pool, size, stamp.frame_transitions());
+        (Some(frame), None)
     } else {
         (None, Some(recording))
     };
@@ -171,15 +230,23 @@ pub fn click_events(x: f64, y: f64, pointer_type: PointerType) -> [PointerEvent;
 }
 
 pub fn bridge(driver: &AsideSessionUi) -> (PresentationBridge, WidgetId) {
-    bridge_with_font(driver, None)
+    bridge_with_options(driver, None, None)
 }
 
-pub fn bridge_with_font(
+pub fn bridge_with_options(
     driver: &AsideSessionUi,
     font: Option<reel_ui::peniko::Blob<u8>>,
+    canvas: Option<[u32; 2]>,
 ) -> (PresentationBridge, WidgetId) {
     let widget = driver.widget().prepare();
     let root_id = widget.id();
+    let widget = if let Some(size) = canvas {
+        reel_ui::widgets::Canvas::new(widget, size)
+            .prepare()
+            .erased()
+    } else {
+        widget.erased()
+    };
     let root = RenderRoot::new(
         widget,
         |_| {},

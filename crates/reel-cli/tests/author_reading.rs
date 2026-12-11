@@ -1,6 +1,6 @@
 //! Creator-owned history and controls share the runtime's presentation-aware clock.
 #[path = "support/author.rs"]
-mod support;
+pub mod support;
 use reel_engine::{
     Epoch, InteractionView, Session, SessionId,
     aside::{SliceBudget, VmLimits},
@@ -91,19 +91,8 @@ fn sentence_timing_preserves_pauses_and_waits_for_presentation_before_continuing
         say([character("A").line(rich("[speed=0]fast[/speed][next]")),
              character("B").line(rich("[speed=1]slow[/speed]"))]);
     }"#;
-    let checked = reel_cli::check(source, "sentence-timing.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
+    for story in project_and_asb(source, "sentence-timing.aside") {
+        let driver = session_ui(story);
         let mut story = StoryRuntime::new(driver);
         start(&mut story);
         let (mut bridge, root) = bridge(story.driver());
@@ -218,19 +207,8 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
         if choose([{key: "ok", label: "Continue"}]) != "ok" { throw "wrong choice"; }
         narrator("last");
     }"#;
-    let checked = reel_cli::check(source, "reading.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            compiled,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
+    for story in project_and_asb(source, "reading.aside") {
+        let driver = session_ui(story);
         let mut story = StoryRuntime::new(driver);
         start(&mut story);
         let (mut bridge, root) = bridge(story.driver());
@@ -404,15 +382,10 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
         choose([{key: "ok", label: "Continue"}]);
         narrator("last");
     }"#;
-    let checked = reel_cli::check(source, "skip.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for compiled in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
+    for story in project_and_asb(source, "skip.aside") {
         let driver = AsideSessionUi::from_compiled(
             Session::new(SessionId(3), Epoch(1)).unwrap(),
-            compiled,
+            story,
             "en",
             VmLimits::default(),
         )

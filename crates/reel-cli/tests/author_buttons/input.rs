@@ -26,15 +26,8 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
             } else {
                 reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap()
             };
-            let mut driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(1), Epoch(1)).unwrap(),
-                story,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
-            settle(&mut driver);
-            let (mut bridge, root) = bridge_with_font(&driver, Some(font.clone()));
+            let mut driver = settled_ui(story);
+            let (mut bridge, root) = bridge_with_options(&driver, Some(font.clone()), None);
             present(&mut driver, &mut bridge, root, 1);
             if pointer.is_none() {
                 gamepad_press(
@@ -82,20 +75,8 @@ fn rich_links_consume_presented_mouse_touch_and_gamepad_input_without_advancing_
 fn source_and_asb_author_actions_share_keyboard_gamepad_values_and_cancellation() {
     use reel_ui::input::*;
     const INPUT: &str = include_str!("../fixtures/scripts/author_input.aside");
-    let checked = reel_cli::check(INPUT, "author_input.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(INPUT, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(INPUT, "author_input.aside") {
+        let mut driver = settled_ui(story);
         let marker = driver
             .adapter()
             .stage()
@@ -318,20 +299,8 @@ fn source_and_asb_handler_only_replacement_cancels_held_actions_through_old_hand
         }) {result;};
         stage.replace(pad);
     }"#;
-    let checked = reel_cli::check(source, "handler-replacement.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "handler-replacement.aside") {
+        let mut driver = settled_ui(story);
         let result = driver
             .adapter()
             .stage()
@@ -472,20 +441,8 @@ fn main() {
     narrator("input must not advance this dialogue");
 }
 "#;
-    let checked = reel_cli::check(input_source, "input-scope.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(input_source, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(input_source, "input-scope.aside") {
+        let mut driver = settled_ui(story);
         let marker = driver
             .adapter()
             .stage()

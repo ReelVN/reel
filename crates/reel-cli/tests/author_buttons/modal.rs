@@ -4,20 +4,8 @@ use super::*;
 #[test]
 fn source_and_asb_modal_menu_isolates_dialogue_and_restores_keyboard_focus() {
     const MODAL: &str = include_str!("../fixtures/scripts/author_modal.aside");
-    let checked = reel_cli::check(MODAL, "author_modal.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(MODAL, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(MODAL, "author_modal.aside") {
+        let mut driver = settled_ui(story);
         driver.reveal_more(usize::MAX).unwrap();
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
@@ -95,20 +83,8 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
             menu;
         });
     }"#;
-    let checked = reel_cli::check(source, "hud-focus.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_cli::into_story(checked, "main::main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in project_and_asb(source, "hud-focus.aside") {
+        let mut driver = settled_ui(story);
         let marker = driver
             .adapter()
             .stage()
@@ -206,20 +182,8 @@ fn source_and_asb_hud_clicks_preserve_gameplay_focus_through_a_modal() {
 fn source_and_asb_composed_dropdown_confirms_or_cancels_and_restores_its_trigger() {
     use keyboard::NamedKey::*;
     const POPUP: &str = include_str!("../fixtures/scripts/author_popup.aside");
-    let checked = reel_cli::check(POPUP, "author_popup.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_engine::aside::source::compile_story(POPUP, "main", 1, "main").unwrap(),
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(POPUP, "author_popup.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         let mut frame = 0;
         let flush =

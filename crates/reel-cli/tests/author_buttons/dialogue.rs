@@ -4,20 +4,8 @@ use super::*;
 #[test]
 fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
     const STORY: &str = r#"fn main() { narrator("First"); narrator("Second"); }"#;
-    let checked = reel_cli::check(STORY, "gamepad.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(STORY, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(STORY, "gamepad.aside") {
+        let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
         present(&mut driver, &mut bridge, root, 1);
         let first = driver.ui().session().view().interaction.unwrap().id();
@@ -56,19 +44,8 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
     use reel_engine::InteractionView;
     use reel_player::story_runtime::StoryRuntime;
     const DIALOGUE: &str = include_str!("../fixtures/scripts/author_dialogue.aside");
-    let checked = reel_cli::check(DIALOGUE, "author_dialogue.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(DIALOGUE, "main", 1, "main").unwrap(),
-    ] {
-        let driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
+    for story in standalone_and_asb(DIALOGUE, "author_dialogue.aside") {
+        let driver = session_ui(story);
         let mut runtime = StoryRuntime::new(driver);
         let tick = |runtime: &mut StoryRuntime, ns| {
             runtime
@@ -285,20 +262,8 @@ fn dialogue_validation_is_atomic_and_callable_characters_keep_native_boundaries(
             helper(speaker, "after group");
         }
     "#;
-    let checked = reel_cli::check(DIALOGUE, "dialogue-validation.aside").unwrap();
-    let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();
-    for story in [
-        reel_player::distribution::decode_story(&artifact.bytes).unwrap(),
-        reel_engine::aside::source::compile_story(DIALOGUE, "main", 1, "main").unwrap(),
-    ] {
-        let mut driver = AsideSessionUi::from_compiled(
-            Session::new(SessionId(1), Epoch(1)).unwrap(),
-            story,
-            "en",
-            VmLimits::default(),
-        )
-        .unwrap();
-        settle(&mut driver);
+    for story in standalone_and_asb(DIALOGUE, "dialogue-validation.aside") {
+        let mut driver = settled_ui(story);
         let view = driver.ui().session().view();
         assert_eq!(
             view.history.len(),
