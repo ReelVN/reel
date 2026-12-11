@@ -112,10 +112,12 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
     };
     let cache = if let SourceCommand::Dev(args) = &command {
         progress.phase("Checking development cache");
-        let entry = args.entry.as_deref().unwrap_or(reel_cli::project::ENTRY);
-        let cache =
-            reel_cli::development::Cache::probe(&args.project, command.target().as_str(), entry)
-                .ok();
+        let cache = reel_cli::development::Cache::probe(
+            &args.preview.project,
+            command.target().as_str(),
+            &args.preview.entry,
+        )
+        .ok();
         if let Some(cache) = &cache
             && let Some(story) = cache.read()
         {
@@ -143,14 +145,16 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         };
         progress.update(label, event.completed, event.total);
     };
-    let loaded = match &command {
-        SourceCommand::Dev(args) => match args.entry.as_deref() {
-            Some(entry) => {
-                reel_cli::project::load_preview_with_progress(&args.project, entry, &mut report)
-            }
-            None => reel_cli::project::load_with_progress(&args.project, &mut report),
-        },
-        _ => reel_cli::project::load_with_progress(Path::new("."), &mut report),
+    let preview = match &command {
+        SourceCommand::Dev(args) => Some(&args.preview),
+        SourceCommand::Check(args) => Some(&args.preview),
+        SourceCommand::Build(_) | SourceCommand::Export(_) => None,
+    };
+    let loaded = match preview {
+        Some(args) => {
+            reel_cli::project::load_preview_with_progress(&args.project, &args.entry, &mut report)
+        }
+        None => reel_cli::project::load_with_progress(Path::new("."), &mut report),
     };
     let loaded = match loaded {
         Ok(project) => project,
@@ -182,19 +186,12 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         }
     };
     let inputs = loaded.sources();
-    let entry = reel_cli::project::ENTRY;
+    let entry = loaded.entry.as_str();
     progress.phase("Compiling source");
     let compilation = match &command {
         SourceCommand::Check(_) => {
             loaded.check_resource_literals_with_progress(command.target(), &mut report)
         }
-        SourceCommand::Dev(args) => loaded
-            .check_preview_with_progress(
-                command.target(),
-                args.entry.as_deref().unwrap_or(entry),
-                &mut report,
-            )
-            .map(|checked| (checked, Vec::new())),
         _ => loaded
             .check_with_progress(command.target(), &mut report)
             .map(|checked| (checked, Vec::new())),
@@ -228,7 +225,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 print_diagnostics(path, inputs, &warnings, None)?;
                 Vec::new()
             };
-            compilation_report(&checked, None, None, json_format, path, &diagnostics)
+            compilation_report(&checked, None, None, json_format, path, entry, &diagnostics)
         }
         SourceCommand::Build(args) => {
             progress.phase("Building ASB");
@@ -332,6 +329,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 published.cleanup_warning.as_deref(),
                 json_format,
                 path,
+                entry,
                 &[],
             )
         }
@@ -424,7 +422,6 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
         SourceCommand::Dev(args) => {
             progress.phase("Saving development cache");
             let cached = cache.map(|cache| cache.store(&checked));
-            let entry = args.entry.as_deref().unwrap_or(entry);
             match reel_cli::into_story(checked, entry) {
                 Ok(story) => {
                     if let Some(Err(error)) = cached {
@@ -450,6 +447,7 @@ fn compilation_report(
     cleanup_warning: Option<&str>,
     json_format: bool,
     path: &str,
+    entry: &str,
     diagnostics: &[Value],
 ) -> io::Result<u8> {
     if json_format {
@@ -459,6 +457,7 @@ fn compilation_report(
             "executed": false, "runtime_admitted": false, "release_package": false, "diagnostics": diagnostics,
             "encoded_bytes": built.map_or(checked.compilation.program.stats().encoded_bytes, |(a, _)| a.bytecode_bytes),
             "entry": {"kind": "project-initializer", "function_id": checked.compilation.initializer.0},
+            "story_entry": entry,
             "modules": checked.modules.iter().map(|m| json!({"module": m.canonical_path, "source_version": m.source_version})).collect::<Vec<_>>(),
             "limits": package_limits_json(),
             "artifact": built.map(|(a, output)| json!({"path": output.to_str(), "format": "ASB", "major": reel_package::VERSION, "minor": 0,
@@ -467,7 +466,7 @@ fn compilation_report(
                 "atomic_visibility": true, "power_loss_durability": "not_promised", "cleanup_warning": cleanup_warning}))}),
         )?;
     } else {
-        writeln!(io::stdout().lock(), "{path}: check passed")?;
+        writeln!(io::stdout().lock(), "{path}: check passed ({entry})")?;
         if let Some((artifact, output)) = built {
             writeln!(
                 io::stdout().lock(),

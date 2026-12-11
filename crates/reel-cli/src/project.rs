@@ -12,7 +12,7 @@ use std::{
     sync::Mutex,
 };
 
-/// The fixed entry shared by project commands and compiled artifacts.
+/// The default project entry, always used by build and export.
 pub const ENTRY: &str = "main::main";
 
 /// Project directory and its fixed source entry.
@@ -86,6 +86,8 @@ fn find_with(directory: &Path, exists: &dyn Fn(&Path) -> bool) -> Option<Locatio
 }
 
 pub struct Loaded {
+    /// Entry selected when discovering this source graph.
+    pub entry: String,
     /// Source module root, independent of the project's resource/build directory.
     pub root: PathBuf,
     /// Canonical project directory for default outputs and loose resources.
@@ -144,6 +146,7 @@ impl Loaded {
     pub fn assets(&self) -> PathBuf {
         self.project_root.join("resources")
     }
+    /// Compile the loaded modules and validate the selected entry.
     pub fn check(&self) -> Result<Checked, Failure> {
         self.check_with_progress(&ResourceTarget::default(), &mut |_| {})
     }
@@ -153,7 +156,7 @@ impl Loaded {
         target: &ResourceTarget,
         progress: &mut dyn FnMut(aside_compiler::Progress),
     ) -> Result<Checked, Failure> {
-        self.check_preview_with_progress(target, ENTRY, progress)
+        self.check_preview_with_progress(target, &self.entry, progress)
     }
 
     /// Compile the preview's source graph and require its selected entry.
@@ -175,8 +178,11 @@ impl Loaded {
         let resources = target.clone().directory(self.assets());
         let mut checked_paths = std::collections::HashMap::new();
         let mut warnings = Vec::new();
-        let checked =
-            self.check_with_module_check(target, ENTRY, progress, &mut |module, selected| {
+        let checked = self.check_with_module_check(
+            target,
+            &self.entry,
+            progress,
+            &mut |module, selected| {
                 for diagnostic in crate::resource_files::literal_warnings(
                     module,
                     selected,
@@ -189,7 +195,8 @@ impl Loaded {
                         diagnostic,
                     });
                 }
-            })?;
+            },
+        )?;
         Ok((checked, warnings))
     }
 
@@ -226,21 +233,13 @@ pub fn load_with_progress(
     input: &Path,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Loaded, LoadError> {
-    load_project(input, None, progress)
+    load_preview_with_progress(input, ENTRY, progress)
 }
 
 /// Load the project and the selected development entry's module and imports.
 pub fn load_preview_with_progress(
     input: &Path,
     entry: &str,
-    progress: &mut dyn FnMut(aside_compiler::Progress),
-) -> Result<Loaded, LoadError> {
-    load_project(input, Some(entry), progress)
-}
-
-fn load_project(
-    input: &Path,
-    preview: Option<&str>,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Loaded, LoadError> {
     progress(aside_compiler::Progress {
@@ -286,7 +285,7 @@ fn load_project(
     let mut aliases = BTreeMap::from([("game::main".into(), "main".into())]);
     let mut first = Some(source);
     let mut pending = VecDeque::from([(vec!["main".into()], None::<(String, TextRange)>)]);
-    if let Some((module, _)) = preview.and_then(super::artifact::entry_parts)
+    if let Some((module, _)) = super::artifact::entry_parts(entry)
         && !matches!(module, "main" | "game::main")
     {
         let mut path = module.split("::").map(str::to_owned).collect::<Vec<_>>();
@@ -436,6 +435,7 @@ fn load_project(
         total: sources.len(),
     });
     Ok(Loaded {
+        entry: entry.to_owned(),
         root,
         project_root: location.root,
         input,

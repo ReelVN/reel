@@ -242,7 +242,7 @@ fn option_terminator_help_and_duplicate_options() {
     );
     let output = Command::new(env!("CARGO_BIN_EXE_reel"))
         .current_dir(case.dir.path())
-        .args(["check", "--", "--format", "json"])
+        .args(["check", ".", "--", "--format", "json"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));

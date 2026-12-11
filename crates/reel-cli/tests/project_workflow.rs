@@ -118,7 +118,7 @@ fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
             vec!["src/ui/preview.aside"],
             vec!["--module", "library=src"],
         ];
-        if action != "dev" {
+        if matches!(action, "build" | "export") {
             invalid.push(vec!["--entry", "main::main"]);
         }
         for extra in invalid {
@@ -187,12 +187,29 @@ fn dev_entry_executes_and_logs_headlessly() {
         r#"use game::preview::support::marker;
         fn intro() { if log(f"预览章节 {marker()}") != null { throw "log must return null"; } }"#,
     );
+    let entry = "preview::chapters::intro";
+    let check = |name| {
+        command(
+            temporary.path(),
+            &["check", "game project", "--entry", name, "--format", "json"],
+        )
+    };
+    let report = success(check(entry));
+    assert_eq!(report["story_entry"], entry);
+    assert_eq!(report["modules"].as_array().unwrap().len(), 3);
+    assert_eq!(report["executed"], false);
+    let missing = check("preview::chapters::missing");
+    assert_eq!(missing.status.code(), Some(1));
+    let failure: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(failure["stage"], "entry");
+    assert_eq!(
+        failure["diagnostics"][0]["source"],
+        "src/preview/chapters.aside"
+    );
+    assert!(!root.join("build").exists());
     // Fail resource setup after publication of the debug ASB, before launching a window.
     write(root, "resources.toml", "[");
-    let output = command(
-        temporary.path(),
-        &["dev", "game project", "--entry", "preview::chapters::intro"],
-    );
+    let output = command(temporary.path(), &["dev", "game project", "--entry", entry]);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
     assert!(errors.contains("error[resources]"), "{errors}");

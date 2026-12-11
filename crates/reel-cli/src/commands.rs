@@ -65,7 +65,7 @@ pub enum SourceCommand {
     Build(Build),
     /// Export a complete project; Release packages code, text and resources.
     Export(Export),
-    /// Compile and play the current project.
+    /// Compile and play a project.
     Dev(Dev),
 }
 impl SourceCommand {
@@ -100,7 +100,19 @@ impl Format {
 }
 
 #[derive(Args)]
+pub struct Preview {
+    /// Search for the project starting in this directory.
+    #[arg(value_name = "PROJECT_DIR", default_value = ".")]
+    pub project: PathBuf,
+    /// Select a module-level function callable without arguments.
+    #[arg(long, value_name = "MODULE::FUNCTION", default_value = reel_cli::project::ENTRY)]
+    pub entry: String,
+}
+
+#[derive(Args)]
 pub struct Check {
+    #[command(flatten)]
+    pub preview: Preview,
     /// Select the compile-time build target.
     #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
@@ -215,12 +227,8 @@ fn resource_target(value: &str) -> Result<ResourceTarget, String> {
     after_help = "Playback requires the complete Reel tool package, including its platform player."
 )]
 pub struct Dev {
-    /// Search for the project starting in this directory.
-    #[arg(value_name = "PROJECT_DIR", default_value = ".")]
-    pub project: PathBuf,
-    /// Start a zero-argument preview function instead of main::main.
-    #[arg(long, value_name = "MODULE::FUNCTION")]
-    pub entry: Option<String>,
+    #[command(flatten)]
+    pub preview: Preview,
     #[command(flatten)]
     pub playback: Playback,
 }
@@ -356,6 +364,7 @@ mod tests {
             panic!()
         };
         assert_eq!(dev.playback.resource_target, ResourceTarget::default());
-        assert_eq!(dev.project, PathBuf::from("."));
+        assert_eq!(dev.preview.project, PathBuf::from("."));
+        assert_eq!(dev.preview.entry, reel_cli::project::ENTRY);
     }
 }

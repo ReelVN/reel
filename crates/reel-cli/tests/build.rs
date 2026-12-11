@@ -297,7 +297,7 @@ fn explicit_output_rules_and_source_protection() {
         vec!["build", "other.aside", "--format", "json"],
         vec!["build", "--output", "bad.rpk", "--format", "json"],
         vec!["build", "--output", "missing/out.asb", "--format", "json"],
-        vec!["check", "--entry", "main::main", "--format", "json"],
+        vec!["build", "--entry", "main::main", "--format", "json"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_reel"))
             .current_dir(case.dir.path())
