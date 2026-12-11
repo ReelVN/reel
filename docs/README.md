@@ -14,6 +14,7 @@ For engine changes, start with the contract that governs the behavior you plan t
 | [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md) | Instruction encoding, linkage, and runtime validation |
 | [Reel package format](../crates/reel-package/FORMAT.md) | ASB sections, resource indices, and loading |
 | [Developer tools](../crates/reel-dev/README.md) | Repository checks, debugging, and performance capture |
-| [Browser preview](../crates/reel-web/README.md) | Building and embedding the WebGPU player |
+| [Web player](../crates/reel-web/README.md) | Exporting, previewing and embedding WebGPU games |
+| [Android player](../crates/reel-android/README.md) | Building the runtime, exporting APKs and signing |
 
 Editor hover and signature help read the English `///` documentation beside Rust declarations. Contribution rules are in [AGENTS.md](../AGENTS.md).

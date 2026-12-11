@@ -13,7 +13,7 @@ Reel 是面向视觉小说和 2D 叙事游戏的跨平台引擎，使用内置�
 - 在同一棵舞台树上组合自定义对白、界面、动画和特效。
 - 支持竖排文字、振假名注音和内联翻译。
 - 将剧情状态存到命名检查点，读档时用当前 UI 代码重建场景。
-- 在 Windows、macOS 或 Linux 上开发，导出桌面版或独立 PS Vita 安装包。浏览器预览使用 WebGPU。
+- 在 Windows、macOS 或 Linux 上开发，可导出到桌面、PS Vita、Android 和支持 WebGPU 的浏览器。
 
 ## 开始创作
 
@@ -32,6 +32,26 @@ reel dev
 
 在项目目录内运行 `reel build --release`，把脚本编译到 `build/release/game.asb`。要把游戏和资源一起分发，请使用 `reel export --release`。这两条命令都以 `main::main` 为入口。各平台的打包要求见[发行指南](https://reelvn.com/zh/docs/resources-export)。
 
+## Web 和 Android
+
+在项目目录运行 `reel export --release -t web`，再用 `reel serve` 本地试玩。发布时把整个 `dist/web/release/` 目录上传到 HTTPS 静态站点。首版一次下载全部游戏数据，编译包和资源卷合计上限为 256 MiB。音频格式取决于浏览器，暂不支持视频。
+
+Android 导出需要 JDK 和 Android SDK。在 `distribution.toml` 中设置应用 ID 和标题。下面的 Web 配置可选，用于在同一站点区分不同游戏的存档。
+
+```toml
+[web]
+id = "org.example.lasttrain"
+title = "The Last Train"
+
+[android]
+id = "org.example.lasttrain"
+title = "The Last Train"
+version = "1.0"
+version_code = 1
+```
+
+运行 `reel export --release -t android`，得到 `dist/android/release/game-unsigned.apk`。工具包自带 ARM64 播放器，安装前需自行签名。详见 [Android 构建与签名](crates/reel-android/README.md)和 [Web 部署](crates/reel-web/README.md)。
+
 ## 从源码构建
 
 在仓库根目录运行以下命令。Rust 版本由 [rust-toolchain.toml](rust-toolchain.toml) 指定。
@@ -46,7 +66,7 @@ cargo build --locked --release -p reel-cli --features window
 
 - [引擎文档](docs/README.zh.md) — 架构、Aside 与 Rust 宿主接口
 - [开发工具](crates/reel-dev/README.md) — 仓库检查、调试与性能采集（英文）
-- [浏览器预览](crates/reel-web/README.md) — WebGPU 播放器构建与嵌入（英文）
+- [Web 播放器](crates/reel-web/README.md) — WebGPU 播放器构建与嵌入（英文）
 - [贡献规则](AGENTS.md)（英文）与[更新历史](CHANGELOG.zh.md)
 
 下列两条命令分别运行工作区的所有测试目标和 Rust 文档示例。

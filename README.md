@@ -13,7 +13,7 @@ Reel is a cross-platform engine for visual novels and 2D narrative games. Author
 - Compose custom dialogue, UI, animation, and effects on a single stage tree.
 - Support vertical text, ruby annotations, and inline translations.
 - Save story state at named checkpoints and rebuild UI on load.
-- Develop on Windows, macOS, or Linux. Export desktop or standalone PS Vita releases and preview scenes in a WebGPU browser.
+- Develop on Windows, macOS, or Linux. Export to desktop, PS Vita, Android, and WebGPU browsers.
 
 ## Start a project
 
@@ -32,6 +32,26 @@ From the parent directory, run `reel check MyGame` or `reel dev MyGame`. To try 
 
 Inside the project, `reel build --release` compiles the scripts into `build/release/game.asb`. Use `reel export --release` to distribute the game with its assets. Both commands use `main::main`. The [release guide](https://reelvn.com/en/docs/resources-export) covers platform requirements.
 
+## Web and Android
+
+In the project directory, run `reel export --release -t web` and then `reel serve` to play locally. Upload the entire `dist/web/release/` directory to a static HTTPS host. The first version downloads the game at startup and limits the combined package and archives to 256 MiB. Audio formats depend on the browser. Video is unsupported on Web.
+
+Android exports require a JDK and the Android SDK. Set the application ID and title in `distribution.toml`. The optional Web settings below separate saves for games on the same site.
+
+```toml
+[web]
+id = "org.example.lasttrain"
+title = "The Last Train"
+
+[android]
+id = "org.example.lasttrain"
+title = "The Last Train"
+version = "1.0"
+version_code = 1
+```
+
+Run `reel export --release -t android` to produce `dist/android/release/game-unsigned.apk`. The tool bundle includes the ARM64 player. Sign the APK before installing. See [Android setup and signing](crates/reel-android/README.md) and [Web deployment](crates/reel-web/README.md).
+
 ## Build from source
 
 Run the build from the repository root with the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
@@ -46,7 +66,7 @@ This builds `reel`, `reel-lsp`, and the desktop player `reel-game`.
 
 - [Engine documentation](docs/README.md) — architecture, Aside, and the Rust host interface
 - [Developer tools](crates/reel-dev/README.md) — repository checks, debugging, and performance capture
-- [Browser preview](crates/reel-web/README.md) — building and embedding the WebGPU player
+- [Web player](crates/reel-web/README.md) — building and embedding the WebGPU player
 - [Contribution rules](AGENTS.md) and [Changelog](CHANGELOG.md)
 
 Run all workspace test targets and the Rust documentation examples separately.
