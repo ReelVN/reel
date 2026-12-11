@@ -57,8 +57,8 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 - **依赖隔离**：Aside 仅依赖语言与 Rust 基础库，窗口和 GPU 类型留在平台适配器。`reel-ui` 向后端输出拥有数据与资源租约的可移植帧，生产代码保持 `unsafe_code = "forbid"`。源码运行与编译后的 ASB 包共用同一套宿主注册与准入检查。
 - **UI 线程所有权** — 宿主 UI 线程通过扁平的 `tree_arena` 独占控件树。跨线程传递的帧和已呈现的几何信息各自持有所需数据。`reel-player::hal` 定义宿主生命周期与显示控制契约，`reel-render`、`reel-media` 和 `reel-storage` 分别维护各自的设备契约。`reel-player::distribution` 打开 ASB、文本池、语言索引与资源根并交给共享会话。
 - **网页预览**：`reel-web` 以 `web` 目标编译 `src/main.aside`，将生成的 WGSL 着色器与网页提供的资源挂载到共享舞台与渲染流水线，同时在 Web Worker 中独立运行 `aside-lsp` 与 `reel-editor`。
-- **Web 发行** — 浏览器播放器用 WebGPU 运行已编译的工程。ASB 和配套的 RTP/RPK 从同一游戏目录加载，复用桌面端的包校验、翻译目录选择和 WGSL 后端。首版浏览器加载器限制解压前的包数据总量为 256 MiB。关闭页面时取消未完成的加载。同源游戏通过各自的存储键隔离存档，存储错误返回给脚本。
-- **Android 发行** — NativeActivity 把共用的 winit 和 WGPU 播放器接入 Android 事件循环。平台适配器管理原生句柄、触控和渲染表面的挂起。启动前将包内游戏文件复制到应用私有存储。更新时保留独立的存档目录。入口库只暴露 Activity 所需的 ABI 符号。
+- **Web 发行** — 浏览器播放器用 WebGPU 运行已编译的工程。ASB 和配套的 RTP/RPK 从同一游戏目录加载，复用桌面端的包校验、翻译目录选择和 WGSL 后端。首版浏览器加载器限制解压前的包数据总量为 256 MiB。关闭页面时取消未完成的加载。同源游戏通过各自的存储键隔离存档，存储错误返回给脚本。音频由浏览器解码，遵循用户交互后才能播放的限制。首次发布不支持浏览器视频播放。
+- **Android 发行** — 每个 NativeActivity 用自己的 Android 事件循环驱动共享播放器和 WGPU 渲染器。Activity 销毁时结束循环，允许同一进程再次启动。平台适配器管理原生句柄、触控和渲染表面的挂起。启动前将包内游戏文件复制到应用私有存储。更新时保留独立的存档目录。入口库只暴露 Activity 所需的 ABI 符号。
 - **借用实现**：在单一工作区 crate 内维护并保留原许可证与来源记录（UI 来自 Masonry，文字来自 Parley，混音来自 Kira，语法树来自 Rowan）；通用算法采用锁定的 Rust 依赖（`taffy`、`harfrust`、`icu`、`symphonia`、`lyon`、`wgpu`）。
 
 ## 3. 执行、等待与调度
@@ -171,11 +171,12 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 | `reel export --release -t vita --runtime PATH` | 在 `dist/vita/<TITLE_ID>/` 生成 VPK 和 `data/<TITLE_ID>/`。请提供已编译的 Vita SELF 文件或含 `eboot.bin` 的目录。 |
 | `reel export --release -t vita --data-only` | 将游戏数据导出到 `dist/vita/release/`，不包含播放器和 VPK。 |
 | `reel export --release -t web` | 在 `dist/web/release/` 生成静态站点，包含编译后的游戏、JavaScript 和 WebAssembly。通过 HTTPS 或 localhost 提供。 |
+| `reel serve [DIRECTORY]` | 在本机预览 Web 发行目录，默认使用 `dist/web/release/`，仅监听回环地址。 |
 | `reel export --release -t android` | 在 `dist/android/release/` 生成包含原生播放器和已编译游戏的未签名 APK。安装前需要签名。 |
 
 桌面发行包使用 `distribution.toml` 的 `[desktop]` 设置应用标识、图标和标题。为其他桌面操作系统导出时，须指定 `--runtime PATH` 或 `--data-only`。打包 Vita VPK 时，须在 `[vita]` 中设置 `title_id`、`title` 和 `version`。实机播放器从 `ux0:/data/reel/games/<TITLE_ID>/` 读取数据。文件布局见 [Reel 发行包格式](../crates/reel-package/FORMAT.md)。
 
-Web 和 Android 以所选目标确定 `build.target`、资源覆盖和转换规则。播放器从工具包或 `--runtime PATH` 读取。缺少播放器时会报错，避免误用桌面程序。`--data-only` 跳过平台封装，导出相同的游戏数据。当前不生成原生 iOS 安装包。
+Web 和 Android 以所选目标确定 `build.target`、资源覆盖和转换规则。播放器从工具包或 `--runtime PATH` 读取。缺少播放器时会报错，避免误用桌面程序。`--data-only` 跳过平台封装，导出相同的游戏数据。
 
 编辑器和 `reel check` 根据解析后的宿主函数和参数识别资源路径字面量。缺少文件时，警告会标在对应的路径上，包括 `image_skin` 的各个状态和 `audio.queue` 的音源。运行时计算出的路径不在检查范围内。
 

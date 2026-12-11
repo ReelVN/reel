@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 /// Conventional code-package filename placed beside an exported platform player.
 pub const MAIN_PACKAGE: &str = "game.asb";
+/// Maximum combined size of the ASB and encoded archives held by the Web loader.
+pub const WEB_PACKAGE_BYTES: usize = 256 << 20;
 /// Reserved text-archive entry containing the original bytecode text pool.
 pub const TEXT_POOL_ENTRY: &str = "__reel/text.pool";
 
