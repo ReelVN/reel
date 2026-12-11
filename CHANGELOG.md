@@ -4,6 +4,11 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `reel init` creates a playable project with a branching story, a font, and its license. Existing files are never overwritten.
+- `reel check` takes the same project directory and `--entry` as `reel dev`. Check a chapter before launching the player. JSON reports include the selected `story_entry`.
+- Open a temporary page with `stage.show`. Return an unattached node from the builder and call `page.finish(value)` to close the page and return the result. Use `scope` when you need to control mounting and waiting separately.
+- Diagnostics underline misspelled argument names and offer an editor fix when there is one clear match. Type errors highlight the supplied value.
+- `reel check` and the editor check file paths in `image_skin` states and `audio.queue`. The editor also completes these paths.
 - `saves.copy` verifies compressed data before replacing a save. A truncated stream, checksum failure, or decompressed size above the configured limit leaves the previous backup intact.
 - Fix typing and deletion after replacing an entire text buffer. Edits that invalidate an IME composition range or split a UTF-8 character at its endpoints now end composition safely.
 - Handle key releases during IME composition in web previews. A secondary touch leaving the canvas or losing capture no longer interrupts the primary gesture.

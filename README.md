@@ -17,14 +17,18 @@ Reel is a cross-platform engine for visual novels and 2D narrative games. Author
 
 ## Start a project
 
-Create a project with the [quickstart](https://reelvn.com/en/docs/quickstart). Run these commands from the project directory containing `src/main.aside`.
+[Install the tool bundle](https://reelvn.com/en/docs/quickstart), then create, check, and play a short story with two endings.
 
 ```sh
+reel init MyGame
+cd MyGame
 reel check
 reel dev
 ```
 
-`reel check` reports source diagnostics. `reel dev` starts the preview at `main`. To preview a function called `demo` in the same file, run `reel dev --entry main::demo`. The function must be callable without arguments.
+Open `src/main.aside`. Edit the dialogue and choices in `main` and the layout in `setup`. The sample includes Atkinson Hyperlegible and its license. For scripts such as Chinese, put a font that covers the characters in `resources/fonts/` and update the font list in `game.configure`.
+
+For an existing project, run `reel check MyGame` or `reel dev MyGame`. Append `--entry main::demo` to either command to check or preview a function named `demo` in `src/main.aside`. The function must be callable without arguments.
 
 `reel build --release` compiles the scripts into `build/release/game.asb`. Use `reel export --release` to distribute the game with its assets. The [release guide](https://reelvn.com/en/docs/resources-export) covers platform requirements.
 
