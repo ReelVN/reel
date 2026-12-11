@@ -76,12 +76,9 @@ jobs:
           & $reel --version
           & (Join-Path $binaries "reel-lsp$suffix") --version
 
-          Push-Location crates/reel-cli/tests/fixtures/projects/function_values
-          try {
-            & $reel check
-          } finally {
-            Pop-Location
-          }
+          $project = Join-Path $env:RUNNER_TEMP 'Reel Starter'
+          & $reel init $project
+          & $reel check $project --entry main::main
 
           ./.github/scripts/package-desktop.ps1 -BinaryDirectory $binaries -Archive "target/desktop-release/$env:ARCHIVE"
 
