@@ -374,30 +374,41 @@ impl Workspace {
     }
     pub fn open(&mut self, uri: Uri, version: i32, text: String) -> Result<(), String> {
         let key = source_key(&uri);
-        let analysis_size = self
-            .documents
-            .get(&key)
-            .map_or(0, |document| document.analysis_size);
-        let cached = self
-            .documents
-            .get(&key)
+        self.set_document(key, uri, version, text)
+    }
+
+    fn set_document(
+        &mut self,
+        key: String,
+        uri: Uri,
+        version: i32,
+        text: String,
+    ) -> Result<(), String> {
+        let current = self.documents.get(&key);
+        let analysis_size = current.map_or(0, |document| document.analysis_size);
+        let cached = current
             .map(|document| &document.source)
             .or_else(|| self.disk_sources.peek(&key));
-        let unchanged = cached.is_some_and(|source| source.text.as_ref() == text);
-        let source = if let Some(cached) = cached.filter(|_| unchanged) {
-            Source {
-                uri: uri.clone(),
+        let source = if let Some(cached) = cached.filter(|source| source.text.as_ref() == text) {
+            if cached.version == Some(version) && cached.uri == uri {
+                return Ok(());
+            }
+            let source = Source {
+                uri,
                 version: Some(version),
                 ..cached.clone()
-            }
-        } else {
-            Source::new(uri.clone(), text.into(), Some(version))?
-        };
-        if unchanged {
+            };
             self.refresh_sources(&key, &source);
+            if let Some(document) = self.documents.get_mut(&key) {
+                document.source = source;
+                return Ok(());
+            }
+            source
         } else {
+            let source = Source::new(uri, text.into(), Some(version))?;
             self.invalidate_key(&key);
-        }
+            source
+        };
         self.documents.insert(
             key,
             Document {
@@ -409,8 +420,8 @@ impl Workspace {
         Ok(())
     }
 
-    // Opening an unchanged imported file changes its protocol URI and version,
-    // while retaining compiler identities and the shared semantic project.
+    // Update protocol metadata in every shared view without rebuilding the
+    // semantic project when an open or edit leaves the source unchanged.
     fn refresh_sources(&mut self, key: &str, source: &Source) {
         let mut refreshed = BTreeMap::new();
         for document in self.documents.values_mut() {
@@ -460,7 +471,7 @@ impl Workspace {
         {
             return Ok(false);
         }
-        let mut text = document.source.text.to_string();
+        let mut text = std::borrow::Cow::Borrowed(document.source.text.as_ref());
         for (number, change) in changes.into_iter().enumerate() {
             if let Some(range) = change.range {
                 let updated_index;
@@ -479,22 +490,12 @@ impl Workspace {
                 if start > end {
                     return Err("change range is reversed".into());
                 }
-                text.replace_range(start..end, &change.text);
+                text.to_mut().replace_range(start..end, &change.text);
             } else {
-                text = change.text;
+                text = std::borrow::Cow::Owned(change.text);
             }
         }
-        let source = Source::new(uri.clone(), text.into(), Some(version))?;
-        let analysis_size = document.analysis_size;
-        self.invalidate_key(&key);
-        self.documents.insert(
-            key,
-            Document {
-                source,
-                snapshot: None,
-                analysis_size,
-            },
-        );
+        self.set_document(key, uri.clone(), version, text.into_owned())?;
         Ok(true)
     }
     pub fn close(&mut self, uri: &Uri) {
@@ -1343,6 +1344,26 @@ mod import_tests {
                 vec![TextDocumentContentChangeEvent {
                     range: None,
                     range_length: None,
+                    text: helper_text.into(),
+                }],
+                Encoding::Utf16,
+            )
+            .unwrap();
+        let unchanged = workspace.snapshot(&helper).unwrap();
+        assert!(Arc::ptr_eq(&first.project, &unchanged.project));
+        assert_eq!(unchanged.source().version, Some(8));
+        assert_eq!(
+            workspace.snapshot(&main).unwrap().sources["game::helper"].version,
+            Some(8)
+        );
+        assert_eq!(workspace.analyses, 1);
+        workspace
+            .change(
+                &helper,
+                9,
+                vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
                     text: "pub fn read() -> string { \"changed\" }".into(),
                 }],
                 Encoding::Utf16,
@@ -1358,7 +1379,7 @@ mod import_tests {
             "one rebuilt graph serves both buffers"
         );
         assert!(Arc::ptr_eq(&caller.project, &leaf.project));
-        assert_eq!(caller.sources["game::helper"].version, Some(8));
+        assert_eq!(caller.sources["game::helper"].version, Some(9));
         assert!(
             workspace
                 .diagnostics(&main, Encoding::Utf16)

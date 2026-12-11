@@ -151,6 +151,64 @@ fn source_schema_preserves_precise_types_defaults_and_definition_ranges() {
 }
 
 #[test]
+fn native_bytes_signatures_survive_source_analysis_and_linking() {
+    use aside_compiler::{AnalysisOptions, analyze_module, semantic::NoModules};
+    use aside_host::source::{Api, Declaration};
+
+    let contract = NativeContract {
+        symbol: "sample::echo".into(),
+        abi_version: 1,
+        parameters: vec![aside_host::NativeParameter {
+            name: "input".into(),
+            ty: bc::BuiltinType::Bytes,
+            default: None,
+        }],
+        rest: None,
+        result: bc::BuiltinType::Bytes,
+        effects: bc::Effects(0),
+        required_capabilities: vec![],
+        read_only_leaf: None,
+        standard_derived_commit: false,
+    };
+    let api = Api {
+        functions: vec![Declaration::native(&contract, "Return the input bytes.")],
+        ..Default::default()
+    };
+    assert!(
+        api.documents("sample").documents[0]
+            .text
+            .contains("fn echo(input: Bytes) -> Bytes;")
+    );
+    let options = AnalysisOptions {
+        hosts: vec![contract.external()],
+        ..Default::default()
+    };
+    let module = analyze_module(
+        "fn main(input: Bytes) -> Bytes { echo(input) }",
+        &options,
+        &mut NoModules,
+    )
+    .unwrap()
+    .into_module()
+    .unwrap();
+    aside_host::lower(&module, &[contract], &[], &[], &[], Default::default()).unwrap();
+    for source in [
+        r#"fn main() { echo("text") }"#,
+        "fn main(input: Bytes) -> string { echo(input) }",
+    ] {
+        let analysis = analyze_module(source, &options, &mut NoModules).unwrap();
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == aside_compiler::DiagnosticCode::TypeMismatch),
+            "{source}: {:?}",
+            analysis.diagnostics
+        );
+    }
+}
+
+#[test]
 fn declaration_documents_preserve_bound_and_inherited_identities() {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Api, Declaration, Member, NamedType, named, type_name};

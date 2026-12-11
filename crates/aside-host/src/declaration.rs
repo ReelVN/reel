@@ -33,19 +33,21 @@ impl std::fmt::Display for DeclarationError {
     }
 }
 impl std::error::Error for DeclarationError {}
-/// Host-owned metadata, supplied independently of the package being admitted.
-/// No package Signature/TypeId/FunctionId can be imported as a trust assertion.
-/// Parameter defaults reference shared immutable bytecode constants. Runtime
-/// admission verifies these values against the same independent declarations.
-/// Dependent script defaults retain their ordinary lexical function semantics.
+/// A fixed native parameter with an optional literal default.
+/// Native defaults share immutable bytecode constants across calls.
 #[derive(Clone, Debug)]
 pub struct NativeParameter {
     pub name: String,
     pub ty: BuiltinType,
     pub default: Option<bc::Const>,
 }
+
+/// The host's independent description of a native function.
+/// During loading the VM compares the compiled signature, defaults, effects,
+/// and capabilities against this declaration.
 #[derive(Clone, Debug)]
 pub struct NativeContract {
+    /// Fully qualified name such as `sample::add`.
     pub symbol: String,
     pub abi_version: u32,
     pub parameters: Vec<NativeParameter>,
@@ -62,11 +64,14 @@ pub struct NativeContract {
 }
 
 impl NativeContract {
+    /// Identify this function by module, exported name, and ABI version.
     pub fn reference(&self) -> SymbolReference {
         reference(self)
     }
+    /// Project the runtime contract into a signature for source analysis.
     pub fn external(&self) -> ExternalSymbol {
         let reference = self.reference();
+        let pure = self.effects.0 & (Effects::HOST | Effects::WAIT | Effects::WRITE) == 0;
         ExternalSymbol::function(
             reference.export.as_ref().unwrap(),
             ExternalSignature {
@@ -96,12 +101,8 @@ impl NativeContract {
                 } else {
                     CallEffect::MayWait
                 },
-                init_safe: Some(
-                    self.effects.0 & (Effects::HOST | Effects::WAIT | Effects::WRITE) == 0,
-                ),
-                derived_safe: Some(
-                    self.effects.0 & (Effects::HOST | Effects::WAIT | Effects::WRITE) == 0,
-                ),
+                init_safe: Some(pure),
+                derived_safe: Some(pure),
             },
         )
         .with_reference(reference)
@@ -242,12 +243,15 @@ fn default_value(
     }
     Ok(default)
 }
+
+/// Map a runtime type to the source type used by the compiler and editor.
 pub fn hint(ty: &bc::BuiltinType) -> TypeHint {
     match ty {
         bc::BuiltinType::Any => TypeHint::Any,
         bc::BuiltinType::Bool => TypeHint::Bool,
         bc::BuiltinType::Null => TypeHint::Null,
         bc::BuiltinType::String => TypeHint::String,
+        bc::BuiltinType::Bytes => TypeHint::Named("Bytes".into()),
         bc::BuiltinType::Array => TypeHint::Array,
         bc::BuiltinType::Int => TypeHint::Int,
         bc::BuiltinType::Float => TypeHint::Float,
@@ -257,9 +261,14 @@ pub fn hint(ty: &bc::BuiltinType) -> TypeHint {
         bc::BuiltinType::Generator => TypeHint::Generator,
         bc::BuiltinType::PropertyRef => TypeHint::Named("Binding".into()),
         bc::BuiltinType::Tuple => TypeHint::Named("tuple".into()),
-        _ => TypeHint::Any,
+        bc::BuiltinType::Class
+        | bc::BuiltinType::Instance
+        | bc::BuiltinType::Thread
+        | bc::BuiltinType::WeakRef => TypeHint::Any,
     }
 }
+
+/// Split a fully qualified native symbol into its module and export.
 pub fn reference(contract: &NativeContract) -> SymbolReference {
     let (module, export) = contract.symbol.rsplit_once("::").unwrap();
     SymbolReference {

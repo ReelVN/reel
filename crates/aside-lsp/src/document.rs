@@ -23,13 +23,6 @@ impl DocumentAnalysis {
 
     /// Replace the document. Unchanged text retains its parsed and analyzed state.
     pub fn set_source(&mut self, source: String) -> Result<(), String> {
-        if self
-            .workspace
-            .open_source(&self.uri)
-            .is_ok_and(|current| current.text.as_ref() == source)
-        {
-            return Ok(());
-        }
         self.workspace.open(self.uri.clone(), 1, source)
     }
 
