@@ -86,23 +86,9 @@ fn main() {
     42
 }
 "#;
-    let analysis = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
-    assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
-    let compiled = lowering::compile(
-        &analysis.into_module().unwrap(),
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let package = compiled.program.package();
-    let entry = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|function| package.symbols[function.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let entry = function_id(package, "main");
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     for serialized in [false, true] {
         let program = if serialized {
@@ -110,17 +96,7 @@ fn main() {
         } else {
             compiled.program.clone()
         };
-        let mut vm = Vm::load(
-            program,
-            bc::RuntimeSupport::default(),
-            VmLimits::default(),
-            SessionEpoch(1),
-        )
-        .unwrap();
-        let init = vm
-            .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-            .unwrap();
-        finish(&mut vm, init, false);
+        let mut vm = load_initialized(program, compiled.entry, false);
         let task = vm
             .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();

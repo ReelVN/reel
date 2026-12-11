@@ -1,4 +1,5 @@
 use super::*;
+use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
 
 #[test]
 fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
@@ -43,26 +44,10 @@ fn typed_arrays_construct_in_context_and_enforce_alias_writes() {
     )
     .unwrap();
     let package = compiled.program.package();
-    let entry = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|f| package.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let entry = function_id(package, "main");
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    let mut vm = Vm::load(
-        program,
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    assert!(finish(&mut vm, init, true).same_bits(Value::NULL));
+    let mut vm = load_initialized(program, compiled.entry, true);
     let main = vm
         .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();

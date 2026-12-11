@@ -20,26 +20,9 @@ fn numeric_patterns_compare_constants_directly_in_a_packed_program() {
                 + choose(-9223372036854775808, false) + choose("7", false)
         }
     "#;
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let package = compiled.program.package();
-    let function = |name: &str| {
-        package
-            .functions
-            .iter()
-            .position(|function| package.symbols[function.name.index()] == name)
-            .unwrap()
-    };
-    let choose = &package.functions[function("choose")];
+    let choose = &package.functions[function_id(package, "choose").index()];
     assert_eq!(
         choose
             .code
@@ -49,20 +32,10 @@ fn numeric_patterns_compare_constants_directly_in_a_packed_program() {
             .count(),
         6
     );
-    let main = bc::FunctionId(function("main") as u32);
+    let main = function_id(package, "main");
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    let mut vm = Vm::load(
-        program,
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, init, false);
+    let mut vm = load_initialized(program, compiled.entry, false);
     let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();

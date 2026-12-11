@@ -2,44 +2,8 @@
 use super::*;
 
 #[test]
-fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
-    let text = "中文🙂".repeat(1100);
-    let long_text = format!(
-        r#"fn main() {{
-        let mut value = "{text}";
-        value += value;
-        if value == "{text}{text}" {{ 42 }} else {{ 0 }}
-    }}"#
-    );
-    let long_sum = format!("fn main() {{ {} }}", vec!["1"; 256].join("+"));
-    let long_members = format!(
-        "fn main() {{ let x={{next:null,result:42}}; x.next=x; x{}.result + x?.next{}.result }}",
-        ".next".repeat(256),
-        ".next".repeat(255)
-    );
-    let nested_children = format!(
-        "fn main(node) {{ fn wrap(children=[]) {{ children[0] }} let out={}node;{} if out==node {{42}} else {{0}} }}",
-        "wrap() {".repeat(24),
-        "};".repeat(24)
-    );
-    let fragment = "中文🙂".repeat(100);
-    let interpolations: Vec<_> = [1, 32, 128]
-        .map(|parts| {
-            format!(
-                "fn main() {{ let fragment=\"{fragment}\"; let value=f\"{}\"; if value==\"{}\" {{42}} else {{0}} }}",
-                "{fragment}".repeat(parts), fragment.repeat(parts),
-            )
-        })
-        .into();
-    let mut cases = vec![
-        (
-            r#"class Ordering {fn compare(self,a,b){a-b}}
-                fn main(){let values=[3,1,2];values.sort(compare:Ordering().compare);
-                if values[0]!=1 || values[1]!=2 || values[2]!=3 {throw "callable comparator";}
-                let mut rejected=false;try {values.sort(compare:Ordering());} catch error {rejected=true;}
-                if !rejected {throw "instance without a callable adapter";}42}"#,
-            42,
-        ),
+fn sequence_search_mapping_and_records() {
+    for (source, expected) in [
         (
             r#"fn main() {
                 let record = {name:"Ada"};
@@ -175,6 +139,14 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             }"#,
             42,
         ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn patterns_guards_and_enum_payloads() {
+    for (source, expected) in [
         (
             r#"fn main() {
                 let mut calls=0; let mut guards=0;
@@ -321,18 +293,14 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             }"#,
             42,
         ),
-        (
-            r#"fn main(node) {
-                fn children(children=[]){children}
-                let nodes=children() {
-                    match "a" {"a"=>node, _=>null};
-                    match 2 {1=>null, 2=>{node; node;}, _=>null};
-                    match true {true=>match null {null=>node, _=>null}, _=>null};
-                };
-                if nodes.len()==4 && nodes[0]==node && nodes[3]==node {42} else {0}
-            }"#,
-            42,
-        ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn named_spreads_and_builtin_argument_binding() {
+    for (source, expected) in [
         (
             r#"fn main() {
                 fn render(a, b=20, children=[]) { a+b+children.len() }
@@ -398,6 +366,14 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             }"#,
             42,
         ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn unicode_operations_and_invalid_arguments() {
+    for (source, expected) in [
         (
             r#"fn main() {
             let s="A中🙂é\0";
@@ -470,10 +446,20 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             try {dynamic.starts_with("A",prefix:"A");} catch e {caught+=1;}
             try {dynamic.find(null);} catch e {caught+=1;}
             try {dynamic.contains(1);} catch e {caught+=1;}
-            if caught==15 && s=="A中🙂é\0" {42} else {0}
+            let split = unknown(s.split);
+            try { split(null); } catch e { caught+=1; }
+            if caught==16 && s=="A中🙂é\0" {42} else {0}
         }"#,
             42,
         ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn collection_mutation_spreads_and_tuple_contracts() {
+    for (source, expected) in [
         (
             r#"fn main() {
             let shared={n:1}; let a=[shared,2,3]; let alias=a;
@@ -553,14 +539,14 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             "fn main() { let a=(((1,\"x\"),),true); if a is (((int,string),),bool) && !(a is (((int,int),),bool)) && !((1,2,3) is (int,int)) && ((1,2) is (null|(int,int))) && (() is ()) {42} else {0} }",
             42,
         ),
-        (long_text.as_str(), 42),
-        (long_sum.as_str(), 256),
-        (long_members.as_str(), 84),
-        (nested_children.as_str(), 42),
-        (
-            "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }",
-            523776,
-        ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn ranges_tables_and_control_flow() {
+    for (source, expected) in [
         (
             "fn main() { let mut total=0; for i in 9223372036854775806..=9223372036854775807 { total+=1; } total }",
             2,
@@ -673,6 +659,53 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             }"#,
             42,
         ),
+    ] {
+        assert_source_result(source, expected);
+    }
+}
+
+#[test]
+fn long_strings_and_expression_chains() {
+    let text = "中文🙂".repeat(1100);
+    let long_text = format!(
+        r#"fn main() {{
+        let mut value = "{text}";
+        value += value;
+        if value == "{text}{text}" {{ 42 }} else {{ 0 }}
+    }}"#
+    );
+    let long_sum = format!("fn main() {{ {} }}", vec!["1"; 256].join("+"));
+    let long_members = format!(
+        "fn main() {{ let x={{next:null,result:42}}; x.next=x; x{}.result + x?.next{}.result }}",
+        ".next".repeat(256),
+        ".next".repeat(255)
+    );
+    assert_source_result(&long_text, 42);
+    assert_source_result(&long_sum, 256);
+    assert_source_result(&long_members, 84);
+}
+
+#[test]
+fn trailing_children_collect_composable_hosts_in_order() {
+    let nested_children = format!(
+        "fn main(node) {{ fn wrap(children=[]) {{ children[0] }} let out={}node;{} if out==node {{42}} else {{0}} }}",
+        "wrap() {".repeat(24),
+        "};".repeat(24)
+    );
+    for (source, expected) in [
+        (nested_children.as_str(), 42),
+        (
+            r#"fn main(node) {
+                fn children(children=[]){children}
+                let nodes=children() {
+                    match "a" {"a"=>node, _=>null};
+                    match 2 {1=>null, 2=>{node; node;}, _=>null};
+                    match true {true=>match null {null=>node, _=>null}, _=>null};
+                };
+                if nodes.len()==4 && nodes[0]==node && nodes[3]==node {42} else {0}
+            }"#,
+            42,
+        ),
         (
             r#"fn main(node) {
             fn collect(children=[]) { children }
@@ -692,18 +725,77 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
         }"#,
             17,
         ),
-    ];
-    cases.extend(interpolations.iter().map(|source| (source.as_str(), 42)));
+    ] {
+        with_source_vm(source, |vm, entry, tiny| {
+            let heap = vm.heap_mut();
+            let fields = heap.alloc_table().unwrap();
+            let name = heap.alloc_string("x").unwrap();
+            heap.table_store(fields, 0, name, Value::int(0)).unwrap();
+            let node = heap.alloc_composable_host(fields, &[], None).unwrap();
+            let task = vm
+                .start(entry, &[node], RootOwner(1), bc::Context::Ordinary)
+                .unwrap();
+            assert_eq!(
+                finish(vm, task, tiny).as_int(),
+                Some(expected),
+                "{source}, tiny={tiny}"
+            );
+        });
+    }
+}
+
+#[test]
+fn range_iteration_keeps_the_cursor_inline() {
+    let source = "fn main() { let mut total=0; for i in 0..1024 { total+=i; } total }";
+    with_source_vm(source, |vm, entry, tiny| {
+        let task = vm
+            .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+            .unwrap();
+        let before = vm.heap().stats().chunk_allocations;
+        assert_eq!(finish(vm, task, tiny).as_int(), Some(523776));
+        assert_eq!(vm.heap().stats().chunk_allocations, before);
+    });
+}
+
+#[test]
+fn interpolation_allocates_only_the_final_payload() {
+    let fragment = "中文🙂".repeat(100);
+    for parts in [1, 32, 128] {
+        let source = format!(
+            "fn main() {{ let fragment=\"{fragment}\"; let value=f\"{}\"; if value==\"{}\" {{42}} else {{0}} }}",
+            "{fragment}".repeat(parts),
+            fragment.repeat(parts),
+        );
+        let bytes = parts * fragment.len();
+        with_source_vm(&source, |vm, entry, tiny| {
+            let task = vm
+                .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
+                .unwrap();
+            let before = vm.heap().stats().chunk_allocations;
+            assert_eq!(finish(vm, task, tiny).as_int(), Some(42));
+            let chunks = vm.heap().stats().chunk_allocations - before;
+            assert_eq!(
+                chunks,
+                bytes.div_ceil(aside_vm::BYTE_CHUNK_LEN) as u64,
+                "parts={parts}, tiny={tiny}"
+            );
+        });
+    }
+}
+
+#[test]
+fn unicode_slices_cross_byte_chunk_boundaries() {
     // Every UTF-8 scalar width crosses the heap's byte-chunk boundary; the
     // standard library supplies the expected byte/scalar slices independently.
-    let text_cases: Vec<_> = (1021..=1025).map(|padding| {
+    for padding in 1021..=1025 {
         let text = format!("{}中🙂é👩‍🚀{}", "x".repeat(padding), "尾".repeat(700));
         let head: String = text.chars().take(padding + 6).collect();
         let tail: String = text.chars().skip(padding + 3).collect();
         let slice: String = text.chars().skip(padding).take(8).collect();
         let without_head = text.strip_prefix(&head).unwrap();
         let without_tail = text.strip_suffix(&tail).unwrap();
-        format!(r#"fn main() {{
+        let source = format!(
+            r#"fn main() {{
             let s="{text}";
             if match s {{"{text}x"=>0, "{text}"=>42, _=>0}} !=42 {{throw "long match";}}
             if s.byte_len()!={} || s.scalar_count()!={} {{throw "long count";}}
@@ -718,13 +810,22 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             let joined=" · ".join(parts);
             if joined.byte_len()!=s.byte_len()*32+4*31 || joined.scalar_count()!=s.scalar_count()*32+3*31 {{throw "long join";}}
             42
-        }}"#, text.len(), text.chars().count(), padding+8, padding+slice.len())
-    }).collect();
-    cases.extend(text_cases.iter().map(|source| (source.as_str(), 42)));
+        }}"#,
+            text.len(),
+            text.chars().count(),
+            padding + 8,
+            padding + slice.len()
+        );
+        assert_source_result(&source, 42);
+    }
+}
+
+#[test]
+fn literal_search_split_and_replace_match_rust_strings() {
     let long_separator = format!("{}b", "a".repeat(1030));
     let repetitive = format!("{}b尾{}b", "a".repeat(4100), "a".repeat(1030));
     let crossing = format!("{}中文🙂尾中文🙂", "x".repeat(1023));
-    let split_cases: Vec<_> = [
+    for (text, separator) in [
         ("characters/sayori.chr", "/"),
         ("/a//b/", "/"),
         ("aaaaa", "aa"),
@@ -735,9 +836,7 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
         (crossing.as_str(), "中文🙂"),
         (repetitive.as_str(), "b"),
         (repetitive.as_str(), long_separator.as_str()),
-    ]
-    .into_iter()
-    .map(|(text, separator)| {
+    ] {
         let expected: Vec<_> = text.split(separator).collect();
         let first = text.find(separator);
         let scalar_index = first.map_or_else(
@@ -750,7 +849,7 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             .map(|(i, value)| format!("parts[{i}]!={value:?}"))
             .collect::<Vec<_>>()
             .join(" || ");
-        format!(
+        let source = format!(
             r#"fn main() {{
             let source = {text:?};
             let split=source.split;
@@ -762,30 +861,25 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
                 throw "substring result";
             }}
             parts.append("mutable result");
-            let mut rejected=false;
-            fn unknown(value){{value}}
-            let dynamic=unknown(split);
-            try {{dynamic(null);}} catch error {{rejected=true;}}
-            if rejected {{42}} else {{0}}
+            42
         }}"#,
-            expected.len(), first.is_some()
-        )
-    })
-    .collect();
-    cases.extend(split_cases.iter().map(|source| (source.as_str(), 42)));
+            expected.len(),
+            first.is_some()
+        );
+        assert_source_result(&source, 42);
+    }
+
     let long_replacement = "界".repeat(900);
-    let replace_cases: Vec<_> = [
+    for (text, pattern, replacement) in [
         ("aaaaa", "aa", "中"),
         ("", "", "🙂"),
         ("中🙂é", "", "|"),
         ("abc", "longer", ""),
         (crossing.as_str(), "中文🙂", long_replacement.as_str()),
         (repetitive.as_str(), long_separator.as_str(), "替"),
-    ]
-    .into_iter()
-    .map(|(text, pattern, replacement)| {
+    ] {
         let expected = text.replace(pattern, replacement);
-        format!(
+        let source = format!(
             r#"fn main() {{
             let substitute = {text:?}.replace;
             if substitute(pattern: {pattern:?}, replacement: {replacement:?}) != {expected:?} {{
@@ -793,47 +887,7 @@ fn source_contracts_survive_codec_tiny_slices_and_interleaved_gc() {
             }}
             42
         }}"#
-        )
-    })
-    .collect();
-    cases.extend(replace_cases.iter().map(|source| (source.as_str(), 42)));
-    for (source, expected) in cases {
-        with_source_vm(source, |vm, entry, tiny| {
-            let mut arguments = Vec::new();
-            if source.contains("main(node)") {
-                let heap = vm.heap_mut();
-                let fields = heap.alloc_table().unwrap();
-                let name = heap.alloc_string("x").unwrap();
-                heap.table_store(fields, 0, name, Value::int(0)).unwrap();
-                let node = heap.alloc_composable_host(fields, &[], None).unwrap();
-                arguments.push(node);
-            }
-            let task = vm
-                .start(entry, &arguments, RootOwner(1), bc::Context::Ordinary)
-                .unwrap();
-            let allocations_before = vm.heap().stats().chunk_allocations;
-            assert_eq!(
-                finish(vm, task, tiny).as_int(),
-                Some(expected),
-                "{source}, tiny={tiny}"
-            );
-            if source.contains("for i in 0..1024") {
-                assert_eq!(
-                    vm.heap().stats().chunk_allocations - allocations_before,
-                    0,
-                    "range and cursor fit inline; iteration allocates no payload blocks"
-                );
-            }
-            if source.contains("let fragment=") {
-                let bytes = source.matches("{fragment}").count() * fragment.len();
-                let chunks = vm.heap().stats().chunk_allocations - allocations_before;
-                assert_eq!(
-                    chunks,
-                    bytes.div_ceil(aside_vm::BYTE_CHUNK_LEN) as u64,
-                    "interpolation allocates only its final payload, with no copied prefixes"
-                );
-                println!("interpolation bytes={bytes} payload_chunks={chunks} tiny={tiny}");
-            }
-        });
+        );
+        assert_source_result(&source, 42);
     }
 }

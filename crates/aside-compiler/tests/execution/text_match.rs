@@ -22,23 +22,9 @@ fn typed_short_text_patterns_keep_order_in_a_packed_program() {
                 + choose("01234567890123456789012345678901234567890123456789012345678901234567890123456789", false)
         }
     "#;
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let package = compiled.program.package();
-    let choose = package
-        .functions
-        .iter()
-        .find(|function| package.symbols[function.name.index()] == "choose")
-        .unwrap();
+    let choose = &package.functions[function_id(package, "choose").index()];
     let count = |opcode: bc::Opcode| {
         choose
             .code
@@ -49,29 +35,13 @@ fn typed_short_text_patterns_keep_order_in_a_packed_program() {
     };
     assert_eq!(count(bc::Opcode::Is), 8);
     assert_eq!(count(bc::Opcode::Eq), 1);
-    let main = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|function| package.symbols[function.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let main = function_id(package, "main");
     let mut release = package.clone();
     let pool = bc::externalize_text(&mut release).unwrap();
     let bytes = bc::encode(&release, bc::Limits::default()).unwrap();
     let program =
         bc::VerifiedProgram::decode_with_text_pool(&bytes, bc::Limits::default(), pool).unwrap();
-    let mut vm = Vm::load(
-        program,
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, init, false);
+    let mut vm = load_initialized(program, compiled.entry, false);
     let task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();

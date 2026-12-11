@@ -1,112 +1,21 @@
 //! Source/B01/VM sorting contracts, including suspended work and ordinary callbacks.
-use aside_compiler::{AnalysisOptions, analyze_module, lowering, semantic::NoModules};
+use super::*;
 use aside_vm::{
-    GcBudget, GcPhase, RootKind, RootOwner, SessionEpoch, Value, bytecode as bc,
-    executor::*,
+    RootKind,
     snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot},
 };
 
-fn compile(source: &str) -> lowering::Compilation {
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
-    lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap()
-}
-
 fn load(source: &str) -> Vm {
-    let compiled = compile(source);
+    let compiled = compile_source(source);
     let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-    let mut vm = Vm::load(
-        bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap(),
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let task = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, task, false);
-    vm
+    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
+    load_initialized(program, compiled.entry, false)
 }
 
 fn start(vm: &mut Vm, name: &str, args: &[Value]) -> TaskId {
-    let p = vm.program().package();
-    let id = bc::FunctionId(
-        p.functions
-            .iter()
-            .position(|f| p.symbols[f.name.index()] == name)
-            .unwrap() as u32,
-    );
+    let id = function_id(vm.program().package(), name);
     vm.start(id, args, RootOwner(1), bc::Context::Ordinary)
         .unwrap()
-}
-
-fn tiny_budget() -> SliceBudget {
-    SliceBudget {
-        instructions: 1,
-        work: 1,
-        allocation_bytes: 0,
-        deadline_ns: None,
-    }
-}
-
-fn collect(vm: &mut Vm) {
-    if vm.heap().phase() == GcPhase::Idle {
-        vm.begin_collection().unwrap();
-    }
-    vm.gc_step(GcBudget {
-        units: 1,
-        ..Default::default()
-    })
-    .unwrap();
-}
-
-fn next(vm: &mut Vm, task: TaskId, tiny: bool) -> RunOutcome {
-    let mut budget = if tiny {
-        tiny_budget()
-    } else {
-        SliceBudget::default()
-    };
-    for _ in 0..1_000_000 {
-        let result = vm.run_slice(task, budget, || 0).unwrap();
-        if tiny {
-            collect(vm);
-        }
-        match result {
-            RunOutcome::BudgetYield(usage) => {
-                if tiny {
-                    budget.work = usage.required_work.max(1);
-                    budget.allocation_bytes = usage.required_allocation;
-                } else {
-                    budget.work = budget.work.max(usage.required_work);
-                    budget.allocation_bytes =
-                        budget.allocation_bytes.max(usage.required_allocation);
-                }
-            }
-            _ => return result,
-        }
-    }
-    panic!("sort must make progress");
-}
-
-fn finish(vm: &mut Vm, task: TaskId, tiny: bool) -> Value {
-    match next(vm, task, tiny) {
-        RunOutcome::Returned(id) => {
-            let value = vm.delivery_value(id).unwrap();
-            vm.discard_delivery(id).unwrap();
-            value
-        }
-        RunOutcome::Fault(id) => panic!("sort fault: {:?}", vm.delivery_fault(id)),
-        other => panic!("sort outcome: {other:?}"),
-    }
 }
 
 #[test]
@@ -137,13 +46,14 @@ fn default_order_stability_callbacks_and_atomic_failures_survive_small_slices_an
             let mut caught = 0;
             try {{ source.sort(|a, b| {{ throw "compare"; }}); }} catch e {{ if e == "compare" {{ caught += 1; }} }}
             try {{ source.sort(|a, b| true); }} catch e {{ caught += 1; }}
+            try {{ source.sort(compare: ByKey()); }} catch e {{ caught += 1; }}
             try {{ source.sort(42); }} catch e {{ caught += 1; }}
-            if caught != 3 || source[0] != 3 || source[1] != 2 || source[2] != 1 {{ throw "failed copy published"; }}
+            if caught != 4 || source[0] != 3 || source[1] != 2 || source[2] != 1 {{ throw "failed copy published"; }}
             try {{ source.sort(|a, b| {{ source[1] = 99; a - b }}); }} catch e {{ caught += 1; }}
-            if caught != 4 || source[0] != 3 || source[1] != 99 || source[2] != 1 {{ throw "concurrent write overwritten"; }}
+            if caught != 5 || source[0] != 3 || source[1] != 99 || source[2] != 1 {{ throw "concurrent write overwritten"; }}
             let mixed = [2, "1"];
             try {{ mixed.sort(); }} catch e {{ caught += 1; }}
-            if caught != 5 || mixed[0] != 2 || mixed[1] != "1" {{ throw "invalid default"; }}
+            if caught != 6 || mixed[0] != 2 || mixed[1] != "1" {{ throw "invalid default"; }}
             42
         }}
     "#
@@ -183,7 +93,7 @@ fn snapshots_at_every_execution_boundary_preserve_collection_callbacks() {
     let mut budget = tiny_budget();
     for epoch in 2..10_000 {
         let result = vm.run_slice(task, budget, || 0).unwrap();
-        collect(&mut vm);
+        collect_step(&mut vm);
         if let RunOutcome::BudgetYield(usage) = result {
             budget.work = usage.required_work.max(1);
             budget.allocation_bytes = usage.required_allocation;
@@ -258,7 +168,7 @@ fn cancellation_and_other_tasks_cannot_publish_partial_collections() {
             let mutate = start(&mut vm, "mutate", &[]);
             finish(&mut vm, mutate, true);
         }
-        let RunOutcome::Fault(id) = next(&mut vm, task, true) else {
+        let RunOutcome::Fault(id) = run_to_outcome(&mut vm, task, true) else {
             panic!("collection scan must fault");
         };
         assert_eq!(
@@ -315,7 +225,7 @@ fn native_comparators_share_call_binding_and_cannot_wait() {
         fn awaiting(request) { values.sort(|a, b| { await request; a - b }); }
         fn unchanged() { values[0] == 3 && values[1] == 1 && values[2] == 2 }
     "#;
-    let compiled = compile(source);
+    let compiled = compile_source(source);
     let mut package = compiled.program.to_unpacked().unwrap();
     let any = bc::TypeId(
         package
@@ -419,7 +329,7 @@ fn native_comparators_share_call_binding_and_cannot_wait() {
         );
         let mut calls = 0;
         loop {
-            match next(&mut vm, task, true) {
+            match run_to_outcome(&mut vm, task, true) {
                 RunOutcome::HostCall(ticket) => {
                     assert_ne!(mode, 2, "await is prohibited before adapter dispatch");
                     calls += 1;

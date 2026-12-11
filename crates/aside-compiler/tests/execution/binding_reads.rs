@@ -91,56 +91,20 @@ fn immutable_member_receivers_survive_snapshot_at_every_small_slice() {
         fn fetch(receiver) { receiver.sample() }
         fn main() { fetch(Reading()) }
     "#;
-    let module = analyze_module(source, &AnalysisOptions::default(), &mut NoModules)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    let compiled =
-        lowering::compile(&module, &Default::default(), &[], Default::default()).unwrap();
+    let compiled = compile_source(source);
     let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-    let main = bc::FunctionId(
-        compiled
-            .program
-            .package()
-            .functions
-            .iter()
-            .position(|function| {
-                compiled.program.package().symbols[function.name.index()] == "main"
-            })
-            .unwrap() as u32,
-    );
-    let mut vm = Vm::load(
-        bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap(),
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let init = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, init, false);
+    let main = function_id(compiled.program.package(), "main");
+    let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
+    let mut vm = load_initialized(program, compiled.entry, false);
     let mut task = vm
         .start(main, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
     let registry = SnapshotRegistry::default();
-    let mut budget = SliceBudget {
-        instructions: 1,
-        work: 1,
-        allocation_bytes: 0,
-        deadline_ns: None,
-    };
+    let mut budget = tiny_budget();
     let mut member_yields = 0;
     for epoch in 2..2000 {
         let outcome = vm.run_slice(task, budget, || 0).unwrap();
-        if vm.heap().phase() == GcPhase::Idle {
-            vm.begin_collection().unwrap();
-        }
-        vm.gc_step(GcBudget {
-            units: 1,
-            ..Default::default()
-        })
-        .unwrap();
+        collect_step(&mut vm);
         if let RunOutcome::BudgetYield(usage) = outcome {
             budget.work = usage.required_work.max(1);
             budget.allocation_bytes = usage.required_allocation;

@@ -30,37 +30,12 @@ fn optional_record_checks_absence_distinct_from_present_null() {
             view.count + rejected
         }
     "#;
-    let analysis = analyze_module(source, &AnalysisOptions::default(), &mut NoModules).unwrap();
-    assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
-    let module = analysis.into_module().unwrap();
-    let compiled = lowering::compile(
-        &module,
-        &lowering::Linkage::default(),
-        &[],
-        lowering::Options::default(),
-    )
-    .unwrap();
+    let compiled = compile_source(source);
     let package = compiled.program.package();
-    let entry = bc::FunctionId(
-        package
-            .functions
-            .iter()
-            .position(|f| package.symbols[f.name.index()] == "main")
-            .unwrap() as u32,
-    );
+    let entry = function_id(package, "main");
     let bytes = bc::encode(package, bc::Limits::default()).unwrap();
     let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-    let mut vm = Vm::load(
-        program,
-        bc::RuntimeSupport::default(),
-        VmLimits::default(),
-        SessionEpoch(1),
-    )
-    .unwrap();
-    let task = vm
-        .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
-        .unwrap();
-    finish(&mut vm, task, false);
+    let mut vm = load_initialized(program, compiled.entry, false);
     let task = vm
         .start(entry, &[], RootOwner(1), bc::Context::Ordinary)
         .unwrap();
