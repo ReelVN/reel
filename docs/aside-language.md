@@ -145,8 +145,9 @@ fn panel(title, children = []) {
 
 ## 11. Tasks, Awaitables, and cancellation
 
-- Ordinary functions run on resumable `Task` stacks and may `await` any host `Awaitable` (`NotAwaitable` otherwise). Even settled awaitables yield across a scheduling boundary; completions deliver in registration order, and producer faults wrap with `AwaitedFault` linking both call stacks.
-- Hosts bind Awaitables to single-parameter `WAIT` natives. Cancelling a task or revoking an owner hard-stops inner tasks (skipping script `finally` blocks) while hosts release owned resources idempotently. Scoped cancellation barriers cancel an inner region and deliver `ScopeCancelled` at the outer boundary.
+- Ordinary functions run on resumable `Task` stacks and may `await` any host `Awaitable` (`NotAwaitable` otherwise). Even when the result is ready, `await` yields across a scheduling boundary. Completions arrive in registration order. A producer fault at `await` links both call stacks through `AwaitedFault`.
+- Hosts bind Awaitables to single-parameter `WAIT` natives. Hard cancellation skips script `finally` blocks in the cancelled frames. The host releases owned resources and must tolerate repeated cleanup requests.
+- A host can end just the inner frames of a callback. `Vm::finish_host_callback` resumes the native continuation with the supplied value. `Vm::cancel_host_callback` reports cancellation to the native continuation. The host decides how the enclosing call handles that cancellation.
 
 ## 12. Iteration and generators
 
@@ -158,17 +159,18 @@ fn panel(title, children = []) {
 
 - `try { ... } catch err { ... } finally { ... }` runs `finally` on normal exit, `return`, `break`, `continue`, or exception. `finally` runs in `NoWait` and cannot `return` or branch out; a fault in `finally` replaces the pending exit while chaining the prior exit as its cause.
 - `throw;` rethrows the active catch envelope preserving original stack and identity; `throw value;` creates a new fault linked to the active catch. GC runs no script finalizers; external resources use explicit owners and idempotent close handles. Hosts may end an active callback region cleanly via `finish_host_callback`.
-- Synchronous host reentries (defaults, module init, constructors, `derive`, `finally`, `children`) run in `NoWait` under bounded `invoke_sync` limits.
+- Parameter defaults, module initialization, constructors, `derive`, `finally`, and trailing `children` blocks prohibit waiting. These `NoWait` restrictions still allow the VM to yield at a slice budget limit.
 
 ## 14. VM and resumable host calls
 
 `Value` is a 16-byte tagged representation keeping 64-bit `int`, `float`, and generational object handles inline.
 
-`Vm::run_slice` advances within instruction, work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. Host calls receive a borrowed ticket and respond with:
+`Vm::run_slice` advances within instruction, work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. A `HostCall` gives the host a `HostTicket` to pass to `Vm::respond` with one of the following responses.
+
 - `Ready(value)` — publish return value immediately.
 - `Pending(wait)` — suspend the task stack until external completion.
-- `CallScript` — push a script callback onto the same task with inherited effect/wait restrictions and resume the native continuation with `ScriptExit::Returned` or `ScriptExit::Fault`.
-- `Continue` — yield a resumable native phase to the next budget slice.
+- `CallScript` — run a script callback on the same task with inherited effect and wait restrictions. The native continuation receives `NativeInput::CallbackReturned`, `NativeInput::CallbackFault`, or `NativeInput::CallbackCancelled`.
+- `Continue` — save the native continuation and resume it with `NativeInput::Continue`.
 - `Error` / `ForwardFault` — raise or propagate a fault.
 
 Trusted pure natives may register as read-only leaf computations executing inside VM slices, and standard zero-argument derivations may commit synchronously at frame boundaries under the same budget accounting.
@@ -178,7 +180,7 @@ Trusted pure natives may register as read-only leaf computations executing insid
 Hosts integrate through registered natives, observable properties, nominal types, and `Awaitable` contracts; see [Host SDK](aside-host.md) for Rust macros (`#[native]`, `#[aside(rest)]`, `#[aside(context)]`, `#[derive(Properties)]`), `bind_native`/`bind_callable`, and `HostPropertyValidator`.
 
 - `HostPropertyValidator` validates proposed updates synchronously before commit; validation failures become catchable language errors while keeping prior values intact. Accessing a retired host object raises `InvalidState`.
-- Host resource values declare restoration contracts (`Serializable`, `Rebuildable`, `InterruptedOnRestore`, or `Unsupported`). Standard libraries live in [aside-std](../crates/aside-std/src/lib.rs).
+- For VM snapshots, register host property validators with `SnapshotRegistry`. The snapshot identifies each validator by its declared name and version. Restoration requires a matching registration. Standard libraries live in [aside-std](../crates/aside-std/src/lib.rs).
 
 ## 16. Budgets, collection, and sliced algorithms
 
@@ -198,7 +200,11 @@ Immutable string constants (`Utf8` or externalized `Text{offset, len}` via `Veri
 
 `aside-compiler` lowers multi-file projects into versioned bytecode packages containing format/language/ABI versions, constants, symbols, modules, functions, source maps, and capabilities, verifying all indices, jumps, registers, regions, signatures, defaults, and capabilities before admission.
 
-Flat expression and postfix chains use explicit worklists and bounded recursion limits. The lossless CST (`aside-syntax`) drives both the idempotent 4-space/100-column formatter and `aside-lsp` (diagnostics, semantic tokens, hover, completion, signature help, outline, quick fixes, go-to-definition, and find-references over unsaved buffers). Diagnostics report stable codes, UTF-8 byte spans, display lines/columns, and call stacks.
+Flat expression and postfix chains use explicit worklists and bounded recursion limits. The lossless syntax tree (`aside-syntax`) drives the formatter and `aside-lsp`.
+
+- The formatter uses four-space indentation and a target width of 100 columns. A trailing comma in a multiline array keeps one item per line.
+- `aside-lsp` provides diagnostics, semantic tokens, hover, completion, signature help, outline, quick fixes, go-to-definition, and find-references over unsaved buffers.
+- Compiler diagnostics use stable codes and UTF-8 byte ranges. An unknown named argument points to its name. A type mismatch points to the supplied value. The editor can suggest a spelling correction when a single unused parameter matches unambiguously.
 
 ## 19. Bytecode and executor contracts
 

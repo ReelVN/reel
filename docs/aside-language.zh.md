@@ -89,8 +89,8 @@ let next = || { count += 1; count };
 - **共享操作规则**：
   - 数组与 tuple 上的 `slice(range)` 使用非负合法索引并共享元素引用。
   - 批量编辑（`insert`、`remove`、`resize`、`reverse`、`extend`、`clear`、`sort`）在 VM 预算下准备私有副本并原子提交（并发写入报 `ConcurrentModification`）。
-  - `map` 与 `filter` 在 `NoWait` 按预算切片运行并返回新数组，源容器并发变化报 `ConcurrentModification`。
-  - 完整签名与英文文档见 [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs)。
+  - `map` 与 `filter` 在 `NoWait` 下按预算分片执行回调，返回新的 `array`。源容器并发变化时报告 `ConcurrentModification`。
+  - 完整签名与英文 `///` 文档见 [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs)。
 
 ## 5. Tuple 值语义
 
@@ -146,7 +146,8 @@ fn panel(title, children = []) {
 ## 11. Task、Awaitable 与取消
 
 - 普通函数在可恢复的 `Task` 栈上执行，可 `await` 任意宿主 `Awaitable`（否则报 `NotAwaitable`）。即使对象已完成，`await` 仍跨越一次调度边界；完成按登记顺序交付，生产者故障在 `await` 处以 `AwaitedFault` 链接双端调用栈。
-- 宿主将 Awaitable 绑定到 `WAIT` 单参原生函数。取消任务或撤销所有者硬停止内部任务并跳过脚本 `finally`，宿主幂等释放资源。作用域取消屏障仅撤销内部区域并在外层交付 `ScopeCancelled`。
+- 宿主将 Awaitable 绑定到单参数的 `WAIT` 原生函数。强制取消会跳过被取消调用帧中的脚本 `finally` 块。宿主负责释放所持资源，并应能安全处理重复的清理请求。
+- 宿主也可以只结束回调内部的调用帧。`Vm::finish_host_callback` 将指定值交回原生续体，`Vm::cancel_host_callback` 则通知原生续体回调已取消。外层调用如何处理这次取消由宿主决定。
 
 ## 12. 迭代与生成器
 
@@ -158,17 +159,18 @@ fn panel(title, children = []) {
 
 - `try { ... } catch err { ... } finally { ... }` 在正常退出、`return`、`break`、`continue` 或异常时运行 `finally`。`finally` 运行于 `NoWait` 且禁止 `return` 或跳出边界；`finally` 内异常替换挂起退出并保留原退出作为原因。
 - `throw;` 重抛活动 catch 保留原栈与身份；`throw value;` 创建新故障并关联活动 catch。GC 不运行脚本析构函数，外部资源依赖显式所有者与幂等关闭句柄。宿主可通过 `finish_host_callback` 结束活跃回调区域。
-- 同步宿主重入（默认值、模块初始化、构造器、`derive`、`finally`、`children`）在有界 `invoke_sync` 限额与 `NoWait` 下执行。
+- 参数默认值、模块初始化、构造器、`derive`、`finally` 和尾随 `children` 块都禁止等待。即使有 `NoWait` 限制，VM 仍可在切片预算耗尽时让出执行权。
 
 ## 14. VM 与可恢复宿主调用
 
 `Value` 采用 16 字节带标签表示，内联保存 64 位 `int`、`float` 与代际对象句柄。
 
-`Vm::run_slice` 按指令、工作量、分配与时限额度推进，返回 `Returned`、`BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked`。宿主调用收到借用票据后可响应：
+`Vm::run_slice` 按指令、工作量、分配与时限额度推进，返回 `Returned`、`BudgetYield`、`HostCall`、`Waiting`、`Fault` 或 `ResourceBlocked`。收到 `HostCall` 时，宿主将其中的 `HostTicket` 和下列响应之一传给 `Vm::respond`。
+
 - `Ready(value)` — 立即发布返回值。
 - `Pending(wait)` — 挂起任务栈等待外部完成。
-- `CallScript` — 在同一任务内压入继承效果与等待限制的脚本回调，并以 `ScriptExit::Returned` 或 `ScriptExit::Fault` 恢复原生续体。
-- `Continue` — 让出到下一预算切片继续原生状态机。
+- `CallScript` — 在同一任务内执行脚本回调，继承当前的效果与等待限制。原生续体会收到 `NativeInput::CallbackReturned`、`NativeInput::CallbackFault` 或 `NativeInput::CallbackCancelled`。
+- `Continue` — 保存原生续体，并以 `NativeInput::Continue` 恢复执行。
 - `Error` / `ForwardFault` — 抛出或转发故障。
 
 可信纯原生函数可注册为直接在 VM 切片内运行的只读叶计算；无参标准派生表达式可在同批预算下同步提交。
@@ -178,7 +180,7 @@ fn panel(title, children = []) {
 宿主通过注册原生函数、可观察属性、名义类型与 `Awaitable` 契约接入；Rust 宏（`#[native]`、`#[aside(rest)]`、`#[aside(context)]`、`#[derive(Properties)]`）、`bind_native`/`bind_callable` 与 `HostPropertyValidator` 详见 [宿主 SDK](aside-host.md)。
 
 - `HostPropertyValidator` 在提交前同步验证候选更新；校验失败转化为可捕获语言错误并保留旧值。访问已退休宿主对象报 `InvalidState`。
-- 宿主资源值声明恢复契约（`Serializable`、`Rebuildable`、`InterruptedOnRestore` 或 `Unsupported`）。标准库见 [aside-std](../crates/aside-std/src/lib.rs)。
+- 使用 VM 快照时，宿主需要在 `SnapshotRegistry` 中注册属性校验器。快照按声明的名称和版本标识校验器，恢复时须有匹配的注册项。标准库见 [aside-std](../crates/aside-std/src/lib.rs)。
 
 ## 16. 预算、回收与分片算法
 
@@ -196,9 +198,13 @@ Aside 支持两类持久化边界：
 
 ## 18. 编译程序包、构建与工具
 
-`aside-compiler` 将多文件工程降级为版本化字节码包（含格式/语言/ABI 版本、常量、符号、模块、函数、源码映射与能力），准入前校验全部索引、跳转、寄存器、区域、签名、默认值与能力。
+`aside-compiler` 将多文件项目编译成带版本信息的字节码包（含格式、语言和 ABI 版本、常量、符号、模块、函数、源码映射与能力），加载前校验全部索引、跳转、寄存器、区域、签名、默认值与能力。
 
-扁平表达式与后缀链使用显式工作列表与有界递归深度。无损语法树（`aside-syntax`）驱动幂等 4 空格/100 列格式化器与 `aside-lsp`（基于未保存缓冲区的诊断、语义着色、悬停、补全、签名帮助、大纲、快速修复、定义跳转与查找引用）。诊断输出稳定错误码、UTF-8 字节范围、展示行列与调用栈。
+扁平表达式与后缀链使用显式工作列表，并限制递归深度。格式化器与 `aside-lsp` 共用无损语法树（`aside-syntax`）。
+
+- 格式化器使用四个空格缩进，目标行宽为 100 列。多行数组的最后一项带逗号时，格式化后每项独占一行。
+- `aside-lsp` 可基于尚未保存的编辑内容提供诊断、语义着色、悬停提示、补全、签名帮助、大纲、快速修复、定义跳转与查找引用。
+- 编译器诊断使用稳定的错误码和 UTF-8 字节范围。未知命名参数的诊断指向参数名，类型不匹配的诊断指向传入的值。只有一个尚未传入的参数明确匹配时，编辑器可建议更正拼写。
 
 ## 19. 字节码与执行器契约
 

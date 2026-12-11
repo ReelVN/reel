@@ -23,7 +23,7 @@ This document defines cross-module boundaries, ownership contracts, and architec
 
 Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in Aside. Functions organize flow, stage nodes compose the scene, and activities express changes over time—all sharing one state, input, and lifetime model.
 
-- **Entry points**: Builds enter at `main` in `src/main.aside`; development preview can run any module-level function taking no required arguments.
+- **Entry points** — Builds start at `main` in `src/main.aside`. A preview entry must be an ordinary module-level function with no required arguments or captured variables.
 - **Composition**: Simple views return nodes, interactive flows return values, and stateful components expose methods. Views expose named parts via structural types, menus return string-literal unions, and the VM checks dynamic values at function and binding boundaries.
 - **Concurrency & scopes**: Ordinary functions `await` dialogue, activities, and interactions. `spawn` starts concurrent tasks; `sequence`, `parallel`, and `repeat` compose actions run via `action.run()`. A `scope` owns temporary nodes and tasks, while `reading` scopes dialogue, choices, history, and reading state.
 - **Stage model**: All author APIs share one stage model for layout, images, text, styling, input, and effects over a black player background.
@@ -48,7 +48,7 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 | `reel-media` | Device output, audio and video decoding, streaming, and background reclamation |
 | `reel-storage` | Atomic publication to file storage |
 | `reel-package` | ASB, text packages, and resource archives |
-| `reel-cli` | Project checking, running, building, exporting, and the Reel language service entry point |
+| `reel-cli` | Project creation, checking, preview, builds, exports, and the Reel language service entry point |
 | `reel-editor` | Reel API declarations and source checks shared by desktop and browser language services |
 | `reel-web` | Browser source previews, the player bridge, and the editor language service |
 | `reel-dev` | Repository checks, performance capture workflows, and report analysis |
@@ -68,7 +68,8 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 
 ## 4. Ownership, cancellation, and resource budgets
 
-- **Explicit handles & roots**: Sessions, tasks, nodes, scopes, and external requests carry explicit identities. Copying a VM `Value` copies a handle; retaining a value across slices requires a VM root. Child blocks attach nodes during construction; `spawn` and `scope.spawn` attach work to an `owner` or enclosing `scope`. Calling `finish(value)` from an input callback retires the scope body and delivers `value` to `scope.wait()`.
+- **Handles and roots** — Sessions, tasks, nodes, scopes, and external requests have explicit identities. Copying a VM `Value` that refers to an object copies its handle. The host needs a VM root to retain that object across slices. Child blocks attach nodes during construction. `spawn` and `scope.spawn` bind work to an `owner` or enclosing scope.
+- **Scope exit** — Calling `finish(value)` ends the scope and returns `value` from the enclosing `scope`, `reading`, or `stage.show` call. Cancelling the scope raises `ScopeCancelled` there. Both skip the remaining body, including any inner `finally` blocks. A body parked by `scope.wait()` never resumes. Put cleanup needed on both exits in a `finally` block around the enclosing call.
 - **Revocation**: Revoking an owner closes new requests and waits first, then cancels tasks, clears VM roots, and retires external resources. Allowances return once physical release succeeds, and owner slots stay reserved until all recorded obligations finish.
 - **Bounded accounting**: Containers and buffers account for capacity and reserve overlap before reallocation; owned data travels with its budget ticket. Domains sharing physical memory join a `BudgetGroup`, enforcing both per-domain and group ceilings on reservations and atomic transfers.
 - **Reloadable payloads & queues**: Reloadable images/textures separate identity and metadata from CPU pixel payloads. Uploaders and saves hold read leases; once the GPU backend owns the matching version, unleased payloads may be reclaimed and later reloaded asynchronously by exact version via `Assets` while the last accepted frame stays visible. Background I/O, decode, and completion queues use fixed capacities that pre-reserve result slots and release stale results along their original ownership paths.
@@ -80,7 +81,7 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 ## 5. Stage, layout, reactivity, and text
 
 - **Tree topology**: Each node has at most one logical parent. Constructors return unattached nodes; `add` attaches children, `stage.replace` installs a new root (retiring the old tree), `remove` retires the removed subtree, `move` reorders within the same parent, and `reparent` transfers an attached subtree while keeping node identity, callbacks, activities, and media (updating input eligibility to the new ancestry). Topology changes commit after validation and preparation. `layered_image` composes bound layers by array slot and reuses unchanged positions.
-- **Temporary pages**: `stage.show` opens a scope owned by the parent. The builder receives that scope and returns an unattached node. Reel attaches the node with `scope.add` and waits with `scope.wait()`. Calling `finish(value)` closes the page and returns the value to the caller. Input and modality follow the node’s usual rules. Errors and parent cancellation use normal scope cleanup.
+- **Temporary pages** — `stage.show` opens a scope owned by the parent. The builder receives that scope and returns one unattached node. Reel mounts the node and waits for the page to close, following the same rules as `scope.add` and `scope.wait()`. Input and modality follow the node’s usual rules. Builder or mount errors propagate after cleanup. Removing the parent cancels the page. Use an explicit `scope` to mount several nodes separately or start work between mounting and waiting.
 - **Projection & layout**: Stage projection tracks weak dependencies on properties, shared effects, and scoped overlays through a bounded VM write log; object retirement clears dependent subscriptions in one pass. Fixed layouts use `stack`, flex/grid containers use Taffy, and the logical canvas maps to the display via contain fitting. `camera` and `camera_plane` project world layers while keeping sibling HUD layers outside the camera.
 - **Lists & reactivity**: `list` keys and reuses rows; virtualized lists materialize rows around the nearest scroll owner's visible viewport plus bounded overscan. `bind` connects property references and `derive` tracks reads lazily, flushing upstream recomputations and committing settled batches before stage projection. Scoped `override` and `offset` layers unwind on scope exit.
 - **Skins & native controls**: `appearance` merges base and interaction states (`highlight`, `hover`, `focus_visible`, `pressed`, `disabled`) onto a stable node identity. Composite controls (`page_stack`, `tab_bar`, `slider`, `scrollbar`, `progress_bar`, `tooltip`) run layout, input, and spring/scroll animations in Rust; page factories execute synchronously in ordinary Tasks.
@@ -124,7 +125,7 @@ Media streams set soft deadlines from buffered playback time, giving real-time r
 
 Visible demand takes priority. Explicit hints enter the bounded prediction list ahead of build-time lookahead. Fast-forward suspends prefetch. Speculative images use a bounded share of the resident asset budget and can be reused briefly across transitions.
 
-1. **Explicit hints (`assets.prefetch` / `scope.prefetch`)**: Best-effort, non-blocking hints from scripts, data-driven engines, or minigames. Scope-bound hints withdraw on scope exit, carry no checkpoint state, and ignore load failures.
+1. **Explicit hints (`assets.prefetch` / `scope.prefetch`)** — Scripts, data-driven engines, and minigames can give non-blocking hints. Hints tied to a `scope` expire on exit, carry no checkpoint state, and ignore load failures.
 2. **Structural UI prefetch**: Inactive `image_skin` states, active `stage.transition` masks, approaching fixed-size images, and virtual list / tile viewport overscan.
 3. **Build-time literal lookahead**: Builds record image-like string literals near story waits and page factories in a compact package table (validated against the target's logical resources) for lookup by function and wait site.
 
@@ -156,7 +157,7 @@ Story saves record the `Root` and `State` graphs, enum and typed-array contracts
 
 Project commands search the starting directory and its ancestors for `src/main.aside`. This file defines the `main` module and the default entry is `main::main`. An import of `game` resolves to `src/mod.aside`, while `game::story` resolves to `src/story.aside`. The project's `resources.toml` configures per-target texture, atlas, tile, image, audio, video, font, and copy rules.
 
-`reel check` and `reel dev` accept the same starting directory and preview entry. Both load the main module and the selected module with their imports. Checking validates the selected entry without launching the player or writing a build. Build and export always use `main::main`.
+`reel check` and `reel dev` accept the same starting directory and `--entry`. Both load the main module, the selected module, and their imports. `reel check` validates the entry, checks section names in `distribution.toml`, and detects resource paths that conflict with generated translation catalogs. It neither launches the player nor writes a build. Build and export always use `main::main`.
 
 `reel check`, `reel dev`, `reel build`, and `reel export` share compiler metadata and resource lookup rules. The `build/` directory holds build products and caches. Both release commands strip source maps. They differ in how they store the original text.
 
@@ -164,11 +165,12 @@ Project commands search the starting directory and its ancestors for `src/main.a
 | --- | --- |
 | `reel build --release` | `build/release/game.asb` holds the program and original text. Translation catalogs and shaders can live in separate archives. |
 | `reel export --release` | The export includes `game.asb`, `game.rtp` with the original text, and packaged resources. Regular exports go under `dist/<target>/<profile>/`. |
-| `reel export --release -t vita` | The VPK and `data/<TITLE_ID>/` go under `dist/vita/<TITLE_ID>/`. Use `--data-only` to export just the game data. |
+| `reel export --release -t vita --runtime PATH` | The VPK and `data/<TITLE_ID>/` go under `dist/vita/<TITLE_ID>/`. Supply a compiled Vita SELF or a directory containing `eboot.bin`. |
+| `reel export --release -t vita --data-only` | Game data goes to `dist/vita/release/`. This skips the player and VPK. |
 
-Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Vita releases use `title_id`, `title`, and `version` from `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
+Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Exporting for a different desktop OS requires `--runtime PATH` or `--data-only`. Vita VPKs require `title_id`, `title`, and `version` in `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
 
-The editor and `reel check` identify resource literals by the resolved host function and parameter. Each literal has its own source range, even when one call names several files.
+The editor and `reel check` identify literal resource paths by the resolved host function and parameter. Missing files produce warnings at the individual paths, including each `image_skin` state and the source in `audio.queue`. Paths computed at runtime fall outside this check.
 
 `tr` keeps source and translations together for compile-time indexing and atomic locale changes at runtime. Desktop and browser editors share `aside-lsp`, `reel-editor`, and the same Rust declarations.
 

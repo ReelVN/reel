@@ -28,9 +28,9 @@ reel dev
 
 Open `src/main.aside`. Edit the dialogue and choices in `main` and the layout in `setup`. The sample includes Atkinson Hyperlegible and its license. For scripts such as Chinese, put a font that covers the characters in `resources/fonts/` and update the font list in `game.configure`.
 
-For an existing project, run `reel check MyGame` or `reel dev MyGame`. Append `--entry main::demo` to either command to check or preview a function named `demo` in `src/main.aside`. The function must be callable without arguments.
+From the parent directory, run `reel check MyGame` or `reel dev MyGame`. To try a different entry, add a module-level `fn demo()` to `src/main.aside` and append `--entry main::demo` to either command.
 
-`reel build --release` compiles the scripts into `build/release/game.asb`. Use `reel export --release` to distribute the game with its assets. The [release guide](https://reelvn.com/en/docs/resources-export) covers platform requirements.
+Inside the project, `reel build --release` compiles the scripts into `build/release/game.asb`. Use `reel export --release` to distribute the game with its assets. Both commands use `main::main`. The [release guide](https://reelvn.com/en/docs/resources-export) covers platform requirements.
 
 ## Build from source
 
