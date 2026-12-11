@@ -47,7 +47,7 @@ impl ResourceDirectory {
             self.overlays.get_or_init(|| overlays)
         };
         for directory in overlays.iter().chain(include_common.then_some(&self.root)) {
-            if let Some(path) = regular_file(directory, logical)? {
+            if let Some(path) = exact_entry(directory, logical, fs::Metadata::is_file)? {
                 return Ok(Some(path));
             }
         }
@@ -55,10 +55,14 @@ impl ResourceDirectory {
     }
 }
 
-fn regular_file(directory: &Path, logical: &str) -> io::Result<Option<PathBuf>> {
+fn exact_entry(
+    directory: &Path,
+    logical: &str,
+    accept: impl FnOnce(&fs::Metadata) -> bool,
+) -> io::Result<Option<PathBuf>> {
     let path = directory.join(logical);
     match fs::metadata(&path) {
-        Ok(metadata) if metadata.is_file() => {}
+        Ok(metadata) if accept(&metadata) => {}
         Ok(_) => return Ok(None),
         Err(error) if missing_path(&error) => return Ok(None),
         Err(error) => return Err(error),
@@ -137,6 +141,29 @@ impl ResourceTarget {
             target: self,
             overlays: OnceLock::new(),
         }
+    }
+
+    /// Find directories to browse for a case-sensitive logical folder, in
+    /// overlay precedence order. An empty folder selects the resource roots.
+    pub fn source_directories(&self, root: &Path, folder: &str) -> io::Result<Vec<PathBuf>> {
+        if !folder.is_empty() {
+            validate_logical_path(folder)?;
+            if folder.starts_with('@') {
+                return Ok(Vec::new());
+            }
+        }
+        let mut directories = self.overlay_directories(root)?;
+        directories.push(root.to_owned());
+        if folder.is_empty() {
+            return Ok(directories);
+        }
+        let mut matches = Vec::new();
+        for directory in directories {
+            if let Some(path) = exact_entry(&directory, folder, fs::Metadata::is_dir)? {
+                matches.push(path);
+            }
+        }
+        Ok(matches)
     }
 
     /// Existing real overlay directories in descending precedence.

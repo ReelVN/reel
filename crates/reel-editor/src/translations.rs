@@ -91,26 +91,26 @@ fn completion_regions(
         return;
     };
     let hir = module.hir();
+    let original = site
+        .source_span
+        .map(|span| hir.text(span))
+        .unwrap_or("\"\"");
     let items: Arc<[CompletionItem]> = [
         "en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es", "pt-BR", "ru",
     ]
     .into_iter()
     .filter(|locale| !site.locales.iter().any(|present| present == locale))
     .map(|locale| {
-        let key = if locale.contains('-') {
-            format!("\"{locale}\"")
+        let insert_text = if locale.contains('-') {
+            format!("\"{locale}\": {original}")
         } else {
-            locale.to_owned()
+            format!("{locale}: {original}")
         };
-        let original = site
-            .source_span
-            .map(|span| hir.text(span))
-            .unwrap_or("\"\"");
         CompletionItem {
             label: locale.into(),
             kind: Some(CompletionItemKind::FIELD),
             detail: Some("Inline translation".into()),
-            insert_text: Some(format!("{key}: {original}")),
+            insert_text: Some(insert_text),
             ..Default::default()
         }
     })

@@ -82,6 +82,7 @@ fn main() {
         ("src/main.aside", source),
         ("resources/@vita/art/cover.png", "vita"),
         ("resources/@windows/art/cover-windows.png", "windows"),
+        ("resources/Art/cover-other-case.png", "different folder"),
         ("resources/font/body.ttf", "font"),
     ] {
         let path = root.join(file);

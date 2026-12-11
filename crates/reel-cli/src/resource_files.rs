@@ -49,15 +49,15 @@ pub(crate) fn literal_warnings(
 /// encodes the folder prefix as part of the logical resource path.
 pub(crate) fn complete_path(root: &Path, target: &ResourceTarget, prefix: &str) -> Vec<String> {
     let (folder, name) = prefix.rsplit_once('/').unwrap_or(("", prefix));
-    if prefix.starts_with('/') || (!folder.is_empty() && validate_logical_path(folder).is_err()) {
+    if prefix.starts_with('/') {
         return Vec::new();
     }
-    let directories = target
-        .overlays()
-        .map(|overlay| root.join(format!("@{overlay}")));
+    let Ok(directories) = target.source_directories(root, folder) else {
+        return Vec::new();
+    };
     let mut matches = BTreeSet::new();
-    for directory in directories.chain(std::iter::once(root.to_owned())) {
-        let Ok(entries) = fs::read_dir(directory.join(folder)) else {
+    for directory in directories {
+        let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };
         for entry in entries.flatten() {
