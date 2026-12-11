@@ -72,6 +72,9 @@ impl Workspace {
                     title: match diagnostic.code {
                         DiagnosticCode::MissingSemicolon => "Insert missing semicolon".into(),
                         DiagnosticCode::TypeMismatch => "Remove unnecessary await".into(),
+                        DiagnosticCode::InvalidCall => {
+                            format!("Rename argument to `{}`", fix.replacement)
+                        }
                         _ => format!("Fix: {}", diagnostic.message),
                     },
                     kind: Some(CodeActionKind::QUICKFIX),

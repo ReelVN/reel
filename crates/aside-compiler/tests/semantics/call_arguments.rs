@@ -2,6 +2,72 @@
 use super::*;
 
 #[test]
+fn misspelled_arguments_offer_a_single_local_edit() {
+    for (source, typo, expected) in [
+        (
+            "fn panel(width: int) {} panel(widht: 42);",
+            "widht",
+            "width",
+        ),
+        (
+            "fn panel(height = 40) {} panel(heigt: 10);",
+            "heigt",
+            "height",
+        ),
+        (r#""abc".starts_with(prefiix: "a");"#, "prefiix", "prefix"),
+        ("fn 画(宽度: int) {} 画(宽高: 42);", "宽高", "宽度"),
+    ] {
+        let analysis = analyze_code(source);
+        assert!(analysis.module().is_none());
+        let [diagnostic] = analysis.diagnostics.as_slice() else {
+            panic!("{source}: {:?}", analysis.diagnostics);
+        };
+        assert_eq!(diagnostic.code, DiagnosticCode::InvalidCall);
+        assert_eq!(&source[byte_range(diagnostic.range)], typo);
+        assert!(diagnostic.message.contains(typo) && diagnostic.message.contains(expected));
+        let fix = diagnostic.fix.as_ref().unwrap();
+        assert_eq!(fix.range, diagnostic.range);
+        assert_eq!(fix.replacement, expected);
+        let mut corrected = source.to_owned();
+        corrected.replace_range(byte_range(fix.range), &fix.replacement);
+        valid(&corrected);
+    }
+}
+
+#[test]
+fn uncertain_or_conflicting_argument_names_do_not_offer_edits() {
+    for source in [
+        "fn f(top, tap) {} f(tip: 1);",
+        "fn f(width) {} f(widht: 1, width: 2);",
+        "fn f(width) {} f(1, widht: 2);",
+        "fn f(width) {} f(widht: 1, wdith: 2);",
+        "fn f(width) {} fn g(xs) { f(...xs, widht: 1); }",
+        "fn f(...items) {} f(itmes: 1);",
+        "fn f(childen = []) {} f() { null; };",
+        "fn f(children = []) {} f(childen: []) { null; };",
+    ] {
+        let analysis = analyze_code(source);
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::InvalidCall),
+            "{source}: {:?}",
+            analysis.diagnostics
+        );
+        assert!(
+            analysis.diagnostics.iter().all(|d| d.fix.is_none()),
+            "{source}: {:?}",
+            analysis.diagnostics
+        );
+    }
+    let analysis = analyze_code("fn f(width, height) {} f(widht: 42);");
+    assert_eq!(analysis.diagnostics.len(), 2);
+    assert!(analysis.diagnostics[0].fix.is_some());
+    assert!(analysis.diagnostics[1].message.contains("height"));
+}
+
+#[test]
 fn explicit_callable_types_satisfy_the_unspecialized_closure_category() {
     valid("fn take(value:closure){}fn forward(value:fn()->null){take(value);}");
     valid("fn take(value:closure){}fn forward(value:fn(int)->string){take(value);}");

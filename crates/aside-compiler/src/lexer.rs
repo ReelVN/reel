@@ -432,7 +432,7 @@ impl Scanner<'_> {
         }
     }
 }
-fn valid_identifier(text: &str) -> bool {
+pub(crate) fn valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()

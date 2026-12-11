@@ -553,6 +553,7 @@ impl Binder<'_> {
         }
         let signature = signature.expect("checked ordinary signature");
         let mut used = HashSet::new();
+        let mut unknown = Vec::new();
         let mut position = Some(0usize);
         let mut dynamic_spread = false;
         let mut required_supplied = 0usize;
@@ -595,17 +596,36 @@ impl Binder<'_> {
                     }
                     self.require(arg, ty, parameter.ty, "call argument");
                 }
+            } else if let Some(name) = name {
+                if self.diagnostics.len() >= self.options.limits.max_diagnostics.max(1) {
+                    continue;
+                }
+                let range = match self.out.hir.node(arg).form {
+                    Form::Argument {
+                        name: Some(token), ..
+                    } => {
+                        unknown.push(self.diagnostics.len());
+                        token.span
+                    }
+                    // A trailing block supplies children without a name to edit.
+                    _ => self.span(arg),
+                };
+                self.error(
+                    D::InvalidCall,
+                    range,
+                    format!("unknown named argument `{}`", self.out.hir.name(name)),
+                );
             } else {
                 self.error(
                     D::InvalidCall,
                     self.span(arg),
-                    if name.is_some() {
-                        "unknown named argument"
-                    } else {
-                        "too many positional arguments"
-                    },
+                    "too many positional arguments",
                 );
             }
+        }
+        // Only now do we know which parameters later arguments have supplied.
+        if !dynamic_spread && !unknown.is_empty() {
+            self.suggest_argument_names(&signature, &mut used, &unknown);
         }
         if !dynamic_spread && required_supplied < signature.required.len() {
             if !self.charge_work(call.node, signature.required.len()) {

@@ -1,7 +1,100 @@
 //! Calls expand sequences positionally and own table entries by name.
 use super::*;
 
+// Compare Unicode scalars without allocating a distance matrix. After the
+// first mismatch, a single insertion, deletion, replacement or swap must
+// leave identical suffixes.
+fn one_edit_apart(typed: &str, expected: &str) -> bool {
+    let mut left = typed.chars();
+    let mut right = expected.chars();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b => continue,
+            (Some(a), Some(b)) => {
+                let left = left.as_str();
+                let right = right.as_str();
+                let after_b = left.strip_prefix(b);
+                let after_a = right.strip_prefix(a);
+                return left == right
+                    || after_b == Some(right)
+                    || after_a == Some(left)
+                    || (after_b.is_some() && after_b == after_a);
+            }
+            (Some(_), None) => return left.next().is_none(),
+            (None, Some(_)) => return right.next().is_none(),
+            (None, None) => return false,
+        }
+    }
+}
+
 impl Binder<'_> {
+    pub(super) fn suggest_argument_names(
+        &mut self,
+        signature: &CheckedSignature,
+        used: &mut HashSet<usize>,
+        unknown: &[usize],
+    ) {
+        let mut suggestions = HashMap::new();
+        for &diagnostic in unknown {
+            let range = self.diagnostics[diagnostic].range;
+            // Spelling help is optional. Cap the scan per diagnostic, even
+            // when the caller did not set a work limit.
+            let work = signature
+                .parameters
+                .len()
+                .saturating_mul(usize::from(range.len()).saturating_add(1));
+            if work > 16 * 1024 || work > self.options.limits.max_work.saturating_sub(self.work) {
+                continue;
+            }
+            self.charge_at(range, work);
+            let typed = self.out.hir.text(range);
+            if typed.chars().nth(1).is_none() {
+                continue;
+            }
+            let mut matches = signature
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(i, parameter)| {
+                    if parameter.rest || used.contains(i) {
+                        return false;
+                    }
+                    let name = self.out.hir.name(parameter.name);
+                    name.chars().nth(1).is_some()
+                        && one_edit_apart(typed, name)
+                        && K::keyword(name) == K::Ident
+                        && crate::lexer::valid_identifier(name)
+                });
+            let Some((index, _)) = matches.next() else {
+                continue;
+            };
+            if matches.next().is_none() {
+                // Two misspellings must not both claim the same parameter.
+                suggestions
+                    .entry(index)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(diagnostic));
+            }
+        }
+        for (index, diagnostic) in suggestions {
+            let Some(diagnostic) = diagnostic else {
+                continue;
+            };
+            let name = self.out.hir.name(signature.parameters[index].name);
+            let diagnostic = &mut self.diagnostics[diagnostic];
+            diagnostic
+                .message
+                .push_str(&format!(". Did you mean `{name}`?"));
+            diagnostic.fix = Some(crate::Fix {
+                range: diagnostic.range,
+                replacement: name.to_owned(),
+            });
+            // Keep the call invalid, but do not repeat the same typo as a
+            // missing required argument on the entire call.
+            used.insert(index);
+        }
+    }
+
     fn source_constant(&self, node: NodeId) -> Option<aside_vm::bytecode::Const> {
         use aside_vm::bytecode::Const;
         if let Some(value) = self.constant_bool(node) {

@@ -70,13 +70,21 @@ fn supplied_only_declarations_preserve_optional_presence_and_explicit_value_type
     )
     .unwrap();
     assert!(valid.is_ok(), "{:?}", valid.diagnostics);
+    let typo =
+        aside_compiler::analyze_module("fn main(){record(7,widht:3);}", &options, &mut NoModules)
+            .unwrap();
+    assert_eq!(
+        typo.diagnostics[0].fix.as_ref().unwrap().replacement,
+        "width"
+    );
     let source = "fn main(){record(7,width:null);}";
     let invalid = aside_compiler::analyze_module(source, &options, &mut NoModules).unwrap();
     assert!(
         invalid.diagnostics.iter().any(|diagnostic| diagnostic.code
             == aside_compiler::DiagnosticCode::TypeMismatch
             && &source[usize::from(diagnostic.range.start())..usize::from(diagnostic.range.end())]
-                == "width:null"),
+                == "null"
+            && diagnostic.message.contains("width")),
         "{:?}",
         invalid.diagnostics
     );

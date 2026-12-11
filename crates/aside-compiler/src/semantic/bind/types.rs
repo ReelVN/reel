@@ -424,15 +424,31 @@ impl Binder<'_> {
             return;
         }
         if !self.compatible(actual, expected) {
-            self.error(
-                D::TypeMismatch,
-                self.span(n),
-                format!(
-                    "{label}: {} cannot satisfy {}",
-                    self.out.display_type(actual),
-                    self.out.display_type(expected)
+            let (range, message) = match self.out.hir.node(n).form {
+                Form::Argument {
+                    name: Some(name),
+                    value,
+                } => {
+                    let name = self.out.hir.text(name.span);
+                    (
+                        self.span(value),
+                        format!(
+                            "{label} `{name}` expects {}, got {}",
+                            self.out.display_type(expected),
+                            self.out.display_type(actual)
+                        ),
+                    )
+                }
+                _ => (
+                    self.span(n),
+                    format!(
+                        "{label}: {} cannot satisfy {}",
+                        self.out.display_type(actual),
+                        self.out.display_type(expected)
+                    ),
                 ),
-            );
+            };
+            self.error(D::TypeMismatch, range, message);
         } else if actual == ANY || actual != expected {
             self.check(n, RuntimeChecks::TYPE);
         }

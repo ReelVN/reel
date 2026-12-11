@@ -104,6 +104,46 @@ fn real_stdio_finds_references_through_closed_callers_and_open_overlays() {
 }
 
 #[test]
+fn real_stdio_renames_only_the_misspelled_argument_in_the_current_buffer() {
+    let uri = "untitled:panel.aside";
+    let prefix = "fn main() { \"文字😀\".starts_with(";
+    let source = format!("{prefix}prefxi: \"文\"); }}");
+    let mut server = server();
+    server.request(1, "initialize", json!({"capabilities":{}}));
+    server.notify("initialized", json!({}));
+    server.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"languageId":"aside","version":7,"text":source}}),
+    );
+    let diagnostics = server.diagnostics(uri, 7);
+    assert_eq!(diagnostics.as_array().unwrap().len(), 1, "{diagnostics}");
+    let start = prefix.encode_utf16().count();
+    let range = json!({
+        "start":{"line":0,"character":start},
+        "end":{"line":0,"character":start + "prefxi".len()}
+    });
+    assert_eq!(diagnostics[0]["range"], range);
+    let actions = server.request(
+        2,
+        "textDocument/codeAction",
+        json!({"textDocument":{"uri":uri},"range":range,"context":{"diagnostics":diagnostics}}),
+    );
+    assert_eq!(actions[0]["title"], "Rename argument to `prefix`");
+    let edit = &actions[0]["edit"]["documentChanges"][0];
+    assert_eq!(edit["textDocument"], json!({"uri":uri,"version":7}));
+    assert_eq!(edit["edits"], json!([{"range":range,"newText":"prefix"}]));
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument":{"uri":uri,"version":8},
+            "contentChanges":[{"range":edit["edits"][0]["range"],"text":edit["edits"][0]["newText"]}]
+        }),
+    );
+    assert_eq!(server.diagnostics(uri, 8), json!([]));
+    server.stop();
+}
+
+#[test]
 fn real_stdio_outlines_unsaved_declarations_and_fixes_before_line_comments() {
     let source = "pub class 菜单 { let 字 = \"😀\"; fn 打开(self) {} }\r\n\
                   pub let 标题 = \"😀\" // keep this comment\r\nfn main() {}";
