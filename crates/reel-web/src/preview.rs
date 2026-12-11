@@ -1,5 +1,6 @@
 use crate::{
     compile::{self, RunResult},
+    game::WebGame,
     host::CanvasHost,
 };
 use reel_engine::{
@@ -27,6 +28,11 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 const DEFAULT_FONT: &str = "fonts/body.ttf";
+
+enum Run {
+    Preview,
+    Game { save_key: String },
+}
 
 /// An independent Reel session mounted on a browser-owned canvas.
 #[wasm_bindgen]
@@ -86,7 +92,7 @@ impl WebPreview {
     pub fn run(&mut self, source: &str) -> String {
         let result = match compile::snippet(source) {
             Err(result) => result,
-            Ok(compiled) => match self.start(compiled) {
+            Ok(compiled) => match self.start_preview(compiled) {
                 Ok(()) => RunResult::Running,
                 Err(error) => RunResult::RuntimeError {
                     message: error.to_string(),
@@ -94,6 +100,15 @@ impl WebPreview {
             },
         };
         serde_json::to_string(&result).expect("preview results serialize as JSON")
+    }
+
+    /// Start a downloaded release on the same canvas and WebGPU device as a preview.
+    #[wasm_bindgen(js_name = startGame)]
+    pub fn start_game(&mut self, game: WebGame, save_key: String) -> Result<(), JsValue> {
+        let mut options = self.options();
+        let (compiled, assets) = game.load(&mut options).map_err(js_error)?;
+        self.mount(compiled, assets, &options, Run::Game { save_key })
+            .map_err(js_error)
     }
 
     /// Advance ready work and present a changed view at the browser's frame boundary.
@@ -224,11 +239,16 @@ impl WebPreview {
 }
 
 impl WebPreview {
-    fn start(&mut self, compiled: CompiledStory) -> Result<(), Box<dyn std::error::Error>> {
-        let options = PlayerOptions {
+    fn options(&self) -> PlayerOptions {
+        PlayerOptions {
             resource_target: "web".into(),
+            locale: self.locale.clone(),
             ..Default::default()
-        };
+        }
+    }
+
+    fn start_preview(&mut self, compiled: CompiledStory) -> Result<(), Box<dyn std::error::Error>> {
+        let options = self.options();
         let mut files = self.assets.clone();
         for definition in compiled.effects.definitions() {
             let shader = prepare_shader(definition.id, &definition.program, ShaderTarget::Wgsl)?;
@@ -239,6 +259,16 @@ impl WebPreview {
         }
         let assets =
             Assets::memory(options.assets.clone(), files).map_err(|error| error.message)?;
+        self.mount(compiled, assets, &options, Run::Preview)
+    }
+
+    fn mount(
+        &mut self,
+        compiled: CompiledStory,
+        assets: Assets,
+        options: &PlayerOptions,
+        run: Run,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut limits = VmLimits::default();
         limits.heap.max_bytes = 80 << 20;
         limits.slots.initial_capacity = 4096;
@@ -246,8 +276,8 @@ impl WebPreview {
         limits.max_tasks = 256;
         let session = Session::new(SessionId(1), Epoch(1))?;
         let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
-            .with_assets(assets);
-        if self.assets.contains_key(DEFAULT_FONT) {
+            .with_asset_context(assets, options.catalogs.clone());
+        if matches!(run, Run::Preview) && self.assets.contains_key(DEFAULT_FONT) {
             driver = driver.with_default_fonts(vec![DEFAULT_FONT.into()]);
         }
         // Keep the device across edits, and release the current canvas surface
@@ -258,7 +288,12 @@ impl WebPreview {
             .instance
             .create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone()))?;
         let backend = WgpuBackend::new(self.gpu.clone(), surface);
-        self.player = Some(Player::new(driver, backend, &mut self.host, &options)?);
+        let mut player = Player::new(driver, backend, &mut self.host, options)?;
+        if let Run::Game { save_key } = run {
+            let story = player.story_mut().ok_or("Missing game session")?;
+            story.set_saves(crate::saves::runtime(save_key, options.save_bytes));
+        }
+        self.player = Some(player);
         Ok(())
     }
 
@@ -270,6 +305,6 @@ impl WebPreview {
     }
 }
 
-fn js_error(error: impl std::fmt::Display) -> JsValue {
+pub(super) fn js_error(error: impl std::fmt::Display) -> JsValue {
     wasm_bindgen::JsError::new(&error.to_string()).into()
 }

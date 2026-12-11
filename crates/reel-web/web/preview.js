@@ -1,4 +1,4 @@
-import init, { WebPreview } from "./reel_web.js";
+import init, { WebGame, WebPreview } from "./reel_web.js";
 
 let initialization;
 
@@ -22,8 +22,90 @@ async function loadAsset(source, signal) {
 const buttons = [1, 4, 2];
 const navigationKeys = new Set(["Space", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 
-export async function mountPreview(canvas, options = {}) {
-    const { assets = {}, locale = "en", onError = console.error, signal } = options;
+async function downloadGameFile(url, signal, progress) {
+    const response = await fetch(url, { signal, redirect: "error" });
+    if (!response.ok || !response.body) {
+        throw new Error(`Could not load ${url.pathname} (HTTP ${response.status}).`);
+    }
+    const available = WebGame.byteLimit() - progress.loaded;
+    const length = response.headers.has("Content-Encoding") ? 0
+        : Number(response.headers.get("Content-Length"));
+    if (length > available) throw new Error("Game download exceeds 256 MiB.");
+    // Hosts may omit Content-Length or compress a file in transit. Enforce the
+    // limit on the actual ASB/RTP/RPK bytes before allocating each larger buffer.
+    let bytes = new Uint8Array(length);
+    let written = 0;
+    const reader = response.body.getReader();
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const end = written + value.length;
+            if (end > available) throw new Error("Game download exceeds 256 MiB.");
+            if (end > bytes.length) {
+                const capacity = Math.min(available, Math.max(end, bytes.length * 2));
+                const next = new Uint8Array(capacity);
+                next.set(bytes);
+                bytes = next;
+            }
+            bytes.set(value, written);
+            written = end;
+            progress.loaded += value.length;
+            progress.notify?.(progress.loaded);
+            signal.throwIfAborted();
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    return bytes.subarray(0, written);
+}
+
+export async function mountGame(canvas, options = {}) {
+    const { code = "game.asb", locale, onError, onExit, onProgress } = options;
+    const url = new URL(code, canvas.ownerDocument.baseURI);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+        throw new Error("Serve Reel games over HTTPS or localhost.");
+    }
+    const saveKey = options.saveKey ?? url.origin + url.pathname;
+    if (typeof saveKey !== "string" || !saveKey) throw new Error("Expected a nonempty saveKey.");
+    const lifetime = new AbortController();
+    const signal = options.signal
+        ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+    const dispose = () => lifetime.abort();
+    signal.throwIfAborted();
+    canvas.ownerDocument.defaultView.addEventListener("pagehide", dispose, { signal });
+    let game;
+    try {
+        await initialize();
+        signal.throwIfAborted();
+        const progress = { loaded: 0, notify: onProgress };
+        game = new WebGame(await downloadGameFile(url, signal, progress));
+        for (const path of game.archiveNames()) {
+            // ASB paths have already passed the archive path validator. Escape
+            // every component so literal %, ? and # cannot alter the request URL.
+            const archive = new URL(path.split("/").map(encodeURIComponent).join("/"), url);
+            archive.search = url.search;
+            game.addArchive(await downloadGameFile(archive, signal, progress));
+        }
+        await mountPlayer(canvas, { locale, onError, onExit, signal }, (player) => {
+            const release = game;
+            game = undefined; // wasm-bindgen transfers ownership even if startup fails.
+            player.startGame(release, saveKey);
+        });
+        return { dispose };
+    } catch (error) {
+        dispose();
+        game?.free();
+        throw error;
+    }
+}
+
+export function mountPreview(canvas, options = {}) {
+    return mountPlayer(canvas, options);
+}
+
+async function mountPlayer(canvas, options, startGame) {
+    const { assets = {}, locale = "en", onError = console.error, onExit, signal } = options;
     signal?.throwIfAborted();
     const [, inputs] = await Promise.all([
         initialize(),
@@ -48,6 +130,12 @@ export async function mountPreview(canvas, options = {}) {
         running = false;
         if (animation !== undefined) view.cancelAnimationFrame(animation);
         animation = undefined;
+    }
+
+    function startFrames() {
+        player.focus(canvas.ownerDocument.hasFocus());
+        running = true;
+        animation = view.requestAnimationFrame(frame);
     }
 
     function dispose() {
@@ -85,6 +173,7 @@ export async function mountPreview(canvas, options = {}) {
                 animation = view.requestAnimationFrame(frame);
             } else {
                 stopFrames();
+                onExit?.();
             }
         } catch (error) {
             report(error);
@@ -215,6 +304,10 @@ export async function mountPreview(canvas, options = {}) {
         listen(view, "focus", () => focus(true));
         listen(view, "blur", () => focus(false));
         if (signal) listen(signal, "abort", dispose);
+        if (startGame) {
+            startGame(player);
+            startFrames();
+        }
     } catch (error) {
         dispose();
         throw error;
@@ -227,11 +320,7 @@ export async function mountPreview(canvas, options = {}) {
             keys.clear();
             heldButtons = 0;
             const result = JSON.parse(player.run(source));
-            if (result.status === "running") {
-                player.focus(canvas.ownerDocument.hasFocus());
-                running = true;
-                animation = view.requestAnimationFrame(frame);
-            }
+            if (result.status === "running") startFrames();
             return result;
         },
         async setAsset(path, source) {
