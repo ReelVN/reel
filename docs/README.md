@@ -2,7 +2,9 @@
 
 English · [简体中文](README.zh.md)
 
-For authoring tutorials and the playground, see the [creator guide](https://reelvn.com/en/docs/quickstart), [API reference](https://reelvn.com/en/reference), and [playground](https://reelvn.com/playground?lang=en).
+To write a game, start with the [creator guide](https://reelvn.com/en/docs/quickstart), look up names in the [API reference](https://reelvn.com/en/reference), or try a script in the [playground](https://reelvn.com/playground?lang=en).
+
+For engine changes, start with the contract that governs the behavior you plan to change.
 
 | Document | Contents |
 | --- | --- |

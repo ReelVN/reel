@@ -88,10 +88,15 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 
 ## 6. Input and presented frames
 
-- **Accepted-frame invariant**: Layout and drawing emit an immutable frame candidate and frozen geometry. Input routing, hit testing, and modal eligibility always evaluate against the latest **accepted** frame's frozen geometry; failed preparation or submission leaves the previous accepted frame live.
-- **Coordinator states**: When resources are still loading or in-flight GPU work is draining, the coordinator holds the candidate in `Preparing` while script and input continue, resuming on completions or rejecting if unrecoverable. `SurfaceEpoch` and device generations invalidate stale candidates on resize, exposure, or device loss.
-- **Glyphs & screenshots**: Glyph preparation separates CPU rasterization/deduplication from device atlas allocation and ordered GPU upload. Screenshots render into a dedicated offscreen target within the shared device budget and reject capture-excluded feedback subtrees whose live or historical output would expose excluded pixels.
-- **Focus & actions**: Pointer capture belongs to the active gesture and node, ending on hide, disable, retire, focus loss, or modal change. Keyboard and gamepad inputs map to named actions (`GamepadConfirm`/`GamepadBack` use Circle/Cross on Vita, South/East elsewhere), advancing story state at most once per input.
+Input must match the latest accepted frame. Layout and drawing produce an immutable frame candidate with a frozen copy of its geometry.
+
+1. **Prepare**. While assets load or in-flight GPU work drains, the coordinator keeps the candidate in `Preparing`. Scripts and input continue to run.
+2. **Accept**. Once the frame is accepted, input routing, hit testing, and modal eligibility switch to its geometry together.
+3. **Reject or invalidate**. If preparation or submission fails, the previous frame stays active. `SurfaceEpoch` and device generations identify stale candidates after resize, exposure, or device loss.
+
+Pointer capture belongs to a gesture and a node. It ends when the node is hidden, disabled, or retired, when focus is lost, or when the modal scope changes. Keyboard and gamepad inputs map to named actions. Each input advances the story at most once. `GamepadConfirm` and `GamepadBack` map to Circle and Cross on Vita and to South and East elsewhere.
+
+Glyph preparation separates CPU deduplication and rasterization from atlas allocation and ordered GPU uploads. Screenshots use a dedicated offscreen target within the shared device budget. The player rejects a capture if a feedback subtree could reveal excluded pixels from its current or previous output.
 
 ## 7. Drawing, effects, transitions, and GPU backends
 
@@ -103,18 +108,30 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 
 ## 8. Resource loading, prefetch, and media
 
-- **Resolution & streaming**: `AssetIo` and background workers resolve fixed logical paths (`resources/@<target>/` overrides `resources/`, case-sensitive in both loose and packaged builds; overlay roots must be real directories). Mounted archives load compact indexes into the `Metadata` ledger and stream ranges in bounded chunks (64 KiB LZ4HC blocks with reusable scratch, or direct reads for unfragmented MP4s). Source preview can layer prepared files over loose resources.
-- **Priorities**: Media streams publish soft deadlines from buffered playback duration so real-time audio/video reads outrank ordinary assets and prefetch. Queued reads and decodes promote to `Visible` priority in place when speculative demand becomes visible.
+Resource paths are case-sensitive in loose files and archives. Preview, editor, and export tools search the following roots in order and use the first match.
+
+| Target | Search order |
+| --- | --- |
+| Windows, Linux, macOS | `resources/@<target>/` → `resources/@desktop/` → `resources/` |
+| Vita and other targets | `resources/@<target>/` → `resources/` |
+
+Overlay roots must be real directories. Source previews can layer prepared files over loose assets. When mounting an archive, `AssetIo` charges its compact index to the `Metadata` budget. Workers reuse scratch space to stream compressed entries in 64 KiB logical blocks. Contiguous, unfragmented MP4s support direct range reads.
+
+Media streams set soft deadlines from buffered playback time, giving real-time reads priority over ordinary assets and prefetch. When a prefetched asset becomes visible, its queued reads and decodes move to `Visible` priority in place.
 
 ### Resource prefetch contract
 
-Visible demand takes priority over prefetch; explicit hints enter the bounded prediction list ahead of build-time lookahead; fast-forward suspends prefetch. Speculative images use a bounded share of the resident asset budget and may be reused briefly across transitions.
+Visible demand takes priority. Explicit hints enter the bounded prediction list ahead of build-time lookahead. Fast-forward suspends prefetch. Speculative images use a bounded share of the resident asset budget and can be reused briefly across transitions.
 
 1. **Explicit hints (`assets.prefetch` / `scope.prefetch`)**: Best-effort, non-blocking hints from scripts, data-driven engines, or minigames. Scope-bound hints withdraw on scope exit, carry no checkpoint state, and ignore load failures.
 2. **Structural UI prefetch**: Inactive `image_skin` states, active `stage.transition` masks, approaching fixed-size images, and virtual list / tile viewport overscan.
 3. **Build-time literal lookahead**: Builds record image-like string literals near story waits and page factories in a compact package table (validated against the target's logical resources) for lookup by function and wait site.
 
-- **Audio & video**: Audio mixing and playback run through `reel-audio` and `reel-media` (`AudioOut` on Vita, CPAL on desktop). The real-time audio callback never allocates, performs file I/O, or waits on the main thread; retired sounds and renderers drop via bounded lock-free queues on maintenance threads. Video runs through bounded decoder factories (`AvPlayer` zero-copy NV12 on Vita; software decoding on desktop) synced to audio or session time. See [reel-media](../crates/reel-media/src/lib.rs) and [reel-audio](../crates/reel-audio/src/lib.rs).
+### Audio and video playback
+
+[reel-audio](../crates/reel-audio/src/lib.rs) mixes audio. [reel-media](../crates/reel-media/src/lib.rs) sends it to CPAL on desktop or `AudioOut` on Vita. The real-time callback never allocates, performs file I/O, or waits for the main thread. Maintenance threads reclaim retired sounds and renderers through bounded lock-free queues.
+
+Video playback uses a bounded number of decoders and follows the audio or session clock. Desktop uses software decoding. Vita reads NV12 frames from `AvPlayer` without an extra copy.
 
 ## 9. Dialogue, history, and reading
 
@@ -124,18 +141,34 @@ Visible demand takes priority over prefetch; explicit hints enter the bounded pr
 
 ## 10. Saving, restoration, and system data
 
-- **Logical checkpoints**: Story saves store declared `Root`/`State` graphs, typed-array/enum contracts, `flow`/`point` continuations, active `Reading` state and paged history, activities, clocks, and logical node/media descriptors—no VM bytecode offsets or native device handles.
-- **Capture & restore**: Capture freezes session state at a safe point and steps within work/byte budgets while audio keeps playing, publishing the checkpoint and thumbnail atomically via `reel-storage` (generation-based atomic commit on Vita). Restoration builds an isolated candidate session against current code, reconnects `Root` services via `run_flow`, rebuilds views/validators/handles, and swaps sessions once the candidate frame can present.
-- **System & rollback data**: `persistent` stores global settings and unlocks atomically outside story slots. `saves.track_history` keeps a bounded in-memory rollback window for instant backlog jumps.
+Story saves record the `Root` and `State` graphs, enum and typed-array contracts, `flow` and `point` continuations, active `Reading` state, paged history, activities, clocks, and the descriptors needed to rebuild nodes and media. Bytecode offsets and device handles stay out of the save.
+
+- **Save**. The session freezes at a safe point. Capture proceeds in slices with work and byte limits while audio continues. `reel-storage` publishes the checkpoint and thumbnail atomically. On Vita, a commit record selects the current generation.
+- **Copy**. The storage worker checks the compressed stream and decompressed size as it stages the copy. A failed check or write leaves the destination intact. Compatibility with the current game code is checked on restore.
+- **Restore**. The player builds an isolated candidate session against current code, reconnects `Root` services through `run_flow`, and rebuilds views, validators, and handles. It switches sessions only when the candidate frame can be presented.
+
+`persistent` saves global settings and unlocks atomically outside story slots. `saves.track_history` keeps a bounded set of in-memory checkpoints for jumps from the backlog.
 
 ## 11. Projects, packaging, localization, and editors
 
-- **Project layout**: Roots at `src/mod.aside` (`src/main.aside` for `main`), with assets in `resources/`, platform overrides in `resources/@<target>/`, caches in `build/`, and exports in `dist/<target>/<profile>/`. `resources.toml` configures per-target conversions (`texture`, `atlas`, `tiles`, `webp`, `qoi`, `raster`, `opus`, `video`, `font`, `copy`).
-- **Tooling & targets**: `reel check`, `dev`, `build`, and `export` share compiler metadata and resource resolution. Desktop exports bundle the player with `distribution.toml` `[desktop]` metadata (`id`, icon, title); Vita exports build a VPK via VitaSDK (`[vita]` `title_id`, `title`, `version`) plus `data/<TITLE_ID>/` (`game.asb`, text package, resource volumes) installed under `ux0:/data/reel/games/<TITLE_ID>/`. Release builds strip source maps and externalize dialogue text into `.rtp` archives.
-- **Localization & LSP**: `tr` embeds source and translations together for compile-time message indexing and atomic runtime locale switching. Desktop and browser editors share `aside-lsp` and `reel-editor`, driven by one set of Rust declarations.
+Project commands search the starting directory and its ancestors for `src/main.aside`. This file defines the `main` module and the default entry is `main::main`. An import of `game` resolves to `src/mod.aside`, while `game::story` resolves to `src/story.aside`. The project's `resources.toml` configures per-target texture, atlas, tile, image, audio, video, font, and copy rules.
+
+`reel check`, `reel dev`, `reel build`, and `reel export` share compiler metadata and resource lookup rules. The `build/` directory holds build products and caches. Both release commands strip source maps. They differ in how they store the original text.
+
+| Command | Default output |
+| --- | --- |
+| `reel build --release` | `build/release/game.asb` holds the program and original text. Translation catalogs and shaders can live in separate archives. |
+| `reel export --release` | The export includes `game.asb`, `game.rtp` with the original text, and packaged resources. Regular exports go under `dist/<target>/<profile>/`. |
+| `reel export --release -t vita` | The VPK and `data/<TITLE_ID>/` go under `dist/vita/<TITLE_ID>/`. Use `--data-only` to export just the game data. |
+
+Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Vita releases use `title_id`, `title`, and `version` from `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
+
+`tr` keeps source and translations together for compile-time indexing and atomic locale changes at runtime. Desktop and browser editors share `aside-lsp`, `reel-editor`, and the same Rust declarations.
 
 ## 12. Verification and maintenance
 
-- **Tests**: Unit tests live with their owning modules; CLI integration scenarios live in `crates/reel-cli/tests/project_scenarios.rs`. Logs and captures write under ignored `target/reel-artifacts/`.
-- **Performance**: Comparisons alternate baseline and candidate runs on identical packages and canvas sizes against a 60 Hz (16.67 ms) frame budget, tracking cold vs warm visits, fast-forward stops, peak residency, and Vita GXM hardware behavior.
-- **Tools**: Repository checks, `package-size`, `save-inspect`, `debug`, and `perf` pipelines live in [reel-dev](../crates/reel-dev/README.md). Platform ports are marked verified only after running on the target device.
+Unit tests live with their owning modules. The [CLI integration tests](../crates/reel-cli/tests) exercise source and packaged stories. [Project scenarios](../crates/reel-cli/tests/project_scenarios.rs) cover end-to-end workflows. Store logs and captures under the ignored `target/reel-artifacts/` directory.
+
+For performance comparisons, alternate baseline and candidate runs using the same packages and canvas sizes. Use 60 Hz (16.67 ms per frame) as the reference budget. Record cold and warm visits separately, along with fast-forward stops and peak residency. Measure Vita GXM behavior on the device.
+
+See [reel-dev](../crates/reel-dev/README.md) for repository checks, `package-size`, `save-inspect`, `debug`, and `perf`. Mark platform behavior as verified only after running it on the target device.

@@ -13,15 +13,24 @@ Reel is a cross-platform engine for visual novels and 2D narrative games. Author
 - Compose custom dialogue, UI, animation, and effects on a single stage tree.
 - Support vertical text, ruby annotations, and inline translations.
 - Save story state at named checkpoints and rebuild UI on load.
-- Develop on Windows, macOS, or Linux; export desktop releases, standalone PS Vita packages, or browser previews.
+- Develop on Windows, macOS, or Linux. Export desktop or standalone PS Vita releases and preview scenes in a WebGPU browser.
 
 ## Start a project
 
-Follow the [quickstart](https://reelvn.com/en/docs/quickstart) to create a project and run it with `reel dev`. See the [release guide](https://reelvn.com/en/docs/resources-export) for assets and platform packaging.
+Create a project with the [quickstart](https://reelvn.com/en/docs/quickstart). Run these commands from the project directory containing `src/main.aside`.
+
+```sh
+reel check
+reel dev
+```
+
+`reel check` reports source diagnostics. `reel dev` starts the preview at `main`. To preview a function called `demo` in the same file, run `reel dev --entry main::demo`. The function must be callable without arguments.
+
+`reel build --release` compiles the scripts into `build/release/game.asb`. Use `reel export --release` to distribute the game with its assets. The [release guide](https://reelvn.com/en/docs/resources-export) covers platform requirements.
 
 ## Build from source
 
-From the repository root, using the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml):
+Run the build from the repository root with the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
 ```sh
 cargo build --locked --release -p reel-cli --features window
@@ -36,13 +45,14 @@ This builds `reel`, `reel-lsp`, and the desktop player `reel-game`.
 - [Browser preview](crates/reel-web/README.md) — building and embedding the WebGPU player
 - [Contribution rules](AGENTS.md) and [Changelog](CHANGELOG.md)
 
-Run portable tests with:
+Run all workspace test targets and the Rust documentation examples separately.
 
 ```sh
 cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --doc
 ```
 
-Suites requiring local hardware or tools:
+The following suites also need local hardware or tools.
 
 | Suite | Command | Requires |
 | --- | --- | --- |

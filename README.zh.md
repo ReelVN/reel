@@ -13,15 +13,24 @@ Reel 是面向视觉小说和 2D 叙事游戏的跨平台引擎，使用内置�
 - 在同一棵舞台树上组合自定义对白、界面、动画和特效。
 - 支持竖排文字、振假名注音和内联翻译。
 - 将剧情状态存到命名检查点，读档时用当前 UI 代码重建场景。
-- 在 Windows、macOS 或 Linux 上开发，导出桌面版、独立 PS Vita 安装包或浏览器预览。
+- 在 Windows、macOS 或 Linux 上开发，导出桌面版或独立 PS Vita 安装包。浏览器预览使用 WebGPU。
 
 ## 开始创作
 
-按[快速开始](https://reelvn.com/zh/docs/quickstart)创建项目并用 `reel dev` 运行。[发行指南](https://reelvn.com/zh/docs/resources-export)介绍资源处理与多平台打包。
+按[快速开始](https://reelvn.com/zh/docs/quickstart)创建项目。在包含 `src/main.aside` 的项目根目录运行以下命令。
+
+```sh
+reel check
+reel dev
+```
+
+`reel check` 检查源码并报告问题。`reel dev` 从 `main` 开始预览。要单独预览同一文件中无需传参的 `demo` 函数，可运行 `reel dev --entry main::demo`。
+
+`reel build --release` 把脚本编译到 `build/release/game.asb`。要把游戏和资源一起分发，请使用 `reel export --release`。各平台的打包要求见[发行指南](https://reelvn.com/zh/docs/resources-export)。
 
 ## 从源码构建
 
-在仓库根目录使用 [rust-toolchain.toml](rust-toolchain.toml) 锁定的 Rust 工具链构建：
+在仓库根目录运行以下命令。Rust 版本由 [rust-toolchain.toml](rust-toolchain.toml) 指定。
 
 ```sh
 cargo build --locked --release -p reel-cli --features window
@@ -36,13 +45,14 @@ cargo build --locked --release -p reel-cli --features window
 - [浏览器预览](crates/reel-web/README.md) — WebGPU 播放器构建与嵌入（英文）
 - [贡献规则](AGENTS.md)（英文）与[更新历史](CHANGELOG.zh.md)
 
-运行可移植测试：
+下列两条命令分别运行工作区的所有测试目标和 Rust 文档示例。
 
 ```sh
 cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --doc
 ```
 
-需要本机硬件或工具的测试套件：
+以下测试还需要相应的硬件或工具。
 
 | 测试 | 命令 | 需要 |
 | --- | --- | --- |

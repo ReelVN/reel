@@ -9,7 +9,7 @@
 - [3. Values, bindings, equality, and numbers](#3-values-bindings-equality-and-numbers)
 - [4. Objects, collections, and keys](#4-objects-collections-and-keys)
 - [5. Tuple value semantics](#5-tuple-value-semantics)
-- [6. Unicode text and mutable buffers](#6-unicode-text-and-mutable-buffers)
+- [6. Unicode text and byte sequences](#6-unicode-text-and-byte-sequences)
 - [7. Patterns and branches](#7-patterns-and-branches)
 - [8. Functions, calls, and classes](#8-functions-calls-and-classes)
 - [9. Modules, types, and reflection](#9-modules-types-and-reflection)
@@ -43,18 +43,18 @@ Parsing, semantic analysis, IR, bytecode, and the VM share one execution model:
 - **Blocks & statements**: A block evaluates to its tail expression when it has no trailing semicolon, or `null` otherwise. `return`, `break`, `continue`, and `throw` require semicolons.
 - **Trailing children**: With no ordinary arguments, `component { ... }` is equivalent to `component() { ... }` for named functions, local values, and member/index lookups. Control-flow headers (`if`, `while`, `for`, `match`) and `class` base expressions reserve outer braces for control flow (parenthesize an expression there to pass trailing children). Standalone trailing-children statements end on newline unless chained; other calls, bindings, and assignments end with semicolons.
 
-```aside
-use host::character;
+A function can return its final expression. Here `add(2)` uses the default second argument and returns `3`.
 
+```aside
 fn add(a: int, b: int = 1) -> int { a + b }
 
-fn main() {
-    let mio = character("Mio");
-    mio("Hello.");
+fn main() -> int {
+    let start = 2;
+    add(start)
 }
 ```
 
-- **Lexical rules**: Source, identifiers, comments, and strings use UTF-8 (identifiers follow fixed Unicode XID plus `_`). Comments use `//` and nestable `/* ... */`. Strings support `\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{hex}`, raw `r"..."`, interpolated `f"...{expr}..."` (`{{`/`}}` escapes), and multiline `"""..."""`.
+- **Lexical rules**: Source, identifiers, comments, and strings use UTF-8 (identifiers follow fixed Unicode XID plus `_`). Comments use `//` and nestable `/* ... */`. Strings support `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{hex}`, raw `r"..."`, interpolated `f"...{expr}..."` (`{{`/`}}` escapes), and multiline `"""..."""`.
 - **Containers & ambiguity**: Arrays use `[a, b]`, tables use `{name: "Mio", [key]: value}` (with `{width, height}` shorthand and `{...base, k: v}` spread), and tuples use `(a, b)`. At statement position or right after closure parameters, `{name:`, `{name,`, `{"key":`, `{[expr]:`, and `{...` introduce object literals; in a closure, a leading spread followed by a semicolon at the outer brace level parses as a block. `|| {name: "Mio"}` returns an object; use `({})` for an empty object (`{}` is an empty block). `match` arms reserve outer braces for blocks; parenthesize union types in closure parameters (`|x: (A|null)| body`).
 - **Control flow**: `if/else` (`else` required as expression), `while`, `for pattern in values`, `loop`, and labeled loops (`label: while ...`, `break label;`). Each `for` iteration creates fresh bindings. `a..b` (exclusive) and `a..=b` (inclusive) produce lazy integer `Range` iterators with step `1`.
 - **Evaluation order**: Expressions evaluate once left-to-right. Assignments evaluate target container and key before the right-hand side. Chained assignment `a = b = value;` is a statement resolving targets left-to-right, evaluating `value` once, and writing inside-out. Effects executed before an error persist unless the host declares transaction semantics.
@@ -96,9 +96,18 @@ Container literals (`[...]`, `(...)`, `{...}`) evaluate elements/keys/values onc
 
 `(a, b)` is a 2-tuple, `(a,)` is a 1-tuple, `()` is the empty tuple (distinct from `null`), and `(a)` is grouping. Tuples are shallowly immutable sequences sharing inner references, supporting `[i]`, `.len()`, `.slice(range)`, `find`/`contains`/`first_where`/`index_where`/`any`/`all`/`count`, iteration, destructuring (`let (a, b) = pair`), and positional spread (`f(...pair)`). Structural annotations like `(int, string)` check exact arity and element types.
 
-## 6. Unicode text and mutable buffers
+## 6. Unicode text and byte sequences
 
-Strings store immutable valid UTF-8 and compare by exact byte sequence. Operations name their units explicitly (`byte_len`, `scalar_count`, `slice_bytes`, `slice_scalars`) and raise `OutOfBounds` on invalid bounds. Search and transform methods (`starts_with`, `ends_with`, `join`, `to_ascii_lowercase`, `to_ascii_uppercase`, `trim`, `trim_start`, `trim_end`, `split`, `replace`, `contains`, `find`, `strip_prefix`, `strip_suffix`) run in bounded budget slices. See [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs).
+A `string` holds immutable UTF-8 text. Comparison and search use the original sequence without Unicode normalization. `Bytes` holds arbitrary binary data. The compiler and editor preserve `Bytes` in host parameter and return types.
+
+| Operation | Unit and boundaries |
+| --- | --- |
+| `byte_len`, `slice_bytes` | Count UTF-8 bytes. Both slice endpoints must fall on Unicode scalar boundaries. |
+| `scalar_count`, `slice_scalars` | Count Unicode scalars. A single visible character can contain several scalars. |
+| String `find` | Return the zero-based scalar index of the first match, or `null` if there is no match. |
+| `bytes.len()`, `bytes[i]` | Count bytes. Indexing starts at zero and returns an integer in `0..=255`. |
+
+A string slice outside the input or through a UTF-8 scalar raises `OutOfBounds`. `split` preserves empty fields and splits at scalar boundaries when the separator is empty. Search, split, replace, and join run in bounded VM slices. See [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs) for the full method reference.
 
 ## 7. Patterns and branches
 

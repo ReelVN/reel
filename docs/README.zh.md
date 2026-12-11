@@ -2,7 +2,9 @@
 
 [English](README.md) · 简体中文
 
-创作教程和游乐场见官网的[创作指南](https://reelvn.com/zh/docs/quickstart)、[API 速查](https://reelvn.com/zh/reference)和[游乐场](https://reelvn.com/playground?lang=zh)。
+编写游戏时，可查阅[创作指南](https://reelvn.com/zh/docs/quickstart)、[API 速查](https://reelvn.com/zh/reference)，也可以在[游乐场](https://reelvn.com/playground?lang=zh)试运行脚本。
+
+修改引擎时，先按所涉及的行为找到对应的约定。
 
 | 文档 | 内容 |
 | --- | --- |

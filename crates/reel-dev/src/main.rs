@@ -21,20 +21,25 @@ enum Action {
     Check,
     /// Check workspace dependencies and platform boundaries.
     Deps,
+    /// Run the audio mixer regression suite.
     AudioRegression {
         #[arg(long)]
         release: bool,
     },
+    /// Check PCM allocations and background reclamation.
     AudioProbe,
     /// Open a source project for manual diagnosis and save its logs and frame timings.
     Debug(performance::DebugOptions),
+    /// Prepare, run and verify performance captures on a host, Vita or emulator.
     Perf(performance::Options),
+    /// Summarize presentation intervals and compare phase timings with a JSON budget.
     FrameCost {
         scope: String,
         input: PathBuf,
         output: PathBuf,
         budget: Option<PathBuf>,
     },
+    /// Analyze fixed-frame repetitions, render passes and trace integrity.
     RenderCost {
         scope: String,
         input: PathBuf,
@@ -50,13 +55,18 @@ enum Action {
     },
     /// Read committed saves without starting a story or restoring native resources.
     SaveInspect(save_inspect::Options),
+    /// Verify that the GC tests detect broken root accounting in a temporary copy.
     RootNegative,
+    /// Measure compiler work and allocations for a prebuilt probe.
     CompilerProbe {
+        /// Select frontend, semantic or lowering.
         probe: String,
         mode: Option<String>,
     },
+    /// Run selected UI measurements from a Cargo JSON build log.
     Measure {
         build: PathBuf,
+        /// Select contracts or r01_measurements.
         target: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,

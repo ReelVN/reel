@@ -9,7 +9,7 @@
 - [3. 值、绑定、相等性与数值](#3-值绑定相等性与数值)
 - [4. 对象、集合与键](#4-对象集合与键)
 - [5. Tuple 值语义](#5-tuple-值语义)
-- [6. Unicode 文本与可变缓冲](#6-unicode-文本与可变缓冲)
+- [6. Unicode 文本与字节序列](#6-unicode-文本与字节序列)
 - [7. 模式与分支](#7-模式与分支)
 - [8. 函数、调用与类](#8-函数调用与类)
 - [9. 模块、类型与反射](#9-模块类型与反射)
@@ -43,18 +43,18 @@ Aside 将动态值与可选类型注解结合，提供函数、类、模块、�
 - **块与语句**：代码块无末尾分号时求值为尾表达式，否则为 `null`。`return`、`break`、`continue`、`throw` 须带分号。
 - **尾随子节点**：无普通实参时，`component { ... }` 等价于 `component() { ... }`，适用于命名函数、局部函数值与成员/索引调用。`if`、`while`、`for`、`match` 条件头与 `class` 基类保留外层花括号给控制流（在这些位置传尾随子节点需加括号）。独立的尾随子节点语句可省略分号并在换行处结束（链式调用除外）；其余调用、绑定与赋值以分号结尾。
 
-```aside
-use host::character;
+下面的函数用尾表达式返回结果。省略第二个参数时，`add(2)` 返回 `3`。
 
+```aside
 fn add(a: int, b: int = 1) -> int { a + b }
 
-fn main() {
-    let mio = character("Mio");
-    mio("你好。");
+fn main() -> int {
+    let start = 2;
+    add(start)
 }
 ```
 
-- **词法规则**：源码、标识符、注释与字符串采用 UTF-8（标识符遵循固定 Unicode XID 与 `_`）。注释支持 `//` 与可嵌套 `/* ... */`。字符串支持 `\`、`\"`、`\n`、`\r`、`\t`、`\0`、`\u{hex}`、原始串 `r"..."`、插值 `f"...{expr}..."`（`{{`/`}}` 转义）及多行 `"""..."""`。
+- **词法规则**：源码、标识符、注释与字符串采用 UTF-8（标识符遵循固定 Unicode XID 与 `_`）。注释支持 `//` 与可嵌套 `/* ... */`。字符串支持 `\\`、`\"`、`\n`、`\r`、`\t`、`\0`、`\u{hex}`、原始串 `r"..."`、插值 `f"...{expr}..."`（`{{`/`}}` 转义）及多行 `"""..."""`。
 - **容器与歧义消解**：数组 `[a, b]`，表 `{name: "Mio", [key]: value}`（支持 `{width, height}` 简写与 `{...base, k: v}` 展开），元组 `(a, b)`。在块内语句位置或紧跟闭包参数时，`{name:`、`{name,`、`{"key":`、`{[expr]:`、`{...` 可引入对象字面量；闭包以展开语句开头且外层花括号内带分号时按代码块解析。`|| {name: "Mio"}` 返回对象，空对象写 `({})`（`{}` 为空块）。`match` 分支外层花括号表示代码块；闭包参数内的联合类型须加括号（`|x: (A|null)| body`）。
 - **控制流**：`if/else`（作表达式时须带 `else`）、`while`、`for pattern in values`、`loop` 与带标签循环（`label: while ...`、`break label;`）。`for` 每轮迭代创建独立绑定。`a..b`（左闭右开）与 `a..=b`（闭区间）生成步长为 `1` 的惰性整数 `Range` 迭代器。
 - **求值顺序**：表达式从左到右求值一次。赋值先保存目标容器与键再求值右侧。链式赋值 `a = b = value;` 是语句，从左到右解析目标、求值一次 `value` 后由内向外写入。除非宿主声明事务语义，出错前的副作用保持有效。
@@ -96,9 +96,18 @@ let next = || { count += 1; count };
 
 `(a, b)` 为二元组，`(a,)` 为单元素元组，`()` 为空元组（区别于 `null`），`(a)` 为分组括号。Tuple 浅层不可变并共享内部引用，支持 `[i]`、`.len()`、`.slice(range)`、`find`/`contains`/`first_where`/`index_where`/`any`/`all`/`count`、迭代、解构（`let (a, b) = pair`）及位置展开（`f(...pair)`）。结构注解 `(int, string)` 检查精确元数与元素类型。
 
-## 6. Unicode 文本与可变缓冲
+## 6. Unicode 文本与字节序列
 
-字符串保存不可变的有效 UTF-8 并按精确字节序列判等。字节与标量操作显式命名单位（`byte_len`、`scalar_count`、`slice_bytes`、`slice_scalars`），越界报 `OutOfBounds`。检索与转换方法（`starts_with`、`ends_with`、`join`、`to_ascii_lowercase`、`to_ascii_uppercase`、`trim`、`trim_start`、`trim_end`、`split`、`replace`、`contains`、`find`、`strip_prefix`、`strip_suffix`）在有界切片内执行。见 [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs)。
+`string` 保存不可变的 UTF-8 文本。比较和查找直接使用原始内容，不做 Unicode 规范化。`Bytes` 保存字节序列，可以包含任意二进制数据。宿主声明中的 `Bytes` 参数和返回值在编译检查与编辑器提示中保留该类型。
+
+| 操作 | 单位与边界 |
+| --- | --- |
+| `byte_len`、`slice_bytes` | 按 UTF-8 字节计数。切片两端必须落在 Unicode 标量边界上。 |
+| `scalar_count`、`slice_scalars` | 按 Unicode 标量计数。一个可见字符可能由多个标量组成。 |
+| 字符串的 `find` | 返回首次匹配的标量索引，从 0 开始。找不到时返回 `null`。 |
+| `bytes.len()`、`bytes[i]` | 按字节计数。索引从 0 开始，读取结果为 `0..=255` 的整数。 |
+
+字符串切片越界或切开一个 UTF-8 编码的标量时会产生 `OutOfBounds`。`split` 保留空字段，分隔符为空时按标量边界切分。查找、拆分、替换和拼接都在 VM 的预算内分片执行。完整方法说明见 [builtin_methods.rs](../crates/aside-vm/src/builtin_methods.rs)。
 
 ## 7. 模式与分支
 

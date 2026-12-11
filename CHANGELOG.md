@@ -4,6 +4,14 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- `saves.copy` verifies compressed data before replacing a save. A truncated stream, checksum failure, or decompressed size above the configured limit leaves the previous backup intact.
+- Fix typing and deletion after replacing an entire text buffer. Edits that invalidate an IME composition range or split a UTF-8 character at its endpoints now end composition safely.
+- Handle key releases during IME composition in web previews. A secondary touch leaving the canvas or losing capture no longer interrupts the primary gesture.
+- Match directory names exactly in resource path completions. The editor uses the same overlay lookup rules as previews and exports.
+- Preserve `Bytes` parameters and return types in host function signatures during compilation and in the editor.
+- Accept bare filenames in Rust's `reel_storage::publish` and return `InvalidInput` for paths without a filename.
+- Silence incomplete trailing frames when a custom audio backend calls `Renderer::process`. Playback advances only for complete frames.
+
 ## 0.4.13 — 2026-12-02
 
 - Preserve finished video playback handles when loading a save.

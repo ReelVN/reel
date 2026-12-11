@@ -1,6 +1,8 @@
 # Repository tools
 
-Run these commands from the repository root using the workspace toolchain and lockfile. Logs and measurements are written under `target/reel-artifacts/`.
+Run `cargo run --locked -p reel-dev -- --help` from the repository root to list commands. Add `--help` after any subcommand for its options. For example, `cargo run --locked -p reel-dev -- perf prepare --help` lists capture settings.
+
+Repository checks write logs under `target/reel-artifacts/`. Commands that take an output path write to the location you specify.
 
 | Command (`cargo run --locked -p reel-dev -- ...`) | Purpose |
 | --- | --- |
@@ -9,16 +11,18 @@ Run these commands from the repository root using the workspace toolchain and lo
 | `audio-regression [--release]` | Run audio-library regression checks |
 | `audio-probe` | Measure PCM allocation and background release costs |
 | `root-negative` | Run GC root accounting mutation checks (requires Bash) |
-| `compiler-probe frontend/semantic/lowering [MODE]` | Measure compiler work and allocations (requires GNU time; Unix paths) |
-| `measure BUILD_JSON contracts/r01_measurements [TEST_ARGS]` | Measure UI benchmarks from Cargo JSON (requires GNU time) |
+| `compiler-probe PROBE [MODE]` | Measure `frontend`, `semantic` or `lowering` work and allocations on Unix with GNU time |
+| `measure BUILD_JSON TARGET [TEST_ARGS]` | Measure `contracts` or `r01_measurements` from Cargo JSON with GNU time |
 | `debug PROJECT OUTPUT` | Run project source and record a manually reproduced capture |
-| `perf prepare/run/collect/report/verify/runtime --help` | Build, measure, and verify games via the distribution player |
-| `frame-cost vita/emulator/host INPUT OUTPUT [LIMITS_JSON]` | Compute per-segment submission intervals and phase percentiles from a profiling log |
-| `render-cost vita/emulator/host INPUT OUTPUT` | Analyze fixed-frame repetitions, pass/target events, and trace integrity |
+| `perf --help` | Build, measure, and verify games via the distribution player |
+| `frame-cost SCOPE INPUT OUTPUT [LIMITS_JSON]` | Compute per-segment submission intervals and phase percentiles from a profiling log |
+| `render-cost SCOPE INPUT OUTPUT` | Analyze fixed-frame repetitions, pass/target events, and trace integrity |
 | `package-size INPUT.asb OUTPUT.json [--resources DATA_ROOT]` | Report static bytecode sizes and optional exported archive index usage |
 | `save-inspect --saves DIRECTORY [--slot ID]` | Inspect committed logical saves as JSON without starting a story |
 
-Build compiler probes before running them:
+For `frame-cost` and `render-cost`, set `SCOPE` to `host`, `vita` or `emulator`. Submission intervals measure the time between submissions. GPU service time and display cadence require separate measurements.
+
+Build the selected compiler probe before running it.
 
 ```sh
 cargo build --locked -p aside-compiler --release --example lowering_probe
@@ -48,7 +52,7 @@ Check the JSON admission fields directly, as `package-size` measures static byte
 
 ### `frame-cost`
 
-Reads the latest complete version-1 frame report (`LIMITS_JSON` is an optional microsecond map, e.g. `{"session_us":6000,"vm_slice_us":3000}`), separating leading partial intervals and multi-submit loops and summarizing nested phase percentiles. Desktop captures also append `desktop_wake` and `desktop_completion` rows to `frames.tsv`, summarized under `desktop_pacing`.
+Reads the latest complete version-1 frame report, separating leading partial intervals and multi-submit loops and summarizing nested phase percentiles. Pass the **path** to a JSON file as `LIMITS_JSON` to check phase budgets in microseconds, for example `{"session_us":6000,"vm_slice_us":3000}`. Desktop captures also append `desktop_wake` and `desktop_completion` rows to `frames.tsv`, summarized under `desktop_pacing`.
 
 ## Performance capture
 
