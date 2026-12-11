@@ -920,6 +920,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
     for (name, parameters, waits) in [
         ("tween", tween, false),
         (
+            "stage::show",
+            vec![parameter("parent", None), parameter("build", None)],
+            true,
+        ),
+        (
             "stage::transition",
             vec![
                 parameter("change", None),

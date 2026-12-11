@@ -312,8 +312,14 @@ fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
     }
     panic!("button tasks did not suspend");
 }
-fn button(vm: &SessionVm, name: &str) -> NodeId {
-    vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == name)).unwrap().id
+pub(super) fn button(vm: &SessionVm, name: &str) -> NodeId {
+    vm.stage()
+        .nodes()
+        .find(|node| {
+            matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == name)
+        })
+        .unwrap_or_else(|| panic!("missing button {name:?}"))
+        .id
 }
 fn text_x(vm: &SessionVm, name: &str) -> f64 {
     vm.stage()

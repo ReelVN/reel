@@ -18,6 +18,11 @@ fn source_api_examples_run_with_the_real_reel_registry() {
                 let (mut session, mut vm) = models::prepared(&code, encoded);
                 for _ in 0..1024 {
                     models::drive(&mut vm, &mut session, false);
+                    if vm.task().is_some() && entry.contract.symbol == "reel::stage::show" {
+                        let button = buttons::button(&vm, "Continue");
+                        assert!(vm.click(&mut session, button).unwrap());
+                        continue;
+                    }
                     if vm.task().is_none() || vm.pending.is_none() {
                         break;
                     }

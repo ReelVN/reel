@@ -8,6 +8,17 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     let scope = named("reel::types::Scope");
     let node = named("reel::types::Node");
     api.refine(
+        "reel::stage::show",
+        TypeHint::Any,
+        &[
+            ("parent", node.clone()),
+            (
+                "build",
+                TypeHint::Callable(vec![scope.clone()], Box::new(node.clone())),
+            ),
+        ],
+    );
+    api.refine(
         "reel::scope",
         TypeHint::Any,
         &[
@@ -97,6 +108,25 @@ aside_host::native_documentation! {
         /// inside inherits the scope. Leaving the body retires its unfinished activities,
         /// tasks, owned nodes and overrides. `owner` optionally anchors it to a stage node.
         "reel::scope";
+        /// Show a temporary page under `parent` and return the value passed to
+        /// `page.finish(value)`. Call `stage.show` directly, without `await`.
+        /// The builder receives a Scope and returns one unattached node. Reel
+        /// attaches it to the parent and waits for the page to finish. Use the
+        /// node's ordinary input properties to decide whether the page is modal.
+        /// Finishing removes the page and retires its scoped work. Removing the
+        /// parent cancels the scope. Builder errors propagate to the caller.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let root = stack();
+        ///     stage.replace(root);
+        ///     let choice = stage.show(root, |page| {
+        ///         button("Continue", on_click: || page.finish("next"))
+        ///     });
+        ///     if choice == "next" { root.add(text("Chapter two")); }
+        /// }
+        /// ```
+        "reel::stage::show";
         /// Run a story page in its own reading context using an ordinary Scope.
         /// The body may accept that Scope and finish it with an event result.
         /// Dialogue, choices, history, auto, skip, pause and auto conditions belong
@@ -224,8 +254,6 @@ pub(super) fn owner_live(heap: &Heap, owner: Value) -> bool {
     owner.tag() == ValueTag::Null || heap.host_fields(owner).is_ok()
 }
 
-impl Scopes {}
-
 impl SessionVm {
     pub(super) fn dispatch_scope_wait(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let object = self.vm.host_arguments(ticket)?[0];
@@ -235,6 +263,10 @@ impl SessionVm {
         {
             return Err(AdapterError::Input("wait requires the current scope body"));
         }
+        self.park_scope(ticket)
+    }
+
+    fn park_scope(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         self.vm
             .respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
         self.issued = None;
@@ -447,15 +479,25 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         ticket: HostTicket,
-        reading: bool,
+        symbol: &str,
     ) -> Result<(), AdapterError> {
+        let show = symbol == "reel::stage::show";
         if ticket.input == NativeInput::Entry {
             if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
                 return Err(VmError::Effect.into());
             }
             let args = self.vm.host_arguments(ticket)?;
-            let body = args[0];
+            let (body, mut owner) = if show {
+                (args[1], args[0])
+            } else {
+                (args[0], args[1])
+            };
             let takes_scope = self.vm.callable_has_parameters(body)?;
+            if show && !takes_scope {
+                return Err(AdapterError::Input(
+                    "stage.show builder must accept a scope",
+                ));
+            }
             // CallScript stores this one scope value in the native continuation.
             // Validate its only configurable response limit before preparation.
             if self.vm.limits().max_continuation_values == 0
@@ -463,12 +505,14 @@ impl SessionVm {
             {
                 return Err(VmError::Limit.into());
             }
-            let owner = if args[1].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
+            if show {
+                self.stage.id(self.vm.heap(), owner)?;
             } else {
-                args[1]
-            };
-            validate_owner(self.vm.heap(), &self.stage, owner)?;
+                if owner.tag() == ValueTag::Null {
+                    owner = self.default_activity_owner(ticket.task)?;
+                }
+                validate_owner(self.vm.heap(), &self.stage, owner)?;
+            }
             results::reserve_queue(
                 self.vm.heap(),
                 &mut self.scopes.live,
@@ -492,7 +536,9 @@ impl SessionVm {
                 .vm
                 .heap_mut()
                 .add_root(self.root_owner, RootKind::Host, object)?;
-            if reading && let Err(error) = self.begin_reading(session, ticket) {
+            if symbol == "reel::reading"
+                && let Err(error) = self.begin_reading(session, ticket)
+            {
                 self.vm.heap_mut().release_root(root)?;
                 return Err(error);
             }
@@ -528,6 +574,26 @@ impl SessionVm {
             });
             self.scopes.checked_retirement = None;
         } else {
+            let live = self
+                .scopes
+                .live
+                .iter()
+                .position(|s| s.task == ticket.task && s.frame == ticket.frame);
+            // Both a normal builder return and finish(value) resume this native.
+            // Only the builder still owns a live scope. Finish already retired it.
+            if show
+                && ticket.input == NativeInput::CallbackReturned
+                && let Some(index) = live
+            {
+                let page = self.vm.host_continuation(ticket)?[0];
+                let parent = self.vm.host_arguments(ticket)?[0];
+                let node = self.vm.host_resume_value(ticket)?;
+                if let Err(error) = self.add_scope_node(page, parent, node, None) {
+                    self.close_scope(session, index)?;
+                    return Err(error);
+                }
+                return self.park_scope(ticket);
+            }
             let response = match ticket.input {
                 NativeInput::CallbackReturned => {
                     HostResponse::Ready(self.vm.host_resume_value(ticket)?)
@@ -542,12 +608,7 @@ impl SessionVm {
                 }),
                 _ => return Err(AdapterError::Input("unexpected scope continuation")),
             };
-            if let Some(index) = self
-                .scopes
-                .live
-                .iter()
-                .position(|s| s.task == ticket.task && s.frame == ticket.frame)
-            {
+            if let Some(index) = live {
                 self.close_scope(session, index)?;
             }
             self.vm.respond(ticket, response)?;
@@ -613,10 +674,23 @@ impl SessionVm {
                     .ok_or(AdapterError::Input("child index must be an integer"))?,
             )
         };
-        let heap = self.vm.heap_mut();
-        if heap.host_payload(scope, 0)?.as_int() != Some(TAG) {
+        if self.vm.heap().host_payload(scope, 0)?.as_int() != Some(TAG) {
             return Err(AdapterError::Input("scope.add requires a scope"));
         }
+        self.add_scope_node(scope, parent, node, index)?;
+        self.vm.respond(ticket, HostResponse::Ready(node))?;
+        self.issued = None;
+        Ok(())
+    }
+
+    fn add_scope_node(
+        &mut self,
+        scope: Value,
+        parent: Value,
+        node: Value,
+        index: Option<i64>,
+    ) -> Result<(), AdapterError> {
+        let heap = self.vm.heap_mut();
         let mut nodes = heap.host_payload(scope, 2)?;
         if nodes.tag() == ValueTag::Null {
             nodes = heap.alloc_array(&[])?;
@@ -629,8 +703,6 @@ impl SessionVm {
             heap.array_pop(nodes)?;
             return Err(error);
         }
-        self.vm.respond(ticket, HostResponse::Ready(node))?;
-        self.issued = None;
         Ok(())
     }
 

@@ -353,7 +353,7 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work })
             }
             Scope => {
-                self.dispatch_scope(session, ticket, symbol == "reel::reading")?;
+                self.dispatch_scope(session, ticket, symbol)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             ScopeCancel => {

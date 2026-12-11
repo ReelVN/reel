@@ -203,7 +203,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::model" => Model,
         "reel::game::configure" => GameConfigure,
         "reel::sequence" | "reel::parallel" => ActionCompose,
-        "reel::scope" | "reel::reading" => Scope,
+        "reel::scope" | "reel::reading" | "reel::stage::show" => Scope,
         "reel::scope::cancel" => ScopeCancel,
         "reel::scope::finish" => ScopeFinish,
         "reel::scope::wait" => ScopeWait,
