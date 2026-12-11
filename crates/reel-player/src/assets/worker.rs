@@ -347,7 +347,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
     }
     /// On the browser thread, run bounded queue quanta between presentation turns.
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn advance(&mut self, limit: u32) -> (u32, bool) {
+    pub(crate) fn advance(&mut self, limit: u32) -> (u32, bool) {
         let mut state = self.state.0.lock().unwrap();
         let mut units = 0;
         // A browser lane has only its foreground consumer. Its handler remains

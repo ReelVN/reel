@@ -173,42 +173,7 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         });
     if let Some(text) = &manifest.text {
         let path = root.join(text);
-        let mut file = File::open(&path)?;
-        let index = ArchiveIndex::read(&mut file)?;
-        if index.kind() != ArchiveKind::Text {
-            return Err(io::Error::other("text package has resource kind"));
-        }
-        for (locale, key) in &manifest.catalogs {
-            if index.get(key).is_none() {
-                return Err(io::Error::other(format!(
-                    "text archive lacks indexed catalog {locale}: {key}"
-                )));
-            }
-        }
-        if let Some(descriptor) = package.program().package().text_pool {
-            let entry = index
-                .get(TEXT_POOL_ENTRY)
-                .ok_or_else(|| io::Error::other("text package has no original text pool"))?;
-            if descriptor.byte_len != entry.length || descriptor.digest != entry.version {
-                return Err(io::Error::other("text pool does not match ASB"));
-            }
-            let len = usize::try_from(entry.length).map_err(io::Error::other)?;
-            let mut bytes = Vec::new();
-            bytes.try_reserve_exact(len).map_err(io::Error::other)?;
-            bytes.resize(len, 0);
-            match entry.storage {
-                EntryStorage::Raw => {
-                    file.seek(SeekFrom::Start(entry.offset))?;
-                    file.read_exact(&mut bytes)?;
-                }
-                EntryStorage::Blocks { .. } => {
-                    entry
-                        .read_range(&mut file, 0, &mut bytes, &mut ReadScratch::new(), || false)?;
-                }
-            }
-            let pool = TextPool::from_bytes(bytes).map_err(io::Error::other)?;
-            package = package.bind_text_pool(pool).map_err(io::Error::other)?;
-        }
+        package = bind_text_archive(package, &mut File::open(&path)?)?;
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
@@ -220,4 +185,50 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         loose: context.loose,
         catalogs: context.catalogs,
     })
+}
+
+/// Check the declared language index and bind the original text pool from a
+/// native file or a downloaded RTP. Catalog payloads remain in the archive.
+pub fn bind_text_archive(
+    mut package: reel_package::CodePackage,
+    file: &mut (impl Read + Seek),
+) -> io::Result<reel_package::CodePackage> {
+    let manifest = package
+        .distribution()
+        .ok_or_else(|| io::Error::other("ASB has no embedded distribution"))?;
+    let index = ArchiveIndex::read(file)?;
+    if index.kind() != ArchiveKind::Text {
+        return Err(io::Error::other("text package has resource kind"));
+    }
+    for (locale, key) in &manifest.catalogs {
+        if index.get(key).is_none() {
+            return Err(io::Error::other(format!(
+                "text archive lacks indexed catalog {locale}: {key}"
+            )));
+        }
+    }
+    if let Some(descriptor) = package.program().package().text_pool {
+        let entry = index
+            .get(TEXT_POOL_ENTRY)
+            .ok_or_else(|| io::Error::other("text package has no original text pool"))?;
+        if descriptor.byte_len != entry.length || descriptor.digest != entry.version {
+            return Err(io::Error::other("text pool does not match ASB"));
+        }
+        let len = usize::try_from(entry.length).map_err(io::Error::other)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(io::Error::other)?;
+        bytes.resize(len, 0);
+        match entry.storage {
+            EntryStorage::Raw => {
+                file.seek(SeekFrom::Start(entry.offset))?;
+                file.read_exact(&mut bytes)?;
+            }
+            EntryStorage::Blocks { .. } => {
+                entry.read_range(file, 0, &mut bytes, &mut ReadScratch::new(), || false)?;
+            }
+        }
+        let pool = TextPool::from_bytes(bytes).map_err(io::Error::other)?;
+        package = package.bind_text_pool(pool).map_err(io::Error::other)?;
+    }
+    Ok(package)
 }

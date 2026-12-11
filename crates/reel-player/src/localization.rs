@@ -83,6 +83,8 @@ impl CatalogLoader for AssetCatalogLoader {
     }
     fn poll(&mut self, id: u64) -> Option<Result<Catalog, String>> {
         self.assets.maintain();
+        #[cfg(target_arch = "wasm32")]
+        self.worker.advance(1);
         self.worker.drain(&mut self.events, 32);
         for event in self.events.drain(..) {
             if let Some(pending) = self.pending.get_mut(&event.id) {

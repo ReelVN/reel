@@ -168,6 +168,17 @@ impl DirectoryIo {
     }
 }
 impl PackIo {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn from_bytes(
+        volumes: Vec<(reel_package::archive::ArchiveKind, Vec<u8>)>,
+        temporary: &BudgetPool,
+        metadata: &BudgetPool,
+        limits: QueueLimits,
+        wake: WakeSignal,
+    ) -> Result<Self, IoError> {
+        let files = pack::Files::from_bytes(volumes, temporary, metadata)?;
+        Ok(Self(FileIo::new(Files::Pack(files), limits, wake)))
+    }
     #[cfg(test)]
     pub(super) fn observed(
         paths: impl IntoIterator<Item = PathBuf>,
@@ -270,8 +281,26 @@ struct ReadFile<'a> {
 }
 enum ReadHandle<'a> {
     File(&'a mut File),
-    #[cfg(target_arch = "wasm32")]
-    Memory(&'a [u8]),
+    #[cfg(any(target_arch = "wasm32", test))]
+    Memory(std::io::Cursor<&'a [u8]>),
+}
+impl Read for ReadHandle<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(file) => file.read(buffer),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Self::Memory(cursor) => cursor.read(buffer),
+        }
+    }
+}
+impl Seek for ReadHandle<'_> {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::File(file) => file.seek(from),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Self::Memory(cursor) => cursor.seek(from),
+        }
+    }
 }
 impl<'a> ReadFile<'a> {
     fn directory(file: &'a mut directory::OpenFile) -> Self {
@@ -293,15 +322,7 @@ impl<'a> ReadFile<'a> {
         read_ahead: bool,
     ) -> Result<(), IoError> {
         let _timing = Scope::new(Phase::ReadPayload);
-        let file = match &mut self.file {
-            ReadHandle::File(file) => &mut **file,
-            #[cfg(target_arch = "wasm32")]
-            ReadHandle::Memory(bytes) => {
-                let start = offset as usize;
-                output.copy_from_slice(&bytes[start..start + output.len()]);
-                return Ok(());
-            }
-        };
+        let file = &mut self.file;
         if let Some((entry, scratch)) = &mut self.compressed {
             if let Some(cursor) = cursor {
                 return entry

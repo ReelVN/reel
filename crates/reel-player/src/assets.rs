@@ -247,6 +247,21 @@ struct Service {
 #[derive(Clone)]
 pub struct Assets(Rc<RefCell<Service>>);
 impl Assets {
+    /// Mount downloaded archives in manifest order. The host bounds the entire
+    /// download separately from the per-request input and index budgets.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn packaged_bytes(
+        options: AssetOptions,
+        volumes: Vec<(reel_package::archive::ArchiveKind, Vec<u8>)>,
+    ) -> Result<Self, IoError> {
+        let limits = options.queue_limits();
+        Self::with_image_executor(options, |wake, temporary, metadata| {
+            Ok(Box::new(PackIo::from_bytes(
+                volumes, temporary, metadata, limits, wake,
+            )?))
+        })
+    }
+
     /// Mount browser-supplied resource bytes under their ordinary logical paths.
     #[cfg(target_arch = "wasm32")]
     pub fn memory(
