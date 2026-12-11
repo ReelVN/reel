@@ -1,8 +1,9 @@
 //! Recognize literal paths passed to registered Reel resource arguments.
+use crate::aside::stage::image_skin;
 use aside_compiler::{
     Diagnostic, DiagnosticCode, Severity, TextRange,
     editor::EditorModule,
-    hir::{Form, HirKind, NodeId},
+    hir::{FieldKey, Form, Hir, HirElement, HirKind, NodeId},
     lowering::BranchSelection,
     strings::static_text,
 };
@@ -30,8 +31,30 @@ impl ResourceLiteral {
     }
 }
 
-/// Inspect only recognized host calls. Resolved identities distinguish imported
-/// aliases from similarly named author functions. Dynamic values are skipped.
+#[derive(Clone, Copy)]
+enum ResourceArgs {
+    Source(usize),
+    Skin,
+    Fonts,
+}
+
+impl ResourceArgs {
+    fn accepts(self, index: usize, label: Option<&str>) -> bool {
+        match (self, label) {
+            (Self::Source(position), None) => index == position,
+            (Self::Source(_), Some(name)) => name == "source",
+            (Self::Fonts, None) => index == 3,
+            (Self::Fonts, Some(name)) => name == "fonts",
+            // The first image_skin argument is the control. All others are states.
+            (Self::Skin, None) => (1..=image_skin::STATE_NAMES.len()).contains(&index),
+            (Self::Skin, Some(name)) => image_skin::STATE_NAMES.contains(&name),
+        }
+    }
+}
+
+/// Inspect literal sources, including queued audio, each image skin state and font lists.
+/// Resolved identities distinguish imports from similarly named author functions.
+/// Dynamic values and atlas crop tuples have no editable path.
 pub fn resource_literals<'a>(
     module: EditorModule<'a>,
     selected: Option<&'a BranchSelection>,
@@ -53,31 +76,46 @@ pub fn resource_literals<'a>(
                 return None;
             }
             let reference = module.canonical_reference(callee)?;
-            let (name, position) = match (reference.module.as_str(), reference.export.as_deref()?) {
-                ("reel", "image" | "video") | ("reel::audio", "play") => ("source", 0),
-                ("reel::game", "configure") => ("fonts", 3),
+            let paths = match (reference.module.as_str(), reference.export.as_deref()?) {
+                ("reel", "image" | "video") | ("reel::audio", "play") => ResourceArgs::Source(0),
+                ("reel::audio", "queue") => ResourceArgs::Source(1),
+                ("reel", "image_skin") => ResourceArgs::Skin,
+                ("reel::game", "configure") => ResourceArgs::Fonts,
                 _ => return None,
             };
-            let mut next = Some(0);
-            let value = hir.children(arguments).find_map(|argument| {
-                let Form::Argument { name: label, value } = hir.node(argument).form else {
-                    next = None;
-                    return None;
-                };
-                if let Some(label) = label {
-                    return (hir.name(label.name?) == name).then_some(value);
-                }
-                if hir.node(value).kind == HirKind::Spread {
-                    next = None;
-                    return None;
-                }
-                let index = next?;
-                next = Some(index + 1);
-                (index == position).then_some(value)
-            })?;
-            let list =
-                name == "fonts" && matches!(hir.node(value).kind, HirKind::Array | HirKind::Tuple);
-            Some((value, list))
+            Some((arguments, paths))
+        })
+        .flat_map(move |(arguments, paths)| {
+            // A spread obscures later positional arguments, but explicit names still resolve.
+            let mut positional = true;
+            hir.children(arguments)
+                .enumerate()
+                .filter_map(move |(index, argument)| {
+                    let Form::Argument { name, value } = hir.node(argument).form else {
+                        positional = false;
+                        return None;
+                    };
+                    let label = match name {
+                        Some(token) => Some(hir.name(token.name?)),
+                        None if positional && hir.node(value).kind != HirKind::Spread => None,
+                        None => {
+                            positional = false;
+                            return None;
+                        }
+                    };
+                    if !paths.accepts(index, label) {
+                        return None;
+                    }
+                    match (paths, hir.node(value).kind) {
+                        (ResourceArgs::Skin, HirKind::Object) => {
+                            Some((skin_source(hir, value)?, false))
+                        }
+                        (ResourceArgs::Fonts, HirKind::Array | HirKind::Tuple) => {
+                            Some((value, true))
+                        }
+                        _ => Some((value, false)),
+                    }
+                })
         })
         .flat_map(move |(value, list)| {
             std::iter::once(value)
@@ -91,4 +129,25 @@ pub fn resource_literals<'a>(
                     })
                 })
         })
+}
+
+// Skin variants can override the file and the crop together. A spread or
+// computed key can replace an earlier source, just like a duplicate field.
+fn skin_source(hir: &Hir, object: NodeId) -> Option<NodeId> {
+    for element in hir.elements(object).iter().rev() {
+        let HirElement::Node(field) = *element else {
+            continue;
+        };
+        let Form::Field { key, value } = hir.node(field).form else {
+            return None;
+        };
+        let is_source = match key {
+            FieldKey::Name(token) => hir.name(token.name?) == "source",
+            FieldKey::Expression(key) => static_text(hir, key)? == "source",
+        };
+        if is_source {
+            return Some(value);
+        }
+    }
+    None
 }

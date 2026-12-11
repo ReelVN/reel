@@ -6,6 +6,9 @@ const TAG: i64 = crate::aside::host_tag::HostTag::ImageSkin as i64;
 const TYPE: &str = "reel::types::ImageSkin";
 const VARIANT_START: usize = 3;
 
+/// Image state parameters in call order, after the control.
+pub(in crate::aside) const STATE_NAMES: &[&str] = VisualState::NAMES;
+
 aside_host::native_documentation! {
     pub(in crate::aside) fn documentation {
         /// Select an image source and optional atlas region from a stage control's state.
@@ -28,7 +31,7 @@ pub(in crate::aside) fn contract() -> aside_host::NativeContract {
         symbol: "reel::image_skin".into(),
         abi_version: 2,
         parameters: std::iter::once("control")
-            .chain(VisualState::NAMES.iter().copied())
+            .chain(STATE_NAMES.iter().copied())
             .enumerate()
             .map(|(index, name)| NativeParameter {
                 name: name.into(),
@@ -56,7 +59,7 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
         TypeHint::Tuple(vec![aside_host::source::number(); 4]),
     ]);
     parameters.extend(
-        VisualState::NAMES[1..]
+        STATE_NAMES[1..]
             .iter()
             .map(|&name| (name, nullable(state.clone()))),
     );

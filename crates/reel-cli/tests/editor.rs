@@ -72,6 +72,10 @@ fn main() {
     if target == "vita" {
         let cover = picture("art/cov");
         game.configure(fonts: ["font/bod"]);
+        let skin = image_skin(cover, "art/base.png", pressed: "art/pus",
+            highlight: {source: "art/sel"});
+        let music = audio.play("audio/start.ogg");
+        audio.queue(source: "audio/loo", activity: music);
     } else {
         let cover = picture("art/windows.png");
     }
@@ -81,6 +85,11 @@ fn main() {
     for (file, bytes) in [
         ("src/main.aside", source),
         ("resources/@vita/art/cover.png", "vita"),
+        ("resources/@vita/art/base.png", "base"),
+        ("resources/@vita/art/push.png", "vita"),
+        ("resources/@vita/art/selected.png", "selected"),
+        ("resources/audio/start.ogg", "start"),
+        ("resources/audio/loop.ogg", "loop"),
         ("resources/@windows/art/cover-windows.png", "windows"),
         ("resources/Art/cover-other-case.png", "different folder"),
         ("resources/font/body.ttf", "font"),
@@ -114,12 +123,15 @@ fn main() {
         .unwrap();
     let warnings = diagnostics(&client, &uri);
     let warnings = warnings.as_array().unwrap();
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
     assert!(warnings.iter().all(|warning| warning["severity"] == 2));
     for (id, prefix, completion) in [
         (2, "art/cov", Some("art/cover.png")),
         (3, "font/bod", Some("font/body.ttf")),
         (4, "art/co", None),
+        (5, "art/pus", Some("art/push.png")),
+        (6, "art/sel", Some("art/selected.png")),
+        (7, "audio/loo", Some("audio/loop.ogg")),
     ] {
         let mut query = at(source, prefix, true);
         query["textDocument"]["uri"] = json!(uri);
@@ -129,6 +141,14 @@ fn main() {
             assert_eq!(items.len(), 1, "{items:?}");
             assert_eq!(items[0]["label"], completion);
             assert_eq!(items[0]["textEdit"]["newText"], format!("{completion:?}"));
+            let literal = format!("{prefix:?}");
+            assert_eq!(
+                items[0]["textEdit"]["range"],
+                json!({
+                    "start": at(source, &literal, false)["position"],
+                    "end": at(source, &literal, true)["position"],
+                })
+            );
         } else {
             assert!(items.is_empty(), "{items:?}");
         }
@@ -153,16 +173,21 @@ fn main() {
     };
     std::fs::write(&asset, "new resource").unwrap();
     let warnings = notify_asset_change(1);
-    assert_eq!(warnings.as_array().unwrap().len(), 1);
+    let warnings = warnings.as_array().unwrap();
+    assert_eq!(warnings.len(), 4);
     assert!(
-        warnings[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("font/bod")
+        warnings
+            .iter()
+            .any(|warning| warning["message"].as_str().unwrap().contains("font/bod"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| !warning["message"].as_str().unwrap().contains("art/cov"))
     );
     std::fs::remove_file(&asset).unwrap();
-    assert_eq!(notify_asset_change(3).as_array().unwrap().len(), 2);
-    request(&client, 5, "shutdown", Value::Null);
+    assert_eq!(notify_asset_change(3).as_array().unwrap().len(), 5);
+    request(&client, 8, "shutdown", Value::Null);
     client
         .sender
         .send(Notification::new("exit".into(), Value::Null).into())

@@ -73,8 +73,11 @@ fn literal_resource_warnings_use_target_overlays_and_canonical_calls() {
             "src/main.aside",
             r#"
 use reel::image as picture;
+use reel::image_skin as skin;
+use reel::audio::queue as enqueue;
 use reel::build::target;
 fn unrelated(path: string) {}
+fn queue(activity, source) {}
 fn main() {
     game.configure(fonts: ["font/body.ttf", "font/missing.ttf"]);
     if target == "vita" {
@@ -87,6 +90,11 @@ fn main() {
     let runtime_path = "runtime.png";
     let cover = picture(runtime_path);
     let sound = audio.play("sound/missing.ogg");
+    enqueue(sound, "sound/tail.ogg");
+    queue(sound, "not-queued.ogg");
+    let normal = skin(cover, "art/base.png", "art/hover.png", pressed: (1, 2, 3, 4),
+        disabled: runtime_path, highlight: {source: "art/highlight.png", source_rect: (0, 0, 1, 1)});
+    let alternate = image_skin(base: "art/vita.png", control: cover, pressed: "art/push.png");
 }
 "#,
         ),
@@ -121,9 +129,14 @@ fn main() {
     assert_eq!(
         messages,
         [
+            "resource \"art/base.png\" was not found for target \"vita\"",
+            "resource \"art/highlight.png\" was not found for target \"vita\"",
+            "resource \"art/hover.png\" was not found for target \"vita\"",
+            "resource \"art/push.png\" was not found for target \"vita\"",
             "resource \"font/missing.ttf\" was not found for target \"vita\"",
             "resource \"movies/missing.mp4\" was not found for target \"vita\"",
             "resource \"sound/missing.ogg\" was not found for target \"vita\"",
+            "resource \"sound/tail.ogg\" was not found for target \"vita\"",
         ]
     );
 }
