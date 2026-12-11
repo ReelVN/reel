@@ -1,4 +1,11 @@
 //! Optional WGPU adapter. Native surface creation belongs to the host assembly.
+#![cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::arc_with_non_send_sync,
+        reason = "WebGPU handles stay on the browser thread. Shared native and WebGPU cache entries use the same Arc ownership model."
+    )
+)]
 mod device;
 mod target_cache;
 mod targets;

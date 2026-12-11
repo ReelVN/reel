@@ -73,7 +73,34 @@ export async function mountGame(canvas, options = {}) {
         ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
     const dispose = () => lifetime.abort();
     signal.throwIfAborted();
-    canvas.ownerDocument.defaultView.addEventListener("pagehide", dispose, { signal });
+    const view = canvas.ownerDocument.defaultView;
+    view.addEventListener("pagehide", dispose, { signal });
+    let audio;
+    function getAudioContext() {
+        if (audio) return audio;
+        audio = new view.AudioContext();
+        const resume = () => {
+            if (audio.state === "suspended" && !canvas.ownerDocument.hidden) {
+                audio.resume().catch((error) => {
+                    if (!signal.aborted) onError?.(error);
+                });
+            }
+        };
+        const status = () => options.onAudioBlocked?.(
+            audio.state === "suspended" && !canvas.ownerDocument.hidden,
+        );
+        for (const type of ["pointerdown", "pointerup", "keydown"]) {
+            view.addEventListener(type, resume, { signal, capture: true });
+        }
+        canvas.ownerDocument.addEventListener("visibilitychange", () => {
+            if (canvas.ownerDocument.hidden) audio.suspend().catch(() => {});
+            else resume();
+        }, { signal });
+        audio.addEventListener("statechange", status, { signal });
+        signal.addEventListener("abort", () => audio.close().catch(() => {}), { once: true });
+        status();
+        return audio;
+    }
     let game;
     try {
         await initialize();
@@ -87,10 +114,20 @@ export async function mountGame(canvas, options = {}) {
             archive.search = url.search;
             game.addArchive(await downloadGameFile(archive, signal, progress));
         }
-        await mountPlayer(canvas, { locale, onError, onExit, signal }, (player) => {
+        await mountPlayer(canvas, {
+            locale, signal,
+            onError(error) {
+                dispose();
+                (onError ?? console.error)(error);
+            },
+            onExit() {
+                dispose();
+                onExit?.();
+            },
+        }, (player) => {
             const release = game;
             game = undefined; // wasm-bindgen transfers ownership even if startup fails.
-            player.startGame(release, saveKey);
+            player.startGame(release, saveKey, getAudioContext);
         });
         return { dispose };
     } catch (error) {

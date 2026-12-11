@@ -3650,6 +3650,7 @@ dependencies = [
  "aside-compiler",
  "aside-lsp",
  "console_error_panic_hook",
+ "js-sys",
  "reel-core",
  "reel-editor",
  "reel-engine",

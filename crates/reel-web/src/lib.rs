@@ -3,6 +3,8 @@
 #[cfg(target_arch = "wasm32")]
 mod analysis;
 #[cfg(target_arch = "wasm32")]
+mod audio;
+#[cfg(target_arch = "wasm32")]
 mod compile;
 #[cfg(target_arch = "wasm32")]
 mod game;

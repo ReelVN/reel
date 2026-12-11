@@ -52,6 +52,12 @@
             opacity: .55;
         }
         #screen:hover, #screen:focus-visible { opacity: 1; }
+        #sound {
+            position: fixed;
+            top: max(12px, env(safe-area-inset-top));
+            left: 50%;
+            transform: translateX(-50%);
+        }
     </style>
 </head>
 <body>
@@ -62,6 +68,7 @@
         <p role="status">Loading player…</p>
         <button id="restart" hidden>Retry</button>
     </main>
+    <button type="button" id="sound" hidden>Enable sound</button>
     <button id="screen" type="button" aria-label="Toggle fullscreen" title="Toggle fullscreen" hidden>
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6"/>
@@ -74,6 +81,8 @@
         const progress = document.querySelector("progress");
         const restart = document.querySelector("#restart");
         const screen = document.querySelector("#screen");
+        const sound = document.querySelector("#sound");
+        sound.onclick = () => canvas.focus();
         document.querySelector("h1").textContent = document.title;
         restart.onclick = () => location.reload();
         screen.hidden = !document.fullscreenEnabled;
@@ -91,6 +100,7 @@
         });
 
         function finish(error) {
+            sound.hidden = true;
             splash.hidden = false;
             progress.hidden = true;
             status.textContent = error ? String(error) : "Game ended";
@@ -111,6 +121,7 @@
                 code: "./game.asb?v=@REV@",
                 saveKey: document.documentElement.dataset.game || undefined,
                 locale: navigator.language,
+                onAudioBlocked(blocked) { sound.hidden = !blocked; },
                 onProgress(bytes) {
                     progress.value = bytes;
                     status.textContent = bytes === progress.max ? "Starting game…"

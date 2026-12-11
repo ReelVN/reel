@@ -154,13 +154,11 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
-    let mut file = File::open(path)?;
     let mut package = reel_package::decode_reader(
-        &mut file,
+        &mut File::open(path)?,
         reel_engine::aside::source::types(),
         Default::default(),
     )?;
-    drop(file);
     let manifest = package
         .distribution()
         .cloned()

@@ -50,6 +50,8 @@ export interface GameOptions {
     saveKey?: string;
     /** Reports cumulative ASB, RTP and RPK bytes, excluding runtime downloads. */
     onProgress?: (loadedBytes: number) => void;
+    /** Show a prompt while the browser requires a tap or key press to start audio. */
+    onAudioBlocked?: (blocked: boolean) => void;
     /** Called when the game exits normally, excluding disposal and cancellation. */
     onExit?: () => void;
     /** Reports errors after startup. Loading errors reject mountGame. */

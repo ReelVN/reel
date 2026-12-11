@@ -31,7 +31,10 @@ const DEFAULT_FONT: &str = "fonts/body.ttf";
 
 enum Run {
     Preview,
-    Game { save_key: String },
+    Game {
+        save_key: String,
+        get_audio_context: js_sys::Function,
+    },
 }
 
 /// An independent Reel session mounted on a browser-owned canvas.
@@ -104,11 +107,24 @@ impl WebPreview {
 
     /// Start a downloaded release on the same canvas and WebGPU device as a preview.
     #[wasm_bindgen(js_name = startGame)]
-    pub fn start_game(&mut self, game: WebGame, save_key: String) -> Result<(), JsValue> {
+    pub fn start_game(
+        &mut self,
+        game: WebGame,
+        save_key: String,
+        get_audio_context: js_sys::Function,
+    ) -> Result<(), JsValue> {
         let mut options = self.options();
         let (compiled, assets) = game.load(&mut options).map_err(js_error)?;
-        self.mount(compiled, assets, &options, Run::Game { save_key })
-            .map_err(js_error)
+        self.mount(
+            compiled,
+            assets,
+            &options,
+            Run::Game {
+                save_key,
+                get_audio_context,
+            },
+        )
+        .map_err(js_error)
     }
 
     /// Advance ready work and present a changed view at the browser's frame boundary.
@@ -276,10 +292,23 @@ impl WebPreview {
         limits.max_tasks = 256;
         let session = Session::new(SessionId(1), Epoch(1))?;
         let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
-            .with_asset_context(assets, options.catalogs.clone());
-        if matches!(run, Run::Preview) && self.assets.contains_key(DEFAULT_FONT) {
-            driver = driver.with_default_fonts(vec![DEFAULT_FONT.into()]);
-        }
+            .with_asset_context(assets.clone(), options.catalogs.clone());
+        let game = match run {
+            Run::Preview => {
+                if self.assets.contains_key(DEFAULT_FONT) {
+                    driver = driver.with_default_fonts(vec![DEFAULT_FONT.into()]);
+                }
+                None
+            }
+            Run::Game {
+                save_key,
+                get_audio_context,
+            } => {
+                let factory = crate::audio::factory(assets, get_audio_context);
+                driver = driver.with_media(factory())?;
+                Some((save_key, factory))
+            }
+        };
         // Keep the device across edits, and release the current canvas surface
         // before configuring it for a fresh player.
         self.player = None;
@@ -289,8 +318,9 @@ impl WebPreview {
             .create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone()))?;
         let backend = WgpuBackend::new(self.gpu.clone(), surface);
         let mut player = Player::new(driver, backend, &mut self.host, options)?;
-        if let Run::Game { save_key } = run {
+        if let Some((save_key, factory)) = game {
             let story = player.story_mut().ok_or("Missing game session")?;
+            story.set_media_factory(factory);
             story.set_saves(crate::saves::runtime(save_key, options.save_bytes));
         }
         self.player = Some(player);

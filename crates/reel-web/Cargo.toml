@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 aside-compiler = { path = "../aside-compiler" }
 aside-lsp = { path = "../aside-lsp" }
 console_error_panic_hook.workspace = true
+js-sys = "=0.3.106"
 reel-core = { path = "../reel-core" }
 reel-editor = { path = "../reel-editor" }
 reel-engine = { path = "../reel-engine" }
@@ -23,7 +24,11 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
-web-sys = { version = "=0.3.106", features = ["HtmlCanvasElement", "Storage", "Window"] }
+web-sys = { version = "=0.3.106", features = [
+    "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState",
+    "AudioDestinationNode", "AudioNode", "AudioParam", "AudioScheduledSourceNode",
+    "GainNode", "HtmlCanvasElement", "StereoPannerNode", "Storage", "Window",
+] }
 web-time.workspace = true
 wgpu = { version = "=30.0.1", default-features = false, features = ["webgpu", "wgsl"] }
 
