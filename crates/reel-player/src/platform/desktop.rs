@@ -12,11 +12,7 @@ mod tests;
 mod window;
 use crate::player::{PlayerOptions, PointerKind};
 use reel_core::wake::WakeSignal;
-use reel_engine::{
-    Epoch, Session, SessionId,
-    aside::{GameSettings, VmLimits, source::CompiledStory},
-};
-use reel_render::RenderBackend;
+use reel_engine::aside::source::CompiledStory;
 use reel_render::gpu::GpuError;
 use reel_ui::core::TextEvent;
 use std::time::{Duration, Instant};
@@ -38,17 +34,15 @@ pub fn run_session_host() -> Result<(), Error> {
 
 /// Run a prepared story using the production window and presented-input path.
 /// On close, VM task and root retirement finishes before the native window exits.
-pub fn run_story(story: CompiledStory, options: PlayerOptions) -> Result<(), Error> {
-    #[cfg(feature = "performance")]
-    let mut options = options;
+pub fn run_story(story: CompiledStory, mut options: PlayerOptions) -> Result<(), Error> {
     #[cfg(feature = "performance")]
     let mut capture = performance::Capture::from_environment(&mut options)?;
     #[cfg(not(feature = "performance"))]
     if std::env::var_os("REEL_PERFORMANCE_CONFIG").is_some() {
         return Err("REEL_PERFORMANCE_CONFIG requires reel-player/performance".into());
     }
-    let mode = match prepare_story(story, options) {
-        Ok(mode) => mode,
+    let mode = match super::native::prepare_story(story, &mut options) {
+        Ok(driver) => Mode::Story(Box::new((driver, options))),
         Err(error) => {
             #[cfg(feature = "performance")]
             if let Some(capture) = &mut capture {
@@ -64,61 +58,10 @@ pub fn run_story(story: CompiledStory, options: PlayerOptions) -> Result<(), Err
     )
 }
 
-fn prepare_story(story: CompiledStory, mut options: PlayerOptions) -> Result<Mode, Error> {
-    let session = Session::new(SessionId(1), Epoch(1))?;
-    let assets = options
-        .open_assets()
-        .map_err(|error| format!("cannot open story resources: {error:?}"))?;
-    let mut driver =
-        AsideSessionUi::from_compiled(session, story, &options.locale, VmLimits::default())?
-            .with_asset_context(assets, options.catalogs.clone());
-    driver
-        .adapter_mut()
-        .inherit_game_settings(std::sync::Arc::new(GameSettings {
-            title: options.title.clone(),
-            ..GameSettings::default()
-        }));
-    Ok(Mode::Story(Box::new((driver, options))))
-}
-
 enum Mode {
     Diagnostic,
     SessionDiagnostic,
     Story(Box<(AsideSessionUi, PlayerOptions)>),
-    #[cfg(target_os = "android")]
-    Loading {
-        ready: std::sync::mpsc::Receiver<std::io::Result<(CompiledStory, PlayerOptions)>>,
-        resumed: bool,
-    },
-}
-
-/// Pump Android lifecycle events while a worker prepares the packaged game.
-/// Create the session on the event thread only once its surface is available.
-#[cfg(target_os = "android")]
-pub fn run_android(
-    app: winit::platform::android::activity::AndroidApp,
-    load: impl FnOnce() -> std::io::Result<(CompiledStory, PlayerOptions)> + Send + 'static,
-) -> Result<(), Error> {
-    use winit::platform::android::EventLoopBuilderExtAndroid;
-    let event_loop = EventLoop::builder().with_android_app(app).build()?;
-    let proxy = event_loop.create_proxy();
-    let (sender, ready) = std::sync::mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("reel-install".into())
-        .spawn(move || {
-            if sender.send(load()).is_ok() {
-                let _ = proxy.send_event(());
-            }
-        })?;
-    run_event_loop(
-        event_loop,
-        Mode::Loading {
-            ready,
-            resumed: false,
-        },
-        #[cfg(feature = "performance")]
-        None,
-    )
 }
 
 fn run_mode(mode: Mode) -> Result<(), Error> {
@@ -143,19 +86,6 @@ fn run_mode_recorded(
             return Err(error.into());
         }
     };
-    run_event_loop(
-        event_loop,
-        mode,
-        #[cfg(feature = "performance")]
-        capture,
-    )
-}
-
-fn run_event_loop(
-    event_loop: EventLoop<()>,
-    mode: Mode,
-    #[cfg(feature = "performance")] capture: Option<performance::Capture>,
-) -> Result<(), Error> {
     let mut app = App {
         wake: event_wake(event_loop.create_proxy()),
         state: None,
@@ -289,14 +219,6 @@ impl ApplicationHandler for App {
             return;
         };
         let created = match mode {
-            #[cfg(target_os = "android")]
-            Mode::Loading { ready, .. } => {
-                self.mode = Some(Mode::Loading {
-                    ready,
-                    resumed: true,
-                });
-                return;
-            }
             Mode::SessionDiagnostic => {
                 State::new_session(event_loop, self.wake.clone(), self.next_generation)
             }
@@ -327,10 +249,6 @@ impl ApplicationHandler for App {
         self.record_performance();
     }
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(target_os = "android")]
-        if let Some(Mode::Loading { resumed, .. }) = &mut self.mode {
-            *resumed = false;
-        }
         #[cfg(feature = "performance")]
         self.start_performance();
         if let Some(state) = self.state.as_mut()
@@ -481,26 +399,6 @@ impl ApplicationHandler for App {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostEvent);
         // Clear before draining so a source that races the drain can wake the loop again.
         self.wake.acknowledge();
-        #[cfg(target_os = "android")]
-        if let Some(Mode::Loading {
-            ready,
-            resumed: true,
-        }) = &self.mode
-        {
-            use std::sync::mpsc::TryRecvError;
-            match ready.try_recv() {
-                Ok(Ok((story, options))) => match prepare_story(story, options) {
-                    Ok(mode) => {
-                        self.mode = Some(mode);
-                        self.resumed(event_loop);
-                    }
-                    Err(error) => self.fail(event_loop, error),
-                },
-                Ok(Err(error)) => self.fail(event_loop, error),
-                Err(TryRecvError::Disconnected) => self.fail(event_loop, "game loader stopped"),
-                Err(TryRecvError::Empty) => {}
-            }
-        }
         #[cfg(feature = "performance")]
         self.start_performance();
         if let Some(state) = &mut self.state {
@@ -572,18 +470,7 @@ impl ApplicationHandler for App {
             if state.player.needs_redraw() {
                 state.host.request_redraw();
             }
-            // Completion wake-up is bounded; no continuous redraw when idle.
-            // Hidden startup windows may not deliver resource redraw wakes.
-            let completion_interval = (state.player.first_frame_pending
-                || state.player.needs_redraw()
-                || state.player.backend.has_pending())
-            .then(|| {
-                if state.player.backend.has_pending_image_uploads() {
-                    1
-                } else {
-                    8
-                }
-            });
+            let completion_interval = super::native::completion_interval_ms(&state.player);
             let completion_deadline =
                 completion_interval.map(|ms| Instant::now() + Duration::from_millis(ms));
             let story_deadline = state.story_deadline();

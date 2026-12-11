@@ -19,5 +19,9 @@ pub mod winit;
 ))]
 pub mod gamepad;
 
+#[cfg(all(feature = "window", target_os = "android"))]
+pub mod android;
 #[cfg(feature = "window")]
 pub mod desktop;
+#[cfg(feature = "window")]
+mod native;

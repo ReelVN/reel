@@ -136,56 +136,15 @@ impl State {
         driver: AsideSessionUi,
         options: PlayerOptions,
     ) -> Result<Self, Error> {
-        let root = if let Some(root) = &options.save_directory {
-            root.clone()
-        } else {
-            #[cfg(target_os = "windows")]
-            let data = std::env::var_os("LOCALAPPDATA")
-                .map(std::path::PathBuf::from)
-                .ok_or("LOCALAPPDATA is unavailable; set PlayerOptions.save_directory")?;
-            #[cfg(target_os = "macos")]
-            let data = std::env::var_os("HOME")
-                .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
-                .ok_or("HOME is unavailable; set PlayerOptions.save_directory")?;
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let data = std::env::var_os("XDG_DATA_HOME")
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME")
-                        .map(|home| std::path::PathBuf::from(home).join(".local/share"))
-                })
-                .ok_or("user data directory is unavailable; set PlayerOptions.save_directory")?;
-            crate::saves::default_save_directory(&data, &options.assets.root)?
-        };
-        let save_bytes = options.save_bytes;
-        let media_wake = wake.clone();
-        let media = crate::media::desktop_media(
-            driver.ui().assets(),
-            options.media.clone(),
-            WakeSignal::new(move || media_wake.wake()),
-        );
-        let driver = driver.with_media(media())?;
-        let mut state = Self::with_mode(
+        let session = crate::platform::native::story_session(driver, &options, wake.clone())?;
+        Self::with_mode(
             event_loop,
-            wake.clone(),
+            wake,
             generation,
             default_gpu_limits(),
-            Some(PlayerSession::aside(driver)),
+            Some(session),
             Some(options),
-        )?;
-        let service = crate::saves::SaveService::new(
-            Arc::new(crate::saves::DirectorySaves::new(root, save_bytes)),
-            reel_core::budget::QueueLimits {
-                max_requests: 1,
-                max_bytes: save_bytes,
-            },
-            WakeSignal::new(move || wake.wake()),
-        );
-        if let Some(PlayerSession::Aside { story: runtime, .. }) = &mut state.player.session {
-            runtime.set_saves(crate::saves::RuntimeSaves::new(service, save_bytes));
-            runtime.set_media_factory(media);
-        }
-        Ok(state)
+        )
     }
 
     fn with_limits(
@@ -441,41 +400,12 @@ impl State {
         Ok(Self::assemble(player, instance, window, host))
     }
     pub(crate) fn recover_device(&mut self) -> Result<(), Error> {
-        if let Err(error) = self.player.backend.renderer().gpu().check() {
-            eprintln!("recovering graphics device: {error}");
-        }
-        self.pointer_event(PointerKind::Cancel)?;
-        let size = self.window.inner_size();
-        self.invalidate_surface(size)?;
-        let generation = self
-            .player
-            .backend
-            .renderer()
-            .gpu()
-            .generation()
-            .0
-            .checked_add(1)
-            .ok_or("device generation exhausted")?;
-        self.player.backend.suspend();
-        let surface = self.instance.create_surface(self.window.clone())?;
-        let gpu = pollster::block_on(Gpu::request(
+        crate::platform::native::recover_device(
+            &mut self.player,
+            &mut self.host,
             &self.instance,
-            Some(&surface),
-            DeviceGeneration(generation),
-            self.player.backend.renderer().gpu().limits(),
-        ))?;
-        let mut backend =
-            WgpuBackend::new(gpu, surface).with_vsync(self.player.backend.vsync_enabled());
-        backend.configure(self.player.presentation.surface_info())?;
-        // Retire the old surface and device together, including zero-sized views.
-        self.player.backend = backend;
-        self.publish_window_info()?;
-        self.window.request_redraw();
-        eprintln!(
-            "device recovered generation={generation}, epoch={}",
-            self.player.epoch
-        );
-        Ok(())
+            self.window.clone(),
+        )
     }
     pub(crate) fn is_suspended(&self) -> bool {
         self.player.backend.surface().is_none()

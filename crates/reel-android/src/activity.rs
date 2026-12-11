@@ -1,5 +1,5 @@
 use crate::install;
-use reel_player::{distribution, platform::desktop, player::PlayerOptions};
+use reel_player::{distribution, platform::android, player::PlayerOptions};
 use std::{
     error::Error,
     ffi::CString,
@@ -12,7 +12,7 @@ pub(super) fn run(app: AndroidApp) -> Result<(), Box<dyn Error>> {
         .internal_data_path()
         .ok_or("no app-private data directory")?;
     let assets = app.asset_manager();
-    desktop::run_android(app, move || {
+    android::run(app, move || {
         let mut id = [0; 64];
         let mut marker = assets
             .open(c"reel.id")
