@@ -148,6 +148,34 @@ fn calls_fill_short_arguments_and_chains_share_one_continuation_indent() {
 }
 
 #[test]
+fn trailing_commas_preserve_multiline_array_items() {
+    assert_eq!(
+        checked(
+            r#"let answer=choose([
+{key:"open",label:"Open"},{key:"fly",label:"Fly"},
+]);"#
+        ),
+        r#"let answer = choose([
+    { key: "open", label: "Open" },
+    { key: "fly", label: "Fly" },
+]);
+"#
+    );
+    assert_eq!(
+        checked("let items=[\r\n1, // first\r\n2, /* more */ ...rest, // last\r\n];"),
+        "let items = [\n    1, // first\n    2,\n    /* more */ ...rest, // last\n];\n"
+    );
+    assert_eq!(
+        checked("let items=[1,2,];let other=[\n1,2\n];call(\n1,2,\n);let pair=(\n1,2,\n);"),
+        "let items = [1, 2,];\nlet other = [1, 2];\ncall(1, 2,);\nlet pair = (1, 2,);\n"
+    );
+    let long = format!("let items=[1,2,\"{}\",];", "a".repeat(86));
+    assert!(checked(&long).starts_with("let items = [\n    1,\n    2,\n"));
+    // The array wraps only once the call's indentation is included.
+    checked(&format!("call(1,[1,2,\"{}\",],3);", "a".repeat(85)));
+}
+
+#[test]
 fn deep_call_width_and_long_conditions_keep_field_access_together() {
     for length in 20..70 {
         let source = format!(

@@ -3,7 +3,10 @@ fn main() {
 
     narrator("The last train leaves in one minute. A paper plane lands at my feet.");
     let answer = choose(
-        [{ key: "open", label: "Unfold the plane" }, { key: "fly", label: "Send it back" },]
+        [
+            { key: "open", label: "Unfold the plane" },
+            { key: "fly", label: "Send it back" },
+        ]
     );
     if answer == "open" {
         narrator("Inside is a ticket for tomorrow, in my own handwriting.");

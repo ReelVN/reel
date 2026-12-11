@@ -66,6 +66,7 @@ enum Doc {
     Concat(Vec<Id>),
     Indent(Id),
     Group(Id),
+    Multiline(Id),
     Fill(Vec<Id>),
     Chain {
         base: Id,
@@ -195,7 +196,7 @@ impl<'a> Builder<'a> {
             Doc::Concat(parts) => parts.iter().fold(0usize, |width, &id| {
                 width.saturating_add(self.docs[id].flat).min(INFINITE)
             }),
-            Doc::Indent(id) | Doc::Group(id) => self.docs[*id].flat,
+            Doc::Indent(id) | Doc::Group(id) | Doc::Multiline(id) => self.docs[*id].flat,
             Doc::Fill(parts) => parts
                 .iter()
                 .fold(parts.len().saturating_sub(1).min(INFINITE), |width, &id| {
@@ -226,7 +227,9 @@ impl<'a> Builder<'a> {
             }
             Doc::Space => (1, true),
             Doc::Line(_) | Doc::HardLine => (0, false),
-            Doc::Indent(id) | Doc::Group(id) => (self.docs[*id].prefix, self.docs[*id].unbroken),
+            Doc::Indent(id) | Doc::Group(id) | Doc::Multiline(id) => {
+                (self.docs[*id].prefix, self.docs[*id].unbroken)
+            }
             Doc::Concat(parts) => self.prefix(parts.iter().copied()),
             Doc::Fill(parts) => {
                 let (prefix, unbroken) = self.prefix(parts.iter().take(1).copied());
@@ -486,20 +489,12 @@ impl<'a> Builder<'a> {
                 _ => K::RBrace,
             };
             if let Some(end) = parts.iter().rposition(|part| part.kind == close) {
-                let block = parts[open].kind == K::LBrace
-                    && matches!(kind, K::Block | K::ClassDecl | K::EnumDecl | K::MatchExpr);
                 let mut parts = parts;
                 let after = parts.split_off(end + 1);
                 let closing = parts.pop().unwrap();
                 let inside = parts.split_off(open + 1);
                 let opening = parts.pop().unwrap();
-                let enclosed = self.enclosed(
-                    opening,
-                    inside,
-                    closing,
-                    block && !compact_branch,
-                    !compact_branch,
-                );
+                let enclosed = self.enclosed(opening, inside, closing, kind, compact_branch);
                 parts.push(enclosed);
                 parts.extend(after);
                 self.join(&parts, statements, kind)
@@ -525,27 +520,43 @@ impl<'a> Builder<'a> {
         opening: Part,
         inside: Vec<Part>,
         closing: Part,
-        block: bool,
-        group: bool,
+        kind: K,
+        compact_branch: bool,
     ) -> Part {
         let doc = if inside.is_empty() {
             self.concat(vec![opening.doc, closing.doc])
-        } else if block {
-            let start = self.add(Doc::HardLine);
-            let content = self.join(&inside, true, K::Block);
-            let content = self.concat(vec![start, content]);
-            let content = self.add(Doc::Indent(content));
-            let end = self.add(Doc::HardLine);
-            self.concat(vec![opening.doc, content, end, closing.doc])
         } else {
             let padded = opening.kind == K::LBrace;
-            let start = self.add(Doc::Line(padded));
-            let content = self.fill(&inside);
-            let content = self.concat(vec![start, content]);
+            let block = padded
+                && !compact_branch
+                && matches!(kind, K::Block | K::ClassDecl | K::EnumDecl | K::MatchExpr);
+            // A trailing comma lets authors keep a multiline array one item per line.
+            // Use the same breaks when a single-line array outgrows the line width.
+            let array_rows = kind == K::ArrayExpr
+                && inside
+                    .iter()
+                    .rfind(|part| !part.kind.is_trivia())
+                    .is_some_and(|part| part.kind == K::Comma);
+            let multiline =
+                array_rows && (closing.leading > 0 || inside.iter().any(|part| part.leading > 0));
+            let line = self.add(if block {
+                Doc::HardLine
+            } else {
+                Doc::Line(padded)
+            });
+            let content = if block {
+                self.join(&inside, true, K::Block)
+            } else if array_rows {
+                self.join(&inside, false, K::ArrayExpr)
+            } else {
+                self.fill(&inside)
+            };
+            let content = self.concat(vec![line, content]);
             let content = self.add(Doc::Indent(content));
-            let end = self.add(Doc::Line(padded));
-            let all = self.concat(vec![opening.doc, content, end, closing.doc]);
-            if group {
+            let all = self.concat(vec![opening.doc, content, line, closing.doc]);
+            if multiline {
+                self.add(Doc::Multiline(all))
+            } else if !block && !compact_branch {
                 self.add(Doc::Group(all))
             } else {
                 all
@@ -590,7 +601,12 @@ impl<'a> Builder<'a> {
                     || (statements
                         && !(comment && part.leading == 0)
                         && !matches!(right, K::Semi | K::Comma));
-                if hard {
+                let leading_block_comment = right == K::BlockComment
+                    && parts.get(index + 1).is_some_and(|next| next.leading == 0);
+                if parent == K::ArrayExpr && left == K::Comma && (!comment || leading_block_comment)
+                {
+                    docs.push(self.add(Doc::Line(true)));
+                } else if hard {
                     docs.push(self.add(Doc::HardLine));
                     if part.leading > 1 {
                         docs.push(self.add(Doc::HardLine));
@@ -761,7 +777,13 @@ impl<'a> Builder<'a> {
                             };
                         }
                     }
-                    Doc::Indent(id) => work.push(Task::Doc(*id, indent + 4, flat, reserve)),
+                    Doc::Indent(id) => {
+                        let indent = if flat { indent } else { indent + 4 };
+                        work.push(Task::Doc(*id, indent, flat, reserve));
+                    }
+                    // Keep the group's flat width for its parent. An array that wraps
+                    // on the first pass must not move adjacent arguments on the next.
+                    Doc::Multiline(id) => work.push(Task::Doc(*id, indent, false, reserve)),
                     Doc::Group(id) => work.push(Task::Doc(
                         *id,
                         indent,
