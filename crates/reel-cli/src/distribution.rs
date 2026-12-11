@@ -5,7 +5,7 @@ use reel_package::{
     distribution::{Distribution, LooseResources, MAIN_PACKAGE, TEXT_POOL_ENTRY, relative_path},
     resource_target::ResourceTarget,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -16,33 +16,53 @@ use std::{
 
 use reel_player::distribution::read_manifest;
 
+mod android;
 pub(crate) mod desktop;
 mod vita;
+mod web;
 
 pub use vita::export_vita;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectDistribution<Desktop, Vita> {
-    desktop: Option<Desktop>,
-    vita: Option<Vita>,
-}
-
 /// Check the names of the platform sections before a full export is needed.
 pub fn check_config(project: &Path) -> io::Result<()> {
-    read_config::<toml::Table, toml::Table>(project).map(|_| ())
+    read_config(project).map(|_| ())
 }
 
-fn read_config<Desktop: DeserializeOwned, Vita: DeserializeOwned>(
-    project: &Path,
-) -> io::Result<Option<ProjectDistribution<Desktop, Vita>>> {
+fn read_config(project: &Path) -> io::Result<toml::Table> {
     let path = project.join("distribution.toml");
-    crate::input::read_optional(&path)?
-        .map(|source| {
-            toml::from_str(&source).map_err(|error| {
+    let Some(source) = crate::input::read_optional(&path)? else {
+        return Ok(toml::Table::new());
+    };
+    let table = toml::from_str::<toml::Table>(&source).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: {error}", path.display()),
+        )
+    })?;
+    for (key, section) in &table {
+        if !matches!(key.as_str(), "desktop" | "vita" | "web" | "android") || !section.is_table() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{}: expected [desktop], [vita], [web] or [android], found {key:?}",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(table)
+}
+
+// Only the selected platform requires complete metadata. A data-only export
+// may also read a subset of its fields, e.g. the Vita memory budget.
+fn read_section<T: DeserializeOwned>(project: &Path, section: &str) -> io::Result<Option<T>> {
+    read_config(project)?
+        .remove(section)
+        .map(|value| {
+            value.try_into().map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("{}: {error}", path.display()),
+                    format!("distribution.toml [{section}]: {error}"),
                 )
             })
         })
@@ -99,7 +119,7 @@ impl Mount {
     }
 }
 
-/// Native runtime payload placed beside the exported game package.
+/// Platform runtime used when assembling a release.
 pub enum Runtime {
     /// The current tool bundle's player, published as the default game executable.
     Executable(PathBuf),
@@ -107,10 +127,31 @@ pub enum Runtime {
     Directory(PathBuf),
 }
 impl Runtime {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Executable(path) | Self::Directory(path) => path,
+        }
+    }
+
     /// Resolve the implicit runtime from the installed tool bundle.
     pub fn default_for_target(target: &ResourceTarget) -> io::Result<Option<Self>> {
         let host = std::env::consts::OS;
         match target.as_str() {
+            name @ ("web" | "android") => {
+                let runtime = std::env::current_exe()?
+                    .with_file_name("runtimes")
+                    .join(name);
+                if runtime.is_dir() {
+                    return Ok(Some(Self::Directory(runtime)));
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "missing {name} runtime at {}. Pass --runtime PATH or use --data-only for game data",
+                        runtime.display()
+                    ),
+                ));
+            }
             "vita" => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -260,9 +301,40 @@ fn export_directory(
                 "export exists; pass --overwrite to replace it",
             ));
         }
-        read_manifest(&output.join(manifest))?;
+        validate_previous_export(&output, manifest)?;
     }
     Ok(output)
+}
+
+const ANDROID_APK: &str = "game-unsigned.apk";
+
+/// Identify an ordered list of flat package files independently of their installation path.
+fn package_revision(paths: &[PathBuf]) -> io::Result<String> {
+    let mut id = blake3::Hasher::new();
+    for path in paths {
+        id.update(path.file_name().unwrap().as_encoded_bytes());
+        id.update(&[0]);
+        id.update(crate::input::hash_file(path)?.as_bytes());
+    }
+    Ok(id.finalize().to_hex().to_string())
+}
+
+fn validate_previous_export(output: &Path, manifest: &Path) -> io::Result<()> {
+    if manifest == Path::new(ANDROID_APK) {
+        // Never replace a folder containing signing keys or a signed build.
+        let mut entries = fs::read_dir(output)?;
+        if let Some(entry) = entries.next().transpose()?
+            && entry.file_name() == ANDROID_APK
+            && entry.file_type()?.is_file()
+            && entries.next().is_none()
+        {
+            return Ok(());
+        }
+        return Err(io::Error::other(
+            "Android output must contain only game-unsigned.apk. Keep signed builds and keys in a separate directory",
+        ));
+    }
+    read_manifest(&output.join(manifest)).map(|_| ())
 }
 
 pub fn export(
@@ -270,6 +342,12 @@ pub fn export(
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
 ) -> io::Result<(PathBuf, Exported)> {
+    if artifact.profile == BuildProfile::Release
+        && let Some(runtime) = &options.runtime
+        && matches!(options.resource_target.as_str(), "web" | "android")
+    {
+        return export_application(loaded, artifact, options, runtime.path());
+    }
     let vita_script_memory_mib = if options.resource_target.as_str() == "vita" {
         vita::script_memory_mib(&loaded.project_root)?
     } else {
@@ -323,6 +401,46 @@ pub fn export(
     }
     publish_directory(staging, &output, &manifest, options.overwrite)?;
     Ok((requested, result))
+}
+
+fn export_application(
+    loaded: &Loaded,
+    artifact: &PreparedCode<'_>,
+    options: &ExportOptions,
+    runtime: &Path,
+) -> io::Result<(PathBuf, Exported)> {
+    let android = options.resource_target.as_str() == "android";
+    let manifest = Path::new(if android { ANDROID_APK } else { MAIN_PACKAGE });
+    let output = export_directory(loaded, &options.output, manifest, options.overwrite)?;
+    let runtime = runtime.canonicalize()?;
+    if runtime.starts_with(&output) || output.starts_with(&runtime) {
+        return Err(io::Error::other("export output overlaps the runtime"));
+    }
+    let candidate = tempfile::Builder::new()
+        .prefix(".reel-app-")
+        .tempdir_in(output.parent().unwrap())?;
+    let staging = candidate.path().join("release");
+    let project = &loaded.project_root;
+    let result = if android {
+        let config = read_section::<android::Config>(project, "android")?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "distribution.toml [android] is required for an APK export",
+            )
+        })?;
+        let data = candidate.path().join("game");
+        let mut result = stage_export(loaded, artifact, options, None, &output, &data, None)?;
+        fs::create_dir(&staging)?;
+        result.bytes = android::package(&config, &runtime, &data, &staging)?;
+        result
+    } else {
+        let config = read_section::<web::Config>(project, "web")?.unwrap_or_default();
+        let mut result = stage_export(loaded, artifact, options, None, &output, &staging, None)?;
+        web::package(&config, &runtime, &staging, &mut result)?;
+        result
+    };
+    publish_directory(&staging, &output, manifest, options.overwrite)?;
+    Ok((options.output.clone(), result))
 }
 
 fn stage_export(
@@ -490,7 +608,7 @@ fn publish_directory(
         ));
     }
     if replacing {
-        read_manifest(&output.join(manifest))?;
+        validate_previous_export(output, manifest)?;
         fs::rename(output, &old)?;
     }
     if let Err(error) = fs::rename(staging, output) {

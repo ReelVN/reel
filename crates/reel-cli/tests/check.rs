@@ -48,7 +48,7 @@ fn check_rejects_unknown_distribution_sections() {
     let case = Case::new();
     let config = case.dir.path().join("distribution.toml");
     let source = b"fn main() {}";
-    fs::write(&config, "[desktop]\n[vita]\n").unwrap();
+    fs::write(&config, "[desktop]\n[vita]\n[web]\n[android]\n").unwrap();
     assert!(case.run(source, "json").status.success());
     fs::write(config, "[deskop]\n").unwrap();
     let output = case.run(source, "json");

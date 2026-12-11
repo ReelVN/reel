@@ -1,13 +1,10 @@
 //! Package a Vita application and publish its game data alongside it.
 use super::{
     ExportOptions, Exported, MAIN_PACKAGE, Runtime, copy, export_directory, publish_directory,
-    read_config, relative_path, stage_export,
+    read_section, relative_path, stage_export,
 };
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
-use serde::{
-    Deserialize,
-    de::{DeserializeOwned, IgnoredAny},
-};
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     env,
@@ -18,17 +15,13 @@ use std::{
     process::Command,
 };
 
-fn read_vita_config<T: DeserializeOwned>(project: &Path) -> io::Result<Option<T>> {
-    Ok(read_config::<IgnoredAny, T>(project)?.and_then(|config| config.vita))
-}
-
 pub(super) fn script_memory_mib(project: &Path) -> io::Result<Option<NonZeroU32>> {
     #[derive(Deserialize)]
     struct ScriptMemory {
         script_memory_mib: Option<NonZeroU32>,
     }
 
-    Ok(read_vita_config::<ScriptMemory>(project)?.and_then(|config| config.script_memory_mib))
+    Ok(read_section::<ScriptMemory>(project, "vita")?.and_then(|config| config.script_memory_mib))
 }
 
 #[derive(Deserialize)]
@@ -44,7 +37,7 @@ struct Vita {
 
 impl Vita {
     fn read(project: &Path) -> io::Result<Self> {
-        let vita: Self = read_vita_config(project)?
+        let vita: Self = read_section(project, "vita")?
             .ok_or_else(|| invalid("distribution.toml [vita] is required for a VPK export"))?;
         if vita.title_id.len() != 9
             || !vita

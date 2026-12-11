@@ -1,8 +1,8 @@
 //! Author metadata and platform shells for standalone desktop releases.
-use super::{Exported, read_config, relative_path};
+use super::{Exported, read_section, relative_path};
 use crate::input::read_optional;
 use image::{DynamicImage, ImageFormat, ImageReader};
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     io::{self, Write},
@@ -30,7 +30,7 @@ impl Target {
             "windows" => Some(Self::Windows),
             "linux" => Some(Self::Linux),
             "macos" => Some(Self::Macos),
-            "vita" => None,
+            "vita" | "web" | "android" => None,
             _ => match env::consts::OS {
                 "windows" => Some(Self::Windows),
                 "linux" => Some(Self::Linux),
@@ -133,9 +133,7 @@ pub(super) struct Release {
 
 impl Release {
     pub(super) fn read(project: &Path, target: Target) -> io::Result<Option<Self>> {
-        let Some(config) =
-            read_config::<DesktopConfig, IgnoredAny>(project)?.and_then(|c| c.desktop)
-        else {
+        let Some(config) = read_section::<DesktopConfig>(project, "desktop")? else {
             return Ok(None);
         };
         let identity = Identity {

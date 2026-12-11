@@ -34,6 +34,14 @@ pub enum Command {
     Source(SourceCommand),
     /// Play an ASB, including its embedded distribution, without recompiling.
     Run(Run),
+    /// Preview a Web export at a local address. Stop with Ctrl+C.
+    Serve {
+        /// Exported site. Defaults to dist/web/release in the current project.
+        directory: Option<PathBuf>,
+        /// Local port. Use 0 to choose a free port automatically.
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
     /// Prepare a tiled image pyramid for visible-region loading.
     PrepareImage(PrepareImage),
     /// Scale artwork and prepare GPU texture storage while retaining author coordinates.
@@ -180,7 +188,8 @@ pub struct Export {
     /// Select @NAME resource variants, conversion rules and the release destination.
     #[arg(long, short = 't', visible_alias = "target", value_name = "NAME", default_value = std::env::consts::OS, value_parser = resource_target)]
     pub resource_target: ResourceTarget,
-    /// Use a compiled player or runtime directory. Vita accepts a SELF or a directory with eboot.bin.
+    /// Player file or directory. Web uses a WASM bundle, Android a native .so
+    /// or ABI folders, Vita a SELF or a directory containing eboot.bin.
     #[arg(long, value_name = "PATH", requires = "release")]
     pub runtime: Option<PathBuf>,
     /// Export code, text and resources without a player or install package.

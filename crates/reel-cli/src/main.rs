@@ -3,6 +3,7 @@ mod commands;
 mod formatting;
 mod init;
 mod progress;
+mod serve;
 use aside_compiler::{SourceMap, semantic::SourceModule};
 use clap::Parser;
 use codespan_reporting::{files::SimpleFiles, term};
@@ -51,6 +52,20 @@ fn run() -> io::Result<u8> {
         Command::Init { project } => init::run(&project),
         Command::Source(command) => source_command(command),
         Command::Run(args) => run_package(args),
+        Command::Serve { directory, port } => {
+            let root = match directory {
+                Some(path) => Ok(path),
+                None => reel_cli::project::locate(Path::new("."))
+                    .map(|project| project.root.join("dist/web/release")),
+            };
+            match root.and_then(|path| serve::run(&path, port)) {
+                Ok(()) => Ok(0),
+                Err(error) => {
+                    failure(false, "serve", None, &error.to_string())?;
+                    Ok(1)
+                }
+            }
+        }
         Command::PrepareImage(args) => prepare_image_command(args),
         Command::PrepareTexture(args) => prepare_texture_command(args),
         Command::PrepareResources(args) => prepare_resources_command(args),
@@ -425,6 +440,13 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                             result.files,
                             result.bytes
                         )?;
+                        if options.runtime.is_some() && options.resource_target.as_str() == "web" {
+                            writeln!(
+                                io::stdout().lock(),
+                                "Preview locally with reel serve \"{}\"",
+                                output_label(&output)
+                            )?;
+                        }
                     }
                     Ok(0)
                 }

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" data-game="@SAVE_KEY@">
+<head>
+    <meta charset="utf-8">
+    <meta name="generator" content="Reel">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#101114">
+    <title>@TITLE@</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font: 16px/1.5 system-ui, sans-serif;
+            color: #faf7ef;
+            background: #101114;
+        }
+        body { margin: 0; overflow: hidden; }
+        canvas, main { position: fixed; inset: 0; width: 100%; height: 100%; }
+        canvas { outline: none; touch-action: none; }
+        main {
+            display: grid;
+            place-content: center;
+            justify-items: center;
+            text-align: center;
+            overflow: auto;
+            background: radial-gradient(ellipse at 50% 38%, #25272f, #101114 75%);
+        }
+        [hidden] { display: none; }
+        h1 {
+            max-width: 88vw;
+            margin: 0 0 1.75rem;
+            font: 500 clamp(2rem, 5vw, 4rem)/1.15 Georgia, serif;
+            overflow-wrap: anywhere;
+        }
+        progress { width: min(18rem, 70vw); height: .35rem; accent-color: #e8c790; }
+        p { margin: 1rem; font-size: .94rem; color: #c5c7ce; max-width: min(36rem, 85vw); overflow-wrap: anywhere; }
+        button {
+            cursor: pointer;
+            font: inherit;
+            padding: .45em 1.4em;
+            background: #17191ddd;
+            color: #faf7ef;
+            border: 1px solid #faf7ef55;
+            border-radius: .45em;
+        }
+        button:hover, button:focus-visible { border-color: #e8c790; }
+        #screen {
+            position: fixed;
+            right: max(12px, env(safe-area-inset-right));
+            top: max(12px, env(safe-area-inset-top));
+            padding: 10px;
+            line-height: 0;
+            opacity: .55;
+        }
+        #screen:hover, #screen:focus-visible { opacity: 1; }
+    </style>
+</head>
+<body>
+    <canvas tabindex="0" aria-label="Game"></canvas>
+    <main>
+        <h1></h1>
+        <progress max="@SIZE@" aria-label="Game download"></progress>
+        <p role="status">Loading player…</p>
+        <button id="restart" hidden>Retry</button>
+    </main>
+    <button id="screen" type="button" aria-label="Toggle fullscreen" title="Toggle fullscreen" hidden>
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M2 8V2h6m4 0h6v6m0 4v6h-6m-4 0H2v-6"/>
+        </svg>
+    </button>
+    <script type="module">
+        const canvas = document.querySelector("canvas");
+        const splash = document.querySelector("main");
+        const status = document.querySelector("p");
+        const progress = document.querySelector("progress");
+        const restart = document.querySelector("#restart");
+        const screen = document.querySelector("#screen");
+        document.querySelector("h1").textContent = document.title;
+        restart.onclick = () => location.reload();
+        screen.hidden = !document.fullscreenEnabled;
+        screen.onclick = async () => {
+            try {
+                if (document.fullscreenElement) await document.exitFullscreen();
+                else await document.documentElement.requestFullscreen();
+            } catch {
+                screen.hidden = true;
+            }
+            canvas.focus();
+        };
+        window.addEventListener("pageshow", (event) => {
+            if (event.persisted) location.reload();
+        });
+
+        function finish(error) {
+            splash.hidden = false;
+            progress.hidden = true;
+            status.textContent = error ? String(error) : "Game ended";
+            restart.textContent = error ? "Retry" : "Play again";
+            restart.hidden = false;
+            restart.focus();
+        }
+
+        async function start() {
+            if (location.protocol === "file:") {
+                throw new Error("Run reel serve in the project folder and open the printed address.");
+            }
+            if (!window.isSecureContext || !navigator.gpu) {
+                throw new Error("Use a WebGPU browser over HTTPS or localhost.");
+            }
+            const { mountGame } = await import("./@PLAYER@/preview.js");
+            await mountGame(canvas, {
+                code: "./game.asb?v=@REV@",
+                saveKey: document.documentElement.dataset.game || undefined,
+                locale: navigator.language,
+                onProgress(bytes) {
+                    progress.value = bytes;
+                    status.textContent = bytes === progress.max ? "Starting game…"
+                        : "Loading game · " + Math.floor(100 * progress.position) + "%";
+                },
+                onError: finish,
+                onExit: () => finish(),
+            });
+            requestAnimationFrame(() => {
+                if (!restart.hidden) return;
+                splash.hidden = true;
+                canvas.focus();
+            });
+        }
+        start().catch(finish);
+    </script>
+</body>
+</html>
