@@ -54,9 +54,28 @@ fn run() -> io::Result<u8> {
         Command::PrepareImage(args) => prepare_image_command(args),
         Command::PrepareTexture(args) => prepare_texture_command(args),
         Command::PrepareResources(args) => prepare_resources_command(args),
-        Command::Clean(args) => cleaning::run(args.resources),
+        Command::Clean(args) => match cleaning::run(args.resources) {
+            Ok(()) => Ok(0),
+            Err(error) => {
+                failure(false, "clean", None, &error.to_string())?;
+                Ok(2)
+            }
+        },
         Command::Fmt(args) => formatting::run(args.file, args.check),
     }
+}
+
+// Keep canonical paths for file operations and JSON. In terminal output,
+// show a path the author can reuse from the directory they ran Reel in.
+fn output_label(path: &Path) -> std::path::Display<'_> {
+    if path.is_absolute()
+        && let Ok(cwd) = Path::new(".").canonicalize()
+        && let Ok(relative) = path.strip_prefix(cwd)
+        && !relative.as_os_str().is_empty()
+    {
+        return relative.display();
+    }
+    path.display()
 }
 
 fn run_package(args: commands::Run) -> io::Result<u8> {
@@ -400,8 +419,8 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                     } else {
                         writeln!(
                             io::stdout().lock(),
-                            "Exported {} ({}; {} resources, {} payload bytes)",
-                            output.display(),
+                            "Exported {} ({}, {} resources, {} payload bytes)",
+                            output_label(&output),
                             profile.name(),
                             result.files,
                             result.bytes
@@ -473,7 +492,7 @@ fn compilation_report(
             writeln!(
                 io::stdout().lock(),
                 "Built {} ({} bytes, {}). Ready to run.",
-                output.display(),
+                output_label(output),
                 artifact.bytes.len(),
                 artifact.profile.name()
             )?;

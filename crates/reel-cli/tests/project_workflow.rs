@@ -609,6 +609,9 @@ fn default_export_preserves_inputs_and_explicit_mounts_select_the_complete_set()
 fn cleaning_build_products_keeps_distribution_source_and_saves() {
     let temporary = temporary();
     let root = temporary.path();
+    let missing = command(root, &["clean"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("error[clean]"));
     let source = "fn main() { 1 }";
     write(root, "src/main.aside", source);
     write(root, "resources/image.bin", "resource");
@@ -631,7 +634,12 @@ fn cleaning_build_products_keeps_distribution_source_and_saves() {
     assert!(command(root, &["clean", "--resources"]).status.success());
     assert!(!root.join("build/resources").exists());
     assert!(root.join("build/release/game.asb").is_file());
-    assert!(command(root, &["clean"]).status.success());
+    let cleaned = command(root, &["clean"]);
+    assert!(cleaned.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&cleaned.stdout).trim(),
+        "Removed build"
+    );
     assert!(!root.join("build").exists());
     let distribution = reel_player::distribution::load(&exported, None).unwrap();
     assert_eq!(distribution.packages.len(), 2);

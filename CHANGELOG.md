@@ -6,6 +6,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - `reel init` creates a playable project with a branching story, a font, and its license. Existing files are never overwritten.
 - `reel check` takes the same project directory and `--entry` as `reel dev`. Check a chapter before launching the player. JSON reports include the selected `story_entry`.
+- Build, export, and clean print paths relative to the current directory when possible. `reel clean` reports project and file errors under the correct command.
 - Open a temporary page with `stage.show`. Return an unattached node from the builder and call `page.finish(value)` to close the page and return the result. Use `scope` when you need to control mounting and waiting separately.
 - Diagnostics underline misspelled argument names and offer an editor fix when there is one clear match. Type errors highlight the supplied value.
 - In a multiline array, leave a comma after the last item to keep one item per line when formatting.
