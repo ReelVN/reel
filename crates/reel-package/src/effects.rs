@@ -3,6 +3,10 @@ use super::{Budget, Error, ErrorKind, Limits, require};
 use aside_vm::bytecode as bc;
 use std::collections::BTreeSet;
 
+// Fixed record widths exclude the definition payload and mask key.
+const DEFINITION_HEADER_BYTES: usize = 32 + 8;
+const BINDING_HEADER_BYTES: usize = 1 + 4 * 4;
+
 /// Content identity of one canonical effect definition, including its parameters.
 pub type EffectDefinitionId = [u8; 32];
 
@@ -124,8 +128,11 @@ impl EffectProducts {
             |n| u32::try_from(n).map_err(|_| Error::new(ErrorKind::Limit, "effect count overflow"));
         let definitions = count(self.definitions.len())?;
         let bindings = count(self.bindings.len())?;
-        let mut length = 8usize
-            .checked_add(self.bindings.len().checked_mul(17).ok_or_else(size_error)?)
+        let mut length = self
+            .bindings
+            .len()
+            .checked_mul(BINDING_HEADER_BYTES)
+            .and_then(|n| n.checked_add(8))
             .ok_or_else(size_error)?;
         for binding in &self.bindings {
             if let EffectBindingKind::MaskTemplate { key } = &binding.kind {
@@ -134,7 +141,7 @@ impl EffectProducts {
         }
         for definition in &self.definitions {
             length = length
-                .checked_add(40)
+                .checked_add(DEFINITION_HEADER_BYTES)
                 .and_then(|n| n.checked_add(definition.bytes.len()))
                 .ok_or_else(size_error)?;
         }
@@ -155,14 +162,11 @@ impl EffectProducts {
             bytes.extend_from_slice(&definition.bytes);
         }
         for binding in &self.bindings {
-            let key = match &binding.kind {
-                EffectBindingKind::Function => &[][..],
-                EffectBindingKind::MaskTemplate { key } => key.as_slice(),
+            let (kind, key) = match &binding.kind {
+                EffectBindingKind::Function => (0, &[][..]),
+                EffectBindingKind::MaskTemplate { key } => (1, key.as_slice()),
             };
-            bytes.push(u8::from(matches!(
-                binding.kind,
-                EffectBindingKind::MaskTemplate { .. }
-            )));
+            bytes.push(kind);
             for value in [binding.module, binding.function, binding.definition] {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -187,9 +191,12 @@ impl EffectProducts {
             ErrorKind::Limit,
             "effect product record budget exceeded",
         )?;
-        let fixed = definitions
-            .checked_mul(40)
-            .and_then(|n| bindings.checked_mul(17).and_then(|b| n.checked_add(b)))
+        let definition_headers = definitions
+            .checked_mul(DEFINITION_HEADER_BYTES)
+            .ok_or_else(size_error)?;
+        let fixed = bindings
+            .checked_mul(BINDING_HEADER_BYTES)
+            .and_then(|n| n.checked_add(definition_headers))
             .ok_or_else(size_error)?;
         require(
             fixed <= input.len(),
@@ -210,7 +217,7 @@ impl EffectProducts {
             take(&mut scan, 12)?;
             let length = u32::from_le_bytes(take(&mut scan, 4)?.try_into().unwrap()) as usize;
             require(
-                kind <= 1 && ((kind == 0) == (length == 0)),
+                matches!((kind, length), (0, 0) | (1, 1..)),
                 ErrorKind::Encoding,
                 "invalid effect binding kind",
             )?;
@@ -236,12 +243,10 @@ impl EffectProducts {
                 usize::try_from(u64::from_le_bytes(take(&mut input, 8)?.try_into().unwrap()))
                     .map_err(|_| size_error())?;
             let payload = take(&mut input, length)?;
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(length)
-                .map_err(|e| Error::new(ErrorKind::Limit, e.to_string()))?;
-            bytes.extend_from_slice(payload);
-            products.definitions.push(EffectDefinition { id, bytes });
+            products.definitions.push(EffectDefinition {
+                id,
+                bytes: copy_payload(payload)?,
+            });
         }
         for _ in 0..bindings {
             let kind = take(&mut input, 1)?[0];
@@ -257,14 +262,7 @@ impl EffectProducts {
                 EffectBindingKind::Function
             } else {
                 EffectBindingKind::MaskTemplate {
-                    key: {
-                        let mut owned = Vec::new();
-                        owned
-                            .try_reserve_exact(length)
-                            .map_err(|error| Error::new(ErrorKind::Limit, error.to_string()))?;
-                        owned.extend_from_slice(key);
-                        owned
-                    },
+                    key: copy_payload(key)?,
                 }
             };
             products.bindings.push(EffectBinding {
@@ -276,6 +274,15 @@ impl EffectProducts {
         }
         Ok(products)
     }
+}
+
+fn copy_payload(payload: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(payload.len())
+        .map_err(|error| Error::new(ErrorKind::Limit, error.to_string()))?;
+    bytes.extend_from_slice(payload);
+    Ok(bytes)
 }
 
 fn size_error() -> Error {

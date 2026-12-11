@@ -23,11 +23,21 @@ Kinds 1–5 set `flags=1`; kind 6 sets `flags=0`. Section kinds are unique and o
 
 ## Effect products (Section 4)
 
-Starts with `definition_count:u32, binding_count:u32`, followed by:
-1. **Definitions**: `blake3:[u8;32], length:u64, bytes:[u8;length]` — canonical bytes start with `REELFXD1` followed by a postcard `(parameters, nodes, output)` tuple using stable UI effect declarations (excluding source spans, HIR IDs, and native handles).
-2. **Bindings**: `module:u32, function:u32, definition:u32` — final bytecode IDs and a zero-based definition index. Bound functions must belong to the module, have kind `Plain`, and have no captures.
+The section begins with `definition_count:u32` and `binding_count:u32`. All definitions precede the bindings. The [codec](src/effects.rs) checks every variable-length field before allocating either table.
 
-All definition digests and function bindings are unique, and every definition is referenced. The engine decodes and validates the typed `EffectProgram` within table/work budgets before runtime admission.
+| Record | Fields in wire order |
+| --- | --- |
+| Definition | `blake3:[u8;32], length:u64, bytes:[u8;length]` |
+| Binding | `kind:u8, module:u32, function:u32, definition:u32, key_len:u32, key:[u8;key_len]` |
+
+Definition bytes begin with `REELFXD1` followed by a postcard `(parameters, nodes, output)` tuple. Source spans, HIR IDs, and native handles are excluded. Digests are unique and every definition must be referenced.
+
+Each binding names a function in the specified bytecode module and a zero-based definition index.
+
+- Kind `0` binds a `Plain` function without captures. The key is empty and each function can have only one such binding.
+- Kind `1` identifies a mask template by a nonempty key. The function identifies its source owner.
+
+The engine validates mask keys and the typed `EffectProgram` before runtime admission.
 
 ## Logical continuations and State (Section 5)
 
@@ -48,7 +58,7 @@ Opaque payload capped at 1 MiB (and the configured metadata limit; omitted when 
 
 RPK (kind `1`) and RTP (kind `2`) share the seekable `REELPAK\0` format:
 - **32-byte header**: `magic:[u8;8]`, `version:u32`, `kind:u32`, `index_offset:u64`, `entry_count:u64`.
-- **Sorted main index** (ending at EOF): `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and UTF-8 path.
+- The main index ends at EOF. Each record contains `path_len:u32`, `offset:u64` (file-relative), `logical_length:u64`, `blake3:[u8;32]`, `stored_length:u64`, `directory_offset:u64`, `storage:u32`, and a UTF-8 path. Writers sort records by path. Readers also accept unsorted v1 records and reject duplicate paths.
 
 Storage modes:
 - `0` (raw): contiguous bytes (`stored_length == logical_length`, `directory_offset == 0`).
