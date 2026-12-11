@@ -213,3 +213,30 @@ fn string_lookup_skips_allocation_on_contiguous_and_trivial_inputs() {
         assert_eq!(vm.heap().stats().chunk_allocations, before);
     }
 }
+
+#[test]
+fn split_with_a_longer_separator_needs_no_prefix_table_or_text_copy() {
+    let mut vm = load(text_method_package("split"));
+    let source = vm
+        .heap_mut()
+        .alloc_string(&"a".repeat(BYTE_CHUNK_LEN))
+        .unwrap();
+    let separator = vm
+        .heap_mut()
+        .alloc_string(&"a".repeat(BYTE_CHUNK_LEN + 1))
+        .unwrap();
+    let task = vm
+        .start(
+            FunctionId(0),
+            &[source, separator],
+            RootOwner(9),
+            Context::Ordinary,
+        )
+        .unwrap();
+    let before = vm.heap().stats().chunk_allocations;
+    let result = returned(&mut vm, task);
+    assert_eq!(vm.heap().stats().chunk_allocations, before);
+    assert_eq!(vm.heap().sequence_len(result).unwrap(), 1);
+    assert!(vm.heap().sequence_get(result, 0).unwrap().same_bits(source));
+    vm.heap_mut().array_push(result, Value::NULL).unwrap();
+}

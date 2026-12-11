@@ -75,20 +75,34 @@ impl Vm {
                 if s.effects.0 & Effects::ALLOCATE == 0 {
                     return Err(FaultKind::Effect);
                 }
+                let separator_len = self.heap.info(separator).map_err(heap_fault)?.len;
+                if separator_len > len {
+                    // A longer pattern cannot match. Share the immutable text, but
+                    // always give the caller a fresh, mutable array for split.
+                    let result = if call.method == Builtin::Split {
+                        self.heap.alloc_array(&[receiver]).map_err(heap_fault)?
+                    } else {
+                        receiver
+                    };
+                    return self.builtin_finish(s, call, Ok(result)).map_err(vm_fault);
+                }
                 let result = if call.method == Builtin::Split {
                     self.heap.alloc_array(&[]).map_err(heap_fault)?
                 } else {
                     self.heap.alloc_byte_buffer(&[]).map_err(heap_fault)?
                 };
-                let prefix = self.heap.alloc_array(&[]).map_err(heap_fault)?;
+                let state = SplitWork::start(separator_len);
+                let prefix = if matches!(state, SplitWork::Prefix { .. }) {
+                    self.heap.alloc_array(&[]).map_err(heap_fault)?
+                } else {
+                    Value::NULL
+                };
                 let roots = self
                     .heap
                     .alloc_array(&[result, prefix, Value::NULL])
                     .map_err(heap_fault)?;
                 self.put(s.env, 2, roots).map_err(vm_fault)?;
-                TextMode::Split(SplitWork::start(
-                    self.heap.info(separator).map_err(heap_fault)?.len,
-                ))
+                TextMode::Split(state)
             }
             Builtin::Trim | Builtin::TrimStart | Builtin::TrimEnd => {
                 if s.effects.0 & Effects::ALLOCATE == 0 {
