@@ -138,10 +138,10 @@ pub(in crate::aside) enum ImageField {
 )]
 pub(in crate::aside) enum TextField {
     /// The plain or rich text displayed by this node.
-    #[aside(name="value",ty=Any,doc_type=text_source())]
+    #[aside(name="value",ty=Any,doc_type=text_source(),validate=super::property_values::validate_text_source)]
     Value,
     /// Callback for an activated rich-text link.
-    #[aside(name="on_link",ty=Any,doc_type=callback(),default=null)]
+    #[aside(name="on_link",ty=Any,doc_type=callback(),default=null,validate=super::validate_callback)]
     OnLink,
 }
 #[derive(Properties)]
@@ -151,10 +151,10 @@ pub(in crate::aside) enum TextField {
 )]
 pub(in crate::aside) enum ButtonField {
     /// Optional built-in label; children provide an authored appearance.
-    #[aside(name="label",ty=Any,doc_type=nullable(TypeHint::String),default=null)]
+    #[aside(name="label",ty=Any,doc_type=nullable(TypeHint::String),default=null,validate=super::validate_label)]
     Label,
     /// Callback invoked when an enabled button is confirmed.
-    #[aside(name="on_click",ty=Any,doc_type=callback(),default=null)]
+    #[aside(name="on_click",ty=Any,doc_type=callback(),default=null,validate=super::validate_callback)]
     OnClick,
     /// Request keyboard focus on a primary pointer press; defaults to true.
     /// Set false for HUD or toolbar clicks that preserve the current focus.

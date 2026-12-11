@@ -27,7 +27,7 @@ fn particle_size_scale_preserves_trajectories_bindings_and_pause_source_asb() {
         models::drive(&mut vm, &mut session, false);
         let original = batch(&vm).samples().collect::<Vec<_>>();
         assert_eq!(original.len(), 4);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         let half = batch(&vm).samples().collect::<Vec<_>>();
         for (mut expected, actual) in original.into_iter().zip(&half) {
             expected.size *= 0.5;
@@ -35,7 +35,7 @@ fn particle_size_scale_preserves_trajectories_bindings_and_pause_source_asb() {
         }
         activities::advance_clock(&mut vm, &session, 8., 32);
         assert_eq!(batch(&vm).samples().collect::<Vec<_>>(), half);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         for (time, scale) in [(8.5, 0.25), (9., 0.)] {
             activities::advance_clock(&mut vm, &session, time, 32);
             vm.sync_stage(&session).unwrap();
@@ -57,7 +57,7 @@ fn particle_size_scale_preserves_trajectories_bindings_and_pause_source_asb() {
             assert!(vm.stage_ready());
             assert_eq!(vm.maintain_particles(64).unwrap(), 0);
         }
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(!vm.particles.has_active());
     }
 }
@@ -112,14 +112,14 @@ fn particle_envelope_radial_motion_prewarm_and_pause() {
             batch(&vm).samples().collect::<Vec<_>>(),
             batch(&split).samples().collect::<Vec<_>>()
         );
-        dialogue(&mut split, &mut split_session);
+        models::advance_dialogue(&mut split, &mut split_session);
         let paused = batch(&split).samples().collect::<Vec<_>>();
         activities::advance_clock(&mut split, &split_session, 8., 32);
         assert_eq!(paused, batch(&split).samples().collect::<Vec<_>>());
-        dialogue(&mut split, &mut split_session);
+        models::advance_dialogue(&mut split, &mut split_session);
         activities::advance_clock(&mut split, &split_session, 8.5, 32);
         assert_ne!(paused, batch(&split).samples().collect::<Vec<_>>());
-        dialogue(&mut split, &mut split_session);
+        models::advance_dialogue(&mut split, &mut split_session);
         assert!(!split.particles.has_active());
     }
 }
@@ -147,7 +147,7 @@ fn is_checked_node_keeps_particle_type_in_owned_task() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(batch(&vm).samples().count(), 1);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 1., 64);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(batch(&vm).samples().count(), 2);
@@ -165,16 +165,6 @@ fn batch(vm: &SessionVm) -> ParticleNode {
         })
         .unwrap()
 }
-fn dialogue(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(vm, session, false);
-}
-
 #[test]
 fn particle_fade_publishes_middle_frames_without_restarting_owner_maintenance() {
     let code = r#"fn opening() {
@@ -219,7 +209,7 @@ fn particle_fade_publishes_middle_frames_without_restarting_owner_maintenance() 
         models::drive(&mut vm, &mut session, false);
         assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="middle frame accepted"));
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(
             !vm.particles.has_active(),
             "owner retirement and stage replacement clear paused and live emissions at the same time"
@@ -244,7 +234,7 @@ fn paused_particle_owner_retires_without_advancing_time() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         assert!(!vm.activities_need_time());
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(matches!(session.view().interaction,
             Some(crate::InteractionView::Dialogue(d)) if d.text()=="cancelled"));
         assert!(!vm.particles.has_active());
@@ -307,14 +297,14 @@ fn particles_source_asb_seed_pause_overlap_and_retirement() {
             1,
             "invalid parameters do not consume the sequence"
         );
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(vm.activities_poll_after(), None);
         activities::advance_clock(&mut vm, &session, 50., 1);
         assert_eq!(batch(&vm).samples().collect::<Vec<_>>(), initial);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 51., 1);
         assert_eq!(batch(&vm).samples().count(), 80);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 52., 1);
         assert_eq!(batch(&vm).batches.len(), 2);
         assert_eq!(batch(&vm).samples().count(), 160);
@@ -322,7 +312,7 @@ fn particles_source_asb_seed_pause_overlap_and_retirement() {
             batch(&vm).batches[0].config.seed,
             batch(&vm).batches[1].config.seed
         );
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(
             batch(&vm).batches.len(),
             1,
@@ -398,7 +388,7 @@ fn particles_trace_detached_owner_and_release_terminal_producer_roots() {
     vm.sync_stage(&session).unwrap();
     activities::advance_clock(&mut vm, &session, 0.5, 1);
     assert_eq!(batch(&vm).samples().count(), 2);
-    dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm, &mut session);
     activities::advance_clock(&mut vm, &session, 2., 1);
     models::drive(&mut vm, &mut session, false);
     collect(&mut vm);
@@ -493,7 +483,7 @@ fn particle_scope_and_owner_cancel_only_their_batches() {
         models::drive(&mut vm, &mut session, false);
         assert_eq!(batch(&vm).samples().count(), 3);
         assert_eq!(batch(&vm).batches.len(), 1);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         collect(&mut vm);
         assert!(!vm.particles.has_active());
         assert_eq!(vm.particles.projection_pool().usage().bytes, 0);
@@ -528,13 +518,13 @@ fn particles_keep_overlap_pause_and_next_seed() {
         activities::advance_clock(&mut vm, &session, 0.2, 1);
         let (s, v) = (&mut session, &mut vm);
         activities::advance_clock(v, s, 0.5, 1);
-        dialogue(v, s);
+        models::advance_dialogue(v, s);
         assert_eq!(batch(v).batches.len(), 3);
         assert_eq!(batch(v).batches[2].sequence, 3);
         assert_eq!(batch(v).batches[2].frame.extent, [300., 30.]);
         assert_eq!(batch(v).batches[2].frame.origin, [-2.5, 12.]);
         let (s, v) = (&mut session, &mut vm);
-        dialogue(v, s);
+        models::advance_dialogue(v, s);
         activities::advance_clock(v, s, 3., 1);
         models::drive(v, s, false);
         assert!(
@@ -612,11 +602,11 @@ fn particle_failed_admission_keeps_old_batch_and_sequence() {
                 max_bytes: 0,
             },
         ));
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(batch(&vm).batches, old.batches);
         assert_eq!(batch(&vm).samples().count(), 3);
         vm.particles.set_projection_pool(pool);
-        dialogue(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(batch(&vm).batches.len(), 2);
         assert_eq!(
             batch(&vm).batches[1].sequence,

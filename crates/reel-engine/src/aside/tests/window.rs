@@ -101,7 +101,7 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
         assert_eq!(vm.vm.heap().root_slots(), roots);
         assert!(vm.window.pointer_revision.is_none());
         assert!(!vm.has_runnable_tasks());
-        advance(&mut session);
+        reveal_and_advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         let request = vm.take_window_request(true).unwrap().unwrap();
         let crate::aside::window::WindowCommand::Configure(configuration) = request.command else {
@@ -126,20 +126,11 @@ fn platform_snapshot_and_configure_use_current_host_from_source_and_asb() {
             platform: WindowPlatform::Linux,
             ..Default::default()
         }));
-        advance(&mut session);
+        reveal_and_advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         assert!(
             matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "switched")
         );
-    }
-}
-
-fn advance(session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
     }
 }
 
@@ -174,7 +165,7 @@ fn pointer_requests_have_owned_results_and_one_pending_slot_from_source_and_asb(
             },
             ..Default::default()
         }));
-        advance(&mut session);
+        reveal_and_advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         let request = vm.take_window_request(true).unwrap().unwrap();
         assert!(matches!(
@@ -227,7 +218,7 @@ fn pointer_derives_track_changes_clear_and_release_retired_consumers() {
         models::drive(&mut vm, &mut session, false);
         assert!(vm.set_pointer_position(Some([12., 34.])).unwrap());
         assert!(vm.window.pointer_revision.is_none());
-        advance(&mut session);
+        reveal_and_advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(coordinates(&vm), [12., 34.]);
         assert!(vm.window.pointer_revision.is_some());
@@ -244,7 +235,7 @@ fn pointer_derives_track_changes_clear_and_release_retired_consumers() {
         assert!(vm.set_pointer_position(Some([90., 100.])).unwrap());
         models::drive(&mut vm, &mut session, false);
         assert_eq!(coordinates(&vm), [90., 100.]);
-        advance(&mut session);
+        reveal_and_advance(&mut session);
         models::drive(&mut vm, &mut session, false);
         collect(&mut vm);
         assert!(vm.stage().root().is_none());

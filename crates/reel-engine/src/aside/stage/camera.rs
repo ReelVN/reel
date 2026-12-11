@@ -59,21 +59,3 @@ pub(super) fn plane_kind(heap: &Heap, fields: Value) -> Result<NodeKind, Adapter
     )?;
     Ok(NodeKind::CameraPlane { distance })
 }
-
-pub(super) fn validate(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let prefix = CameraField::PROPERTIES.len() as u32;
-    if index < prefix {
-        CameraField::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - prefix, value)
-    }
-}
-
-pub(super) fn validate_plane(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let prefix = PlaneField::PROPERTIES.len() as u32;
-    if index < prefix {
-        PlaneField::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - prefix, value)
-    }
-}

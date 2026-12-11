@@ -3,12 +3,7 @@ use crate::{HistoryInput, InteractionView};
 use reel_ui::stage::NodeKind;
 
 fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
+    reveal_and_advance(session);
     models::drive(vm, session, true);
     collect(vm);
 }

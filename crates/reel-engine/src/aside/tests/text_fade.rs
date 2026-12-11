@@ -4,15 +4,6 @@ fn props(vm: &mut SessionVm, session: &Session) -> (Option<f64>, usize, f64) {
     let p = &vm.stage().node(vm.stage().root().unwrap()).unwrap().props;
     (p.reveal_fade, p.reveal_fade_from, p.reveal_fade_step)
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(vm, session, false);
-}
 #[test]
 fn text_fade_scalar_source_asb_binding_and_tween_cancel() {
     let code = r##"fn dynamic(value) {value} fn opening() {
@@ -44,10 +35,10 @@ fn text_fade_scalar_source_asb_binding_and_tween_cancel() {
             (p.text_shadow_x, p.text_shadow_y, p.text_shadow_color),
             (-1., 2., [0x12, 0x34, 0x56, 255])
         );
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 5., 64);
         assert_eq!(props(&mut vm, &session), (Some(0.5), 3, 0.375));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(props(&mut vm, &session), (None, 3, 0.375));
     }
 }
@@ -110,18 +101,18 @@ fn text_fade_ranges_source_asb_validation_and_activity() {
         assert_eq!(initial.len(), 2);
         assert_eq!((initial[0].progress, initial[1].progress), (0.25, 0.5));
         assert_eq!(vm.stage().node(root).unwrap().props.reveal, Some(3));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 1.0, 64);
         models::drive(&mut vm, &mut session, false);
         vm.sync_stage(&session).unwrap();
         assert_eq!(vm.stage().node(root).unwrap().props.reveal_fades, initial);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         activities::advance_clock(&mut vm, &session, 1.5, 64);
         models::drive(&mut vm, &mut session, false);
         vm.sync_stage(&session).unwrap();
         let ranges = &vm.stage().node(root).unwrap().props.reveal_fades;
         assert_eq!((ranges[0].progress, ranges[1].progress), (0.5, 1.0));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         vm.sync_stage(&session).unwrap();
         assert!(vm.stage().node(root).unwrap().props.reveal_fades.is_empty());
     }

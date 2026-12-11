@@ -348,12 +348,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     }
 }
 pub(super) fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
+    reveal_and_advance(session);
     assert!(matches!(drive(vm, session), RunOutcome::Waiting(_)));
 }
 
@@ -587,12 +582,7 @@ fn activity_controls_takeover_direct_writes_and_retirement() {
     advance_dialogue(&mut vm, &mut session);
     assert!(vm.activities_need_time());
     vm.advance_time(&session, 100.5, 64).unwrap();
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
+    reveal_and_advance(&mut session);
     let outcome = drive(&mut vm, &mut session);
     if let RunOutcome::Fault(id) = outcome {
         panic!("{:?}", vm.vm.delivery_fault(id));
@@ -842,12 +832,7 @@ fn nested_loops_reuse_the_graph_and_pause_the_whole_timeline() {
         vm.stage().node(vm.stage().root().unwrap()).unwrap().props.x,
         10.
     );
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
+    reveal_and_advance(&mut session);
     assert!(matches!(
         drive(&mut vm, &mut session),
         RunOutcome::Returned(_)

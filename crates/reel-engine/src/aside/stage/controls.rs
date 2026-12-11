@@ -36,15 +36,6 @@ fn validate_progress_max(_: &Heap, value: Value) -> Result<(), HeapError> {
     validation(progress_max(value))
 }
 
-pub(super) fn validate_progress(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let count = ProgressField::PROPERTIES.len() as u32;
-    if index < count {
-        ProgressField::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - count, value)
-    }
-}
-
 #[derive(aside_host::Properties)]
 pub(in crate::aside) enum SliderField {
     /// Current numeric value within the range from `min` to `max`.
@@ -153,14 +144,6 @@ pub(super) fn project_group(
     Ok(())
 }
 
-pub(super) fn validate_radio(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let count = RadioField::PROPERTIES.len() as u32;
-    if index < count {
-        RadioField::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - count, value)
-    }
-}
 fn validate_step(heap: &Heap, value: Value) -> Result<(), HeapError> {
     if value.tag() == ValueTag::Null {
         return Ok(());
@@ -171,9 +154,6 @@ fn validate_step(heap: &Heap, value: Value) -> Result<(), HeapError> {
     }
     Ok(())
 }
-fn validate_callback(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    validate_button_property(heap, 1, value)
-}
 fn validate_thumb_width(_: &Heap, value: Value) -> Result<(), HeapError> {
     validation(thumb_width(value))
 }
@@ -183,9 +163,6 @@ fn thumb_width(value: Value) -> Result<f64, AdapterError> {
         return Err(AdapterError::Input("slider thumb_width must be positive"));
     }
     Ok(width)
-}
-fn validate_label(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    validate_button_property(heap, 0, value)
 }
 fn slider_values(
     heap: &aside_vm::PropertyRead<'_>,
@@ -300,14 +277,6 @@ pub(super) fn validate_slider(
         heap.host_fields(host)?,
         Some((index, value)),
     ))
-}
-pub(super) fn validate_toggle(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let count = ToggleField::PROPERTIES.len() as u32;
-    if index < count {
-        ToggleField::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - count, value)
-    }
 }
 impl StageBinding {
     pub(in crate::aside) fn change(

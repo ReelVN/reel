@@ -1,14 +1,5 @@
 use super::*;
 
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let interaction = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-            .unwrap();
-    }
-    drive(vm, session, false);
-}
 fn panel(vm: &SessionVm) -> &reel_ui::stage::StageNode {
     vm.stage()
         .nodes()
@@ -54,7 +45,7 @@ fn scope_override_layers_preserve_latest_base_derive_and_null() {
             assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
             let props = &panel(&vm).props;
             assert_eq!((props.x, props.width, props.opacity), (x, width, alpha));
-            advance(&mut vm, &mut session);
+            models::advance_dialogue(&mut vm, &mut session);
         }
         assert!(vm.scopes.live.is_empty());
     }
@@ -81,7 +72,7 @@ fn scope_override_rejects_nonappearance_fields_and_unprovided_animation_fields()
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 2.);
     }
 }
@@ -108,7 +99,7 @@ fn scope_override_target_retirement_and_task_cancellation_release_layers() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(vm.scopes.live.is_empty());
         assert!(!vm.activities.has_active());
         assert_eq!(vm.stage().nodes().count(), 2);
@@ -146,11 +137,11 @@ fn scope_override_independent_and_hidden_animations_continue_during_scope() {
         super::super::activities::advance_clock(&mut vm, &session, 5., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!(panel(&vm).props.x, 450.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 250.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 50.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 100.);
     }
 }
@@ -179,7 +170,7 @@ fn scope_override_real_binding_sources_conflict_and_reject_derived_writes() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 5.);
     }
 }
@@ -205,7 +196,7 @@ fn scope_override_hidden_choice_tracks_base_and_cancel_exposes_current_state() {
         for _ in 0..3 {
             assert!(!panel(&vm).props.visible);
             assert!(!panel(&vm).props.visible);
-            advance(&mut vm, &mut session);
+            models::advance_dialogue(&mut vm, &mut session);
         }
         assert!(panel(&vm).props.visible);
         assert!(vm.scopes.live.is_empty());
@@ -309,9 +300,9 @@ fn scope_override_fault_and_owner_cancellation_unwind_to_latest_layer() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 10.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 1.);
     }
 }
@@ -346,7 +337,7 @@ fn scope_override_current_visibility_enabled_and_modal_guard_old_input() {
                 ),
                 expected
             );
-            advance(&mut vm, &mut session);
+            models::advance_dialogue(&mut vm, &mut session);
         }
     }
 }

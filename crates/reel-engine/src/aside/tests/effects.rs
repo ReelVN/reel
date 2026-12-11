@@ -11,16 +11,6 @@ fn instance(vm: &SessionVm) -> Arc<EffectInstance> {
         .clone()
         .unwrap()
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(vm, session, false);
-}
-
 #[test]
 fn compiled_effect_bindings_reuse_definitions_and_keep_parameter_ownership() {
     let code = r##"
@@ -51,7 +41,7 @@ fn opening() {
         assert_eq!(initial.values(), &[EffectValue::Float(0.25_f32.to_bits())]);
         vm.sync_stage(&session).unwrap();
         assert!(Arc::ptr_eq(&initial, &instance(&vm)));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         let updated = instance(&vm);
         assert_eq!(updated.values(), &[EffectValue::Float(0.75_f32.to_bits())]);
         assert!(Arc::ptr_eq(initial.program(), updated.program()));
@@ -61,7 +51,7 @@ fn opening() {
         drop(initial);
         vm.sync_stage(&session).unwrap();
         assert_eq!(usage.charged_bytes(), retained_bytes - initial_storage);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(
             vm.stage()
                 .node(vm.stage().root().unwrap())
@@ -164,7 +154,7 @@ fn opening() {
                 EffectValue::Float(0.25_f32.to_bits())
             ]
         );
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         let second = mask(&vm);
         assert_eq!(second.textures()[0].as_ref(), "mask-b.reel-texture");
         assert_eq!(
@@ -180,7 +170,7 @@ fn opening() {
             "mask-a.png",
             "retained instance stays immutable"
         );
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(mask(&vm).textures()[0].as_ref(), "mask-b.reel-texture");
     }
 }

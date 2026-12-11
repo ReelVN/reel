@@ -1,6 +1,5 @@
 //! Native compositions keep their cache, observer and construction cursors in the VM graph.
 use super::*;
-use aside_host::PropertySchema;
 use aside_vm::executor::{Continuation, FaultRetention};
 use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};
 use reel_ui::stage::{NodeKind, NodeProps, NodeSemantics};
@@ -41,13 +40,10 @@ pub(super) enum TabField {
     Activation,
     /// Receives a requested key in event.value. The callback decides when to
     /// assign the selected value and can await page preparation first.
-    #[aside(name="on_select", ty=Any, doc_type=aside_host::source::nullable(aside_compiler::semantic::TypeHint::Closure), default=null, validate=validate_tab_selection)]
+    #[aside(name="on_select", ty=Any, doc_type=aside_host::source::nullable(aside_compiler::semantic::TypeHint::Closure), default=null, validate=stage::validate_callback)]
     OnSelect,
 }
 
-fn validate_tab_selection(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    stage::validate_button_property(heap, 1, value)
-}
 const PAGE: i64 = super::host_tag::HostTag::Page as i64;
 const TAB: i64 = super::host_tag::HostTag::Tab as i64;
 #[derive(Clone, Copy)]
@@ -141,22 +137,6 @@ fn descriptor(h: &Heap, object: Value, name: &str, limit: usize) -> Result<Value
 }
 fn layout(h: &mut Heap) -> Result<Vec<Value>, HeapError> {
     stage::defaults::layout(h)
-}
-pub(super) fn validate(h: &Heap, i: u32, v: Value, tab: bool) -> Result<(), HeapError> {
-    let prefix = if tab {
-        TabField::PROPERTIES.len()
-    } else {
-        PageField::PROPERTIES.len()
-    } as u32;
-    if i < prefix {
-        if tab {
-            TabField::validate(h, i, v)
-        } else {
-            PageField::validate(h, i, v)
-        }
-    } else {
-        stage::validate_layout_property(h, i - prefix, v)
-    }
 }
 pub(super) fn tab_kind(h: &Heap, fields: Value, limit: usize) -> Result<NodeKind, AdapterError> {
     let orientation = h

@@ -95,17 +95,3 @@ pub(super) fn grid_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterE
         row_gap: optional(get(GridField::RowGap)?)?,
     }))
 }
-pub(super) fn validate_flow(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    validate::<FlowField>(heap, index, value)
-}
-pub(super) fn validate_grid(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    validate::<GridField>(heap, index, value)
-}
-fn validate<P: PropertySchema>(heap: &Heap, index: u32, value: Value) -> Result<(), HeapError> {
-    let prefix = P::PROPERTIES.len() as u32;
-    if index < prefix {
-        P::validate(heap, index, value)
-    } else {
-        validate_layout_property(heap, index - prefix, value)
-    }
-}

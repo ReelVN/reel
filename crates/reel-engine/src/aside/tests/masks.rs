@@ -1,15 +1,6 @@
 use super::*;
 use std::sync::Arc;
 
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(vm, session, false);
-}
 #[test]
 fn composed_mask_source_asb_and_parameter_identity() {
     let code = r#"fn opening() {
@@ -58,7 +49,7 @@ fn composed_mask_source_asb_and_parameter_identity() {
             .clone()
             .expect("existing constructor DAG selects the prepared effect definition");
         assert_eq!(compiled.textures(), original.sources());
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         let props = &vm.stage().node(root).unwrap().props;
         assert_eq!((props.mask_x, props.mask_progress), (0.25, 1.));
         assert!(Arc::ptr_eq(
@@ -79,7 +70,7 @@ fn composed_mask_source_asb_and_parameter_identity() {
         ));
         let weak = Arc::downgrade(props.mask.as_ref().unwrap());
         drop(original);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(vm.stage().node(root).unwrap().props.mask.is_none());
         assert!(weak.upgrade().is_none());
         collect(&mut vm);
@@ -176,9 +167,9 @@ fn mask_uniform_properties_share_tween_binding_and_owner_cancellation() {
             (0.5, -0.25, 0.5)
         );
         assert!(Arc::ptr_eq(&original, props.mask.as_ref().unwrap()));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(vm.stage().node(root).unwrap().props.mask_y, -0.75);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert!(vm.stage().root().is_none());
         assert!(!vm.activities_need_time());
     }

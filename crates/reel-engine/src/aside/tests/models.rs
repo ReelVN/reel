@@ -24,6 +24,12 @@ pub(super) fn prepared_version(code: &str, encoded: bool, version: u64) -> (Sess
     (session, vm)
 }
 
+#[track_caller]
+pub(super) fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
+    reveal_and_advance(session);
+    drive(vm, session, false);
+}
+
 pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: bool) -> usize {
     let mut copies = 0;
     for _ in 0..100_000 {

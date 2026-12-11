@@ -172,12 +172,7 @@ fn pump(vm: &mut SessionVm, session: &mut Session) {
     panic!("media failed to settle");
 }
 fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
+    reveal_and_advance(session);
     pump(vm, session);
 }
 fn has_frame(vm: &SessionVm) -> bool {

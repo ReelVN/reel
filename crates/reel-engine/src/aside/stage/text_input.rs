@@ -160,9 +160,6 @@ fn validate_value(heap: &Heap, value: Value) -> Result<(), HeapError> {
     }
     Ok(())
 }
-fn validate_callback(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    validate_button_property(heap, 1, value)
-}
 pub(super) fn validate(
     heap: &Heap,
     index: u32,

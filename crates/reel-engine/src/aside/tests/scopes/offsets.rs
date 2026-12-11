@@ -6,16 +6,6 @@ fn panel(vm: &SessionVm) -> &reel_ui::stage::StageNode {
         .find(|node| node.kind == NodeKind::Text("offset".into()))
         .unwrap()
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let interaction = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-            .unwrap();
-    }
-    drive(vm, session, false);
-}
-
 #[test]
 fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
     let source = r#"fn opening() {
@@ -54,7 +44,7 @@ fn scope_offset_sums_after_overrides_preserves_base_bindings_and_restores() {
         ] {
             assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
             assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (x, y));
-            advance(&mut vm, &mut session);
+            models::advance_dialogue(&mut vm, &mut session);
         }
         assert!(vm.scopes.live.is_empty());
     }
@@ -84,12 +74,12 @@ fn scope_offset_motion_is_independent_and_exit_exposes_continuing_base_motion() 
         super::super::activities::advance_clock(&mut vm, &session, 5., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (70., -3.));
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!((panel(&vm).props.x, panel(&vm).props.y), (50., 0.));
         super::super::activities::advance_clock(&mut vm, &session, 8., 1);
         vm.sync_stage(&session).unwrap();
         assert_eq!(panel(&vm).props.x, 80.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 100.);
     }
 }
@@ -123,7 +113,7 @@ fn scope_offset_rejects_invalid_fields_and_keeps_shared_source_conflicts() {
         let (mut session, mut vm) = prepared(source, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 20.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 0.);
     }
 }
@@ -155,7 +145,7 @@ fn scope_offset_fault_cancel_and_target_retirement_share_layer_cleanup() {
         let (mut session, mut vm) = prepared(source, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 10.);
-        advance(&mut vm, &mut session);
+        models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(panel(&vm).props.x, 6.);
         assert!(vm.scopes.live.is_empty());
         assert!(!vm.activities.has_active());

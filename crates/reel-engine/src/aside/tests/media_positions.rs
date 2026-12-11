@@ -220,7 +220,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
         vm.set_media(Box::new(host.clone())).unwrap();
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "known");
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "known");
         assert!(session.reading().skipping());
@@ -230,7 +230,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
             MediaPlayback::Audio(audio) if audio.result.is_none()
         ));
         for next in ["unread", "protected"] {
-            say(&mut session);
+            reveal_and_advance(&mut session);
             flush(&mut vm, &mut session, 0.);
             dialogue(&session, next);
         }
@@ -246,7 +246,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
         );
         flush(&mut vm, &mut session, 1.);
         dialogue(&session, "automatic");
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 1.);
         dialogue(&session, "done");
         let entries = host.0.borrow();
@@ -317,7 +317,7 @@ fn grouped_dialogue_uses_one_voice_set_and_retains_media_on_the_first_history_li
             assert_eq!(playback.request.group, AudioGroup::Voice);
         }
         drop(entries);
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "done");
     }
@@ -390,11 +390,11 @@ fn initially_paused_media_seeks_and_resumes_shared_activity() {
             assert!(paused(&host));
             flush(&mut vm, &mut session, 20.);
             assert_eq!(host.position(MediaId(1)), Some(Duration::from_secs(2)));
-            say(&mut session);
+            reveal_and_advance(&mut session);
             flush(&mut vm, &mut session, 20.);
             dialogue(&session, "resumed");
             assert!(!paused(&host));
-            say(&mut session);
+            reveal_and_advance(&mut session);
             flush(&mut vm, &mut session, 20.);
             dialogue(&session, "done");
         }
@@ -405,14 +405,6 @@ pub(super) fn flush(vm: &mut SessionVm, session: &mut Session, seconds: f64) {
         vm.maintain_media().unwrap();
         vm.advance_time(session, seconds, 1024).unwrap();
         models::drive(vm, session, false);
-    }
-}
-pub(super) fn say(session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
     }
 }
 pub(super) fn dialogue(session: &Session, expected: &str) {
@@ -450,7 +442,7 @@ fn seek_updates_derived_position_and_freezes_repeated_cue_result() {
             vm.set_media(Box::new(Host::default())).unwrap();
             flush(&mut vm, &mut session, 0.);
             dialogue(&session, "seek");
-            say(&mut session);
+            reveal_and_advance(&mut session);
             flush(&mut vm, &mut session, 0.);
             dialogue(&session, "done");
             assert!(!vm.media.active());
@@ -601,7 +593,7 @@ fn seeking_preserves_shared_media_and_completed_cue_results() {
         vm.set_media(Box::new(host.clone())).unwrap();
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "save");
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "done");
         assert_eq!(host.0.borrow().len(), 1);
@@ -673,7 +665,7 @@ fn shared_cue_delivers_more_than_one_wait_slice_after_backend_stops_polling() {
             vm.advance_time(&session, 0.1, 1024).unwrap();
             models::drive(&mut vm, &mut session, false);
         }
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.1);
         dialogue(&session, "done");
         assert_eq!(vm.media_poll_after(), None);

@@ -60,10 +60,6 @@ fn validate_actions_view(heap: &aside_vm::PropertyRead<'_>, value: Value) -> Res
     };
     validation(validate())
 }
-fn validate_callback(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    validate_button_property(heap, 1, value)
-}
-
 const HANDLERS: [&str; 5] = [
     "on_action",
     "on_press",

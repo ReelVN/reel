@@ -1,5 +1,22 @@
 //! Stage node shape identity, projection and live host property validators.
 use super::*;
+use crate::aside::pages::{PageField, TabField};
+
+// A node stores its own fields first, followed by common layout and interaction
+// properties. Nodes with additional state or cross-field rules validate separately.
+fn validate_fields<P: PropertySchema>(
+    heap: &aside_vm::PropertyRead<'_>,
+    host: Value,
+    index: u32,
+    value: Value,
+) -> Result<(), HeapError> {
+    let prefix = P::PROPERTIES.len() as u32;
+    if index < prefix {
+        P::validate_host(heap, host, index, value)
+    } else {
+        validate_layout_property(heap, index - prefix, value)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::aside) enum Shape {
@@ -66,10 +83,10 @@ impl Shape {
     }
     pub(super) fn prefix(self) -> usize {
         match self {
-            Self::PageStack => super::super::pages::PageField::PROPERTIES.len(),
-            Self::TabBar => super::super::pages::TabField::PROPERTIES.len(),
+            Self::PageStack => PageField::PROPERTIES.len(),
+            Self::TabBar => TabField::PROPERTIES.len(),
             Self::ScrollBar => scrollbar::ScrollBarField::PROPERTIES.len(),
-            Self::Text => 2,
+            Self::Text => appearance::TextField::PROPERTIES.len(),
             Self::Button => appearance::ButtonField::PROPERTIES.len(),
             Self::Image | Self::Video => registry::IMAGE_PREFIX.len(),
             Self::TextInput | Self::TextArea => text_input::TextInputField::PROPERTIES.len(),
@@ -202,37 +219,28 @@ impl Shape {
             }};
         }
         match self {
-            Self::PageStack => descriptor!("reel.page_stack", |h, _, i, v| {
-                super::super::pages::validate(h, i, v, false)
-            }),
-            Self::TabBar => descriptor!("reel.tab_bar", |h, _, i, v| {
-                super::super::pages::validate(h, i, v, true)
-            }),
-            Self::Text => descriptor!("reel.text", |h, _, i, v| validate_text_property(h, i, v)),
+            Self::PageStack => descriptor!("reel.page_stack", validate_fields::<PageField>),
+            Self::TabBar => descriptor!("reel.tab_bar", validate_fields::<TabField>),
+            Self::Text => descriptor!("reel.text", validate_fields::<appearance::TextField>),
             Self::TextInput => descriptor!("reel.text_input", |h, _, i, v| text_input::validate(
                 h, i, v, false
             )),
             Self::TextArea => descriptor!("reel.text_area", |h, _, i, v| text_input::validate(
                 h, i, v, true
             )),
-            Self::Button => descriptor!("reel.button", |h, _, i, v| validate_button_property(
-                h, i, v
-            )),
+            Self::Button => descriptor!("reel.button", validate_fields::<appearance::ButtonField>),
             Self::Slider => descriptor!("reel.slider", controls::validate_slider),
-            Self::ProgressBar => descriptor!("reel.progress_bar", |h, _, i, v| {
-                controls::validate_progress(h, i, v)
-            }),
+            Self::ProgressBar => descriptor!(
+                "reel.progress_bar",
+                validate_fields::<controls::ProgressField>
+            ),
             Self::ScrollBar => {
                 descriptor!("reel.scrollbar", |h, _, i, v| scrollbar::validate(h, i, v))
             }
             Self::Switch | Self::Checkbox => {
-                descriptor!("reel.toggle", |h, _, i, v| controls::validate_toggle(
-                    h, i, v
-                ))
+                descriptor!("reel.toggle", validate_fields::<controls::ToggleField>)
             }
-            Self::Radio => {
-                descriptor!("reel.radio", |h, _, i, v| controls::validate_radio(h, i, v))
-            }
+            Self::Radio => descriptor!("reel.radio", validate_fields::<controls::RadioField>),
             Self::Input => descriptor!("reel.input", |h, _, i, v| input::validate(h, i, v)),
             Self::Image => descriptor!("reel.image", |h, _, i, v| {
                 if i == 0 && image_skin::is_skin(h, v) {
@@ -251,19 +259,19 @@ impl Shape {
             Self::Particles => descriptor!("reel.particles", |h, host, i, v| {
                 super::super::particles::validate(h, host, i, v)
             }),
-            Self::Camera => descriptor!("reel.camera", |h, _, i, v| camera::validate(h, i, v)),
-            Self::CameraPlane => descriptor!("reel.camera_plane", |h, _, i, v| {
-                camera::validate_plane(h, i, v)
-            }),
+            Self::Camera => descriptor!("reel.camera", validate_fields::<camera::CameraField>),
+            Self::CameraPlane => {
+                descriptor!("reel.camera_plane", validate_fields::<camera::PlaneField>)
+            }
             Self::Scroll => descriptor!("reel.scroll", |h, _, i, v| scroll::validate(h, i, v)),
             Self::Popup => descriptor!("reel.popup", |h, _, i, v| popup::validate(h, i, v, false)),
             Self::Tooltip => {
                 descriptor!("reel.tooltip", |h, _, i, v| popup::validate(h, i, v, true))
             }
             Self::Row | Self::Column => {
-                descriptor!("reel.flow", |h, _, i, v| flow::validate_flow(h, i, v))
+                descriptor!("reel.flow", validate_fields::<flow::FlowField>)
             }
-            Self::Grid => descriptor!("reel.grid", |h, _, i, v| flow::validate_grid(h, i, v)),
+            Self::Grid => descriptor!("reel.grid", validate_fields::<flow::GridField>),
             Self::Stack | Self::VirtualList | Self::Cursor => {
                 descriptor!("reel.layout", |h, _, i, v| validate_layout_property(
                     h, i, v

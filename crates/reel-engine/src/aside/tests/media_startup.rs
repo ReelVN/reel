@@ -1,4 +1,4 @@
-use super::media_positions::{Host, dialogue, flush, say};
+use super::media_positions::{Host, dialogue, flush};
 use super::*;
 use crate::media::{MediaBackend, MediaId, MediaResult};
 
@@ -18,7 +18,7 @@ fn media_started_waits_for_accepted_start_at_zero_cursor_source_asb() {
         vm.set_media(Box::new(host.clone())).unwrap();
         flush(&mut vm, &mut session, 0.);
         dialogue(&session, "prepared");
-        say(&mut session);
+        reveal_and_advance(&mut session);
         flush(&mut vm, &mut session, 0.);
         assert!(
             session.view().interaction.is_none(),
@@ -103,7 +103,7 @@ fn media_started_source_retirement_precedes_backend_start_source_asb() {
             vm.stage.remove_node(vm.vm.heap_mut(), owner).unwrap();
             host.start_on_next_maintain(0);
 
-            say(&mut session);
+            reveal_and_advance(&mut session);
             flush(&mut vm, &mut session, 0.);
             dialogue(&session, "settled");
             assert_eq!(host.started(MediaId(1)), Ok(accepted_before_retirement));

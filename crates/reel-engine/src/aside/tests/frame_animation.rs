@@ -15,16 +15,6 @@ fn shown(vm: &SessionVm) -> String {
         .unwrap()
 }
 
-fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    models::drive(vm, session, false);
-}
-
 #[test]
 fn frame_animation_example_runs_from_source_and_asb() {
     let example = include_str!("../../../tests/fixtures/scripts/author_frame_animation.aside");
@@ -129,20 +119,20 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
         vm.stage().node(node).is_some(),
         "the image node must retain its identity"
     );
-    advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm, &mut session);
     assert!(!vm.activities_need_time());
     activities::advance_clock(&mut vm, &session, 50., 1);
     models::drive(&mut vm, &mut session, false);
     assert_eq!(shown(&vm), "frame-b.png");
-    advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm, &mut session);
     activities::advance_clock(&mut vm, &session, 50.125, 1);
     models::drive(&mut vm, &mut session, false);
     assert_eq!(shown(&vm), "frame-a.png");
-    advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm, &mut session);
     activities::advance_clock(&mut vm, &session, 100., 1);
     models::drive(&mut vm, &mut session, false);
     assert_eq!(shown(&vm), "frame-a.png");
-    advance_dialogue(&mut vm, &mut session);
+    models::advance_dialogue(&mut vm, &mut session);
     assert!(
         matches!(session.view().interaction,Some(crate::InteractionView::Dialogue(d)) if d.text()=="done")
     );

@@ -438,7 +438,7 @@ pub(in crate::aside) fn button_kind(
     focusable: Value,
     read_limit: usize,
 ) -> Result<NodeKind, AdapterError> {
-    validate_button_property(heap, 1, callback)?;
+    validate_callback(heap, callback)?;
     Ok(NodeKind::Button {
         label: if label.tag() == ValueTag::Null {
             None
@@ -454,27 +454,25 @@ pub(in crate::aside) fn button_kind(
             .ok_or(AdapterError::Input("focusable must be boolean"))?,
     })
 }
-pub(in crate::aside) fn validate_button_property(
-    heap: &Heap,
-    index: u32,
-    value: Value,
-) -> Result<(), HeapError> {
-    match index {
-        0 | 1 if value.tag() == ValueTag::Null => Ok(()),
-        0 if heap.accepts_builtin(aside_vm::bytecode::BuiltinType::String, value)? => Ok(()),
-        1 if heap.accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, value)? => Ok(()),
-        0 | 1 => Err(HeapError::TypeMismatch),
-        2 | 3 => value.as_bool().map(|_| ()).ok_or(HeapError::TypeMismatch),
-        _ => validate_layout_property(
-            heap,
-            index - appearance::ButtonField::PROPERTIES.len() as u32,
-            value,
-        ),
+
+pub(super) fn validate_label(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    if value.tag() == ValueTag::Null
+        || heap.accepts_builtin(aside_vm::bytecode::BuiltinType::String, value)?
+    {
+        Ok(())
+    } else {
+        Err(HeapError::TypeMismatch)
     }
 }
 
 pub(in crate::aside) fn validate_callback(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    validate_button_property(heap, 1, value)
+    if value.tag() == ValueTag::Null
+        || heap.accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, value)?
+    {
+        Ok(())
+    } else {
+        Err(HeapError::TypeMismatch)
+    }
 }
 
 pub(in crate::aside) fn number(value: Value) -> Result<f64, AdapterError> {
@@ -538,20 +536,10 @@ pub(in crate::aside) fn color(heap: &Heap, value: Value) -> Result<[u8; 4], Adap
     }
     Ok(result)
 }
-pub(in crate::aside) fn validate_text_property(
-    heap: &Heap,
-    index: u32,
-    value: Value,
-) -> Result<(), HeapError> {
-    if index == 0 {
-        return super::super::rich_text::source(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch);
-    }
-    if index == 1 {
-        return validate_button_property(heap, 1, value);
-    }
-    validate_layout_property(heap, index - 2, value)
+pub(super) fn validate_text_source(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    super::super::rich_text::source(heap, value)
+        .map(|_| ())
+        .map_err(|_| HeapError::TypeMismatch)
 }
 pub(in crate::aside) fn validate_layout_property(
     heap: &Heap,

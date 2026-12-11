@@ -64,6 +64,21 @@ const STORY: &str = "use reel::*; pub fn opening() { narrator(\"你好\"); narra
 fn session() -> Session {
     Session::new(SessionId(41), Epoch(9)).unwrap()
 }
+
+#[track_caller]
+fn reveal_and_advance(session: &mut Session) {
+    let id = session.view().interaction.unwrap().id();
+    for expected in [
+        crate::InputOutcome::Revealed,
+        crate::InputOutcome::Completed,
+    ] {
+        let outcome = session
+            .handle_local_input(session.root_owner(), InputAction::Advance(id))
+            .unwrap();
+        assert_eq!(outcome, expected);
+    }
+}
+
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     for _ in 0..10_000 {
         poll_services(vm);
