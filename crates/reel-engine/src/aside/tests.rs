@@ -332,8 +332,8 @@ fn known_host_contract_errors_are_rejected_at_the_author_expression() {
             D::ImmutableBinding,
             "value.plain",
         ),
-        ("narrator(\"x\",history:[]);", D::TypeMismatch, "history"),
-        ("mask.alpha(\"x.png\",x:{});", D::TypeMismatch, "x:"),
+        ("narrator(\"x\",history:[]);", D::TypeMismatch, "[]"),
+        ("mask.alpha(\"x.png\",x:{});", D::TypeMismatch, "{}"),
         (
             "let root=column(); let add=root.add; add(receiver:root,child:stack());",
             D::InvalidCall,
@@ -351,7 +351,7 @@ fn known_host_contract_errors_are_rejected_at_the_author_expression() {
                 .diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.code == expected
-                    && code[aside_compiler::byte_range(diagnostic.range)].contains(location)),
+                    && &code[aside_compiler::byte_range(diagnostic.range)] == location),
             "{body}: {:?}",
             error.diagnostics
         );

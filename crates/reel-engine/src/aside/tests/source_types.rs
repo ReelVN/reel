@@ -84,8 +84,8 @@ fn tab_factories_publish_callable_types_and_check_unannotated_content() {
         ("|item|{item.selected=true;text(\"bad\")}", "item.selected"),
         ("|item|42", "42"),
         ("|item|{return 42;}", "42"),
-        ("|item: int|text(\"bad\")", "build:|item: int|text(\"bad\")"),
-        ("||text(\"bad\")", "build:||text(\"bad\")"),
+        ("|item: int|text(\"bad\")", "|item: int|text(\"bad\")"),
+        ("||text(\"bad\")", "||text(\"bad\")"),
     ] {
         let code = format!("fn main(){{let tabs=tab_bar(items:[],build:{body});}}");
         let error = source::compile_module(&code, "main", "src/main.aside", 1)
