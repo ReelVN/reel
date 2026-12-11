@@ -62,24 +62,13 @@ impl Track {
 		}
 	}
 
-	#[must_use]
-	pub fn shared(&self) -> Arc<TrackShared> {
-		self.shared.clone()
-	}
-
 	pub fn should_be_removed(&self) -> bool {
-		if self
-			.sub_tracks
-			.iter()
-			.any(|(_, sub_track)| !sub_track.should_be_removed())
-		{
-			return false;
-		}
-		if self.persist_until_sounds_finish {
-			self.shared().is_marked_for_removal() && self.sounds.is_empty()
-		} else {
-			self.shared().is_marked_for_removal()
-		}
+		self.shared.is_marked_for_removal()
+			&& (!self.persist_until_sounds_finish || self.sounds.is_empty())
+			&& self
+				.sub_tracks
+				.iter()
+				.all(|(_, sub_track)| sub_track.should_be_removed())
 	}
 
 	pub fn on_start_processing(&mut self) {

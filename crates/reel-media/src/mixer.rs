@@ -295,18 +295,25 @@ impl DecodedSound {
 struct BudgetedData {
     data: StaticSoundData,
     budget: Arc<Residency>,
-    signal: Arc<RetirementSignal>,
     capacity: usize,
 }
-#[cfg(feature = "video")]
+impl SoundData for BudgetedData {
+    type Error = ();
+    type Handle = (StaticSoundHandle, StaticSoundQueue);
+    fn into_sound(self) -> Result<(Box<dyn Sound>, Self::Handle), ()> {
+        let (sound, handle, queue) = self.data.into_sound_with_queue(self.capacity, self.budget);
+        Ok((sound, (handle, queue)))
+    }
+}
+
+// Both queued PCM and video audio notify the same reclamation worker.
 struct ObservedData<D>(D, Arc<RetirementSignal>);
-#[cfg(feature = "video")]
 struct ObservedSound {
+    // The Sound and its PCM must drop before the live source count decreases.
     sound: Box<dyn Sound>,
     signal: Arc<RetirementSignal>,
     _source: SourceOwner,
 }
-#[cfg(feature = "video")]
 impl<D: SoundData> SoundData for ObservedData<D> {
     type Error = D::Error;
     type Handle = D::Handle;
@@ -322,7 +329,6 @@ impl<D: SoundData> SoundData for ObservedData<D> {
         ))
     }
 }
-#[cfg(feature = "video")]
 impl Sound for ObservedSound {
     fn on_start_processing(&mut self) {
         self.sound.on_start_processing();
@@ -336,42 +342,6 @@ impl Sound for ObservedSound {
             self.signal.observed.store(true, Ordering::Release);
         }
         finished
-    }
-}
-struct BudgetedSound {
-    // Native Sound/PCM fields drop before the source-count evidence.
-    sound: Box<dyn Sound>,
-    signal: Arc<RetirementSignal>,
-    _source: SourceOwner,
-}
-impl Sound for BudgetedSound {
-    fn on_start_processing(&mut self) {
-        self.sound.on_start_processing();
-    }
-    fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info) {
-        self.sound.process(out, dt, info);
-    }
-    fn finished(&self) -> bool {
-        let finished = self.sound.finished();
-        if finished {
-            self.signal.observed.store(true, Ordering::Release);
-        }
-        finished
-    }
-}
-impl SoundData for BudgetedData {
-    type Error = ();
-    type Handle = (StaticSoundHandle, StaticSoundQueue);
-    fn into_sound(self) -> Result<(Box<dyn Sound>, Self::Handle), ()> {
-        let (sound, handle, queue) = self.data.into_sound_with_queue(self.capacity, self.budget);
-        Ok((
-            Box::new(BudgetedSound {
-                sound,
-                _source: SourceOwner::new(&self.signal),
-                signal: self.signal,
-            }),
-            (handle, queue),
-        ))
     }
 }
 
@@ -400,8 +370,7 @@ pub struct ReclaimProgress {
     pub needs_maintenance: bool,
 }
 impl KiraMixer {
-    #[cfg(feature = "video")]
-    pub fn can_play_video_audio(&self) -> bool {
+    fn has_sound_capacity(&self) -> bool {
         self.signal.shared.accepting()
             && self.manager.manager.as_ref().is_some_and(|control| {
                 control
@@ -412,6 +381,11 @@ impl KiraMixer {
                     < self.max_sounds
             })
     }
+    /// Whether the mixer currently has room for a video audio stream.
+    #[cfg(feature = "video")]
+    pub fn can_play_video_audio(&self) -> bool {
+        self.has_sound_capacity()
+    }
     /// Stream PCM shares the same output, buses and off-callback reclamation as
     /// static sounds. The stream owner handles transport and terminal delivery.
     #[cfg(feature = "video")]
@@ -420,20 +394,13 @@ impl KiraMixer {
         group: AudioGroup,
         sound: crate::video::StreamSoundData,
     ) -> Result<(), AudioError> {
-        let control = self.manager.manager.as_mut().expect("owned manager");
-        if !self.signal.shared.accepting()
-            || control
-                .groups
-                .iter()
-                .map(TrackHandle::num_sounds)
-                .sum::<usize>()
-                >= self.max_sounds
-        {
+        if !self.has_sound_capacity() {
             return Err(AudioError::new(
                 AudioErrorKind::InvalidRequest,
                 "audio mixer capacity exhausted",
             ));
         }
+        let control = self.manager.manager.as_mut().expect("owned manager");
         control.groups[group as usize]
             .play(ObservedData(sound, self.signal.clone()))
             .map_err(|_| {
@@ -649,18 +616,7 @@ impl KiraMixer {
         if !sound.prepare_for(&signal.shared) {
             return Err(reject(sound));
         }
-        if !signal.shared.accepting()
-            || self
-                .manager
-                .manager
-                .as_ref()
-                .unwrap()
-                .groups
-                .iter()
-                .map(TrackHandle::num_sounds)
-                .sum::<usize>()
-                >= self.max_sounds
-        {
+        if !self.has_sound_capacity() {
             return Err(reject(sound));
         }
         let Some(mut producer) = try_producer(&signal.shared) else {
@@ -683,10 +639,9 @@ impl KiraMixer {
         let data = BudgetedData {
             data: sound.data.clone(),
             budget: sound.budget.clone(),
-            signal: signal.clone(),
             capacity: self.max_sounds,
         };
-        match control.groups[group as usize].play(data) {
+        match control.groups[group as usize].play(ObservedData(data, signal.clone())) {
             Ok((handle, queue)) => {
                 if !held {
                     queue.start();

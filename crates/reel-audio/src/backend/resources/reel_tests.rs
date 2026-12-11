@@ -56,7 +56,7 @@ fn sound(left: f32, right: f32) -> StaticSoundData {
 
 #[test]
 fn uneven_stereo_blocks_mix_the_same_samples_as_full_blocks() {
-	fn mix(blocks: &[usize]) -> Vec<f32> {
+	fn mix(blocks: &[usize], partial_frame: bool) -> Vec<f32> {
 		let mut manager = AudioManager::<Capture>::new(AudioManagerSettings {
 			backend_settings: (),
 			internal_buffer_size: 32,
@@ -68,18 +68,31 @@ fn uneven_stereo_blocks_mix_the_same_samples_as_full_blocks() {
 		let mut renderer = manager.backend_mut().0.take().unwrap();
 		renderer.on_start_processing();
 		let mut pcm = Vec::new();
+		if partial_frame {
+			let mut invalid = [1.; 8];
+			renderer.process(&mut invalid, 0);
+			assert_eq!(invalid, [0.; 8]);
+		}
 		for frames in blocks {
 			let start = pcm.len();
 			pcm.resize(start + frames * 2, 0.);
+			if partial_frame {
+				pcm.push(1.);
+			}
 			renderer.process(&mut pcm[start..], 2);
+			if partial_frame {
+				assert_eq!(pcm.pop(), Some(0.));
+			}
 		}
 		pcm
 	}
 
-	let expected = mix(&[32, 32, 32]);
+	let expected = mix(&[32, 32, 32], false);
 	assert!(expected.as_chunks::<2>().0.contains(&[0.25, -0.5]));
 	assert_eq!(expected.last(), Some(&0.));
-	assert_eq!(mix(&[7, 25, 2, 31, 31]), expected);
+	for partial_frame in [false, true] {
+		assert_eq!(mix(&[7, 25, 2, 31, 31], partial_frame), expected);
+	}
 }
 
 #[test]

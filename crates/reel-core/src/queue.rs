@@ -7,6 +7,9 @@ use crate::{
 use std::{collections::VecDeque, time::Instant};
 
 const VISIBLE_LANE: usize = Priority::Visible as usize;
+const REALTIME_LANE: usize = Priority::Realtime as usize;
+const LANE_COUNT: usize = REALTIME_LANE + 1;
+const REALTIME_BURST: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueueUsage {
@@ -48,9 +51,9 @@ struct Finished<E> {
 /// Settlement follows removal of the owning Entry; no growing tombstone set.
 pub struct Queue<R, E> {
     limits: QueueLimits,
-    pending: [VecDeque<Entry<R>>; 4],
+    pending: [VecDeque<Entry<R>>; LANE_COUNT],
     // Count handles rather than published times: paused publishers can resume.
-    deadline_handles: [u32; 4],
+    deadline_handles: [u32; LANE_COUNT],
     events: VecDeque<Finished<E>>,
     usage: QueueUsage,
     realtime_slots: u32,
@@ -63,7 +66,7 @@ impl<R, E> Queue<R, E> {
         Self {
             limits,
             pending: std::array::from_fn(|_| VecDeque::new()),
-            deadline_handles: [0; 4],
+            deadline_handles: [0; LANE_COUNT],
             events: VecDeque::new(),
             usage: QueueUsage::default(),
             realtime_slots: 0,
@@ -99,14 +102,15 @@ impl<R, E> Queue<R, E> {
         priority: Priority,
         deadline: Option<ReadDeadline>,
     ) -> Result<(), Rejected<R>> {
+        let ordinary = priority != Priority::Realtime;
         let priority = priority as usize;
         let next = self
             .usage
             .bytes
             .checked_add(bytes)
             .filter(|n| *n <= self.limits.max_bytes);
-        let reserved = priority != 3
-            && self.ordinary_requests >= self.limits.max_requests - self.realtime_slots;
+        let reserved =
+            ordinary && self.ordinary_requests >= self.limits.max_requests - self.realtime_slots;
         let failure =
             if self.usage.requests >= self.limits.max_requests || reserved || next.is_none() {
                 Some(RejectReason::new(
@@ -134,7 +138,7 @@ impl<R, E> Queue<R, E> {
             slot: CompletionSlot {
                 id,
                 bytes,
-                ordinary: priority != 3,
+                ordinary,
             },
             request,
             priority,
@@ -142,7 +146,7 @@ impl<R, E> Queue<R, E> {
             started: false,
         });
         self.usage.requests += 1;
-        self.ordinary_requests += u32::from(priority != 3);
+        self.ordinary_requests += u32::from(ordinary);
         self.usage.bytes = next.expect("checked above");
         self.usage.peak_bytes = self.usage.peak_bytes.max(self.usage.bytes);
         Ok(())
@@ -184,16 +188,17 @@ impl<R, E> Queue<R, E> {
         self.pop_with_clock(|| now)
     }
     fn pop_with_clock(&mut self, clock: impl FnOnce() -> Instant) -> Option<Entry<R>> {
-        let ordinary = || self.pending[..3].iter().rposition(|q| !q.is_empty());
-        let priority = if self.realtime_slots != 0 && !self.pending[3].is_empty() {
-            if self.realtime_burst >= 4
-                && let Some(index) = ordinary()
+        let priority = if self.realtime_slots != 0 && !self.pending[REALTIME_LANE].is_empty() {
+            if self.realtime_burst >= REALTIME_BURST
+                && let Some(index) = self.pending[..REALTIME_LANE]
+                    .iter()
+                    .rposition(|q| !q.is_empty())
             {
                 self.realtime_burst = 0;
                 index
             } else {
-                self.realtime_burst = self.realtime_burst.saturating_add(1).min(4);
-                3
+                self.realtime_burst = (self.realtime_burst + 1).min(REALTIME_BURST);
+                REALTIME_LANE
             }
         } else {
             self.realtime_burst = 0;
@@ -202,17 +207,16 @@ impl<R, E> Queue<R, E> {
         if self.deadline_handles[priority] == 0 {
             return self.pending[priority].pop_front();
         }
-        let index = self.pending[priority]
+        // Use the same observation for ordering and miss accounting. A media
+        // worker can update the shared deadline immediately after we read it.
+        let (index, deadline) = self.pending[priority]
             .iter()
+            .map(Entry::deadline)
             .enumerate()
-            .min_by_key(|(_, entry)| {
-                let deadline = entry.deadline();
-                (deadline.is_none(), deadline)
-            })
-            .map(|(index, _)| index)?;
+            .min_by_key(|&(_, deadline)| (deadline.is_none(), deadline))?;
         let mut entry = self.pending[priority].remove(index).unwrap();
         self.deadline_handles[priority] -= u32::from(entry.deadline.is_some());
-        if !entry.started && entry.deadline().is_some_and(|deadline| clock() > deadline) {
+        if !entry.started && deadline.is_some_and(|deadline| clock() > deadline) {
             self.usage.deadline_misses += 1;
         }
         entry.started = true;
@@ -272,9 +276,7 @@ impl<R, E> Queue<R, E> {
             let Some(f) = self.events.pop_front() else {
                 break;
             };
-            self.usage.requests -= 1;
-            self.ordinary_requests -= u32::from(f.ordinary);
-            self.usage.bytes -= f.bytes;
+            self.release(f.bytes, f.ordinary);
             out.push(f.event);
         }
     }
@@ -286,16 +288,17 @@ impl<R, E> Queue<R, E> {
             .iter()
             .position(|finished| owns(&finished.event))?;
         let finished = self.events.remove(index).expect("selected terminal exists");
-        self.usage.requests -= 1;
-        self.ordinary_requests -= u32::from(finished.ordinary);
-        self.usage.bytes -= finished.bytes;
+        self.release(finished.bytes, finished.ordinary);
         Some(finished.event)
     }
     /// Settles a terminal whose owning consumer has closed, without queuing it.
     pub fn discard(&mut self, slot: CompletionSlot) {
+        self.release(slot.bytes, slot.ordinary);
+    }
+    fn release(&mut self, bytes: u64, ordinary: bool) {
         self.usage.requests -= 1;
-        self.ordinary_requests -= u32::from(slot.ordinary);
-        self.usage.bytes -= slot.bytes;
+        self.ordinary_requests -= u32::from(ordinary);
+        self.usage.bytes -= bytes;
     }
     pub fn usage(&self) -> QueueUsage {
         QueueUsage {

@@ -575,7 +575,7 @@ fn realtime_source_evidence_follows_actual_inner_payload_destruction() {
     );
     let mixer = KiraMixer::new(&format(), limits(1), &service).unwrap();
     let observed = Arc::new(AtomicUsize::new(0));
-    let owner = BudgetedSound {
+    let owner = ObservedSound {
         sound: Box::new(InspectDrop {
             service: service.clone(),
             observed: observed.clone(),

@@ -30,7 +30,6 @@ pub struct Renderer {
 	dt: f64,
 	shared: Arc<RendererShared>,
 	mixer: Mixer,
-	internal_buffer_size: usize,
 	temp_buffer: Vec<Frame>,
 }
 
@@ -45,7 +44,6 @@ impl Renderer {
 			dt: 1.0 / shared.sample_rate.load(Ordering::SeqCst) as f64,
 			shared,
 			mixer,
-			internal_buffer_size,
 			temp_buffer: vec![Frame::ZERO; internal_buffer_size],
 		}
 	}
@@ -64,21 +62,31 @@ impl Renderer {
 		self.mixer.on_start_processing();
 	}
 
-	/// Produces the next [`Frame`]s of audio.
+	/// Mix complete interleaved frames. A partial final frame is silenced
+	/// without advancing playback. Zero channels or zero mixer capacity
+	/// produce silence.
 	pub fn process(&mut self, out: &mut [f32], num_channels: u16) {
-		for chunk in out.chunks_mut(self.internal_buffer_size * num_channels as usize) {
-			self.process_chunk(chunk, num_channels);
+		let channels = usize::from(num_channels);
+		if channels == 0 || self.temp_buffer.is_empty() {
+			out.fill(0.0);
+			return;
+		}
+		let complete = out.len() - out.len() % channels;
+		let (frames, remainder) = out.split_at_mut(complete);
+		remainder.fill(0.0);
+		for chunk in frames.chunks_mut(self.temp_buffer.len().saturating_mul(channels)) {
+			self.process_chunk(chunk, channels);
 		}
 	}
 
-	fn process_chunk(&mut self, chunk: &mut [f32], num_channels: u16) {
-		let num_frames = chunk.len() / num_channels as usize;
+	fn process_chunk(&mut self, chunk: &mut [f32], num_channels: usize) {
+		let num_frames = chunk.len() / num_channels;
 
 		self.mixer
 			.process(&mut self.temp_buffer[..num_frames], self.dt);
 
 		// convert from frames to requested number of channels
-		for (i, channels) in chunk.chunks_mut(num_channels.into()).enumerate() {
+		for (i, channels) in chunk.chunks_exact_mut(num_channels).enumerate() {
 			let mut frame = self.temp_buffer[i];
 			frame.left = frame.left.clamp(-1.0, 1.0);
 			frame.right = frame.right.clamp(-1.0, 1.0);
@@ -87,14 +95,7 @@ impl Renderer {
 			} else {
 				channels[0] = frame.left;
 				channels[1] = frame.right;
-				/*
-					if there's more channels, send silence to them. if we don't,
-					we might get bad sounds outputted to those channels.
-					(https://github.com/tesselode/kira/issues/50)
-				*/
-				for channel in channels.iter_mut().skip(2) {
-					*channel = 0.0;
-				}
+				channels[2..].fill(0.0);
 			}
 		}
 		self.temp_buffer[..num_frames].fill(Frame::ZERO);
