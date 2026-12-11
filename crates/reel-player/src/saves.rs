@@ -271,21 +271,61 @@ impl DirectorySaves {
             .ok_or("invalid thumbnail range")?;
         Ok(Some(start..footer))
     }
+
+    // Verify the gzip length and CRC before publishing a replacement. Forward
+    // the original bytes in one pass, without materializing or re-encoding the
+    // checkpoint. The optional thumbnail and footer follow the gzip member.
+    fn copy_payload(
+        &self,
+        input: &mut fs::File,
+        output: &mut dyn Write,
+        thumbnail: Option<Range<u64>>,
+    ) -> io::Result<()> {
+        let mut verifier = flate2::write::GzDecoder::new(LimitedWriter {
+            inner: io::sink(),
+            remaining: self.max_snapshot_bytes,
+        });
+        let end = match &thumbnail {
+            Some(range) => range.start,
+            None => input.metadata()?.len(),
+        };
+        let mut remaining = end
+            .checked_sub(input.stream_position()?)
+            .ok_or_else(|| io::Error::other("truncated checkpoint"))?;
+        let mut buffer = [0; 8192];
+        while remaining > 0 {
+            let len = remaining.min(buffer.len() as u64) as usize;
+            input.read_exact(&mut buffer[..len])?;
+            verifier.write_all(&buffer[..len])?;
+            output.write_all(&buffer[..len])?;
+            remaining -= len as u64;
+        }
+        if verifier.finish()?.remaining == self.max_snapshot_bytes {
+            return Err(io::Error::other("empty checkpoint"));
+        }
+        if let Some(range) = thumbnail {
+            let expected = range.end - range.start + 16;
+            if io::copy(input, output)? != expected {
+                return Err(io::Error::other("invalid thumbnail length"));
+            }
+        }
+        Ok(())
+    }
 }
 impl SaveStorage for DirectorySaves {
     fn copy(&self, source: &str, destination: &str) -> Result<(), StorageError> {
         let mut input = reel_storage::open(&self.path(source))?;
-        let (slot, _) = self.metadata(&mut input)?;
+        let (slot, thumbnail) = self.metadata(&mut input)?;
         if slot.id != source {
             return Err("slot identity mismatch".into());
         }
         if source == destination {
+            self.copy_payload(&mut input, &mut io::sink(), thumbnail)?;
             return Ok(());
         }
         let published = reel_storage::publish(&self.path(destination), true, |output| {
             self.write_slot_header(output, destination, &slot)?;
-            io::copy(&mut input, output)?;
-            Ok(())
+            self.copy_payload(&mut input, output, thumbnail)
         })?;
         publication_warnings(published);
         Ok(())
@@ -767,6 +807,16 @@ mod tests {
         fs::write(storage.path("corrupt"), b"invalid slot").unwrap();
         assert!(storage.copy("corrupt", "backup").is_err());
         assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
+
+        // A readable slot header alone cannot establish that the checkpoint
+        // survived a truncated write. Neither copy path may report success.
+        let mut damaged = original;
+        damaged.truncate(damaged.len() - png.len() - 16 - 1);
+        fs::write(storage.path(&source.id), &damaged).unwrap();
+        assert!(storage.copy(&source.id, "backup").is_err());
+        assert!(storage.copy(&source.id, &source.id).is_err());
+        assert_eq!(fs::read(storage.path("backup")).unwrap(), copied);
+        assert_eq!(fs::read(storage.path(&source.id)).unwrap(), damaged);
 
         let destination = "x".repeat(128);
         storage.copy("backup", &destination).unwrap();

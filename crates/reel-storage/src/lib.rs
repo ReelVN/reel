@@ -22,7 +22,8 @@ pub struct Published {
 }
 
 /// Fill and sync a temporary file, then publish it on the destination filesystem.
-/// The writer is borrowed for the callback; a callback error preserves the destination.
+/// A callback error preserves the destination. A bare filename refers to the
+/// current directory. A target without a filename returns `InvalidInput`.
 pub fn publish(
     target: &Path,
     overwrite: bool,
@@ -73,18 +74,6 @@ where
     F: Fn(&Path) -> bool,
 {
     platform::entries(directory, select)
-}
-
-#[cfg(not(target_os = "vita"))]
-fn destination(target: &Path) -> io::Result<PathBuf> {
-    // Resolve the existing directory before constructing either rename path.
-    // Windows app-data virtualization may redirect file creation to another
-    // volume while resolving a not-yet-existing rename destination literally.
-    let parent = target
-        .parent()
-        .expect("normalized target parent")
-        .canonicalize()?;
-    Ok(parent.join(target.file_name().expect("normalized target filename")))
 }
 
 #[cfg(not(target_os = "vita"))]
@@ -171,6 +160,15 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/reel-artifacts/storage-tests");
         fs::create_dir_all(&root).unwrap();
         Staging::new(&root).unwrap()
+    }
+    #[test]
+    fn missing_filename_is_rejected_before_calling_the_writer() {
+        for path in ["", ".", ".."] {
+            let error = publish(Path::new(path), true, |_| panic!("invalid target"))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
     }
     #[test]
     fn failed_write_preserves_old_file_and_cleans_own_staging() {

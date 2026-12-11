@@ -1,4 +1,4 @@
-use super::{Published, Staging, destination, write_synced};
+use super::{Published, Staging, write_synced};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -9,8 +9,21 @@ pub(super) fn publish(
     overwrite: bool,
     fill: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
 ) -> io::Result<Published> {
-    let target = destination(target)?;
-    let staging = Staging::new(target.parent().unwrap())?;
+    let name = target.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "storage target needs a filename",
+        )
+    })?;
+    // Resolve the existing directory first. Windows app-data virtualization
+    // can redirect file creation without redirecting a new rename destination.
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    let target = parent.join(name);
+    let staging = Staging::new(&parent)?;
     let candidate = staging.path().join("candidate");
     write_synced(&candidate, fill)?;
     if overwrite {

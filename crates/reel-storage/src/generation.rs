@@ -6,16 +6,43 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 const PREFIX: &str = ".reel-store-";
 static COMMIT: Mutex<()> = Mutex::new(());
+
+fn lock_commit() -> io::Result<MutexGuard<'static, ()>> {
+    COMMIT
+        .lock()
+        .map_err(|_| io::Error::other("storage commit poisoned"))
+}
+
 #[derive(Clone, Copy)]
 struct Commit {
     generation: u64,
     present: bool,
 }
+
+impl Commit {
+    fn publish(self, root: &Path, staging: Staging) -> io::Result<Published> {
+        let commit = staging.path().join("commit");
+        let marker = if self.present { b"P" } else { b"D" };
+        write_synced(&commit, |file| file.write_all(marker))?;
+        rename_no_replace(&commit, &record(root, self.generation))?;
+
+        // The record is now visible. Cleanup can only report a warning.
+        let cleanup_warning = cleanup(root, self).or_else(|| {
+            let operation = if self.present { "published" } else { "removed" };
+            staging
+                .close()
+                .err()
+                .map(|error| format!("storage {operation}; staging cleanup failed: {error}"))
+        });
+        Ok(Published { cleanup_warning })
+    }
+}
+
 fn store(target: &Path) -> io::Result<PathBuf> {
     let name = target
         .file_name()
@@ -93,6 +120,12 @@ fn current(root: &Path) -> io::Result<Option<Commit>> {
         })
         .transpose()
 }
+fn current_file(root: &Path) -> io::Result<Commit> {
+    current(root)?
+        .filter(|commit| commit.present)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage destination is absent"))
+}
+
 fn next(root: &Path, old: Option<Commit>) -> io::Result<u64> {
     let mut generation = old.map_or(0, |old| old.generation);
     loop {
@@ -113,10 +146,9 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     #[cfg(not(target_os = "vita"))]
     {
-        // Host oracle for the kernel primitive. Only the protocol is exercised
-        // here; Vita's native atomic move is validated on the target.
-        fs::hard_link(from, to)?;
-        fs::remove_file(from)
+        // In host tests the link publishes the new name. Staging owns the
+        // old name, so cleanup cannot turn a committed operation into an error.
+        fs::hard_link(from, to)
     }
 }
 fn cleanup(root: &Path, keep: Commit) -> Option<String> {
@@ -160,9 +192,7 @@ pub(super) fn publish(
     write_synced(&candidate, fill)?;
     // Filling performs no store lock: readers retain the preceding committed
     // version, and another authoring request may publish while this IO runs.
-    let _commit = COMMIT
-        .lock()
-        .map_err(|_| io::Error::other("storage commit poisoned"))?;
+    let _commit = lock_commit()?;
     let old = current(&root)?;
     if !overwrite && old.is_some_and(|old| old.present) {
         return Err(io::Error::new(
@@ -173,67 +203,33 @@ pub(super) fn publish(
     let generation = next(&root, old)?;
     let payload = data(&root, generation);
     rename_no_replace(&candidate, &payload)?;
-    let commit = staging.path().join("commit");
-    if let Err(error) = write_synced(&commit, |file| file.write_all(b"P"))
-        .and_then(|()| rename_no_replace(&commit, &record(&root, generation)))
-    {
-        let _ = fs::remove_file(payload);
-        return Err(error);
-    }
-    let keep = Commit {
+    let commit = Commit {
         generation,
         present: true,
     };
-    let warning = cleanup(&root, keep).or_else(|| {
-        staging
-            .close()
-            .err()
-            .map(|e| format!("storage published; staging cleanup failed: {e}"))
-    });
-    Ok(Published {
-        cleanup_warning: warning,
+    commit.publish(&root, staging).inspect_err(|_| {
+        let _ = fs::remove_file(payload);
     })
 }
+
 pub(super) fn open(target: &Path) -> io::Result<fs::File> {
-    let _commit = COMMIT
-        .lock()
-        .map_err(|_| io::Error::other("storage commit poisoned"))?;
+    let _commit = lock_commit()?;
     let root = store(target)?;
-    let latest = current(&root)?
-        .filter(|latest| latest.present)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage destination is absent"))?;
+    let latest = current_file(&root)?;
     fs::File::open(data(&root, latest.generation))
 }
+
 pub(super) fn remove(target: &Path) -> io::Result<Published> {
-    let _commit = COMMIT
-        .lock()
-        .map_err(|_| io::Error::other("storage commit poisoned"))?;
+    let _commit = lock_commit()?;
     let root = store(target)?;
-    let old = current(&root)?
-        .filter(|latest| latest.present)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "storage destination is absent"))?;
-    let generation = next(&root, Some(old))?;
-    let staging = Staging::new(&root)?;
-    let commit = staging.path().join("commit");
-    write_synced(&commit, |file| file.write_all(b"D"))?;
-    rename_no_replace(&commit, &record(&root, generation))?;
-    let warning = cleanup(
-        &root,
-        Commit {
-            generation,
-            present: false,
-        },
-    )
-    .or_else(|| {
-        staging
-            .close()
-            .err()
-            .map(|e| format!("storage removed; staging cleanup failed: {e}"))
-    });
-    Ok(Published {
-        cleanup_warning: warning,
-    })
+    let old = current_file(&root)?;
+    let tombstone = Commit {
+        generation: next(&root, Some(old))?,
+        present: false,
+    };
+    tombstone.publish(&root, Staging::new(&root)?)
 }
+
 pub(super) fn entries<F>(
     directory: &Path,
     select: F,
@@ -253,9 +249,9 @@ where
         let logical = name.to_str()?.strip_prefix(PREFIX)?;
         let path = parent.join(logical);
         let selected = select(&path);
-        let _commit = match COMMIT.lock() {
+        let _commit = match lock_commit() {
             Ok(lock) => lock,
-            Err(_) => return Some(Err(io::Error::other("storage commit poisoned"))),
+            Err(error) => return Some(Err(error)),
         };
         match current(&entry.path()) {
             Ok(Some(commit)) if commit.present && selected => Some(
