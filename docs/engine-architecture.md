@@ -80,6 +80,7 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 ## 5. Stage, layout, reactivity, and text
 
 - **Tree topology**: Each node has at most one logical parent. Constructors return unattached nodes; `add` attaches children, `stage.replace` installs a new root (retiring the old tree), `remove` retires the removed subtree, `move` reorders within the same parent, and `reparent` transfers an attached subtree while keeping node identity, callbacks, activities, and media (updating input eligibility to the new ancestry). Topology changes commit after validation and preparation. `layered_image` composes bound layers by array slot and reuses unchanged positions.
+- **Temporary pages**: `stage.show` opens a scope owned by the parent. The builder receives that scope and returns an unattached node. Reel attaches the node with `scope.add` and waits with `scope.wait()`. Calling `finish(value)` closes the page and returns the value to the caller. Input and modality follow the node’s usual rules. Errors and parent cancellation use normal scope cleanup.
 - **Projection & layout**: Stage projection tracks weak dependencies on properties, shared effects, and scoped overlays through a bounded VM write log; object retirement clears dependent subscriptions in one pass. Fixed layouts use `stack`, flex/grid containers use Taffy, and the logical canvas maps to the display via contain fitting. `camera` and `camera_plane` project world layers while keeping sibling HUD layers outside the camera.
 - **Lists & reactivity**: `list` keys and reuses rows; virtualized lists materialize rows around the nearest scroll owner's visible viewport plus bounded overscan. `bind` connects property references and `derive` tracks reads lazily, flushing upstream recomputations and committing settled batches before stage projection. Scoped `override` and `offset` layers unwind on scope exit.
 - **Skins & native controls**: `appearance` merges base and interaction states (`highlight`, `hover`, `focus_visible`, `pressed`, `disabled`) onto a stable node identity. Composite controls (`page_stack`, `tab_bar`, `slider`, `scrollbar`, `progress_bar`, `tooltip`) run layout, input, and spring/scroll animations in Rust; page factories execute synchronously in ordinary Tasks.
@@ -151,7 +152,11 @@ Story saves record the `Root` and `State` graphs, enum and typed-array contracts
 
 ## 11. Projects, packaging, localization, and editors
 
+`reel init` creates a runnable story, a font, and its license in the requested directory. It never replaces existing files.
+
 Project commands search the starting directory and its ancestors for `src/main.aside`. This file defines the `main` module and the default entry is `main::main`. An import of `game` resolves to `src/mod.aside`, while `game::story` resolves to `src/story.aside`. The project's `resources.toml` configures per-target texture, atlas, tile, image, audio, video, font, and copy rules.
+
+`reel check` and `reel dev` accept the same starting directory and preview entry. Both load the main module and the selected module with their imports. Checking validates the selected entry without launching the player or writing a build. Build and export always use `main::main`.
 
 `reel check`, `reel dev`, `reel build`, and `reel export` share compiler metadata and resource lookup rules. The `build/` directory holds build products and caches. Both release commands strip source maps. They differ in how they store the original text.
 
@@ -162,6 +167,8 @@ Project commands search the starting directory and its ancestors for `src/main.a
 | `reel export --release -t vita` | The VPK and `data/<TITLE_ID>/` go under `dist/vita/<TITLE_ID>/`. Use `--data-only` to export just the game data. |
 
 Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Vita releases use `title_id`, `title`, and `version` from `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
+
+The editor and `reel check` identify resource literals by the resolved host function and parameter. Each literal has its own source range, even when one call names several files.
 
 `tr` keeps source and translations together for compile-time indexing and atomic locale changes at runtime. Desktop and browser editors share `aside-lsp`, `reel-editor`, and the same Rust declarations.
 

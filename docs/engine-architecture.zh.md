@@ -80,6 +80,7 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 ## 5. 舞台、布局、响应式与文字
 
 - **树拓扑**：每个舞台节点至多有一个逻辑父节点。构造器返回未挂载节点，`add` 挂载子节点，`stage.replace` 安装新根并退休旧树，`remove` 退休被移除的子树，`move` 在同父节点内调整顺序，`reparent` 转移已挂载子树并保留身份、回调、活动与媒体（输入资格随新祖先更新）。拓扑变更在校验与准备后提交。`layered_image` 按数组槽位组合绑定图层并复用未变动位置。
+- **临时页面**：`stage.show` 创建一个由父节点持有的作用域。构建函数接收该作用域，返回一个未挂载的节点。Reel 用 `scope.add` 挂载节点，再调用 `scope.wait()` 等待。调用 `finish(value)` 会关闭页面，并把结果交给调用方。输入和模态行为仍由节点决定。构建出错或父节点被撤销时，沿用作用域的清理规则。
 - **投影与布局**：舞台投影通过有界 VM 写入日志追踪节点属性、共享效果与作用域覆盖层的弱依赖，对象退休时一次性断开订阅。固定排版用 `stack`，弹性与网格布局用 Taffy，逻辑画布按 contain 拟合映射物理屏幕。`camera` 与 `camera_plane` 投影世界图层，HUD 可置于相机外。
 - **列表与响应式**：`list` 按键复用行组件；虚拟列表依据最近滚动所有者的可见视口及有界缓冲区按需构建行。`bind` 连接属性引用，`derive` 惰性追踪读取，在读取上游前完成重算并以完整批次提交至舞台投影。作用域 `override` 与 `offset` 在退出作用域时撤除。
 - **皮肤与原生控件**：`appearance` 将基础外观与交互状态（`highlight`、`hover`、`focus_visible`、`pressed`、`disabled`）合并到稳定节点上。原生复合控件（`page_stack`、`tab_bar`、`slider`、`scrollbar`、`progress_bar`、`tooltip`）由 Rust 内部维护布局、输入与回弹/滚动动画；页面工厂在普通 Task 中同步执行。
@@ -151,7 +152,11 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 
 ## 11. 项目、打包、翻译与编辑器
 
+`reel init` 在指定目录中创建可运行的故事、字体及其许可证。已有文件不会被覆盖。
+
 项目命令从指定目录向上查找 `src/main.aside`。该文件对应 `main` 模块，默认入口是 `main::main`。导入 `game` 时读取 `src/mod.aside`，导入 `game::story` 时读取 `src/story.aside`。`resources.toml` 配置各目标的纹理、图集、瓦片、图片、音视频、字体和文件复制规则。
+
+`reel check` 和 `reel dev` 接受相同的起始目录和预览入口。两者都加载主模块、指定入口所在的模块以及它们导入的模块。检查时会验证指定入口，无需启动播放器，也不写入构建产物。构建和导出始终使用 `main::main`。
 
 `reel check`、`reel dev`、`reel build` 和 `reel export` 共用编译器元数据和资源解析规则。`build/` 保存构建产物和缓存。两种发布命令都会去掉源码映射，原文的存放位置不同。
 
@@ -162,6 +167,8 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 | `reel export --release -t vita` | 默认在 `dist/vita/<TITLE_ID>/` 生成 VPK 和 `data/<TITLE_ID>/`。使用 `--data-only` 可只导出游戏数据。 |
 
 桌面发行包使用 `distribution.toml` 的 `[desktop]` 设置应用标识、图标和标题。Vita 发行包使用 `[vita]` 的 `title_id`、`title` 和 `version`。实机播放器从 `ux0:/data/reel/games/<TITLE_ID>/` 读取数据。文件布局见 [Reel 发行包格式](../crates/reel-package/FORMAT.md)。
+
+编辑器和 `reel check` 根据解析后的宿主函数和参数识别资源路径字面量。一个调用中出现多个文件名时，每个文件名都有独立的源码范围。
 
 `tr` 将原文与译文放在一起，编译时建立消息索引，运行时原子切换语言。桌面和浏览器编辑器共用 `aside-lsp`、`reel-editor` 以及同一套 Rust 声明。
 
