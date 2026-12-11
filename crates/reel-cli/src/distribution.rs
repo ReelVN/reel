@@ -355,7 +355,7 @@ pub fn export(
     };
     let release = if artifact.profile == BuildProfile::Release
         && options.runtime.is_some()
-        && let Some(target) = desktop::Target::resolve(options.resource_target.as_str())
+        && let Some(target) = desktop::Target::resolve(&options.resource_target)
     {
         desktop::Release::read(&loaded.project_root, target)?
     } else {
@@ -459,7 +459,7 @@ fn stage_export(
     {
         match runtime {
             Runtime::Executable(path) => {
-                let executable = desktop::Target::resolve(target.as_str())
+                let executable = desktop::Target::resolve(target)
                     .map_or_else(exported_player_name, |target| target.executable().into());
                 runtime_files.insert(executable, path.clone());
             }

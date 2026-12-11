@@ -2,6 +2,7 @@
 use super::{Exported, read_section, relative_path};
 use crate::input::read_optional;
 use image::{DynamicImage, ImageFormat, ImageReader};
+use reel_package::resource_target::ResourceTarget;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -25,12 +26,14 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub(super) fn resolve(resource_target: &str) -> Option<Self> {
-        match resource_target {
+    pub(super) fn resolve(resource_target: &ResourceTarget) -> Option<Self> {
+        if !resource_target.is_desktop() {
+            return None;
+        }
+        match resource_target.as_str() {
             "windows" => Some(Self::Windows),
             "linux" => Some(Self::Linux),
             "macos" => Some(Self::Macos),
-            "vita" | "web" | "android" => None,
             _ => match env::consts::OS {
                 "windows" => Some(Self::Windows),
                 "linux" => Some(Self::Linux),

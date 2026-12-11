@@ -122,7 +122,7 @@ impl ResourceTarget {
 
     /// Whether this resource variant uses the desktop runtime's export contracts.
     pub fn is_desktop(&self) -> bool {
-        self.as_str() != "vita"
+        !matches!(self.as_str(), "vita" | "web" | "android")
     }
 
     /// Source overlays and conversion rule names in descending precedence.

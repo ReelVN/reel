@@ -93,7 +93,7 @@ pub(super) fn package(
         .tempdir_in(output)?;
     let root = work.path();
     fs::write(root.join("AndroidManifest.xml"), manifest)?;
-    stage_libraries(runtime, root)?;
+    let libraries = stage_libraries(runtime, root)?;
     let (tools, platform) = sdk()?;
     run(Command::new(tools.join("aapt2"))
         .current_dir(root)
@@ -108,14 +108,18 @@ pub(super) fn package(
         || PathBuf::from("jar"),
         |home| PathBuf::from(home).join("bin/jar"),
     );
-    run(Command::new(jar).current_dir(root).args([
-        "--update",
-        "--file",
-        "unaligned.apk",
-        "--no-compress",
-        "assets",
-        "lib",
-    ]))?;
+    // Explicit library names avoid a separate lib/ directory entry that
+    // Android's package inspector reports as an additional ABI.
+    run(Command::new(jar)
+        .current_dir(root)
+        .args([
+            "--update",
+            "--file",
+            "unaligned.apk",
+            "--no-compress",
+            "assets",
+        ])
+        .args(libraries))?;
     run(Command::new(tools.join("zipalign"))
         .current_dir(root)
         .args(["-P", "16", "4", "unaligned.apk", ANDROID_APK]))?;
@@ -145,9 +149,9 @@ fn stage_assets(data: &Path, root: &Path) -> io::Result<()> {
     fs::write(root.join("assets/reel.id"), id)
 }
 
-fn stage_libraries(runtime: &Path, root: &Path) -> io::Result<()> {
+fn stage_libraries(runtime: &Path, root: &Path) -> io::Result<Vec<String>> {
     let single = runtime.is_file();
-    let mut found = false;
+    let mut libraries = Vec::new();
     for (abi, machine) in [("arm64-v8a", 183), ("x86_64", 62)] {
         let source = if single {
             runtime.to_owned()
@@ -166,18 +170,18 @@ fn stage_libraries(runtime: &Path, root: &Path) -> io::Result<()> {
         let dir = root.join("lib").join(abi);
         fs::create_dir_all(&dir)?;
         fs::copy(source, dir.join(LIBRARY))?;
-        found = true;
+        libraries.push(format!("lib/{abi}/{LIBRARY}"));
         if single {
             break;
         }
     }
-    if !found {
+    if libraries.is_empty() {
         return Err(invalid(format!(
             "Android runtime {} needs arm64-v8a/{LIBRARY} or x86_64/{LIBRARY}",
             runtime.display()
         )));
     }
-    Ok(())
+    Ok(libraries)
 }
 
 fn validate_library(path: &Path, machine: u16) -> io::Result<()> {

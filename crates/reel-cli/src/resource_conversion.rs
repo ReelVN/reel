@@ -851,7 +851,9 @@ fn prepare_with_rules<'a>(
         let recipe = rule.map(|rule| &rule.recipe);
         if matches!(recipe, None | Some(Recipe::Copy)) && has_mp4_extension(&source) {
             let mut file = io::BufReader::new(File::open(&source)?);
-            let validation = if target.is_desktop() {
+            // Archive validation uses the common MP4 profile outside Vita.
+            // Desktop application layout is independent of the codec profile.
+            let validation = if target.as_str() != "vita" {
                 reel_media::video::validate_desktop_mp4(file, source_bytes)
             } else if has_mp4_header(&mut file)? {
                 reel_media::video::validate_vita_mp4(file, source_bytes)
