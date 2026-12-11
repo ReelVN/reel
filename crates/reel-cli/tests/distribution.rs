@@ -421,6 +421,79 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
 }
 
 #[test]
+fn web_release_separates_player_game_and_save_identity() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    for directory in ["src", "resources/@web", "player"] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    fs::write(root.join("src/main.aside"), "fn main() { 1 }").unwrap();
+    fs::write(root.join("resources/@web/logo.bin"), b"small").unwrap();
+    fs::write(
+        root.join("distribution.toml"),
+        "[web]\nid = 'org.example.train'\ntitle = '</title><script> & @REV@'\n[android]\n",
+    )
+    .unwrap();
+    let runtime = root.join("player");
+    fs::write(runtime.join("preview.js"), "export function mountGame() {}").unwrap();
+    fs::write(runtime.join("reel_web.js"), "export class WebGame {}").unwrap();
+    fs::write(runtime.join("private.txt"), "not a runtime asset").unwrap();
+    let wasm = runtime.join("reel_web_bg.wasm");
+    fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
+    let export = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_reel"))
+            .current_dir(root)
+            .args(["export", "--release", "-t", "web", "--runtime", "player"])
+            .output()
+            .unwrap()
+    };
+    let output = root.join("dist/web/release");
+    let page = output.join("index.html");
+    let publish = || {
+        let result = export();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let html = fs::read_to_string(&page).unwrap();
+        assert!(html.contains("data-game=\"org.example.train\""));
+        assert!(html.contains("&lt;/title&gt;&lt;script&gt; &amp; @REV@"));
+        let (player, _) = html.split_once("/preview.js").unwrap();
+        let player = player.rsplit_once("./").unwrap().1;
+        assert!(output.join(player).join("reel_web_bg.wasm").is_file());
+        assert!(!output.join(player).join("private.txt").exists());
+        let revision = html
+            .split_once("game.asb?v=")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        (player.to_owned(), revision.to_owned())
+    };
+    let first = publish();
+    fs::write(root.join("resources/@web/logo.bin"), b"updated").unwrap();
+    let second = publish();
+    assert_eq!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    fs::write(
+        runtime.join("preview.js"),
+        "export function mountGame() { return 1 }",
+    )
+    .unwrap();
+    let third = publish();
+    assert_ne!(second.0, third.0);
+    assert_eq!(second.1, third.1);
+
+    // A broken runtime must not replace a working site or its archives.
+    let previous = fs::read(&page).unwrap();
+    fs::write(wasm, b"bad wasm").unwrap();
+    assert!(!export().status.success());
+    assert_eq!(fs::read(page).unwrap(), previous);
+}
+
+#[test]
 fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
