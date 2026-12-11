@@ -117,13 +117,7 @@ fn reflow_contract(font: crate::peniko::Blob<u8>) {
 
 #[test]
 fn cached_width_changes_match_fresh_ruby_and_vertical_shaping() {
-    reflow_contract(crate::peniko::Blob::from(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/font-weight/400.ttf"
-        ))
-        .to_vec(),
-    ));
+    reflow_contract(crate::test_fonts::weight_regular());
 }
 
 #[test]

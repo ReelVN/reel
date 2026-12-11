@@ -122,30 +122,14 @@ mod tests {
     }
 
     #[test]
-    fn test_multiple_entries() {
-        let mut cache = LruCache::new(3);
-
-        let value1 = cache.entry(TestLookupKey("key1"), || 1);
-        assert_eq!(*value1, 1);
-
-        let value2 = cache.entry(TestLookupKey("key2"), || 2);
-        assert_eq!(*value2, 2);
-
-        let value3 = cache.entry(TestLookupKey("key3"), || 3);
-        assert_eq!(*value3, 3);
-
-        assert_eq!(cache.entries.len(), 3);
-        assert_eq!(cache.epoch, 3);
-    }
-
-    #[test]
     fn test_lru_eviction() {
         let mut cache = LruCache::new(3);
 
-        // Add three entries
-        cache.entry(TestLookupKey("key1"), || 1);
-        cache.entry(TestLookupKey("key2"), || 2);
-        cache.entry(TestLookupKey("key3"), || 3);
+        for (key, value) in [("key1", 1), ("key2", 2), ("key3", 3)] {
+            assert_eq!(*cache.entry(TestLookupKey(key), || value), value);
+        }
+        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.epoch, 3);
 
         // Access key1 to update its epoch
         cache.entry(TestLookupKey("key1"), || panic!("Should not create"));
@@ -160,12 +144,7 @@ mod tests {
         assert_eq!(*value1, 1);
 
         // Verify key2 was evicted
-        let mut was_created = false;
-        cache.entry(TestLookupKey("key2"), || {
-            was_created = true;
-            20
-        });
-        assert!(was_created, "key2 should have been evicted");
+        assert_eq!(*cache.entry(TestLookupKey("key2"), || 20), 20);
     }
 
     #[test]
@@ -198,11 +177,6 @@ mod tests {
         assert_eq!(*v2, 2);
 
         // key3 should have been evicted
-        let mut key3_recreated = false;
-        cache.entry(TestLookupKey("key3"), || {
-            key3_recreated = true;
-            30
-        });
-        assert!(key3_recreated, "key3 should have been evicted as the LRU");
+        assert_eq!(*cache.entry(TestLookupKey("key3"), || 30), 30);
     }
 }

@@ -568,13 +568,7 @@ mod tests {
                 size_policy: WindowSizePolicy::User,
                 size: crate::dpi::PhysicalSize::new(200, 150),
                 scale_factor: 1.,
-                default_font: Some(crate::peniko::Blob::new(Arc::new(
-                    include_bytes!(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../tests/fixtures/font-weight/400.ttf"
-                    ))
-                    .to_vec(),
-                ))),
+                default_font: Some(crate::test_fonts::weight_regular()),
             },
         );
         let editor = TextInput::new("AA")

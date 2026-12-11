@@ -5,21 +5,9 @@ use super::*;
 use crate::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     dpi::{PhysicalPosition, PhysicalSize},
-    peniko::Blob,
     properties::Dimensions,
     reel_text::{FontContext, LayoutContext, LineHeight, fontique::CollectionOptions},
 };
-
-// Share the immutable font fixture used by the stage's input geometry tests.
-fn font() -> Blob<u8> {
-    Blob::new(Arc::new(
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fixtures/font-weight/400.ttf"
-        ))
-        .to_vec(),
-    ))
-}
 
 fn contexts() -> (FontContext, LayoutContext<BrushIndex>) {
     let mut fonts = FontContext {
@@ -29,7 +17,9 @@ fn contexts() -> (FontContext, LayoutContext<BrushIndex>) {
         }),
         source_cache: Default::default(),
     };
-    fonts.collection.register_fonts(font(), None);
+    fonts
+        .collection
+        .register_fonts(crate::test_fonts::weight_regular(), None);
     (fonts, LayoutContext::new())
 }
 
@@ -202,7 +192,7 @@ fn root(input: TextInput, size: PhysicalSize<u32>) -> (RenderRoot, WidgetId) {
             size_policy: WindowSizePolicy::User,
             size,
             scale_factor: 1.,
-            default_font: Some(font()),
+            default_font: Some(crate::test_fonts::weight_regular()),
         },
     );
     root.redraw();

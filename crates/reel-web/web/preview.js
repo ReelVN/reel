@@ -132,8 +132,10 @@ export async function mountPreview(canvas, options = {}) {
     }
 
     function key(event) {
-        if (!running || !event.code || event.isComposing) return;
-        if (navigationKeys.has(event.code)) event.preventDefault();
+        if (!running || !event.code) return;
+        // A key pressed before IME composition can be released during it.
+        if (event.isComposing && event.type === "keydown") return;
+        if (!event.isComposing && navigationKeys.has(event.code)) event.preventDefault();
         if (event.type === "keydown") {
             if (!keys.has(event.code)) {
                 keys.add(event.code);
@@ -199,11 +201,13 @@ export async function mountPreview(canvas, options = {}) {
             pointer(event);
         });
         for (const type of ["pointermove", "pointerup"]) listen(canvas, type, pointer);
-        listen(canvas, "pointerleave", () => {
-            if (running && !heldButtons) player.pointerMove(-1, -1);
+        listen(canvas, "pointerleave", (event) => {
+            if (running && event.isPrimary && !heldButtons) player.pointerMove(-1, -1);
         });
         listen(canvas, "pointercancel", (event) => { if (event.isPrimary) cancelPointer(); });
-        listen(canvas, "lostpointercapture", () => { if (heldButtons) cancelPointer(); });
+        listen(canvas, "lostpointercapture", (event) => {
+            if (event.isPrimary && heldButtons) cancelPointer();
+        });
         listen(canvas, "wheel", wheel, { passive: false });
         listen(canvas, "keydown", key);
         listen(canvas, "keyup", key);

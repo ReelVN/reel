@@ -26,15 +26,70 @@ fn contexts() -> (FontContext, LayoutContext<()>) {
     (fonts, LayoutContext::new())
 }
 
+fn editor() -> PlainEditor<()> {
+    let mut editor = PlainEditor::<()>::new(20.);
+    editor.edit_styles().insert(StyleProperty::FontFamily(
+        FontFamily::from("Reel Weight Fixture").into_owned(),
+    ));
+    editor
+}
+
+#[test]
+fn edits_after_buffer_replacement_use_current_utf8_boundaries_and_layout() {
+    let (mut fonts, mut layouts) = contexts();
+    for password in [false, true] {
+        let mut editor = editor();
+        editor.set_password(password);
+        editor.set_text("AAAA");
+        editor
+            .driver(&mut fonts, &mut layouts)
+            .select_byte_range(4, 1);
+        editor.set_text("中");
+        assert_eq!(editor.raw_selection().anchor().index(), 3);
+        assert_eq!(editor.raw_selection().focus().index(), 0);
+        editor
+            .driver(&mut fonts, &mut layouts)
+            .insert_or_replace_selection("A");
+        assert_eq!(editor.raw_text(), "A");
+
+        editor.set_text("A中");
+        editor.driver(&mut fonts, &mut layouts).delete();
+        assert_eq!(editor.raw_text(), "A");
+    }
+}
+
+#[test]
+fn ime_ranges_stay_ordered_and_buffer_replacement_restores_the_caret() {
+    let (mut fonts, mut layouts) = contexts();
+    let mut editor = editor();
+    editor.set_text("A中");
+    let mut driver = editor.driver(&mut fonts, &mut layouts);
+    driver.set_compose_byte_range(1, 4);
+    driver.set_compose_byte_range(4, 1);
+    assert_eq!(*driver.editor.raw_compose(), Some(1..4));
+    assert_eq!(driver.editor.text(), "A");
+    driver.set_compose("中", Some((usize::MAX, 0)));
+    assert!(driver.editor.cursor_geometry(1.).is_none());
+    driver.set_compose("中", None);
+    assert!(driver.editor.cursor_geometry(1.).is_none());
+    driver.editor.set_text("AA");
+    driver.refresh_layout();
+    assert!(!driver.editor.is_composing());
+    assert!(driver.editor.cursor_geometry(1.).is_some());
+
+    // A non-IME edit can put a former preedit boundary inside a multibyte character.
+    driver.set_compose_byte_range(1, 2);
+    driver.select_all();
+    driver.insert_or_replace_selection("中");
+    assert_eq!(driver.editor.text(), "中");
+}
+
 #[test]
 fn password_graphemes_keep_source_byte_selection_for_navigation_hits_and_deletion() {
     let (mut fonts, mut layouts) = contexts();
     let source = "Ae\u{301}👩‍🚀中";
     let boundaries = [0, 1, 4, 15, 18];
-    let mut editor = PlainEditor::<()>::new(20.);
-    editor.edit_styles().insert(StyleProperty::FontFamily(
-        FontFamily::from("Reel Weight Fixture").into_owned(),
-    ));
+    let mut editor = editor();
     editor.set_text(source);
     assert!(editor.masked.is_none());
     editor.set_password(true);
@@ -74,10 +129,7 @@ fn password_graphemes_keep_source_byte_selection_for_navigation_hits_and_deletio
 #[test]
 fn password_ime_and_mode_changes_keep_source_text_selection_and_cached_mask() {
     let (mut fonts, mut layouts) = contexts();
-    let mut editor = PlainEditor::<()>::new(20.);
-    editor.edit_styles().insert(StyleProperty::FontFamily(
-        FontFamily::from("Reel Weight Fixture").into_owned(),
-    ));
+    let mut editor = editor();
     editor.set_password(true);
     editor.set_text("A中");
     editor.driver(&mut fonts, &mut layouts).move_to_byte(1);
@@ -127,10 +179,7 @@ fn ime_cursor_area_retains_ltr_and_rtl_overflow_before_host_clipping() {
         "AA ".repeat(30),
         format!("\u{200f}\u{202e}{}\u{202c}", "AA ".repeat(30)),
     ] {
-        let mut editor = PlainEditor::<()>::new(20.);
-        editor.edit_styles().insert(StyleProperty::FontFamily(
-            FontFamily::from("Reel Weight Fixture").into_owned(),
-        ));
+        let mut editor = editor();
         editor
             .edit_styles()
             .insert(StyleProperty::TextWrapMode(TextWrapMode::NoWrap));

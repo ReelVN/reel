@@ -336,14 +336,8 @@ impl TextInput {
         self.replaying = Some(replay.id);
         if let TextInputIntent::Selection { selection } = replay.intent.as_ref() {
             let before = self.selection();
-            let normalize = |mut offset: usize| {
-                offset = offset.min(self.value.len());
-                while !self.value.is_char_boundary(offset) {
-                    offset -= 1;
-                }
-                offset
-            };
-            let (anchor, focus) = (normalize(selection.anchor), normalize(selection.focus));
+            let anchor = self.value.floor_char_boundary(selection.anchor);
+            let focus = self.value.floor_char_boundary(selection.focus);
             let (fonts, layout) = ctx.text_contexts();
             self.editor
                 .driver(fonts, layout)
@@ -702,7 +696,7 @@ impl TextInput {
         layout: &mut crate::reel_text::LayoutContext<BrushIndex>,
     ) {
         if let Some((value, anchor, focus)) = self.composition.take() {
-            self.editor.driver(fonts, layout).clear_compose();
+            // Restoring the buffer ends composition without laying out an intermediate value.
             self.editor.set_text(&value);
             self.editor
                 .driver(fonts, layout)

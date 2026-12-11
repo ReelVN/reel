@@ -91,9 +91,8 @@ impl<'source> IntoIterator for SplitString<'source> {
 
 /// Basic plain text editor with a single style applied to the entire text.
 ///
-/// Internally, this is a wrapper around a string buffer and its corresponding [`Layout`],
-/// which is kept up-to-date as needed.
-/// This layout is invalidated by a number.
+/// The editor owns a UTF-8 buffer and caches its [`Layout`]. Use a
+/// [`PlainEditorDriver`] for operations that need up-to-date glyph positions.
 #[derive(Clone)]
 pub struct PlainEditor<T>
 where
@@ -246,8 +245,9 @@ where
 
     /// Delete the selection or the next cluster (typical ‘delete’ behavior).
     pub fn delete(&mut self) {
+        self.refresh_layout();
         if self.editor.selection.is_collapsed() {
-            // Upstream cluster range
+            // Downstream cluster range
             if let Some(range) = self
                 .editor
                 .layout_selection()
@@ -269,25 +269,14 @@ where
 
     /// Delete the selection or up to the next word boundary (typical ‘ctrl + delete’ behavior).
     pub fn delete_word(&mut self) {
+        self.refresh_layout();
         if self.editor.selection.is_collapsed() {
             let focus = self.editor.layout_selection().focus();
             let start = self.editor.source_index(focus.index());
             let end = self
                 .editor
                 .source_index(focus.next_logical_word(&self.editor.layout).index());
-            if self.editor.buffer.get(start..end).is_some() {
-                self.editor.buffer.replace_range(start..end, "");
-                if start < end {
-                    self.editor.text_changed();
-                }
-                self.editor.update_compose_for_replaced_range(start..end, 0);
-                self.update_layout();
-                self.editor.set_selection(
-                    self.editor
-                        .cursor_with_affinity(start, Affinity::Downstream)
-                        .into(),
-                );
-            }
+            self.delete_to_start(start..end);
         } else {
             self.delete_selection();
         }
@@ -295,6 +284,7 @@ where
 
     /// Delete the selection or the previous cluster (typical ‘backspace’ behavior).
     pub fn backdelete(&mut self) {
+        self.refresh_layout();
         if self.editor.selection.is_collapsed() {
             // Upstream cluster
             if let Some(cluster) = self
@@ -324,15 +314,7 @@ where
                     };
                     start
                 };
-                self.editor.buffer.replace_range(start..end, "");
-                self.editor.text_changed();
-                self.editor.update_compose_for_replaced_range(start..end, 0);
-                self.update_layout();
-                self.editor.set_selection(
-                    self.editor
-                        .cursor_with_affinity(start, Affinity::Downstream)
-                        .into(),
-                );
+                self.delete_to_start(start..end);
             }
         } else {
             self.delete_selection();
@@ -341,28 +323,36 @@ where
 
     /// Delete the selection or back to the previous word boundary (typical ‘ctrl + backspace’ behavior).
     pub fn backdelete_word(&mut self) {
+        self.refresh_layout();
         if self.editor.selection.is_collapsed() {
             let focus = self.editor.layout_selection().focus();
             let end = self.editor.source_index(focus.index());
             let start = self
                 .editor
                 .source_index(focus.previous_logical_word(&self.editor.layout).index());
-            if self.editor.buffer.get(start..end).is_some() {
-                self.editor.buffer.replace_range(start..end, "");
-                if start < end {
-                    self.editor.text_changed();
-                }
-                self.editor.update_compose_for_replaced_range(start..end, 0);
-                self.update_layout();
-                self.editor.set_selection(
-                    self.editor
-                        .cursor_with_affinity(start, Affinity::Downstream)
-                        .into(),
-                );
-            }
+            self.delete_to_start(start..end);
         } else {
             self.delete_selection();
         }
+    }
+
+    /// Delete a source range and place the caret at its start.
+    fn delete_to_start(&mut self, range: Range<usize>) {
+        if self.editor.buffer.get(range.clone()).is_none() {
+            return;
+        }
+        let start = range.start;
+        if !range.is_empty() {
+            self.editor.buffer.replace_range(range.clone(), "");
+            self.editor.text_changed();
+            self.editor.update_compose_for_replaced_range(range, 0);
+            self.update_layout();
+        }
+        self.editor.set_selection(
+            self.editor
+                .cursor_with_affinity(start, Affinity::Downstream)
+                .into(),
+        );
     }
 
     // --- MARK: IME ---
@@ -377,38 +367,22 @@ where
     /// The preedit text replaces the current selection if this call starts composing.
     ///
     /// The selection is updated based on `cursor`, which contains the byte offsets relative to the
-    /// start of the preedit text. If `cursor` is `None`, the selection and caret are hidden.
+    /// start of the preedit text. Missing or invalid offsets hide the selection and caret.
     pub fn set_compose(&mut self, text: &str, cursor: Option<(usize, usize)>) {
         debug_assert!(!text.is_empty());
-        debug_assert!(cursor.map(|cursor| cursor.1 <= text.len()).unwrap_or(true));
-        if self.editor.is_password() {
-            let replaced = self
-                .editor
-                .compose
-                .clone()
-                .unwrap_or_else(|| self.editor.selection.text_range());
-            if self.editor.buffer.get(replaced) != Some(text) {
-                self.editor.text_changed();
-            }
+        let cursor = cursor.filter(|&(anchor, focus)| {
+            text.is_char_boundary(anchor) && text.is_char_boundary(focus)
+        });
+        let replaced = self
+            .editor
+            .compose
+            .clone()
+            .unwrap_or_else(|| self.editor.selection.text_range());
+        if self.editor.is_password() && self.editor.buffer.get(replaced.clone()) != Some(text) {
+            self.editor.text_changed();
         }
-
-        let start = if let Some(preedit_range) = &self.editor.compose {
-            self.editor
-                .buffer
-                .replace_range(preedit_range.clone(), text);
-            preedit_range.start
-        } else {
-            if self.editor.selection.is_collapsed() {
-                self.editor
-                    .buffer
-                    .insert_str(self.editor.selection.text_range().start, text);
-            } else {
-                self.editor
-                    .buffer
-                    .replace_range(self.editor.selection.text_range(), text);
-            }
-            self.editor.selection.text_range().start
-        };
+        let start = replaced.start;
+        self.editor.buffer.replace_range(replaced, text);
         self.editor.compose = Some(start..start + text.len());
         self.editor.show_cursor = cursor.is_some();
         self.update_layout();
@@ -426,9 +400,9 @@ where
     /// Set the preedit range to a range of byte indices.
     /// This leaves the selection and cursor unchanged.
     ///
-    /// No-op if either index is not a char boundary.
+    /// Ignores reversed ranges and indices outside UTF-8 character boundaries.
     pub fn set_compose_byte_range(&mut self, start: usize, end: usize) {
-        if self.editor.buffer.is_char_boundary(start) && self.editor.buffer.is_char_boundary(end) {
+        if self.editor.buffer.get(start..end).is_some() {
             self.editor.compose = Some(start..end);
             self.update_layout();
         }
@@ -1033,15 +1007,20 @@ where
         self.generation
     }
 
-    /// Replace the whole text buffer.
-    pub fn set_text(&mut self, is: &str) {
-        if self.is_password() && self.buffer != is {
+    /// Replace the whole text buffer and end any IME composition.
+    /// Clamp both selection endpoints to UTF-8 boundaries before the next layout.
+    pub fn set_text(&mut self, text: &str) {
+        if self.is_password() && self.buffer != text {
             self.text_changed();
         }
         self.buffer.clear();
-        self.buffer.push_str(is);
+        self.buffer.push_str(text);
+        self.selection = self
+            .selection
+            .map_indices(|index| text.floor_char_boundary(index));
         self.layout_dirty = true;
         self.compose = None;
+        self.show_cursor = true;
     }
 
     /// Set the width of the layout.
@@ -1259,9 +1238,6 @@ where
     }
 
     fn update_compose_for_replaced_range(&mut self, old_range: Range<usize>, new_len: usize) {
-        if new_len == old_range.len() {
-            return;
-        }
         let Some(compose) = &mut self.compose else {
             return;
         };
@@ -1269,21 +1245,18 @@ where
             return;
         }
         if compose.start >= old_range.end {
-            if new_len > old_range.len() {
-                let diff = new_len - old_range.len();
-                *compose = compose.start + diff..compose.end + diff;
-            } else {
-                let diff = old_range.len() - new_len;
-                *compose = compose.start - diff..compose.end - diff;
-            }
+            compose.start = compose.start - old_range.len() + new_len;
+            compose.end = compose.end - old_range.len() + new_len;
             return;
         }
         if new_len < old_range.len() {
-            if compose.start >= (old_range.start + new_len) {
-                self.compose = None;
-                return;
-            }
             compose.end = compose.end.min(old_range.start + new_len);
+        }
+        // An overlapping edit can split a UTF-8 character at either old endpoint,
+        // even if the replacement and the original have the same byte length.
+        if self.buffer.get(compose.clone()).is_none_or(str::is_empty) {
+            self.compose = None;
+            self.show_cursor = true;
         }
     }
 
@@ -1325,38 +1298,6 @@ where
             self.generation.nudge();
         }
 
-        // This debug code is quite useful when diagnosing selection problems.
-        #[cfg(feature = "std")]
-        #[allow(clippy::print_stderr)] // reason = "unreachable debug code"
-        if false {
-            use std::{eprint, eprintln};
-
-            let focus = new_sel.focus();
-            let cluster = focus.logical_clusters(&self.layout);
-            let dbg = (
-                cluster[0].as_ref().map(|c| &self.buffer[c.text_range()]),
-                focus.index(),
-                focus.affinity(),
-                cluster[1].as_ref().map(|c| &self.buffer[c.text_range()]),
-            );
-            eprint!("{dbg:?}");
-            let cluster = focus.visual_clusters(&self.layout);
-            let dbg = (
-                cluster[0].as_ref().map(|c| &self.buffer[c.text_range()]),
-                cluster[0]
-                    .as_ref()
-                    .map(|c| if c.is_word_boundary() { " W" } else { "" })
-                    .unwrap_or_default(),
-                focus.index(),
-                focus.affinity(),
-                cluster[1].as_ref().map(|c| &self.buffer[c.text_range()]),
-                cluster[1]
-                    .as_ref()
-                    .map(|c| if c.is_word_boundary() { " W" } else { "" })
-                    .unwrap_or_default(),
-            );
-            eprintln!(" | visual: {dbg:?}");
-        }
         self.selection = new_sel;
     }
     /// Update the layout.
