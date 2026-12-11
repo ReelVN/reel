@@ -108,7 +108,12 @@ impl Shared {
         test,
         all(
             feature = "cpal-output",
-            any(target_os = "linux", target_os = "windows", target_os = "macos")
+            any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "android"
+            )
         )
     ))]
     pub fn native_xrun(&self) {
@@ -120,7 +125,12 @@ impl Shared {
         all(feature = "vita-output", target_os = "vita"),
         all(
             feature = "cpal-output",
-            any(target_os = "linux", target_os = "windows", target_os = "macos")
+            any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "android"
+            )
         )
     ))]
     pub fn realtime_denied(&self) {
@@ -651,7 +661,12 @@ impl<D: Driver> DrivenOutput<D> {
 }
 #[cfg(all(
     feature = "cpal-output",
-    any(target_os = "linux", target_os = "windows", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 impl<D: Driver> DrivenOutput<D> {
     #[cfg(target_os = "windows")]
@@ -1007,7 +1022,12 @@ macro_rules! output_methods {
     all(feature = "vita-output", target_os = "vita"),
     all(
         feature = "cpal-output",
-        any(target_os = "linux", target_os = "windows", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "android"
+        )
     )
 ))]
 pub(crate) use output_methods;
@@ -1024,7 +1044,12 @@ pub struct UnderrunSignal(Arc<Telemetry>);
     feature = "test-support",
     all(
         feature = "cpal-output",
-        any(target_os = "linux", target_os = "windows", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "android"
+        )
     )
 ))]
 impl UnderrunSignal {

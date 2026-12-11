@@ -31,12 +31,22 @@ pub(crate) fn take_profile_report() -> Option<String> {
 
 #[cfg(all(
     feature = "audio-output",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 mod platform;
 #[cfg(all(
     feature = "audio-output",
-    any(target_os = "windows", target_os = "linux", target_os = "macos")
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 pub(crate) use platform::desktop_media;
 

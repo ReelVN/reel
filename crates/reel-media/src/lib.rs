@@ -26,7 +26,12 @@ mod mixer;
     all(feature = "vita-output", target_os = "vita"),
     all(
         feature = "cpal-output",
-        any(target_os = "linux", target_os = "windows", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "android"
+        )
     )
 ))]
 mod output;
@@ -46,7 +51,12 @@ pub use output::OfflineOutput;
     all(feature = "vita-output", target_os = "vita"),
     all(
         feature = "cpal-output",
-        any(target_os = "linux", target_os = "windows", target_os = "macos")
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "android"
+        )
     )
 ))]
 pub use output::{UnderrunSignal, bounded_pcm_queue};
@@ -62,11 +72,21 @@ pub mod video;
 
 #[cfg(all(
     feature = "cpal-output",
-    any(target_os = "linux", target_os = "windows", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 mod desktop;
 #[cfg(all(
     feature = "cpal-output",
-    any(target_os = "linux", target_os = "windows", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 pub use desktop::{CpalOutput, DesktopAudio};
