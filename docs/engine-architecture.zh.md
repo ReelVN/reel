@@ -50,15 +50,15 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 | `reel-package` | ASB、文本包和资源归档 |
 | `reel-cli` | 项目创建、检查、预览、构建、导出与 Reel 语言服务入口 |
 | `reel-editor` | 桌面和浏览器语言服务共用的 Reel API 声明和源码检查 |
-| `reel-web` | 浏览器里的源码预览、播放器桥接和编辑器语言服务 |
+| `reel-web` | 浏览器里的编译包运行、源码预览与编辑器语言服务 |
 | `reel-android` | Android NativeActivity 入口、应用私有目录中的游戏数据安装及播放器启动 |
 | `reel-dev` | 仓库检查、性能采集流程与报告分析 |
 
 - **依赖隔离**：Aside 仅依赖语言与 Rust 基础库，窗口和 GPU 类型留在平台适配器。`reel-ui` 向后端输出拥有数据与资源租约的可移植帧，生产代码保持 `unsafe_code = "forbid"`。源码运行与编译后的 ASB 包共用同一套宿主注册与准入检查。
 - **UI 线程所有权** — 宿主 UI 线程通过扁平的 `tree_arena` 独占控件树。跨线程传递的帧和已呈现的几何信息各自持有所需数据。`reel-player::hal` 定义宿主生命周期与显示控制契约，`reel-render`、`reel-media` 和 `reel-storage` 分别维护各自的设备契约。`reel-player::distribution` 打开 ASB、文本池、语言索引与资源根并交给共享会话。
 - **网页预览**：`reel-web` 以 `web` 目标编译 `src/main.aside`，将生成的 WGSL 着色器与网页提供的资源挂载到共享舞台与渲染流水线，同时在 Web Worker 中独立运行 `aside-lsp` 与 `reel-editor`。
-- **Web 发行** — 浏览器播放器用 WebGPU 运行已编译的工程。ASB 和配套的 RTP/RPK 从同一游戏目录加载，复用桌面端的包校验、翻译目录选择和 WGSL 后端。首版浏览器加载器限制解压前的包数据总量为 256 MiB。关闭页面时取消未完成的加载。同源游戏通过各自的存储键隔离存档，存储错误返回给脚本。音频由浏览器解码，遵循用户交互后才能播放的限制。首次发布不支持浏览器视频播放。
-- **Android 发行** — 每个 NativeActivity 用自己的 Android 事件循环驱动共享播放器和 WGPU 渲染器。Activity 销毁时结束循环，允许同一进程再次启动。平台适配器管理原生句柄、触控和渲染表面的挂起。启动前将包内游戏文件复制到应用私有存储。更新时保留独立的存档目录。入口库只暴露 Activity 所需的 ABI 符号。
+- **Web 发行** — 浏览器播放器用 WebGPU 运行已编译的工程。随游戏分发的播放器省去源码预览和编辑器服务。ASB 和配套的 RTP/RPK 从同一游戏目录加载，复用桌面端的包校验、翻译目录选择和 WGSL 后端。首版浏览器加载器限制解压前的包数据总量为 256 MiB。关闭页面时取消未完成的加载。同源游戏通过各自的存储键隔离存档，存储错误返回给脚本。音频由浏览器解码，遵循用户交互后才能播放的限制。首次发布不支持浏览器视频播放。
+- **Android 发行** — 每个 NativeActivity 用自己的 Android 事件循环驱动共享播放器和 WGPU 渲染器。Activity 销毁时结束循环，允许同一进程再次启动。平台适配器管理原生句柄、触控和渲染表面的挂起。启动前将包内游戏文件复制到应用私有存储。更新时保留独立的存档目录。Reel 通过 Android Activity 的 ABI 进入原生播放器。
 - **借用实现**：在单一工作区 crate 内维护并保留原许可证与来源记录（UI 来自 Masonry，文字来自 Parley，混音来自 Kira，语法树来自 Rowan）；通用算法采用锁定的 Rust 依赖（`taffy`、`harfrust`、`icu`、`symphonia`、`lyon`、`wgpu`）。
 
 ## 3. 执行、等待与调度
@@ -106,10 +106,10 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 ## 7. 绘制、效果、转场与 GPU 后端
 
 - **共享绘制规划**：UI 录制有序的 `VisualLayerPlan`，并在指令、工作量与字节限额内编译为持有资源租约的不可变 `RenderFrame`。WGPU 与 GXM 后端共享坐标合成、裁剪、索引缓冲合并、精灵实例化、不透明遮挡剔除及离屏目标生命周期规划。
-- **色彩与着色器**：合成在线性预乘色彩空间进行，输出编码为 sRGB。纯 Aside `effect` 与 `mask` 函数编译为可移植定义（`REELFXD1`），在桌面与网页降级为 WGSL、在 Vita 离线经 `psp2cgc` 编译为 GXP 着色器（`REELSHD2`），并在节点与帧间复用程序与参数 uniform。
+- **色彩与着色器**：合成在线性预乘色彩空间进行，输出编码为 sRGB。纯 Aside `effect` 与 `mask` 函数编译为可移植定义（`REELFXD1`），在桌面、Android 和 Web 上转换为 WGSL，在 Vita 离线经 `psp2cgc` 编译为 GXP 着色器（`REELSHD2`），并在节点与帧间复用程序与参数 uniform。
 - **转场**：`stage.transition` 冻结已接受旧帧并在脚本回调中构建目标子树，目标帧被后端接受后开始推进过渡。快进期间，`skip: "finish"` 转场在目标帧接受后直接呈现。
 - **纹理与视频**：预处理纹理区分逻辑坐标、可见纹素尺寸与对齐存储尺寸，支持压缩（线性与 sRGB `BC1`/`BC3`）、调色板（`P8`）、`RGB888`/`RGBA8`/`RGBA16F`、`YUV422`、图集页（`REELATL2`）及分块 mip 清单。视频帧采用平面 YUV420 或 NV12（图片和视频均支持 `top_bottom` `alpha_layout`），在 GPU 采样阶段完成色彩转换。
-- **后端差异**：WGPU 用于桌面与浏览器；Vita GXM 将源图片与软件视频平面放入无 CPU 缓存的 MAIN 内存，将字形图集、渲染目标与扫描输出放入 CDRAM，通过场景/传输栅栏和显示队列同步对象逐项回收资源。见 [reel-ui](../crates/reel-ui/src/lib.rs) 与 [reel-render](../crates/reel-render/src/lib.rs)。
+- **后端差异**：WGPU 用于桌面、Android 和浏览器。Vita GXM 将源图片与软件视频平面放入无 CPU 缓存的 MAIN 内存，将字形图集、渲染目标与扫描输出放入 CDRAM，通过场景/传输栅栏和显示队列同步对象逐项回收资源。见 [reel-ui](../crates/reel-ui/src/lib.rs) 与 [reel-render](../crates/reel-render/src/lib.rs)。
 
 ## 8. 资源加载、预读与媒体
 

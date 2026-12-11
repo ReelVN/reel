@@ -1,8 +1,4 @@
-use crate::{
-    compile::{self, RunResult},
-    game::WebGame,
-    host::CanvasHost,
-};
+use crate::{game::WebGame, host::CanvasHost};
 use reel_engine::{
     Epoch, Session, SessionId,
     aside::{VmLimits, source::CompiledStory},
@@ -13,23 +9,27 @@ use reel_player::{
     hal::DisplayMetrics,
     player::{Player, PlayerOptions, PointerKind},
 };
-use reel_render::{
-    effect::{ShaderTarget, prepare_shader},
-    gpu::{DeviceGeneration, Gpu, GpuLimits, WgpuBackend},
-};
+use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, WgpuBackend};
 use reel_ui::{
     core::{PointerButton, ScrollDelta, TextEvent, keyboard},
     dpi::PhysicalPosition,
     input::InputEvent,
-    resources::EffectShaderFormat,
 };
-use std::{collections::BTreeMap, sync::Arc};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
+#[cfg(feature = "authoring")]
+use {
+    crate::compile::{self, RunResult},
+    reel_render::effect::{ShaderTarget, prepare_shader},
+    reel_ui::resources::EffectShaderFormat,
+    std::{collections::BTreeMap, sync::Arc},
+};
 
+#[cfg(feature = "authoring")]
 const DEFAULT_FONT: &str = "fonts/body.ttf";
 
 enum Run {
+    #[cfg(feature = "authoring")]
     Preview,
     Game {
         save_key: String,
@@ -44,6 +44,7 @@ pub struct WebPreview {
     instance: wgpu::Instance,
     gpu: Gpu,
     locale: String,
+    #[cfg(feature = "authoring")]
     assets: BTreeMap<String, Arc<[u8]>>,
     player: Option<Player<WgpuBackend>>,
     host: CanvasHost,
@@ -76,6 +77,7 @@ impl WebPreview {
             instance,
             gpu,
             locale,
+            #[cfg(feature = "authoring")]
             assets: BTreeMap::new(),
             player: None,
             host,
@@ -83,6 +85,7 @@ impl WebPreview {
         })
     }
 
+    #[cfg(feature = "authoring")]
     /// Supply a project-relative asset shared by subsequent runs on this canvas.
     #[wasm_bindgen(js_name = setAsset)]
     pub fn set_asset(&mut self, path: String, bytes: Vec<u8>) -> Result<(), JsValue> {
@@ -91,6 +94,7 @@ impl WebPreview {
         Ok(())
     }
 
+    #[cfg(feature = "authoring")]
     /// Compile and start a new run. Source errors are returned as diagnostic JSON.
     pub fn run(&mut self, source: &str) -> String {
         let result = match compile::snippet(source) {
@@ -263,6 +267,7 @@ impl WebPreview {
         }
     }
 
+    #[cfg(feature = "authoring")]
     fn start_preview(&mut self, compiled: CompiledStory) -> Result<(), Box<dyn std::error::Error>> {
         let options = self.options();
         let mut files = self.assets.clone();
@@ -294,6 +299,7 @@ impl WebPreview {
         let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
             .with_asset_context(assets.clone(), options.catalogs.clone());
         let game = match run {
+            #[cfg(feature = "authoring")]
             Run::Preview => {
                 if self.assets.contains_key(DEFAULT_FONT) {
                     driver = driver.with_default_fonts(vec![DEFAULT_FONT.into()]);

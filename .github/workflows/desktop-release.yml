@@ -35,7 +35,7 @@ jobs:
 
       - name: Build Web player
         run: |
-          cargo build --locked --release -p reel-web --target wasm32-unknown-unknown
+          cargo build --locked --release -p reel-web --no-default-features --target wasm32-unknown-unknown
           wasm-bindgen --target web --remove-name-section --no-typescript \
             --out-dir target/shared-runtimes/web \
             target/wasm32-unknown-unknown/release/reel_web.wasm

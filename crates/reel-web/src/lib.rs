@@ -1,10 +1,10 @@
 //! Browser playback for exported games and source previews, plus source editing.
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "authoring"))]
 mod analysis;
 #[cfg(target_arch = "wasm32")]
 mod audio;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "authoring"))]
 mod compile;
 #[cfg(target_arch = "wasm32")]
 mod game;
@@ -15,7 +15,7 @@ mod preview;
 #[cfg(target_arch = "wasm32")]
 mod saves;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "authoring"))]
 pub use analysis::WebAnalysis;
 #[cfg(target_arch = "wasm32")]
 pub use game::WebGame;

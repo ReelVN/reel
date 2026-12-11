@@ -138,6 +138,9 @@ export async function mountGame(canvas, options = {}) {
 }
 
 export function mountPreview(canvas, options = {}) {
+    if (!WebPreview.prototype.run) {
+        return Promise.reject(new Error("Source previews require a Reel runtime built with the authoring feature."));
+    }
     return mountPlayer(canvas, options);
 }
 

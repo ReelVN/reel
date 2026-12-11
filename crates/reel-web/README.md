@@ -23,11 +23,13 @@ Install `wasm-bindgen-cli` **0.2.129** to match `Cargo.lock`. Run these commands
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --locked --release --target wasm32-unknown-unknown -p reel-web
+cargo build --locked --release --target wasm32-unknown-unknown -p reel-web --no-default-features
 wasm-bindgen target/wasm32-unknown-unknown/release/reel_web.wasm --target web --remove-name-section --out-name reel_web --out-dir target/reel-web
 ```
 
 Copy [`web/preview.js`](web/preview.js) and [`web/preview.d.ts`](web/preview.d.ts) beside the generated `reel_web.js` and `reel_web_bg.wasm`. Pass that directory to `reel export --release -t web --runtime PATH` to use this build.
+
+For `mountPreview`, `WebAnalysis` or the demo, omit `--no-default-features` to include the compiler and editor services. The player bundled with the CLI only runs compiled games.
 
 To try the [standalone demo](web/example.html), copy `web/example.html` into the bundle directory. Place `AtkinsonHyperlegible-Regular.ttf` and `OFL.txt` from [the font fixtures](../../tests/fixtures/fonts/atkinson-hyperlegible) under `assets/` alongside it.
 
