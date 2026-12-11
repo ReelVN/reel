@@ -2,6 +2,31 @@
 use super::*;
 
 #[test]
+fn starter_choices_reach_distinct_endings_from_presented_buttons() {
+    let source = include_str!("../../src/starter.aside");
+    let font = reel_ui::peniko::Blob::from(
+        include_bytes!("../../../../tests/fixtures/fonts/atkinson-hyperlegible/AtkinsonHyperlegible-Regular.ttf").to_vec(),
+    );
+    for (y, ending) in [(320., "ticket"), (390., "sister")] {
+        let story = reel_engine::aside::source::compile_story(source, "main", 1, "main").unwrap();
+        let mut driver = settled_ui(story);
+        let (mut bridge, root) = bridge_with_options(&driver, Some(font.clone()), None);
+        driver.reveal_more(usize::MAX).unwrap();
+        present(&mut driver, &mut bridge, root, 1);
+        click_at(&mut driver, &mut bridge, 125., 190.);
+        present(&mut driver, &mut bridge, root, 2);
+        click_at(&mut driver, &mut bridge, 125., y);
+        driver.reveal_more(usize::MAX).unwrap();
+        let Some(reel_engine::InteractionView::Dialogue(dialogue)) =
+            driver.ui().session().view().interaction
+        else {
+            panic!("choice at {y} did not lead to dialogue");
+        };
+        assert!(dialogue.lines()[0].visible_text().contains(ending));
+    }
+}
+
+#[test]
 fn source_and_asb_dialogue_confirmation_uses_presented_pairing() {
     const STORY: &str = r#"fn main() { narrator("First"); narrator("Second"); }"#;
     for story in standalone_and_asb(STORY, "gamepad.aside") {

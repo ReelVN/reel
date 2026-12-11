@@ -40,6 +40,38 @@ fn success(output: Output) -> Value {
 }
 
 #[test]
+fn init_creates_a_formatted_offline_project_and_preserves_existing_files() {
+    let temporary = temporary();
+    let parent = temporary.path();
+    let root = parent.join("new story");
+    let output = command(parent, &["init", "new story"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checked = success(command(parent, &["check", "new story", "--format", "json"]));
+    assert_eq!(checked["diagnostics"], serde_json::json!([]));
+    assert!(command(&root, &["fmt", "--check"]).status.success());
+    assert!(root.join("resources/fonts/OFL.txt").is_file());
+    assert!(!root.join("build").exists());
+
+    write(&root, "src/main.aside", "fn main() { 42 }");
+    assert_eq!(command(&root, &["init"]).status.code(), Some(2));
+    assert_eq!(
+        fs::read_to_string(root.join("src/main.aside")).unwrap(),
+        "fn main() { 42 }"
+    );
+
+    let font = "resources/fonts/AtkinsonHyperlegible-Regular.ttf";
+    write(parent, font, "my font");
+    assert_eq!(command(parent, &["init"]).status.code(), Some(2));
+    assert_eq!(fs::read_to_string(parent.join(font)).unwrap(), "my font");
+    assert!(!parent.join("resources/fonts/OFL.txt").exists());
+    assert!(!parent.join("src/main.aside").exists());
+}
+
+#[test]
 fn project_discovery_fixes_entry_and_source_root_from_nested_directories() {
     let temporary = temporary();
     let root = temporary.path();

@@ -15,7 +15,7 @@ use std::{
 #[command(
     name = "reel",
     version,
-    about = "Check, build, export and play Aside stories"
+    about = "Create, check, build, export and play Aside stories"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -24,6 +24,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Create a playable story with a bundled font. Never overwrite existing files.
+    Init {
+        /// Create the project here, making missing directories as needed.
+        #[arg(value_name = "PROJECT_DIR", default_value = ".")]
+        project: PathBuf,
+    },
     #[command(flatten)]
     Source(SourceCommand),
     /// Play an ASB, including its embedded distribution, without recompiling.

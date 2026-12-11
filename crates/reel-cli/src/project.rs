@@ -59,7 +59,7 @@ pub fn locate_with(directory: &Path, exists: &dyn Fn(&Path) -> bool) -> io::Resu
     find_with(directory, exists).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "Reel project not found: expected src/main.aside in this directory or an ancestor",
+            "Reel project not found: expected src/main.aside here or in a parent directory. To start a project, run 'reel init'.",
         )
     })
 }

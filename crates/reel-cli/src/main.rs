@@ -1,6 +1,7 @@
 mod cleaning;
 mod commands;
 mod formatting;
+mod init;
 mod progress;
 use aside_compiler::{SourceMap, semantic::SourceModule};
 use clap::Parser;
@@ -47,6 +48,7 @@ fn run() -> io::Result<u8> {
         }
     };
     match cli.command {
+        Command::Init { project } => init::run(&project),
         Command::Source(command) => source_command(command),
         Command::Run(args) => run_package(args),
         Command::PrepareImage(args) => prepare_image_command(args),

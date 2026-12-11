@@ -1,0 +1,42 @@
+fn main() {
+    setup();
+
+    narrator("The last train leaves in one minute. A paper plane lands at my feet.");
+    let answer = choose(
+        [{ key: "open", label: "Unfold the plane" }, { key: "fly", label: "Send it back" },]
+    );
+    if answer == "open" {
+        narrator("Inside is a ticket for tomorrow, in my own handwriting.");
+    } else {
+        narrator("It sails through an open window. My sister waves from the train.");
+    }
+}
+
+fn setup() {
+    game.configure(
+        title: "The Last Train", width: 960, height: 540,
+        fonts: ["fonts/AtkinsonHyperlegible-Regular.ttf"],
+    );
+    let line = game.dialogue();
+    let choice = game.choice();
+    stage.replace(
+        stack(width: 960, height: 540, background: "#152339") {
+            text("The Last Train", x: 64, y: 56, font_size: 42, color: "#ffd596");
+            text(
+                value: bind(line.text), reveal: bind(line.reveal), x: 64, y: 160, width: 832,
+                font_size: 30, color: "#f7f3eb"
+            );
+            view(
+                || column(gap: 16) {
+                    for option in choice.options {
+                        button(
+                            option.label, width: 360, height: 56,
+                            on_click: || choice.select(option.id)
+                        );
+                    }
+                },
+                x: 64, y: 294
+            );
+        }
+    );
+}
