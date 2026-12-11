@@ -3365,6 +3365,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reel-android"
+version = "0.4.15"
+dependencies = [
+ "reel-player",
+ "tempfile",
+ "winit",
+]
+
+[[package]]
 name = "reel-audio"
 version = "0.4.15"
 dependencies = [
@@ -3548,6 +3557,7 @@ dependencies = [
  "tempfile",
  "ui-events-winit",
  "vita-native",
+ "web-time",
  "wgpu",
  "winit",
  "zune-core",

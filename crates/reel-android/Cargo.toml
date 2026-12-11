@@ -1,0 +1,19 @@
+[package]
+name = "reel-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+reel-player = { path = "../reel-player", features = ["window"] }
+winit = { version = "=0.30.13", features = ["android-native-activity"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "deny"
