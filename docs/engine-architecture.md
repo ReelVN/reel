@@ -51,11 +51,14 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 | `reel-cli` | Project creation, checking, preview, builds, exports, and the Reel language service entry point |
 | `reel-editor` | Reel API declarations and source checks shared by desktop and browser language services |
 | `reel-web` | Browser source previews, the player bridge, and the editor language service |
+| `reel-android` | Android NativeActivity entry point, app-private package installation, and player startup |
 | `reel-dev` | Repository checks, performance capture workflows, and report analysis |
 
 - **Dependency isolation**: Aside depends only on Rust foundational crates; window and GPU types stay in platform adapters. `reel-ui` emits portable frames with owned data and resource leases, and production crates enforce `unsafe_code = "forbid"`. Source runs and compiled ASB packages share the same host registration and admission checks.
 - **UI thread ownership**: The host UI thread owns the widget tree via a flat `tree_arena`; frames and presented geometry own the data they carry across threads. `reel-player::hal` defines host lifecycle and display contracts, while `reel-render`, `reel-media`, and `reel-storage` own their device contracts. `reel-player::distribution` opens the ASB, text pool, language index, and resource root for the shared session.
 - **Web preview**: `reel-web` compiles `src/main.aside` for the `web` target, running generated WGSL shaders and page-supplied assets on the shared stage/render pipeline while a Web Worker runs `aside-lsp` + `reel-editor`.
+- **Web releases** — The browser player starts compiled projects on WebGPU. It resolves the ASB and its RTP/RPK sidecars relative to the same game directory and uses the same verified package format, catalog selection and WGSL backend as desktop. The initial browser loader limits the combined transfer to 256 MiB before decompression. Closing the page cancels outstanding loads. A project-specific storage key isolates saves within an origin. Storage errors are reported to the script.
+- **Android releases** — A NativeActivity attaches the shared winit and WGPU player to the Android event loop. The platform adapter owns native handles, touches and surface suspension. Packaged game files are copied into private storage before startup. Updating them preserves the separate save directory. The entry library only exposes the ABI symbol required by the activity.
 - **Borrowed crates**: Maintained in single workspace crates with preserved licenses and provenance (UI from Masonry, text from Parley, audio mixing from Kira, syntax trees from Rowan); general-purpose algorithms use pinned crates (`taffy`, `harfrust`, `icu`, `symphonia`, `lyon`, `wgpu`).
 
 ## 3. Execution, waits, and scheduling
@@ -167,8 +170,12 @@ Project commands search the starting directory and its ancestors for `src/main.a
 | `reel export --release` | The export includes `game.asb`, `game.rtp` with the original text, and packaged resources. Regular exports go under `dist/<target>/<profile>/`. |
 | `reel export --release -t vita --runtime PATH` | The VPK and `data/<TITLE_ID>/` go under `dist/vita/<TITLE_ID>/`. Supply a compiled Vita SELF or a directory containing `eboot.bin`. |
 | `reel export --release -t vita --data-only` | Game data goes to `dist/vita/release/`. This skips the player and VPK. |
+| `reel export --release -t web` | A static site in `dist/web/release/` with the compiled game, JavaScript and WebAssembly. Serve over HTTPS or localhost. |
+| `reel export --release -t android` | An unsigned APK in `dist/android/release/` with the native player and compiled game. Sign it before installation. |
 
 Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Exporting for a different desktop OS requires `--runtime PATH` or `--data-only`. Vita VPKs require `title_id`, `title`, and `version` in `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
+
+Web and Android use the selected target for `build.target`, resource overlays and conversion. The runtime comes from the tool bundle or `--runtime PATH`. Neither target falls back to a desktop executable. `--data-only` skips the platform wrapper and exports the same compiled game files. There is no native iOS packaging step.
 
 The editor and `reel check` identify literal resource paths by the resolved host function and parameter. Missing files produce warnings at the individual paths, including each `image_skin` state and the source in `audio.queue`. Paths computed at runtime fall outside this check.
 
