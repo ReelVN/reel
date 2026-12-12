@@ -13,12 +13,12 @@ pub mod audio;
 mod dialogue_stream;
 mod input;
 mod interaction;
-use interaction::{Interaction, PreparedInteraction};
 pub use interaction::{
     ChoiceInput, ChoiceInteraction, ChoiceOption, DialogueInteraction, DialogueLine,
     DialogueLineInput, DialogueMode, HistoryGroup, HistoryInput, HistoryLine, Reveal, TextContent,
     TextInput,
 };
+use interaction::{Interaction, PreparedInteraction};
 pub mod localization;
 pub mod media;
 mod owners;
@@ -633,7 +633,15 @@ impl Session {
         let mut owned_lines = reserved_vec(lines.len())?;
         let mut current_line_ids = reserved_vec(lines.len())?;
         let retain_history = self.history_limits.max_lines != 0;
-        let mut history_lines = reserved_vec(if retain_history { lines.len() } else { 0 })?;
+        let history_count = if retain_history {
+            lines
+                .iter()
+                .filter(|line| !matches!(line.history, HistoryInput::Omit))
+                .count()
+        } else {
+            0
+        };
+        let mut history_lines = reserved_vec(history_count)?;
         for (index, line) in lines.iter().enumerate() {
             let line_id = DialogueLineId {
                 interaction_id: id,
@@ -641,21 +649,9 @@ impl Session {
             };
             let boundaries = dialogue_stream::boundaries(&line.text, &[])?;
             let content = copy_content(line)?;
-            owned_lines.push(DialogueLine {
-                id: line_id,
-                previously_read: self.read_progress.contains(line.content_id),
-                speaker_id: copy_optional_text(line.speaker_id)?,
-                speaker_name: copy_text(line.speaker_name)?,
-                content: content.clone(),
-                grapheme_boundaries: boundaries.into(),
-                revealed_count: 0,
-                advance_requested: false,
-                timing: Default::default(),
-            });
-            current_line_ids.push(line_id);
             if retain_history {
                 let history_content = match line.history {
-                    HistoryInput::Display => Some(content),
+                    HistoryInput::Display => Some(content.clone()),
                     HistoryInput::Omit => None,
                     HistoryInput::Text(text) => {
                         Some(copy_content(&DialogueLineInput { text, ..*line })?)
@@ -671,6 +667,18 @@ impl Session {
                     });
                 }
             }
+            owned_lines.push(DialogueLine {
+                id: line_id,
+                previously_read: self.read_progress.contains(line.content_id),
+                speaker_id: copy_optional_text(line.speaker_id)?,
+                speaker_name: copy_text(line.speaker_name)?,
+                content,
+                grapheme_boundaries: boundaries.into(),
+                revealed_count: 0,
+                advance_requested: false,
+                timing: Default::default(),
+            });
+            current_line_ids.push(line_id);
         }
         self.read_progress
             .ids
