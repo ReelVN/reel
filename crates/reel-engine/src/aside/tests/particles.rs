@@ -73,6 +73,8 @@ fn particle_envelope_radial_motion_prewarm_and_pause() {
                 radial_speed: 100, radial_spread: 20, damping: 2,
                 angle: 180, angle_spread: 180, spin_spread: 0,
                 size: 10, size_spread: 0,
+                opacity_curve: curve([{time: 0, value: -1}, {time: 0.25, value: 2},
+                                      {time: 0.5, value: 0.75}, {time: 1, value: 0}]),
                 size_curve: curve([{time: 0, value: 0}, {time: 0.5, value: 1}, {time: 1, value: 0}]));
             narrator("running"); active.pause();
             narrator("paused"); active.resume();
@@ -90,6 +92,9 @@ fn particle_envelope_radial_motion_prewarm_and_pause() {
         assert_eq!(emission.config.sample(frame, 128).size, 0.);
         assert_eq!(emission.config.sample(frame, 64).size, 10.);
         assert_eq!(emission.config.sample(frame, 0).size, 0.);
+        assert_eq!(emission.config.sample(frame, 128).opacity, 0.);
+        assert_eq!(emission.config.sample(frame, 96).opacity, 1.);
+        assert_eq!(emission.config.sample(frame, 64).opacity, 0.375);
         let sprites: Vec<_> = first.samples().collect();
         for axis in 0..2 {
             assert!(sprites.iter().any(|p| p.position[axis] > 20.));

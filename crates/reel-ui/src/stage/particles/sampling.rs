@@ -35,6 +35,7 @@ impl Birth {
             }
         };
         let size = self.size + (config.size_end.unwrap_or(self.size) - self.size) * progress;
+        let opacity = config.opacity[0] + (config.opacity[1] - config.opacity[0]) * progress;
         Sprite {
             position: std::array::from_fn(|axis| {
                 frame.origin[axis]
@@ -47,7 +48,10 @@ impl Birth {
                     .size_curve
                     .as_ref()
                     .map_or(1., |curve| curve.sample(progress).max(0.)),
-            opacity: config.opacity[0] + (config.opacity[1] - config.opacity[0]) * progress,
+            opacity: match &config.opacity_curve {
+                Some(curve) => (opacity * curve.sample(progress)).clamp(0., 1.),
+                None => opacity,
+            },
             rotation: self.angle + self.spin * age,
         }
     }

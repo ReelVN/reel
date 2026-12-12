@@ -14,7 +14,11 @@ aside_host::native_documentation! {
         /// A repeated emit adds a batch. Pause freezes it; stop clears it. Finite batches
         /// can finish; owner retirement cancels them. State and random sequence survive saves.
         /// `size_curve: Curve | null` multiplies the interpolated size at normalized age
-        /// 0..1; negative multipliers clamp to zero. `angle` and `angle_spread` set the
+        /// 0..1. Negative size multipliers clamp to zero. `opacity_curve: Curve | null`
+        /// multiplies the linear fade from `opacity_start` to `opacity_end` at the same
+        /// age and clamps the result to 0..1. Set both endpoints to 1 to use the curve
+        /// directly. Omit either curve to keep that channel's linear interpolation.
+        /// `angle` and `angle_spread` set the
         /// initial rotation in degrees. `radial_speed` and `radial_spread` add a uniformly
         /// sampled speed to Cartesian velocity; `direction` and `direction_spread`
         /// choose its direction in degrees (0 points right; 180 spread covers the circle).
@@ -102,6 +106,7 @@ pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
         ("direction_spread", number(180.)),
         ("damping", number(0.)),
         ("prewarm", number(0.)),
+        ("opacity_curve", Some(Const::Null)),
     ]
     .into_iter()
     .map(|(name, default)| aside_host::NativeParameter {
@@ -124,7 +129,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
                 match parameter.name.as_str() {
                     "node" => named("reel::types::ParticlesNode"),
                     "burst" => TypeHint::Int,
-                    "size_curve" => nullable(named("std::math::Curve")),
+                    "size_curve" | "opacity_curve" => nullable(named("std::math::Curve")),
                     "duration" | "size_end" => nullable(number()),
                     _ => number(),
                 },
@@ -188,6 +193,7 @@ fn configuration(args: &[Value], seed: u64) -> Result<ParticleConfig, AdapterErr
         spin: n(17)?,
         spin_spread: n(18)?,
         size_curve: None,
+        opacity_curve: None,
         angle: n(23)?,
         angle_spread: n(24)?,
         radial_speed: n(25)?,
@@ -521,15 +527,16 @@ impl SessionVm {
         budget: super::NativeBudget,
     ) -> Result<super::NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let curve = args[22];
-        let count = if curve.tag() == ValueTag::Null {
-            0
-        } else {
-            aside_std::curve_key_count(self.vm.heap(), curve)?
-        };
-        let required_work = count
-            .saturating_mul(count.max(1).ilog2() + 2)
-            .saturating_add(1);
+        // Admit both curves before allocating either one or consuming a sequence number.
+        let mut curves = [(args[22], 0_u32), (args[31], 0_u32)];
+        let mut required_work = 1_u32;
+        for (curve, count) in &mut curves {
+            if curve.tag() != ValueTag::Null {
+                *count = aside_std::curve_key_count(self.vm.heap(), *curve)?;
+                let work = count.saturating_mul((*count).max(1).ilog2() + 2);
+                required_work = required_work.saturating_add(work);
+            }
+        }
         if budget.with_minimum(required_work) < required_work {
             return Ok(super::NativeDispatch::BudgetYield {
                 work: 0,
@@ -597,7 +604,13 @@ impl SessionVm {
                 "emission duration exceeds representable range",
             ));
         }
-        if count != 0 {
+        for ((curve, count), destination) in curves
+            .into_iter()
+            .zip([&mut config.size_curve, &mut config.opacity_curve])
+        {
+            if count == 0 {
+                continue;
+            }
             let pool = self.particles.pool(self.vm.heap());
             let mut ticket = pool
                 .reserve(ParticleCurve::bytes(count as usize))
@@ -611,7 +624,7 @@ impl SessionVm {
             for index in 0..count {
                 keys.push(aside_std::curve_key(self.vm.heap(), curve, index)?);
             }
-            config.size_curve = Some(ParticleCurve::new(keys, ticket));
+            *destination = Some(ParticleCurve::new(keys, ticket));
         }
         let completion = duration.map(|duration| Completion::new(&config, duration));
         // Capture current effective dimensions, including scope overrides and

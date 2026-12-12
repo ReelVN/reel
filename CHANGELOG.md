@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Give each particle its own fade-in, hold and fade-out with the optional `opacity_curve` on `emit`. Rebuild projects using `emit` with the matching CLI and player.
 - Mix poses with `blend_pose`, add secondary motion with `spring`, and scale or offset a shared numeric channel with read-only `bind(value, scale: ..., offset: ...)`. Saves preserve the mix, follower velocity and playback order. Use the matching compiler and runtime for transformed bindings.
 - Read the current audio peak with `Playback.level()` for voice-driven animation. Silent, paused and unsupported playback returns zero.
 - Long keyframe tracks now seek directly to the active segment. Partly visible portrait meshes reserve temporary space only for the rows that may be visible.

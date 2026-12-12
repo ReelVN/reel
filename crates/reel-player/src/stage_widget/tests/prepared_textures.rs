@@ -87,6 +87,7 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
                     size_spread: 0.,
                     size_end: None,
                     size_curve: None,
+                    opacity_curve: None,
                     angle: 0.,
                     angle_spread: 0.,
                     radial_speed: 0.,
