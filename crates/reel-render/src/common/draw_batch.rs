@@ -174,27 +174,31 @@ pub(crate) struct UploadRange {
     pub vertices: Range<usize>,
     pub indices: Range<usize>,
 }
-impl Layout {
-    /// Adjacent dirty segments become one transfer range, independent of draw
-    /// state boundaries. Byte alignment is applied after this common planning.
-    pub fn ranges<'a, T>(
+impl<T> Batch<T> {
+    /// Adjacent dirty segments become one transfer range. A missing or
+    /// incompatible layout makes the whole batch a single dirty range.
+    pub fn upload_ranges<'a>(
         &'a self,
-        batch: &'a Batch<T>,
+        previous: Option<&'a Layout>,
     ) -> impl Iterator<Item = UploadRange> + Clone + 'a {
+        let previous = previous.filter(|layout| layout.compatible(self));
+        let unchanged = move |index: usize| {
+            previous.is_some_and(|layout| layout.matches(index, self.segments[index].key))
+        };
         let (mut next, mut vertex, mut index) = (0, 0, 0);
         std::iter::from_fn(move || {
-            while next < batch.segments.len() {
-                let segment = &batch.segments[next];
-                if self.matches(next, segment.key) {
+            while next < self.segments.len() {
+                let segment = &self.segments[next];
+                if unchanged(next) {
                     vertex += segment.key.vertices;
                     index += segment.key.indices;
                     next += 1;
                     continue;
                 }
                 let (start, first_vertex, first_index) = (next, vertex, index);
-                while next < batch.segments.len() && !self.matches(next, batch.segments[next].key) {
-                    vertex += batch.segments[next].key.vertices;
-                    index += batch.segments[next].key.indices;
+                while next < self.segments.len() && !unchanged(next) {
+                    vertex += self.segments[next].key.vertices;
+                    index += self.segments[next].key.indices;
                     next += 1;
                 }
                 return Some(UploadRange {
@@ -206,6 +210,9 @@ impl Layout {
             None
         })
     }
+}
+
+impl Layout {
     pub fn bytes(&self) -> u64 {
         self.ticket.bytes()
     }
@@ -407,13 +414,13 @@ mod tests {
         let mut layout = None;
         let _local = Layout::record(&mut layout, &initial, &shared, &local).unwrap();
         let layout = layout.unwrap();
-        assert_eq!(layout.ranges(&initial).count(), 0);
+        assert_eq!(initial.upload_ranges(Some(&layout)).count(), 0);
         let changed = make([1, 6, 7, 4, 8]);
         assert_eq!(changed.entries.len(), 1);
         assert_eq!(changed.entries[0].range, 0..15);
         assert!(layout.compatible(&changed));
         assert_eq!(
-            layout.ranges(&changed).collect::<Vec<_>>(),
+            changed.upload_ranges(Some(&layout)).collect::<Vec<_>>(),
             vec![
                 UploadRange {
                     segments: 1..3,
@@ -430,7 +437,7 @@ mod tests {
         let middle = changed.materialize_range(1..3).unwrap();
         assert_eq!(middle.indices, [0, 1, 2, 4, 5, 6]);
         let packed = changed
-            .view(layout.ranges(&changed).next().unwrap())
+            .view(changed.upload_ranges(Some(&layout)).next().unwrap())
             .pack(|_| Ok(()))
             .unwrap();
         assert_eq!(
