@@ -34,6 +34,13 @@ impl StageBinding {
         // the whole batch before publishing its stage properties.
         let mut first_update = None;
         let mut remaining_updates = Vec::new();
+        let mut queue_update = |update| {
+            if first_update.is_none() {
+                first_update = Some(update);
+            } else {
+                remaining_updates.push(update);
+            }
+        };
         for id in nodes {
             #[cfg(test)]
             {
@@ -55,7 +62,6 @@ impl StageBinding {
             let mut selected_skin = None;
             if version == binding.fields_version
                 && !binding.projection_dirty
-                && !warp::pose_changed(heap, binding.warp_source.as_deref())?
                 && !matches!(node.kind, NodeKind::ScrollBar(_))
                 && !super::super::effects::changed(heap, binding.effect_source)?
                 && !mask_changed(heap, binding.mask_source)?
@@ -66,20 +72,51 @@ impl StageBinding {
                     .transpose()?
                     .unwrap_or(false)
             {
-                let Some(skin) = binding.image_skin else {
-                    continue;
-                };
-                let fallback = heap
-                    .table_entry(fields, appearance::ImageField::SourceRect.index() as u32)?
-                    .1;
-                let selection = image_skin::select(heap, heap.import_handle(skin)?, fallback)?;
-                if binding.text_source == Some(heap.handle(selection.0)?)
-                    && let NodeKind::Image { source_rect, .. } = &node.kind
-                    && *source_rect == read_source_rect(heap, selection.1)?
-                {
-                    continue;
+                if warp::pose_changed(heap, binding.warp_source.as_deref())? {
+                    // A shared pose changes independently of the image fields.
+                    // Reuse the validated fit and properties unless a skin can
+                    // also switch the source. Publish with the rest of the batch.
+                    let mut kind = node.kind.clone();
+                    if binding.image_skin.is_none()
+                        && let Some(asset) = binding.text_source
+                        && let NodeKind::Image { warp, .. } = &mut kind
+                    {
+                        let table = heap.table_read(fields)?;
+                        let (updated, stamp) = warp::project(
+                            heap,
+                            table.value(appearance::ImageField::Warp.index() as u32)?,
+                            table.value(appearance::ImageField::WarpWeight.index() as u32)?,
+                            true,
+                            warp.as_ref().zip(binding.warp_source.as_deref()),
+                        )?;
+                        *warp = updated;
+                        queue_update((
+                            id,
+                            kind,
+                            node.props.clone(),
+                            version,
+                            binding.mask_source,
+                            binding.effect_source,
+                            Some((asset, None, stamp)),
+                        ));
+                        continue;
+                    }
+                } else {
+                    let Some(skin) = binding.image_skin else {
+                        continue;
+                    };
+                    let fallback = heap
+                        .table_entry(fields, appearance::ImageField::SourceRect.index() as u32)?
+                        .1;
+                    let selection = image_skin::select(heap, heap.import_handle(skin)?, fallback)?;
+                    if binding.text_source == Some(heap.handle(selection.0)?)
+                        && let NodeKind::Image { source_rect, .. } = &node.kind
+                        && *source_rect == read_source_rect(heap, selection.1)?
+                    {
+                        continue;
+                    }
+                    selected_skin = Some(selection);
                 }
-                selected_skin = Some(selection);
             }
             let mut projected_image = None;
             let (mut kind, offset) = match &node.kind {
@@ -349,7 +386,7 @@ impl StageBinding {
             } else {
                 version
             };
-            let update = (
+            queue_update((
                 id,
                 kind,
                 props,
@@ -357,12 +394,7 @@ impl StageBinding {
                 mask_source,
                 effect_source,
                 projected_image,
-            );
-            if first_update.is_none() {
-                first_update = Some(update);
-            } else {
-                remaining_updates.push(update);
-            }
+            ));
         }
         for (id, kind, props, version, mask_source, effect_source, projected_image) in
             first_update.into_iter().chain(remaining_updates)

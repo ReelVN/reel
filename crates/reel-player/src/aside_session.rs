@@ -6,7 +6,7 @@ use reel_engine::aside::{
 };
 use reel_engine::{InteractionId, InteractionView, Session};
 use reel_ui::{
-    bridge::PresentationBridge,
+    bridge::{CandidateKey, PresentationBridge},
     core::{Handled, PointerEvent, WidgetId},
 };
 
@@ -91,6 +91,7 @@ pub struct AsideSessionUi {
     transitions: crate::transitions::Transitions,
     authored_stage_revision: u64,
     restore_retried_collection: bool,
+    last_accepted_frame: Option<CandidateKey>,
 }
 
 impl AsideSessionUi {
@@ -332,6 +333,7 @@ impl AsideSessionUi {
             transitions: Default::default(),
             authored_stage_revision: 0,
             restore_retried_collection: false,
+            last_accepted_frame: None,
         })
     }
     pub fn with_media(
@@ -597,7 +599,10 @@ impl AsideSessionUi {
     ) -> Result<(), Error> {
         self.transitions
             .accepted_projection(&mut self.vm, &frame.transitions, accepted_time)?;
-        if self.state == StoryState::Running && frame.current {
+        if self.state == StoryState::Running
+            && frame.current
+            && self.last_accepted_frame.as_ref() != Some(&frame.key)
+        {
             if let Some(identity) = &frame.identity
                 && let Some(geometry) = &frame.geometry
             {
@@ -605,6 +610,7 @@ impl AsideSessionUi {
             }
             self.vm
                 .accept_presentation(self.ui.session(), frame.stamp.presentation_request)?;
+            self.last_accepted_frame = Some(frame.key());
         }
         let events = self.ui.take_events();
         self.accept_events(events)

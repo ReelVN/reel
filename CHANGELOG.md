@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Use `stage.frame_sample()` to measure accepted frames over logical time. Sampling leaves the draw schedule unchanged, even when no script is waiting for a frame.
+
 - Drive multiple portrait layers from a shared model with `motion` and `keyframes`. Images can mix up to eight named displacement fields. Use `warp_field` to sample each field once. Added `spring_out` and `step_end` easing, plus logical save support for model field bindings and motion tracks.
 
 - Animate a fitted image with a regular displacement grid (`warp`) and a signed `warp_weight` tween. Desktop and Vita use the same geometry and texture coordinates. Rebuild ASB files with the matching CLI before updating the player.

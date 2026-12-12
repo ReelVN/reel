@@ -290,6 +290,22 @@ impl Mix {
     }
 
     fn blend(&self, weights: &[f32; MAX_SHAPES]) -> Arc<[Offset]> {
+        if let [first, second] = self.channels.as_slice() {
+            // Both channels have the validated grid length. Collect the exact
+            // zip directly into the shared slice, clamping only the final sum.
+            let blend_axis = |a: f32, b: f32| {
+                let mut value = 0.0_f32;
+                value += a * weights[0];
+                value += b * weights[1];
+                value.clamp(-2., 2.)
+            };
+            return first
+                .offsets
+                .iter()
+                .zip(&second.offsets)
+                .map(|(a, b)| [blend_axis(a[0], b[0]), blend_axis(a[1], b[1])])
+                .collect();
+        }
         let mut result = vec![[0.; 2]; self.channels[0].offsets.len()];
         for (&strength, channel) in weights.iter().zip(&self.channels) {
             if strength == 0. {

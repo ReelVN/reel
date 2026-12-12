@@ -103,6 +103,8 @@ Input must match the latest accepted frame. Layout and drawing produce an immuta
 2. **Accept**. Once the frame is accepted, input routing, hit testing, and modal eligibility switch to its geometry together.
 3. **Reject or invalidate**. If preparation or submission fails, the previous frame stays active. `SurfaceEpoch` and device generations identify stale candidates after resize, exposure, or device loss.
 
+The stage can sample the running session's accepted frame count and logical time without requesting a frame. Count each accepted, fully prepared projection once, independently of presentation waits. The sample measures submission progress and does not track display refreshes.
+
 Pointer capture belongs to a gesture and a node. It ends when the node is hidden, disabled, or retired, when focus is lost, or when the modal scope changes. Keyboard and gamepad inputs map to named actions. Each input advances the story at most once. `GamepadConfirm` and `GamepadBack` map to Circle and Cross on Vita and to South and East elsewhere.
 
 Glyph preparation separates CPU deduplication and rasterization from atlas allocation and ordered GPU uploads. Screenshots use a dedicated offscreen target within the shared device budget. The player rejects a capture if a feedback subtree could reveal excluded pixels from its current or previous output.

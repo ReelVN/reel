@@ -1064,6 +1064,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         ),
         ("activity::await", vec![parameter("activity", None)], true),
         ("clock::next", vec![parameter("clock", None)], true),
+        ("stage::frame_sample", vec![], false),
         (
             "stage::presented",
             vec![parameter("owner", Some(bc::Const::Null))],

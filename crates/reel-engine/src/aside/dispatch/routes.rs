@@ -187,6 +187,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::when" => When,
         "reel::when::evaluate" => EvaluateWhen,
         "reel::completion"
+        | "reel::stage::frame_sample"
         | "reel::stage::presented"
         | "reel::spawn"
         | "reel::scope::spawn"

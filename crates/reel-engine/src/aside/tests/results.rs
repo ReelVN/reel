@@ -23,6 +23,32 @@ fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
 }
 
 #[test]
+fn sampling_counts_accepted_frames_without_requesting_a_draw() {
+    let code = r#"fn opening() {
+        let (before, start) = stage.frame_sample();
+        stage.replace(button("sample", on_click: || {
+            let (after, end) = stage.frame_sample();
+            if before != 0 || after != 2 || end < start { throw "wrong sample"; }
+            stage.replace(text("counted"));
+        }));
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = prepared(code, encoded);
+        drive(&mut vm, &mut session, true);
+        assert!(vm.accept_presentation(&session, 1).is_err());
+        vm.accept_presentation(&session, 0).unwrap();
+        vm.accept_presentation(&session, 0).unwrap();
+        click(&mut vm, &mut session, "sample");
+        assert_eq!(vm.presentation_request(), 0);
+        assert!(
+            vm.stage()
+                .nodes()
+                .any(|n| n.kind == NodeKind::Text("counted".into()))
+        );
+    }
+}
+
+#[test]
 fn presentation_requests_settle_before_late_waits_and_follow_owner_cancellation() {
     let code = r#"fn opening() {
         let root = column { text("waiting"); };
