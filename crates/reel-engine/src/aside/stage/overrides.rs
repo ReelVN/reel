@@ -244,6 +244,16 @@ impl StageBinding {
             property.index(),
         )?)
     }
+    pub(in crate::aside) fn motion_target(
+        &self,
+        heap: &Heap,
+        target: Value,
+    ) -> Result<(), AdapterError> {
+        if heap.is_model_table(target)? {
+            return Ok(());
+        }
+        self.animation_target(heap, target)
+    }
     pub(in crate::aside) fn animation_target(
         &self,
         heap: &Heap,

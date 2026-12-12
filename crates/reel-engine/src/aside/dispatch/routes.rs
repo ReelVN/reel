@@ -67,6 +67,7 @@ pub(in crate::aside) enum Kind {
     ScopeAdd,
     ActionStart,
     ActionConstruct,
+    WarpField,
     Emit,
     ClockNext,
     ActivityControl,
@@ -203,6 +204,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::model" => Model,
         "reel::game::configure" => GameConfigure,
         "reel::sequence" | "reel::parallel" => ActionCompose,
+        "reel::warp_field" => WarpField,
         "reel::scope" | "reel::reading" | "reel::stage::show" => Scope,
         "reel::scope::cancel" => ScopeCancel,
         "reel::scope::finish" => ScopeFinish,
@@ -213,7 +215,9 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::override::remove" => OverrideRemove,
         "reel::scope::add" => ScopeAdd,
         "reel::action::run" | "reel::clock" | "reel::wait" => ActionStart,
-        "reel::tween" | "reel::repeat" | "reel::delay" => ActionConstruct,
+        "reel::tween" | "reel::motion" | "reel::keyframes" | "reel::repeat" | "reel::delay" => {
+            ActionConstruct
+        }
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,
         "reel::activity::pause"

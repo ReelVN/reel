@@ -422,8 +422,14 @@ impl SessionVm {
                     Ok(NativeDispatch::Decoding { work })
                 }
             }
+            WarpField => {
+                stage::warp::sample_field(&mut self.vm, ticket)?;
+                self.issued = None;
+                Ok(NativeDispatch::Ready { work: 1 })
+            }
             ActionConstruct => {
                 let mut args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut work = 1;
                 if symbol == "reel::tween" {
                     // The activity builder consumes all animation endpoints before 'from'.
                     let last = args.len() - 1;
@@ -431,6 +437,17 @@ impl SessionVm {
                 }
                 let value = match symbol {
                     "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
+                    "reel::motion" | "reel::keyframes" => {
+                        let (description, cost) = activity::action::motion::build(
+                            self.vm.heap_mut(),
+                            &self.stage,
+                            &args,
+                            symbol == "reel::keyframes",
+                            self.read_limit,
+                        )?;
+                        work = cost;
+                        description
+                    }
                     "reel::tween" => activity::action::tween(
                         self.vm.heap_mut(),
                         &self.stage,
@@ -447,7 +464,7 @@ impl SessionVm {
                     .mark(self.vm.heap_mut(), value, "reel::types::Action")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
+                Ok(NativeDispatch::Ready { work })
             }
             Emit => self.dispatch_emit(ticket, budget),
             ClockNext => {

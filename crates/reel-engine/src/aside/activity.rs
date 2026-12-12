@@ -25,6 +25,22 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     api.refine("reel::delay", action.clone(), &[("seconds", number())]);
+    let motion_target = TypeHint::Union(vec![TypeHint::Table, named("reel::types::Node")]);
+    api.refine(
+        "reel::motion",
+        action.clone(),
+        &[
+            ("target", motion_target.clone()),
+            ("to", TypeHint::Table),
+            ("duration", number()),
+            ("from", aside_host::source::nullable(TypeHint::Table)),
+        ],
+    );
+    api.refine(
+        "reel::keyframes",
+        action.clone(),
+        &[("target", motion_target), ("frames", TypeHint::Array)],
+    );
     let launch = [
         (
             "owner",
@@ -155,6 +171,41 @@ aside_host::native_documentation! {
         /// `from` can supply starting values. Omitted properties remain unchanged.
         /// Easing accepts a named curve or `std::math::curve` value. `run` starts the action.
         "reel::tween";
+        /// Animate named numeric fields of a model table or animatable node properties.
+        /// Only the fields in `to` are claimed. Omitted starts use their values at activation.
+        /// Use a pose with at most 64 fields, names of at most 64 bytes and up to 16
+        /// endpoints per action. Easing follows tween, including "spring_out" for
+        /// damped overshoot and "step_end" for a held value. Keep overshoot within
+        /// the target's accepted range. Run with the owning node to retire the motion with it.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({lean: 0.0, breath: 0.0});
+        ///     let actor = stack(x: bind(pose.lean));
+        ///     stage.replace(actor);
+        ///     motion(pose, {lean: 8}, duration: 0.4, easing: "spring_out").run(owner: actor);
+        /// }
+        /// ```
+        "reel::motion";
+        /// Create a reusable timeline from (seconds, values) pairs. Start at zero,
+        /// use strictly increasing times and include the same numeric fields at every key.
+        /// A third tuple element overrides the easing for the segment entering that key.
+        /// A clip accepts 2..64 keys and up to 256 field values. Combine independent
+        /// tracks with parallel and loop clips with repeat. The starting key is reapplied
+        /// on every iteration. The input array may be reused after construction.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({breath: 0.0});
+        ///     let body = stack(y: bind(pose.breath));
+        ///     stage.replace(body);
+        ///     let idle = keyframes(pose, [
+        ///         (0, {breath: 0}), (1.8, {breath: -2}), (4, {breath: 0})
+        ///     ], easing: "sine_in_out");
+        ///     repeat(idle, times: 2).run(owner: body);
+        /// }
+        /// ```
+        "reel::keyframes";
         /// Describe a wait of nonnegative seconds. Compose it with `sequence` or
         /// `parallel`, then start it with `run`.
         "reel::delay";

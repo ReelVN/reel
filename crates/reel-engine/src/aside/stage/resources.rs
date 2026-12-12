@@ -112,13 +112,14 @@ impl LogicalReferences for SceneCapture<'_> {
         &self,
         heap: &Heap,
         property: PropertyId,
-    ) -> Result<Option<&'static str>, TypedDataError> {
-        let Ok(id) = self.stage.id(heap, property.host) else {
-            return Ok(crate::aside::activity::Activities::resource_property_name(
-                heap, property,
-            )?);
-        };
-        Ok(names(self.stage.handles[&id].shape).nth(property.field as usize))
+    ) -> Result<Option<Cow<'static, str>>, TypedDataError> {
+        if let Some(name) = self.stage.resource_property_name(heap, property)? {
+            return Ok(Some(name));
+        }
+        Ok(
+            crate::aside::activity::Activities::resource_property_name(heap, property)?
+                .map(Cow::Borrowed),
+        )
     }
     fn capture(
         &self,
@@ -276,20 +277,14 @@ impl LogicalReferences for SceneCapture<'_> {
 impl LogicalReferences for SceneRestore<'_> {
     fn property_index(&self, heap: &Heap, value: Value, name: &str) -> Result<u32, TypedDataError> {
         let stage = self.stage.borrow();
-        if stage.id(heap, value).is_err() {
+        if !heap.is_model_table(value)? && stage.id(heap, value).is_err() {
             return match name {
                 "ticks" => Ok(0),
                 "elapsed" => Ok(1),
                 _ => Err(TypedDataError::Contract("unknown activity property")),
             };
         }
-        let id = stage.id(heap, value)?;
-        names(stage.handles[&id].shape)
-            .position(|n| n == name)
-            .map(|i| i as u32)
-            .ok_or(TypedDataError::Contract(
-                "binding source native property was removed",
-            ))
+        Ok(stage.resource_property_index(heap, value, name)?)
     }
     fn capture(&self, _: &Heap, _: Value) -> Option<Result<LogicalReference, TypedDataError>> {
         None
@@ -469,10 +464,10 @@ impl LogicalReferences for SceneRestore<'_> {
         if *cursor == 0 {
             let shape = stage.handles[&id].shape;
             let fields = heap.host_fields(value)?;
-            let (mut kind, input) = if shape == shape::Shape::Input {
+            let ((mut kind, warp_source), input) = if shape == shape::Shape::Input {
                 let (kind, declaration) = input::prepare(heap, fields)?;
                 (
-                    kind,
+                    (kind, None),
                     Some(input::initialize(heap, value, fields, declaration)?),
                 )
             } else {
@@ -516,7 +511,7 @@ impl LogicalReferences for SceneRestore<'_> {
                 })
                 .transpose()?;
             binding.image_skin = image_skin::binding(heap, shape, fields)?;
-            binding.warp_source = warp::initial_stamp(heap, &kind, fields)?;
+            binding.warp_source = warp_source;
             binding.text_source = if binding.image_skin.is_none()
                 && matches!(
                     shape,
@@ -560,11 +555,24 @@ impl StageBinding {
         &self,
         heap: &Heap,
         property: PropertyId,
-    ) -> Result<Option<&'static str>, AdapterError> {
+    ) -> Result<Option<Cow<'static, str>>, AdapterError> {
+        if heap.is_model_table(property.host)? {
+            let position = heap.model_position(property)?;
+            let key = heap.table_entry(property.host, position)?.0;
+            if !heap
+                .info(key)
+                .is_ok_and(|info| info.kind == ObjectKind::String)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(Cow::Owned(text::read_string(heap, key, 256)?)));
+        }
         let Ok(id) = self.id(heap, property.host) else {
             return Ok(None);
         };
-        Ok(names(self.handles[&id].shape).nth(property.field as usize))
+        Ok(names(self.handles[&id].shape)
+            .nth(property.field as usize)
+            .map(Cow::Borrowed))
     }
     pub(in crate::aside) fn resource_property_index(
         &self,
@@ -572,6 +580,20 @@ impl StageBinding {
         value: Value,
         name: &str,
     ) -> Result<u32, AdapterError> {
+        if heap.is_model_table(value)? {
+            let table = heap.table_read(value)?;
+            for position in 0..table.len() {
+                let (key, _) = table.entry(position)?;
+                if heap
+                    .info(key)
+                    .is_ok_and(|info| info.kind == ObjectKind::String)
+                    && text::matches_string(heap, key, name, 256)?
+                {
+                    return Ok(heap.model_field(value, position)?);
+                }
+            }
+            return Err(AdapterError::Input("unknown model field"));
+        }
         let id = self.id(heap, value)?;
         names(self.handles[&id].shape)
             .position(|p| p == name)

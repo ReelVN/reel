@@ -55,6 +55,7 @@ impl StageBinding {
             let mut selected_skin = None;
             if version == binding.fields_version
                 && !binding.projection_dirty
+                && !warp::pose_changed(heap, binding.warp_source.as_deref())?
                 && !matches!(node.kind, NodeKind::ScrollBar(_))
                 && !super::super::effects::changed(heap, binding.effect_source)?
                 && !mask_changed(heap, binding.mask_source)?
@@ -291,7 +292,7 @@ impl StageBinding {
                         table.value(15)?,
                         table.value(16)?,
                         slice.is_none() && repeat == [false; 2] && corners.is_none(),
-                        warp.as_ref().zip(binding.warp_source.as_deref().copied()),
+                        warp.as_ref().zip(binding.warp_source.as_deref()),
                     )?;
                     projected_image = Some((asset_handle, skin_handle, warp_source));
                     (
@@ -380,6 +381,8 @@ impl StageBinding {
             }
             if let Some((asset, skin, warp_source)) = projected_image {
                 binding.text_source = Some(asset);
+                self.projection_index.invalid |=
+                    warp::pose(binding.warp_source.as_deref()) != warp::pose(warp_source.as_ref());
                 match (&mut binding.warp_source, warp_source) {
                     (Some(old), Some(new)) => **old = new,
                     (None, Some(new)) => binding.warp_source = Some(Box::new(new)),

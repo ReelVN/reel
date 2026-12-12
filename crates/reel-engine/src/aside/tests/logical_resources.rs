@@ -5,6 +5,7 @@ use aside_vm::typed_data::{Registry, RegistryInitCursor};
 use std::sync::Arc;
 
 mod feedback;
+mod motion;
 mod random;
 mod weather;
 

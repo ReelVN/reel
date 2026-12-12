@@ -245,7 +245,6 @@ impl Activities {
             value
         };
         let target = payload(heap, action, TARGET)?;
-        let fields = heap.host_fields(target)?;
         let tracks = get(heap, leaf, Slot::Tracks)?;
         for i in (0..heap.sequence_len(tracks)?).step_by(Track::LEN) {
             let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
@@ -256,16 +255,12 @@ impl Activities {
             } else {
                 start * (1. - t) + end * t
             });
-            let (_, old) = heap.table_entry(fields, field)?;
-            if !value.same_bits(old) {
-                heap.write_host_property(
-                    PropertyId {
-                        host: target,
-                        field,
-                    },
-                    value,
-                    false,
-                )?;
+            let property = PropertyId {
+                host: target,
+                field,
+            };
+            if !value.same_bits(heap.host_property(property)?) {
+                heap.write_host_property(property, value, false)?;
             }
         }
         Ok(())
@@ -383,7 +378,6 @@ impl Activities {
             return self.start_leaf(heap, current, time, forcing);
         }
         let target = payload(heap, action, TARGET)?;
-        let fields = heap.host_fields(target)?;
         let tracks = get(heap, current, Slot::Tracks)?;
         let goals = payload(heap, action, GOALS)?;
         // Check this segment before stopping any other producer. Future segments
@@ -396,7 +390,10 @@ impl Activities {
             let start = if present(explicit) {
                 explicit
             } else {
-                heap.table_entry(fields, field)?.1
+                heap.host_property(PropertyId {
+                    host: target,
+                    field,
+                })?
             };
             if stage::number(start).is_err()
                 || present(explicit)
@@ -462,7 +459,10 @@ impl Activities {
             let start = stage::number(if present(explicit) {
                 explicit
             } else {
-                heap.table_entry(fields, field)?.1
+                heap.host_property(PropertyId {
+                    host: target,
+                    field,
+                })?
             })?;
             heap.set_field(tracks, i + Track::Start as u32, Value::float(start))?;
             heap.set_field(
@@ -700,9 +700,20 @@ impl Activities {
         if kind(heap, current)? != Kind::Tween {
             return Ok(());
         }
-        let target = payload(heap, get(heap, current, Slot::Action)?, TARGET)?;
-        if heap.host_fields(target).is_err() {
+        let action = get(heap, current, Slot::Action)?;
+        let target = payload(heap, action, TARGET)?;
+        if heap.property_fields(target).is_err() {
             return self.begin_cleanup(heap, activity, State::Cancelled, None);
+        }
+        // Check inactive segments as well. Clearing and repopulating a model
+        // may reuse field numbers, but it never revives the old references.
+        if heap.is_model_table(target)? {
+            let goals = payload(heap, action, GOALS)?;
+            for i in (0..heap.sequence_len(goals)?).step_by(action::GOAL_LEN) {
+                if heap.property_ref(heap.sequence_get(goals, i)?).is_err() {
+                    return self.begin_cleanup(heap, activity, State::Cancelled, None);
+                }
+            }
         }
         if phase(heap, current)? == Phase::Active {
             let tracks = get(heap, current, Slot::Tracks)?;

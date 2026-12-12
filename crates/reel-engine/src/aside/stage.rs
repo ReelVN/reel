@@ -33,6 +33,21 @@ aside_host::native_documentation! {
         /// Create an image node from an asset path or captured image bytes. Fit, slicing,
         /// repetition and corner colors configure its common image presentation.
         "reel::image";
+        /// Bake a displacement field once in row-major order. The sampler receives
+        /// normalized coordinates between 0 and 1, including both edges, and returns
+        /// a pair of signed offsets in units of width and height. Use 1..32 cells
+        /// per axis. Reuse this array across poses, characters and animation frames.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({sway: 0.0});
+        ///     let sway = warp_field(3, 4, |u, v| (v * v * 0.04, 0));
+        ///     let hair = image("hair.png", warp: (3, 4, {sway}, pose));
+        ///     stage.replace(hair);
+        ///     motion(pose, {sway: 0.8}, easing: "spring_out").run(owner: hair);
+        /// }
+        /// ```
+        "reel::warp_field";
         /// Lay out children horizontally with common gap, padding and alignment.
         "reel::row";
         /// Lay out children vertically with common gap, padding and alignment.
@@ -151,7 +166,7 @@ pub(super) mod scrollbar;
 pub(super) mod shape;
 pub(super) mod source;
 pub(super) mod text_input;
-mod warp;
+pub(super) mod warp;
 
 /// Specific numeric fields share one registration and dispatch order.
 pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_host::Property]); 8]
@@ -767,9 +782,9 @@ impl StageBinding {
         };
         let shape = shape::Shape::from_symbol(symbol);
         let appearance_origin = origin.as_deref().map(Arc::from);
-        let (mut kind, input_declaration) = if shape == shape::Shape::Input {
+        let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
-            (kind, Some(declaration))
+            ((kind, None), Some(declaration))
         } else {
             (shape.project(heap, fields, origin, read_limit)?, None)
         };
@@ -787,7 +802,6 @@ impl StageBinding {
             },
         )?;
         let image_skin = image_skin::binding(heap, shape, fields)?;
-        let warp_source = warp::initial_stamp(heap, &kind, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
         let mask_source = mask_handle(heap, fields, prefix.len(), Value::NULL)?;

@@ -133,9 +133,10 @@ impl Shape {
         fields: Value,
         origin: Option<String>,
         limit: usize,
-    ) -> Result<NodeKind, AdapterError> {
+    ) -> Result<(NodeKind, Option<Box<warp::Stamp>>), AdapterError> {
         let get = |index| Ok::<_, HeapError>(heap.table_entry(fields, index)?.1);
-        Ok(match self {
+        let mut source_stamp = None;
+        let kind = match self {
             Self::Text => NodeKind::Text(super::super::rich_text::read(heap, get(0)?, limit)?),
             Self::TextInput | Self::TextArea => {
                 text_input::kind(heap, fields, limit, self == Self::TextArea)?
@@ -164,13 +165,14 @@ impl Shape {
                 let slice = read_slice(heap, get(2)?)?;
                 let repeat = read_image_repeat(heap, get(4)?, get(2)?)?;
                 let corners = property_values::image_corners(heap, get(14)?, slice, repeat, None)?;
-                let (warp, _) = warp::project(
+                let (warp, stamp) = warp::project(
                     heap,
                     get(15)?,
                     get(16)?,
                     slice.is_none() && repeat == [false; 2] && corners.is_none(),
                     None,
                 )?;
+                source_stamp = stamp.map(Box::new);
                 NodeKind::Image {
                     source: if self == Self::Video {
                         let source = text::read_string(heap, get(0)?, limit)?;
@@ -227,7 +229,8 @@ impl Shape {
             Self::TabBar => super::super::pages::tab_kind(heap, fields, limit)?,
             Self::Cursor => NodeKind::Cursor,
             Self::VirtualList => unreachable!("virtual list projects its VM-owned state"),
-        })
+        };
+        Ok((kind, source_stamp))
     }
     pub(super) fn validator(self) -> &'static aside_vm::HostPropertyValidator {
         macro_rules! descriptor {

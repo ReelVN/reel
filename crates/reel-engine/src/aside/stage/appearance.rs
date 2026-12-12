@@ -32,10 +32,14 @@ fn corners() -> TypeHint {
     nullable(TypeHint::Tuple(vec![TypeHint::Tuple(vec![number(); 2]); 4]))
 }
 fn warp() -> TypeHint {
-    nullable(TypeHint::Tuple(vec![
-        TypeHint::Int,
-        TypeHint::Int,
-        TypeHint::Array,
+    nullable(TypeHint::Union(vec![
+        TypeHint::Tuple(vec![TypeHint::Int, TypeHint::Int, TypeHint::Array]),
+        TypeHint::Tuple(vec![
+            TypeHint::Int,
+            TypeHint::Int,
+            TypeHint::Table,
+            TypeHint::Table,
+        ]),
     ]))
 }
 fn colors() -> TypeHint {
@@ -141,6 +145,13 @@ pub(in crate::aside) enum ImageField {
     /// Supply (columns + 1) * (rows + 1) pairs (dx, dy) in row-major order from the
     /// top left. Offsets range from -2 to 2 in units of the fitted width and height.
     /// Assign a new grid to change the shape. To animate it, tween warp_weight.
+    /// For independent motions, use (columns, rows, shapes, pose). Each of up to
+    /// eight named shapes supplies its own offset array. The matching numeric
+    /// field on a shared model table (up to 64 fields) controls that shape.
+    /// Missing fields contribute zero. Each field clamps to -1..1 and summed
+    /// offsets clamp to -2..2 before the overall warp_weight is applied.
+    /// Replace the grid to edit its shape data. Use motion or keyframes on the
+    /// pose to animate several layers without rebuilding arrays in script.
     /// Use ordinary fit on a whole image or prepared texture, without corners, slice
     /// or repeat. Layout, pointer input and the content clip keep the original box.
     ///
@@ -150,6 +161,19 @@ pub(in crate::aside) enum ImageField {
     ///                      warp_weight: 0);
     ///     hair.warp_weight = 0.5;
     ///     stage.replace(hair);
+    /// }
+    /// ```
+    ///
+    /// ```aside
+    /// fn main() {
+    ///     let pose = model({sway: 0.0, lift: 0.0});
+    ///     let shapes = {
+    ///         sway: [(0, 0), (0, 0), (0.08, 0), (0.08, 0)],
+    ///         lift: [(0, 0), (0, 0), (0, -0.03), (0, -0.01)]
+    ///     };
+    ///     let hair = image("hair.png", warp: (1, 1, shapes, pose));
+    ///     stage.replace(hair);
+    ///     motion(pose, {sway: 0.5, lift: 0.3}).run(owner: hair);
     /// }
     /// ```
     #[aside(name="warp",ty=Any,doc_type=warp(),default=null)]

@@ -20,12 +20,12 @@ pub struct LogicalReference {
 /// Adapters translate native values to logical identities and allocate current handles.
 /// Returned values remain rooted by the graph before its next work boundary.
 pub trait LogicalReferences {
-    /// Translate a public native property without flattening its binding chain.
+    /// Translate a public property or a named model field without flattening its binding chain.
     fn property_name(
         &self,
         _: &Heap,
         _: aside_vm::PropertyId,
-    ) -> Result<Option<&'static str>, TypedDataError> {
+    ) -> Result<Option<std::borrow::Cow<'static, str>>, TypedDataError> {
         Ok(None)
     }
     fn property_index(&self, _: &Heap, _: Value, _: &str) -> Result<u32, TypedDataError> {
@@ -341,7 +341,7 @@ impl CaptureState {
             ));
         }
         Err(TypedDataError::Contract(
-            "binding source must be a reachable State field or a public scene property",
+            "binding source must be a State field, named model field, or public scene property",
         ))
     }
     pub(super) fn record_property(

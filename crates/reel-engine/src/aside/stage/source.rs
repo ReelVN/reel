@@ -54,6 +54,21 @@ pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
 }
 
 pub(in crate::aside) fn describe(api: &mut Api) {
+    api.refine(
+        "reel::warp_field",
+        TypeHint::Array,
+        &[
+            ("columns", TypeHint::Int),
+            ("rows", TypeHint::Int),
+            (
+                "sample",
+                TypeHint::Callable(
+                    vec![TypeHint::Float; 2],
+                    Box::new(TypeHint::Tuple(vec![aside_host::source::number(); 2])),
+                ),
+            ),
+        ],
+    );
     let node_name = "reel::types::Node";
     let node = named(node_name);
     for symbol in ["reel::node::add", "reel::node::move"] {

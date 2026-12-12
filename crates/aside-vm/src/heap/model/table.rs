@@ -2,7 +2,10 @@
 use super::*;
 
 impl Heap {
-    pub(crate) fn model_field(&self, table: Value, position: u32) -> Result<u32, HeapError> {
+    /// Resolve a live table position to its stable property field. Deleting
+    /// earlier entries changes their successors' positions but not their fields.
+    /// Keep a property reference across a full table reset to detect retirement.
+    pub fn model_field(&self, table: Value, position: u32) -> Result<u32, HeapError> {
         if !self.is_model_table(table)? {
             return Ok(position);
         }
@@ -16,7 +19,9 @@ impl Heap {
         }
     }
 
-    pub(in crate::heap) fn model_position(&self, property: PropertyId) -> Result<u32, HeapError> {
+    /// Locate a stable field in its current model table, rejecting removed
+    /// fields. Ordinary host property indices require no translation.
+    pub fn model_position(&self, property: PropertyId) -> Result<u32, HeapError> {
         if !self.is_model_table(property.host)? {
             return Ok(property.field);
         }

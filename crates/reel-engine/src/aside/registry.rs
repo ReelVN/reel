@@ -913,6 +913,35 @@ pub(super) fn contracts() -> Vec<NativeContract> {
     for (name, parameters, waits) in [
         ("tween", tween, false),
         (
+            "warp_field",
+            vec![
+                parameter("columns", None),
+                parameter("rows", None),
+                parameter("sample", None),
+            ],
+            false,
+        ),
+        (
+            "motion",
+            vec![
+                parameter("target", None),
+                parameter("to", None),
+                parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
+                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
+                parameter("from", Some(bc::Const::Null)),
+            ],
+            false,
+        ),
+        (
+            "keyframes",
+            vec![
+                parameter("target", None),
+                parameter("frames", None),
+                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
+            ],
+            false,
+        ),
+        (
             "stage::show",
             vec![parameter("parent", None), parameter("build", None)],
             true,

@@ -42,9 +42,8 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
         ("reel", "row" | "column", "justify") => flow::JUSTIFY_CHOICES.to_vec(),
         ("reel", "image" | "video", "repeat") => property_values::REPEAT_CHOICES.to_vec(),
         ("reel", "scroll", "axis") => scroll::AXIS_CHOICES.to_vec(),
-        ("reel", "tween", "easing") | ("reel::stage", "transition", "easing") => {
-            super::activity::easing::CHOICES.to_vec()
-        }
+        ("reel", "tween" | "motion" | "keyframes", "easing")
+        | ("reel::stage", "transition", "easing") => super::activity::easing::CHOICES.to_vec(),
         ("reel::audio", "play", "group") => super::media::GROUP_CHOICES.to_vec(),
         ("reel::audio", "group_volume", "group") => [super::media::MASTER_GROUP]
             .into_iter()

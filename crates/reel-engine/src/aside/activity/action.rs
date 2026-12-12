@@ -1,6 +1,7 @@
 //! Immutable author descriptions. Combinators share their child descriptions.
 use super::*;
 use aside_vm::executor::{Continuation, FaultRetention, NativeInput};
+pub(in crate::aside) mod motion;
 
 pub(super) const KIND: u32 = 5;
 pub(super) const TIMES: u32 = 6;
@@ -228,24 +229,7 @@ pub(in crate::aside) fn tween(
             if value.tag() == ValueTag::Null {
                 continue;
             }
-            let id = stage.id(heap, target)?;
-            let node = &stage.scene.node(id).unwrap().kind;
-            use reel_ui::stage::NodeKind;
-            if !matches!(
-                (kind, node),
-                ("camera", NodeKind::Camera(_))
-                    | ("camera_plane", NodeKind::CameraPlane { .. })
-                    | ("scroll", NodeKind::Scroll { .. })
-                    | ("popup", NodeKind::Popup(_))
-                    | ("flow", NodeKind::Row(_) | NodeKind::Column(_))
-                    | ("grid", NodeKind::Grid(_))
-                    | ("particles", NodeKind::Particles(_))
-                    | ("image", NodeKind::Image { .. })
-            ) {
-                return Err(AdapterError::Input(
-                    "animation property does not belong to this node kind",
-                ));
-            }
+            check_prefix(stage, heap, target, kind)?;
             property.validate(heap, value)?;
             stage::number(value)?;
             heap.array_push(goals, Value::int(index as i64))?;
@@ -292,6 +276,34 @@ pub(in crate::aside) fn tween(
         }
     }
     tween_description(heap, target, duration, easing, goals)
+}
+
+fn check_prefix(
+    stage: &StageBinding,
+    heap: &Heap,
+    target: Value,
+    kind: &str,
+) -> Result<(), AdapterError> {
+    use reel_ui::stage::NodeKind;
+    let id = stage.id(heap, target)?;
+    let node = &stage.scene.node(id).unwrap().kind;
+    if matches!(
+        (kind, node),
+        ("camera", NodeKind::Camera(_))
+            | ("camera_plane", NodeKind::CameraPlane { .. })
+            | ("scroll", NodeKind::Scroll { .. })
+            | ("popup", NodeKind::Popup(_))
+            | ("flow", NodeKind::Row(_) | NodeKind::Column(_))
+            | ("grid", NodeKind::Grid(_))
+            | ("particles", NodeKind::Particles(_))
+            | ("image", NodeKind::Image { .. })
+    ) {
+        Ok(())
+    } else {
+        Err(AdapterError::Input(
+            "animation property does not belong to this node kind",
+        ))
+    }
 }
 
 fn tween_easing(heap: &Heap, value: Value, read_limit: usize) -> Result<Value, AdapterError> {

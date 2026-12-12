@@ -1,5 +1,6 @@
 use super::*;
 mod chains;
+mod motion;
 mod tween_from;
 
 #[test]
