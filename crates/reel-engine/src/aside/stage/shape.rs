@@ -47,6 +47,7 @@ pub(in crate::aside) enum Shape {
     ProgressBar,
     Tooltip,
     CameraPlane,
+    LayeredImage,
 }
 
 impl Shape {
@@ -66,6 +67,7 @@ impl Shape {
             "reel::radio" => Self::Radio,
             "reel::input" => Self::Input,
             "reel::image" => Self::Image,
+            "reel::layered_image" => Self::LayeredImage,
             "reel::video" => Self::Video,
             "reel::particles" => Self::Particles,
             "reel::camera" => Self::Camera,
@@ -89,6 +91,7 @@ impl Shape {
             Self::Text => appearance::TextField::PROPERTIES.len(),
             Self::Button => appearance::ButtonField::PROPERTIES.len(),
             Self::Image | Self::Video => registry::IMAGE_PREFIX.len(),
+            Self::LayeredImage => appearance::ImageField::COLOR_COUNT,
             Self::TextInput | Self::TextArea => text_input::TextInputField::PROPERTIES.len(),
             Self::Slider => controls::SliderField::PROPERTIES.len(),
             Self::ProgressBar => controls::ProgressField::PROPERTIES.len(),
@@ -130,9 +133,11 @@ impl Shape {
         fields: Value,
         origin: Option<String>,
         limit: usize,
-    ) -> Result<NodeKind, AdapterError> {
+        projection_pool: &BudgetPool,
+    ) -> Result<(NodeKind, Option<Box<warp::Stamp>>), AdapterError> {
         let get = |index| Ok::<_, HeapError>(heap.table_entry(fields, index)?.1);
-        Ok(match self {
+        let mut source_stamp = None;
+        let kind = match self {
             Self::Text => NodeKind::Text(super::super::rich_text::read(heap, get(0)?, limit)?),
             Self::TextInput | Self::TextArea => {
                 text_input::kind(heap, fields, limit, self == Self::TextArea)?
@@ -160,6 +165,16 @@ impl Shape {
                 };
                 let slice = read_slice(heap, get(2)?)?;
                 let repeat = read_image_repeat(heap, get(4)?, get(2)?)?;
+                let corners = property_values::image_corners(heap, get(14)?, slice, repeat, None)?;
+                let (warp, stamp) = warp::project(
+                    heap,
+                    projection_pool,
+                    get(15)?,
+                    get(16)?,
+                    slice.is_none() && repeat == [false; 2] && corners.is_none(),
+                    None,
+                )?;
+                source_stamp = stamp.map(Box::new);
                 NodeKind::Image {
                     source: if self == Self::Video {
                         let source = text::read_string(heap, get(0)?, limit)?;
@@ -180,7 +195,8 @@ impl Shape {
                     repeat,
                     tile_scale: positive(get(5)?)?,
                     corner_colors: read_corner_colors(heap, get(6)?)?,
-                    corners: property_values::image_corners(heap, get(14)?, slice, repeat, None)?,
+                    corners,
+                    warp,
                     slice_center: boolean(get(7)?)?,
                     adjustment: read_image_adjustment(heap, fields)?,
                     source_rect: read_source_rect(heap, source_rect)?,
@@ -205,10 +221,18 @@ impl Shape {
             Self::Row | Self::Column => flow::flow_kind(heap, fields, self == Self::Row)?,
             Self::Grid => flow::grid_kind(heap, fields)?,
             Self::Stack | Self::PageStack => NodeKind::Stack,
+            Self::LayeredImage => {
+                // Validate the container even when it has no visible slots.
+                for (index, field) in appearance::ImageField::COLORS.enumerate() {
+                    validate_image_property(heap, field as u32, get(index as u32)?)?;
+                }
+                NodeKind::Stack
+            }
             Self::TabBar => super::super::pages::tab_kind(heap, fields, limit)?,
             Self::Cursor => NodeKind::Cursor,
             Self::VirtualList => unreachable!("virtual list projects its VM-owned state"),
-        })
+        };
+        Ok((kind, source_stamp))
     }
     pub(super) fn validator(self) -> &'static aside_vm::HostPropertyValidator {
         macro_rules! descriptor {
@@ -242,18 +266,26 @@ impl Shape {
             }
             Self::Radio => descriptor!("reel.radio", validate_fields::<controls::RadioField>),
             Self::Input => descriptor!("reel.input", |h, _, i, v| input::validate(h, i, v)),
-            Self::Image => descriptor!("reel.image", |h, _, i, v| {
+            Self::Image => descriptor!("reel.image", |h, host, i, v| {
                 if i == 0 && image_skin::is_skin(h, v) {
                     Ok(())
                 } else {
-                    validate_image_property(h, i, v)
+                    property_values::validate_image_update(h, host, i, v)
                 }
             }),
-            Self::Video => descriptor!("reel.video", |h, _, i, v| {
+            Self::LayeredImage => descriptor!("reel.layered_image", |h, _, i, v| {
+                let count = appearance::ImageField::COLOR_COUNT as u32;
+                if i < count {
+                    validate_image_property(h, appearance::ImageField::COLORS.start as u32 + i, v)
+                } else {
+                    validate_layout_property(h, i - count, v)
+                }
+            }),
+            Self::Video => descriptor!("reel.video", |h, host, i, v| {
                 if i == 0 {
                     Err(HeapError::ReadOnly)
                 } else {
-                    validate_image_property(h, i, v)
+                    property_values::validate_image_update(h, host, i, v)
                 }
             }),
             Self::Particles => descriptor!("reel.particles", |h, host, i, v| {

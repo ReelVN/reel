@@ -55,6 +55,39 @@ fn run_configuration(
 }
 
 #[test]
+fn warp_writes_validate_the_complete_image_or_video_fit_before_publication() {
+    let code = r#"fn opening() {
+        let grid = (1, 1, [(0, 0), (0, 0), (0.1, 0), (0.1, 0)]);
+        let pose = model({border: null});
+        let node = image("hair.png", warp: grid, slice: bind(pose.border));
+        stage.replace(node);
+        let mut rejected = 0;
+        try { pose.border = 4; } catch err { rejected += 1; }
+        try { node.repeat = "x"; } catch err { rejected += 1; }
+        try { node.corners = ((0,0),(1,0),(1,1),(0,1)); } catch err { rejected += 1; }
+        try { node.with(x: 42, slice: 2); } catch err { rejected += 1; }
+        if rejected != 4 || node.x != 0 || node.slice != null || pose.border != null
+            || node.repeat != "none" || node.corners != null { throw "partial image write"; }
+        node.with(slice: 4, warp: null);
+        if pose.border != 4 || node.warp != null { throw "lost slice binding"; }
+        try { node.warp = grid; } catch err { rejected += 1; }
+        if node.warp != null { throw "invalid warp committed"; }
+        node.with(warp: grid, slice: null);
+        let movie = video("movie.mp4", repeat: "both");
+        try { movie.warp = grid; } catch err { rejected += 1; }
+        if rejected != 6 || node.warp != grid || pose.border != null || movie.warp != null {
+            throw "warp validation";
+        }
+        true
+    }"#;
+    for (encoded, budget) in [(false, 4096), (true, 1)] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(budget));
+        vm.sync_stage(&session).unwrap();
+    }
+}
+
+#[test]
 fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
     let code = r#"fn opening() {
         let state=model({position:1,other:7});

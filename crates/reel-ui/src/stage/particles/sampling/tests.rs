@@ -35,6 +35,7 @@ fn emission(sequence: u64, burst: u64, rate: f64) -> ParticleEmission {
             size_spread: 4.,
             size_end: Some(1.),
             size_curve: None,
+            opacity_curve: None,
             angle: 25.,
             angle_spread: 180.,
             radial_speed: 32.,

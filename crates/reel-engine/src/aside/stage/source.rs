@@ -54,6 +54,21 @@ pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
 }
 
 pub(in crate::aside) fn describe(api: &mut Api) {
+    api.refine(
+        "reel::warp_field",
+        TypeHint::Array,
+        &[
+            ("columns", TypeHint::Int),
+            ("rows", TypeHint::Int),
+            (
+                "sample",
+                TypeHint::Callable(
+                    vec![TypeHint::Float; 2],
+                    Box::new(TypeHint::Tuple(vec![aside_host::source::number(); 2])),
+                ),
+            ),
+        ],
+    );
     let node_name = "reel::types::Node";
     let node = named(node_name);
     for symbol in ["reel::node::add", "reel::node::move"] {
@@ -232,23 +247,19 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             NamedType::new(type_name, &api.native(&symbol).documentation, members).extends(&base),
         );
     }
-    for (symbol, result) in [
-        ("reel::list", node.clone()),
-        ("reel::view", node.clone()),
-        ("reel::layered_image", node.clone()),
-    ] {
+    for symbol in ["reel::list", "reel::view"] {
         let hints = NodeProperty::PROPERTIES
             .iter()
             .map(|property| (property.name, bindable(property.source_type())))
             .collect::<Vec<_>>();
-        api.refine(symbol, result, &hints);
+        api.refine(symbol, node.clone(), &hints);
         api.native_mut(symbol)
             .property_group("Node properties", &schema::<NodeProperty>());
     }
     api.refine("reel::stage::replace", TypeHint::Null, &[("root", node)]);
     api.refine(
         "reel::layered_image",
-        named("reel::types::Node"),
+        named("reel::types::LayeredImageNode"),
         &[("layers", bindable(TypeHint::Array))],
     );
 }

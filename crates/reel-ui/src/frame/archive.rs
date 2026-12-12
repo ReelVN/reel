@@ -1115,6 +1115,12 @@ fn remap_command(
             })?;
             None
         }
+        FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
+            remap(&mut mesh.brush.image.resource, handles, |kind| {
+                matches!(kind, ResourceKind::Image | ResourceKind::Video)
+            })?;
+            None
+        }
         FrameOp::Draw(FrameDraw::GlyphRun(glyphs)) => {
             remap(&mut glyphs.font, handles, |kind| kind == ResourceKind::Font)?;
             Some(&mut glyphs.brush)

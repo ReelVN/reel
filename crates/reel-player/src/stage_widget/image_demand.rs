@@ -120,6 +120,7 @@ fn kind_matches(a: &NodeKind, b: &NodeKind) -> bool {
                 sampling: _,
                 corner_colors: _,
                 corners: left_corners,
+                warp: left_warp,
                 adjustment: _,
             },
             NodeKind::Image {
@@ -136,11 +137,13 @@ fn kind_matches(a: &NodeKind, b: &NodeKind) -> bool {
                 sampling: _,
                 corner_colors: _,
                 corners: right_corners,
+                warp: right_warp,
                 adjustment: _,
             },
         ) => {
             (a, b, c, d, e, f, g, h, i, j) == (k, l, m, n, o, p, q, r, s, t)
                 && left_corners.is_some() == right_corners.is_some()
+                && left_warp.is_some() == right_warp.is_some()
         }
         (NodeKind::Particles(a), NodeKind::Particles(b)) => {
             a.source == b.source

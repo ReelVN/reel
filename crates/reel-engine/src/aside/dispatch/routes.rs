@@ -67,6 +67,7 @@ pub(in crate::aside) enum Kind {
     ScopeAdd,
     ActionStart,
     ActionConstruct,
+    WarpField,
     Emit,
     ClockNext,
     ActivityControl,
@@ -160,6 +161,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         | "reel::localization::set_locale" => Localization,
         "reel::video::play"
         | "reel::playback::seek"
+        | "reel::playback::level"
         | "reel::playback::at"
         | "reel::playback::started"
         | "reel::audio::play"
@@ -186,6 +188,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::when" => When,
         "reel::when::evaluate" => EvaluateWhen,
         "reel::completion"
+        | "reel::stage::frame_sample"
         | "reel::stage::presented"
         | "reel::spawn"
         | "reel::scope::spawn"
@@ -203,6 +206,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::model" => Model,
         "reel::game::configure" => GameConfigure,
         "reel::sequence" | "reel::parallel" => ActionCompose,
+        "reel::warp_field" => WarpField,
         "reel::scope" | "reel::reading" | "reel::stage::show" => Scope,
         "reel::scope::cancel" => ScopeCancel,
         "reel::scope::finish" => ScopeFinish,
@@ -213,7 +217,8 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::override::remove" => OverrideRemove,
         "reel::scope::add" => ScopeAdd,
         "reel::action::run" | "reel::clock" | "reel::wait" => ActionStart,
-        "reel::tween" | "reel::repeat" | "reel::delay" => ActionConstruct,
+        "reel::tween" | "reel::motion" | "reel::keyframes" | "reel::blend_pose"
+        | "reel::spring" | "reel::repeat" | "reel::delay" => ActionConstruct,
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,
         "reel::activity::pause"

@@ -387,12 +387,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         rest: None,
         symbol: "reel::view".into(),
         abi_version: 2,
-        parameters: view_parameters.clone(),
+        parameters: view_parameters,
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
         required_capabilities: vec!["reel.stage".into()],
     });
-    view_parameters[0].name = "layers".into();
     contracts.push(NativeContract {
         standard_derived_commit: false,
         read_only_leaf: None,
@@ -428,17 +427,6 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         }],
         result: BuiltinType::Bool,
         effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::layered_image".into(),
-        abi_version: 3,
-        parameters: view_parameters,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
         required_capabilities: vec!["reel.stage".into()],
     });
     contracts.push(NativeContract {
@@ -805,6 +793,12 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             Effects::ALLOCATE,
         ),
         (
+            "level",
+            vec![parameter("activity", None)],
+            BuiltinType::Float,
+            Effects::HOST,
+        ),
+        (
             "seek",
             vec![parameter("activity", None), parameter("seconds", None)],
             BuiltinType::Null,
@@ -916,9 +910,64 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 .map(|p| parameter(p.name, Some(bc::Const::Null))),
         );
     }
-    tween.push(parameter("from", Some(bc::Const::Null)));
+    // Preserve the pre-warp positional argument for the start values.
+    let from_index = tween
+        .iter()
+        .position(|field| field.name == "warp_weight")
+        .expect("image animation fields are registered");
+    tween.insert(from_index, parameter("from", Some(bc::Const::Null)));
     for (name, parameters, waits) in [
         ("tween", tween, false),
+        (
+            "warp_field",
+            vec![
+                parameter("columns", None),
+                parameter("rows", None),
+                parameter("sample", None),
+            ],
+            false,
+        ),
+        (
+            "motion",
+            vec![
+                parameter("target", None),
+                parameter("to", None),
+                parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
+                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
+                parameter("from", Some(bc::Const::Null)),
+            ],
+            false,
+        ),
+        (
+            "blend_pose",
+            vec![
+                parameter("target", None),
+                parameter("base", None),
+                parameter("layer", None),
+                parameter("weight", None),
+                parameter("additive", Some(bc::Const::Bool(false))),
+            ],
+            false,
+        ),
+        (
+            "spring",
+            vec![
+                parameter("target", None),
+                parameter("follow", None),
+                parameter("frequency", Some(bc::Const::FloatBits(3.0_f64.to_bits()))),
+                parameter("damping", Some(bc::Const::FloatBits(0.65_f64.to_bits()))),
+            ],
+            false,
+        ),
+        (
+            "keyframes",
+            vec![
+                parameter("target", None),
+                parameter("frames", None),
+                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
+            ],
+            false,
+        ),
         (
             "stage::show",
             vec![parameter("parent", None), parameter("build", None)],
@@ -1042,6 +1091,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         ),
         ("activity::await", vec![parameter("activity", None)], true),
         ("clock::next", vec![parameter("clock", None)], true),
+        ("stage::frame_sample", vec![], false),
         (
             "stage::presented",
             vec![parameter("owner", Some(bc::Const::Null))],
@@ -1125,10 +1175,10 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             read_only_leaf: None,
             rest: None,
             symbol: format!("reel::{name}"),
-            abi_version: if matches!(name, "stage::transition" | "tween") {
-                2
-            } else {
-                1
+            abi_version: match name {
+                "tween" => 3,
+                "stage::transition" => 2,
+                _ => 1,
             },
             parameters,
             result: BuiltinType::Any,
@@ -1256,7 +1306,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         read_only_leaf: None,
         rest: None,
         symbol: "reel::emit".into(),
-        abi_version: 1,
+        abi_version: 2,
         parameters: super::particles::emission_parameters(),
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),

@@ -14,6 +14,7 @@ fn particle_clock_and_sprite_sampling_reuse_constant_storage() {
             &r#"use std::math::curve; fn opening() {
             let snow=particles("snow.png",width:1920); stage.replace(snow);
             emit(snow,burst:0,rate:10000,lifetime:2,prewarm:2,radial_speed:20,damping:1,angle_spread:180,
+                opacity_curve:curve([{time:0,value:0},{time:0.2,value:1},{time:1,value:1}]),
                 size_curve:curve([{time:0,value:0},{time:0.5,value:1},{time:1,value:0}]));
         }"#
             .replace("10000", &rate.to_string()),
@@ -35,7 +36,7 @@ fn particle_clock_and_sprite_sampling_reuse_constant_storage() {
             };
             checksum += batch
                 .samples()
-                .map(|sprite| sprite.position[1])
+                .map(|sprite| sprite.position[1] + sprite.size * sprite.opacity)
                 .sum::<f64>();
         }
         let elapsed = start.elapsed();

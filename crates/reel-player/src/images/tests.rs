@@ -25,6 +25,7 @@ fn preload_stage(source: &str) -> (reel_ui::stage::Stage, reel_ui::stage::NodeId
                 tile_scale: 1.,
                 corner_colors: None,
                 corners: None,
+                warp: None,
                 alpha_layout: Default::default(),
                 adjustment: Default::default(),
             },

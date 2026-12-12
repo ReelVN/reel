@@ -422,10 +422,38 @@ impl SessionVm {
                     Ok(NativeDispatch::Decoding { work })
                 }
             }
+            WarpField => {
+                stage::warp::sample_field(&mut self.vm, ticket)?;
+                self.issued = None;
+                Ok(NativeDispatch::Ready { work: 1 })
+            }
             ActionConstruct => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut work = 1;
+                if symbol == "reel::tween" {
+                    // The activity builder consumes all animation endpoints before 'from'.
+                    let last = args.len() - 1;
+                    args.swap(last - 1, last);
+                }
                 let value = match symbol {
                     "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
+                    "reel::motion" | "reel::keyframes" | "reel::blend_pose" | "reel::spring" => {
+                        work =
+                            activity::action::motion::required_work(self.vm.heap(), symbol, &args)?;
+                        if budget.with_minimum(work) < work {
+                            return Ok(NativeDispatch::BudgetYield {
+                                work: 0,
+                                required_work: work,
+                            });
+                        }
+                        activity::action::motion::build(
+                            self.vm.heap_mut(),
+                            &self.stage,
+                            &args,
+                            symbol,
+                            self.read_limit,
+                        )?
+                    }
                     "reel::tween" => activity::action::tween(
                         self.vm.heap_mut(),
                         &self.stage,
@@ -442,7 +470,7 @@ impl SessionVm {
                     .mark(self.vm.heap_mut(), value, "reel::types::Action")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
+                Ok(NativeDispatch::Ready { work })
             }
             Emit => self.dispatch_emit(ticket, budget),
             ClockNext => {
@@ -558,7 +586,11 @@ impl SessionVm {
                 Ok(progress)
             }
             StageConstruct => {
-                let arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                if matches!(symbol, "reel::image" | "reel::video") {
+                    // Stage fields group the two trailing warp arguments with image properties.
+                    arguments[stage::appearance::ImageField::Warp.index()..].rotate_right(2);
+                }
                 let origin = self.stage_origin(ticket);
                 let value = self.stage.dispatch(
                     &mut self.vm,

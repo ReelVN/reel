@@ -33,6 +33,21 @@ aside_host::native_documentation! {
         /// Create an image node from an asset path or captured image bytes. Fit, slicing,
         /// repetition and corner colors configure its common image presentation.
         "reel::image";
+        /// Bake a displacement field once in row-major order. The sampler receives
+        /// normalized coordinates between 0 and 1, including both edges, and returns
+        /// a pair of signed offsets in units of width and height. Use 1..32 cells
+        /// per axis. Reuse this array across poses, characters and animation frames.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({sway: 0.0});
+        ///     let sway = warp_field(3, 4, |u, v| (v * v * 0.04, 0));
+        ///     let hair = image("hair.png", warp: (3, 4, {sway}, pose));
+        ///     stage.replace(hair);
+        ///     motion(pose, {sway: 0.8}, easing: "spring_out").run(owner: hair);
+        /// }
+        /// ```
+        "reel::warp_field";
         /// Lay out children horizontally with common gap, padding and alignment.
         "reel::row";
         /// Lay out children vertically with common gap, padding and alignment.
@@ -132,6 +147,7 @@ aside_host::native_documentation! {
         "reel::stage::replace";
     }
 }
+use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use std::sync::Arc;
 pub(super) mod appearance;
 pub(super) mod camera;
@@ -151,9 +167,10 @@ pub(super) mod scrollbar;
 pub(super) mod shape;
 pub(super) mod source;
 pub(super) mod text_input;
+pub(super) mod warp;
 
 /// Specific numeric fields share one registration and dispatch order.
-pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_host::Property]); 7]
+pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_host::Property]); 8]
 {
     [
         ("camera", camera::CameraField::PROPERTIES),
@@ -163,6 +180,7 @@ pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_
         ("grid", flow::GridField::PROPERTIES),
         ("popup", popup::PopupField::PROPERTIES),
         ("particles", super::particles::ParticleField::PROPERTIES),
+        ("image", appearance::ImageField::PROPERTIES),
     ]
 }
 
@@ -428,6 +446,8 @@ pub(super) struct StageBinding {
     last_sync: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64, u64)>,
     checked_detached_roots: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64)>,
     projection_index: projection::Index,
+    /// Immutable UI payloads can outlive the VM node that produced them.
+    pub(super) projection_pool: BudgetPool,
     pub(super) types: super::source::HostTypes,
     pub(super) text_filter_function: Option<aside_vm::bytecode::FunctionId>,
     pub(in crate::aside) page_methods: Option<[aside_vm::bytecode::FunctionId; 8]>,
@@ -457,6 +477,7 @@ struct NodeBinding {
     text_history: Option<Box<text_input::History>>,
     text_source: Option<HeapHandle>,
     image_skin: Option<HeapHandle>,
+    warp_source: Option<Box<warp::Stamp>>,
     mask_source: Option<(HeapHandle, u64)>,
     effect_source: Option<(HeapHandle, u64)>,
     text_listening: bool,
@@ -516,6 +537,13 @@ impl StageBinding {
             last_sync: None,
             checked_detached_roots: None,
             projection_index: projection::Index::new(heap)?,
+            projection_pool: BudgetPool::new(
+                BudgetCategory::CpuOutput,
+                QueueLimits {
+                    max_requests: u32::MAX,
+                    max_bytes: heap.budget_usage().limit(),
+                },
+            ),
             types: super::source::HostTypes::new(heap)?,
             text_filter_function: None,
             page_methods: None,
@@ -764,11 +792,14 @@ impl StageBinding {
         };
         let shape = shape::Shape::from_symbol(symbol);
         let appearance_origin = origin.as_deref().map(Arc::from);
-        let (mut kind, input_declaration) = if shape == shape::Shape::Input {
+        let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
-            (kind, Some(declaration))
+            ((kind, None), Some(declaration))
         } else {
-            (shape.project(heap, fields, origin, read_limit)?, None)
+            (
+                shape.project(heap, fields, origin, read_limit, &self.projection_pool)?,
+                None,
+            )
         };
         let mut props = read_props(
             heap,
@@ -917,6 +948,7 @@ impl StageBinding {
                     None
                 },
                 image_skin,
+                warp_source,
                 text_listening: symbol == "reel::text" && args[1].tag() != ValueTag::Null,
                 mask_source,
                 effect_source,

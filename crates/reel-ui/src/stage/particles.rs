@@ -27,6 +27,8 @@ pub struct ParticleConfig {
     pub size_spread: f64,
     pub size_end: Option<f64>,
     pub size_curve: Option<ParticleCurve>,
+    /// Multiplier for the linear opacity ramp, sampled at normalized particle age.
+    pub opacity_curve: Option<ParticleCurve>,
     pub angle: f64,
     pub angle_spread: f64,
     pub radial_speed: f64,
@@ -275,6 +277,7 @@ mod tests {
             size_spread: 0.,
             size_end: None,
             size_curve: None,
+            opacity_curve: None,
             angle: 0.,
             angle_spread: 0.,
             radial_speed: 0.,

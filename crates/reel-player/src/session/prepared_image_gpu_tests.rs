@@ -96,6 +96,7 @@ fn scene(
                 tile_scale: 1.,
                 corner_colors: None,
                 corners: None,
+                warp: None,
                 alpha_layout: Default::default(),
                 adjustment: Default::default(),
                 slice_center: true,

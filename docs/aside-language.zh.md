@@ -141,6 +141,7 @@ fn panel(title, children = []) {
 ```
 
 - `bind(target.prop)` 创建可读写 `PropertyRef`；`unbind(ref)` 断开并返回当前值。可观察表在增删中保持现存字段插入序与身份稳定。
+- 给 `bind` 指定 `scale` 或 `offset` 会创建只读数值引用。两个系数只在创建时求值。每次读取都返回源值乘以比例再加上偏移量的有限浮点数。VM 会先校验所有关联结果，再一起提交写入。
 - `derive(|| expr)` 创建只读 `DerivedBinding`，在 `NoWait` 且无副作用（仅 `DerivedSafe` 原生函数）上下文中惰性追踪观测读取，上游变化时重算并在提交宿主投影前完成同批嵌套派生。循环依赖、非法绑定与退休来源均报错。
 
 ## 11. Task、Awaitable 与取消

@@ -373,7 +373,7 @@ pub struct Heap {
     pub(crate) gray: VecDeque<HeapKey>,
     pub(crate) release: VecDeque<HeapKey>,
     pub(crate) gc: Collector,
-    property_work: Vec<PropertyId>,
+    property_work: Vec<(PropertyId, Value)>,
     property_batch: Vec<properties::PreparedProperty>,
     property_batch_index: hashbrown::HashMap<(u64, u32), usize>,
     property_index_work: std::cell::Cell<u64>,
@@ -985,6 +985,12 @@ impl Heap {
     /// Samples published by host services do not record script writes.
     pub fn host_write_revision(&self) -> u64 {
         self.host_write_revision
+    }
+
+    /// Revision of binding connections and disconnections. Consumers that
+    /// resolve property aliases can reuse them until this value changes.
+    pub fn binding_revision(&self) -> u64 {
+        self.binding_revision
     }
 
     /// Opt into per-field script write tracking. Storage is a traced, budgeted

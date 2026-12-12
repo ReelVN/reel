@@ -6,7 +6,7 @@ mod test;
 use std::collections::VecDeque;
 use std::sync::{
 	Arc,
-	atomic::{AtomicU8, AtomicU64, Ordering},
+	atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
 };
 
 use crate::{
@@ -95,6 +95,7 @@ impl StaticSound {
 			panning: Parameter::new(settings.panning),
 			shared: Arc::new(Shared {
 				state: AtomicU8::new(PlaybackState::Playing as u8),
+				level: AtomicU32::new(0),
 				position: AtomicU64::new(position.to_bits()),
 				applied_seek: AtomicU64::new(0),
 				item: AtomicU64::new(0),
@@ -511,11 +512,29 @@ impl Sound for StaticSound {
 	}
 
 	fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info) {
+		// The meter is independent of the cursor. Publish once per block, including silence.
+		let peak = self.render_block(out, dt, info);
+		self.shared
+			.level
+			.store(peak.min(1.).to_bits(), Ordering::Relaxed);
+	}
+
+	fn finished(&self) -> bool {
+		let finished = self.playback_state_manager.playback_state() == PlaybackState::Stopped;
+		if finished && let Some(queue) = &self.queue {
+			queue.finished.store(true, Ordering::Release);
+		}
+		finished
+	}
+}
+
+impl StaticSound {
+	fn render_block(&mut self, out: &mut [Frame], dt: f64, info: &Info) -> f32 {
 		if self.frames.failed() {
 			self.playback_state_manager.mark_as_stopped();
 			self.update_shared_playback_state();
 			out.fill(Frame::ZERO);
-			return;
+			return 0.;
 		}
 		// update parameters
 		self.volume.update(dt * out.len() as f64, info);
@@ -577,12 +596,12 @@ impl Sound for StaticSound {
 		}
 		if self.start_time != StartTime::Immediate {
 			out.fill(Frame::ZERO);
-			return;
+			return 0.;
 		}
 
 		if !self.playback_state_manager.playback_state().is_advancing() {
 			out.fill(Frame::ZERO);
-			return;
+			return 0.;
 		}
 		if self
 			.queue
@@ -590,7 +609,7 @@ impl Sound for StaticSound {
 			.is_some_and(|queue| !queue.started.load(Ordering::Acquire))
 		{
 			out.fill(Frame::ZERO);
-			return;
+			return 0.;
 		}
 		if let Some(queue) = &self.queue {
 			let tail = queue.tail.load(Ordering::Acquire);
@@ -616,7 +635,7 @@ impl Sound for StaticSound {
 		while self.preroll_remaining > 0 {
 			if !self.advance_frame() {
 				out.fill(Frame::ZERO);
-				return;
+				return 0.;
 			}
 			self.preroll_remaining -= 1;
 		}
@@ -627,6 +646,7 @@ impl Sound for StaticSound {
 		let ducking = self.ducking.as_ref().map(Parameter::amplitude_block);
 		let fade = self.playback_state_manager.fade_amplitudes();
 		let panning = self.panning.panning_block();
+		let mut peak = 0.0_f32;
 		for (i, frame) in out.iter_mut().enumerate() {
 			while self.preroll_remaining > 0 {
 				if !self.advance_frame() {
@@ -693,21 +713,16 @@ impl Sound for StaticSound {
 				}
 			}
 			*frame = panning.apply(resampler_out * fade_volume * volume, time_in_chunk);
+			peak = peak.max(frame.left.abs()).max(frame.right.abs());
 		}
-	}
-
-	fn finished(&self) -> bool {
-		let finished = self.playback_state_manager.playback_state() == PlaybackState::Stopped;
-		if finished && let Some(queue) = &self.queue {
-			queue.finished.store(true, Ordering::Release);
-		}
-		finished
+		peak
 	}
 }
 
 #[derive(Debug)]
 pub(super) struct Shared {
 	state: AtomicU8,
+	level: AtomicU32,
 	position: AtomicU64,
 	applied_seek: AtomicU64,
 	item: AtomicU64,
@@ -778,5 +793,13 @@ impl Shared {
 
 	pub fn position(&self) -> f64 {
 		f64::from_bits(self.position.load(Ordering::SeqCst))
+	}
+
+	pub fn level(&self) -> f32 {
+		if self.state().is_advancing() {
+			f32::from_bits(self.level.load(Ordering::Relaxed))
+		} else {
+			0.
+		}
 	}
 }

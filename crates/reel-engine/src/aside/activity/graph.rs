@@ -3,6 +3,32 @@
 use super::*;
 use std::collections::HashMap;
 
+// Model fields survive reordering, but clear() starts another generation.
+// Keep that generation on the description so it also protects delayed actions.
+pub(super) fn goal_field(
+    heap: &mut Heap,
+    target: Value,
+    field: u32,
+) -> Result<Value, AdapterError> {
+    if heap.is_model_table(target)? {
+        return Ok(heap.alloc_property_ref(
+            PropertyId {
+                host: target,
+                field,
+            },
+            true,
+        )?);
+    }
+    Ok(Value::int(i64::from(field)))
+}
+
+pub(super) fn field_id(heap: &Heap, goal: Value) -> Result<u32, HeapError> {
+    match goal.as_int() {
+        Some(field) => Ok(field as u32),
+        None => Ok(heap.property_ref(goal)?.0.field),
+    }
+}
+
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(super) enum Slot {
@@ -171,16 +197,19 @@ impl Build {
         let current = heap.alloc_array(&slots)?;
         heap.array_push(graph, current)?;
         let action_kind = kind(heap, current)?;
-        if action_kind == action::Kind::Tween {
+        if action_kind.has_tracks() {
+            if action_kind.is_driver() {
+                action::motion::driver::check_inputs(heap, action, action_kind)?;
+            }
             let target = payload(heap, action, TARGET)?;
-            stage.animation_target(heap, target)?;
+            stage.motion_target(heap, target)?;
             heap.track_host_writes(target)?;
             let goals = payload(heap, action, GOALS)?;
             for i in (0..heap.sequence_len(goals)?).step_by(action::GOAL_LEN) {
-                let field = heap.sequence_get(goals, i)?;
+                let field = field_id(heap, heap.sequence_get(goals, i)?)?;
                 let end = Value::float(stage::number(heap.sequence_get(goals, i + 2)?)?);
                 for value in [
-                    field,
+                    Value::int(i64::from(field)),
                     Value::NULL,
                     end,
                     Value::int(0),
@@ -224,7 +253,8 @@ impl Build {
             let a = node(heap, self.activity, i64::from(left))?;
             let b = node(heap, self.activity, i64::from(conflict.right))?;
             if left == conflict.right {
-                if matches!(kind(heap, a)?, action::Kind::Parallel | action::Kind::Tween) {
+                let writer = kind(heap, a)?;
+                if writer == action::Kind::Parallel || writer.has_tracks() {
                     return Err(AdapterError::Input(
                         "parallel branches write the same property",
                     ));

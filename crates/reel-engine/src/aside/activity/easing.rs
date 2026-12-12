@@ -26,6 +26,8 @@ pub(in crate::aside) enum Easing {
     ElasticIn,
     ElasticOut,
     ElasticInOut,
+    StepEnd,
+    SpringOut,
 }
 
 super::super::text::word_options! {
@@ -52,13 +54,19 @@ super::super::text::word_options! {
         b"elastic_in" => Easing::ElasticIn,
         b"elastic_out" => Easing::ElasticOut,
         b"elastic_in_out" => Easing::ElasticInOut,
+        b"step_end" => Easing::StepEnd,
+        b"spring_out" => Easing::SpringOut,
     }
 }
 
 impl Easing {
+    pub(super) fn valid_code(code: i64) -> bool {
+        (0..=Self::SpringOut as i64).contains(&code)
+    }
+
     pub(in crate::aside) fn parse(name: &str) -> Result<Self, AdapterError> {
         easing_word(name.as_bytes()).ok_or(AdapterError::Input(
-            "easing requires linear or in/out/in_out with an optional quad_, quart_, quint_, sine_, bounce_ or elastic_ prefix",
+            "easing requires linear, step_end, spring_out or in/out/in_out with an optional quad_, quart_, quint_, sine_, bounce_ or elastic_ prefix",
         ))
     }
 
@@ -86,6 +94,8 @@ impl Easing {
             19 => Self::ElasticIn,
             20 => Self::ElasticOut,
             21 => Self::ElasticInOut,
+            22 => Self::StepEnd,
+            23 => Self::SpringOut,
             _ => unreachable!("private easing code"),
         }
     }
@@ -97,6 +107,15 @@ impl Easing {
         }
         match self {
             Self::Linear => t,
+            Self::StepEnd => 0.,
+            Self::SpringOut => {
+                // Unit step of an underdamped oscillator, at rest at t=0.
+                // End on its third zero of displacement so the endpoint is exact.
+                let damping = 0.8;
+                let phase = (2.5 * std::f64::consts::PI + f64::atan(damping)) * t;
+                let (sin, cos) = phase.sin_cos();
+                1. - (-damping * phase).exp() * (cos + damping * sin)
+            }
             Self::CubicIn => t * t * t,
             Self::CubicOut => 1. - (1. - t).powi(3),
             Self::CubicInOut if t < 0.5 => 4. * t * t * t,

@@ -371,6 +371,48 @@ pub(in crate::aside) fn read_image_adjustment(
     })
 }
 
+pub(super) fn validate_image_update(
+    heap: &aside_vm::PropertyRead<'_>,
+    host: Value,
+    index: u32,
+    value: Value,
+) -> Result<(), HeapError> {
+    use appearance::ImageField;
+
+    const FIT_FIELDS: [usize; 4] = [
+        ImageField::Slice.index(),
+        ImageField::Repeat.index(),
+        ImageField::Corners.index(),
+        ImageField::Warp.index(),
+    ];
+    validate_image_property(heap, index, value)?;
+    if !FIT_FIELDS.contains(&(index as usize)) {
+        return Ok(());
+    }
+    // Read sibling fields through the complete proposal so a single .with()
+    // can switch fitting modes in either argument order.
+    let get = |field: ImageField| {
+        let field = field.index() as u32;
+        if index == field {
+            Ok(value)
+        } else {
+            heap.host_property(PropertyId { host, field })
+        }
+    };
+    if get(ImageField::Warp)?.tag() == ValueTag::Null {
+        return Ok(());
+    }
+    let repeat =
+        read_repeat(heap, get(ImageField::Repeat)?).map_err(|_| HeapError::TypeMismatch)?;
+    if get(ImageField::Slice)?.tag() != ValueTag::Null
+        || get(ImageField::Corners)?.tag() != ValueTag::Null
+        || repeat != [false; 2]
+    {
+        return Err(HeapError::PropertyInput(warp::FIT_MESSAGE));
+    }
+    Ok(())
+}
+
 pub(in crate::aside) fn validate_image_property(
     heap: &Heap,
     index: u32,
@@ -426,6 +468,8 @@ pub(in crate::aside) fn validate_image_property(
         14 => read_image_corners(heap, value)
             .map(|_| ())
             .map_err(|_| HeapError::TypeMismatch),
+        15 => warp::validate_grid(heap, value),
+        16 => warp::validate_weight(heap, value),
         _ => validate_layout_property(heap, index - registry::IMAGE_PREFIX.len() as u32, value),
     }
 }

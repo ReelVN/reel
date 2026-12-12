@@ -594,15 +594,17 @@ impl Vm {
             Opcode::SuperRef => (4, Values::allocation_bytes(2)),
             Opcode::PropertyRef => {
                 let object = self.slots.read_vm(at(s.regs, b))?;
+                let (key, fields) = match f.descriptors[c as usize] {
+                    Descriptor::Property { key, .. } => (key, 4),
+                    Descriptor::NumericProperty { key, .. } => (key, 6),
+                    _ => unreachable!(),
+                };
                 if object.tag() == ValueTag::Object
                     && matches!(
                         self.heap.read_object(object)?.kind(),
                         ObjectKind::Instance | ObjectKind::Super
                     )
                 {
-                    let Descriptor::Property { key, .. } = f.descriptors[c as usize] else {
-                        unreachable!()
-                    };
                     let key = self.slots.read_vm(at(s.regs, key.0))?;
                     let bytes = if key.tag() == ValueTag::Object {
                         self.heap.read_object(key)?.len()
@@ -611,10 +613,10 @@ impl Vm {
                     };
                     (
                         self.type_checks.symbol_work(bytes) + self.class_member_cost(object)?,
-                        Values::allocation_bytes(4),
+                        Values::allocation_bytes(fields),
                     )
                 } else {
-                    (1, Values::allocation_bytes(4))
+                    (1, Values::allocation_bytes(fields))
                 }
             }
             Opcode::MemberGet | Opcode::MemberSet => {

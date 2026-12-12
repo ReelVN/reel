@@ -22,7 +22,9 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Restoring {
     entries: BTreeMap<u64, Pending>,
-    prepare_after: Option<u64>,
+    // Reassign session-local serials in original launch order even when a
+    // checkpoint reaches dependent activities through a reversed object graph.
+    launch_order: BTreeMap<(u64, u64), HeapHandle>,
     adopt_after: Option<u64>,
     charge: Option<HeapReservation>,
     await_scan: usize,
@@ -103,7 +105,15 @@ impl Activities {
             let clock = heap.table_len(heap.host_fields(value)?)? == 2;
             let finished = terminal(state(heap, value)?);
             Ok(LogicalReference {
-                payload: Vec::new(),
+                payload: if finished {
+                    Vec::new()
+                } else {
+                    root_get(heap, value, RootSlot::Serial)?
+                        .as_int()
+                        .unwrap()
+                        .to_le_bytes()
+                        .to_vec()
+                },
                 kind: match (clock, finished) {
                     (false, false) => "reel.activity.running",
                     (true, false) => "reel.activity.clock",
@@ -236,16 +246,23 @@ impl Activities {
             let value = heap.alloc_string(name)?;
             heap.array_push(results, value)?;
         }
-        self.serial = self
-            .serial
-            .checked_add(1)
-            .ok_or(AdapterError::Input("activity identity exhausted"))?;
+        let order = if header.payload.is_empty() {
+            // Older save files have only the traversal order.
+            u64::MAX
+        } else {
+            u64::from_le_bytes(
+                header
+                    .payload
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| TypedDataError::Contract("invalid saved activity order"))?,
+            )
+        };
         let mut slots = [Value::NULL; RootSlot::SkipReading as usize + 1];
         slots[RootSlot::Tag as usize] = Value::int(ACTIVITY);
         slots[RootSlot::State as usize] = Value::int(State::Paused as i64);
         slots[RootSlot::Graph as usize] = heap.alloc_array(&[])?;
         slots[RootSlot::Results as usize] = results;
-        slots[RootSlot::Serial as usize] = Value::int(self.serial as i64);
         slots[RootSlot::PausedAt as usize] = Value::float(self.time);
         slots[RootSlot::Forcing as usize] = Value::bool(false);
         let value = heap.alloc_host(fields, &slots, if clock { None } else { Some(&READONLY) })?;
@@ -261,8 +278,11 @@ impl Activities {
         if clock {
             heap.observe_host_properties(value, 0, 2)?;
         }
-        self.charge_restoring(heap, size_of::<Pending>() as u64 + 512)?;
+        self.charge_restoring(heap, size_of::<Pending>() as u64 + 512 + 128)?;
         let handle = heap.handle(value)?;
+        self.logical
+            .launch_order
+            .insert((order, handle.key), handle);
         self.logical.entries.insert(
             handle.key,
             Pending {
@@ -424,17 +444,8 @@ impl Activities {
         vm: &mut Vm,
         work: u32,
     ) -> Result<bool, AdapterError> {
-        use std::ops::Bound::{Excluded, Unbounded};
         for _ in 0..work {
-            let entry = if let Some(after) = self.logical.prepare_after {
-                self.logical
-                    .entries
-                    .range((Excluded(after), Unbounded))
-                    .next()
-            } else {
-                self.logical.entries.first_key_value()
-            };
-            let Some((&handle, pending)) = entry else {
+            let Some((&key, &handle)) = self.logical.launch_order.first_key_value() else {
                 return Ok(true);
             };
             if self.logical.await_native.is_none() {
@@ -450,10 +461,20 @@ impl Activities {
                 }
                 continue;
             }
-            if let Ok(value) = vm.heap().import_handle(pending.handle) {
+            if let Ok(value) = vm.heap().import_handle(handle) {
+                self.serial = self
+                    .serial
+                    .checked_add(1)
+                    .ok_or(AdapterError::Input("activity identity exhausted"))?;
+                root_set(
+                    vm.heap_mut(),
+                    value,
+                    RootSlot::Serial,
+                    Value::int(self.serial as i64),
+                )?;
                 vm.bind_awaitable(value, self.logical.await_native.unwrap())?;
             }
-            self.logical.prepare_after = Some(handle);
+            self.logical.launch_order.remove(&key);
         }
         Ok(false)
     }

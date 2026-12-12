@@ -96,7 +96,7 @@ pub(super) fn field(
                     },
                 )?
                 .ok_or(TypedDataError::Contract(
-                    "tween target must be a public scene property",
+                    "expected a public scene property or named model field",
                 ))?;
             (
                 format!("start.{name}").into(),

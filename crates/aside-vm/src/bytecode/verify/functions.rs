@@ -351,6 +351,11 @@ pub(super) fn validate_descriptor(
             symbol(p, *member)?;
         }
         Descriptor::Property { key, .. } => reg(f, *key)?,
+        Descriptor::NumericProperty { key, scale, offset } => {
+            for operand in [key, scale, offset] {
+                reg(f, *operand)?;
+            }
+        }
         Descriptor::Pattern(pattern) => validate_pattern(p, f, pattern, b)?,
         Descriptor::Spawn { call, owner } => {
             reg(f, *owner)?;

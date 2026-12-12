@@ -90,10 +90,11 @@ fn stored_initialization_wins_over_a_proposal_and_observation_errors() {
         .unwrap();
     heap.observe_model_object(cell).unwrap();
     heap.property_proposal = Some(Value::int(77));
-    heap.property_work.push(PropertyId {
+    heap.work_push(PropertyId {
         host: cell,
         field: 0,
-    });
+    })
+    .unwrap();
     assert_eq!(heap.proposed_property(cell, 0).unwrap().as_int(), Some(77));
     same(heap.cell_read(cell), ordinary_reference(&heap, cell));
     assert_eq!(

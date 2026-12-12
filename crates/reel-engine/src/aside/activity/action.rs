@@ -1,6 +1,7 @@
 //! Immutable author descriptions. Combinators share their child descriptions.
 use super::*;
 use aside_vm::executor::{Continuation, FaultRetention, NativeInput};
+pub(in crate::aside) mod motion;
 
 pub(super) const KIND: u32 = 5;
 pub(super) const TIMES: u32 = 6;
@@ -14,11 +15,25 @@ pub(in crate::aside) enum Kind {
     Repeat,
     Delay,
     Clock,
+    Keyframes,
+    Blend,
+    Spring,
 }
 
 impl Kind {
     pub(super) fn is_leaf(self) -> bool {
-        matches!(self, Self::Tween | Self::Delay | Self::Clock)
+        self.has_tracks() || matches!(self, Self::Delay | Self::Clock)
+    }
+
+    pub(super) fn has_tracks(self) -> bool {
+        matches!(
+            self,
+            Self::Tween | Self::Keyframes | Self::Blend | Self::Spring
+        )
+    }
+
+    pub(super) fn is_driver(self) -> bool {
+        matches!(self, Self::Blend | Self::Spring)
     }
 }
 
@@ -30,6 +45,9 @@ pub(super) fn kind(heap: &Heap, action: Value) -> Result<Kind, AdapterError> {
         3 => Kind::Repeat,
         4 => Kind::Delay,
         5 => Kind::Clock,
+        6 => Kind::Keyframes,
+        7 => Kind::Blend,
+        8 => Kind::Spring,
         _ => unreachable!("private action schema"),
     })
 }
@@ -228,23 +246,7 @@ pub(in crate::aside) fn tween(
             if value.tag() == ValueTag::Null {
                 continue;
             }
-            let id = stage.id(heap, target)?;
-            let node = &stage.scene.node(id).unwrap().kind;
-            use reel_ui::stage::NodeKind;
-            if !matches!(
-                (kind, node),
-                ("camera", NodeKind::Camera(_))
-                    | ("camera_plane", NodeKind::CameraPlane { .. })
-                    | ("scroll", NodeKind::Scroll { .. })
-                    | ("popup", NodeKind::Popup(_))
-                    | ("flow", NodeKind::Row(_) | NodeKind::Column(_))
-                    | ("grid", NodeKind::Grid(_))
-                    | ("particles", NodeKind::Particles(_))
-            ) {
-                return Err(AdapterError::Input(
-                    "animation property does not belong to this node kind",
-                ));
-            }
+            check_prefix(stage, heap, target, kind)?;
             property.validate(heap, value)?;
             stage::number(value)?;
             heap.array_push(goals, Value::int(index as i64))?;
@@ -293,6 +295,34 @@ pub(in crate::aside) fn tween(
     tween_description(heap, target, duration, easing, goals)
 }
 
+fn check_prefix(
+    stage: &StageBinding,
+    heap: &Heap,
+    target: Value,
+    kind: &str,
+) -> Result<(), AdapterError> {
+    use reel_ui::stage::NodeKind;
+    let id = stage.id(heap, target)?;
+    let node = &stage.scene.node(id).unwrap().kind;
+    if matches!(
+        (kind, node),
+        ("camera", NodeKind::Camera(_))
+            | ("camera_plane", NodeKind::CameraPlane { .. })
+            | ("scroll", NodeKind::Scroll { .. })
+            | ("popup", NodeKind::Popup(_))
+            | ("flow", NodeKind::Row(_) | NodeKind::Column(_))
+            | ("grid", NodeKind::Grid(_))
+            | ("particles", NodeKind::Particles(_))
+            | ("image", NodeKind::Image { .. })
+    ) {
+        Ok(())
+    } else {
+        Err(AdapterError::Input(
+            "animation property does not belong to this node kind",
+        ))
+    }
+}
+
 fn tween_easing(heap: &Heap, value: Value, read_limit: usize) -> Result<Value, AdapterError> {
     if heap
         .info(value)
@@ -335,16 +365,34 @@ fn tween_description(
     easing: Value,
     goals: Value,
 ) -> Result<Value, AdapterError> {
+    tracked_description(
+        heap,
+        Kind::Tween,
+        target,
+        Value::float(duration),
+        easing,
+        goals,
+    )
+}
+
+fn tracked_description(
+    heap: &mut Heap,
+    kind: Kind,
+    target: Value,
+    duration: Value,
+    parameters: Value,
+    goals: Value,
+) -> Result<Value, AdapterError> {
     let fields = heap.alloc_table()?;
     Ok(heap.alloc_host(
         fields,
         &[
             Value::int(ACTION),
             target,
-            Value::float(duration),
-            easing,
+            duration,
+            parameters,
             goals,
-            Value::int(Kind::Tween as i64),
+            Value::int(kind as i64),
             Value::NULL,
         ],
         Some(&READONLY),

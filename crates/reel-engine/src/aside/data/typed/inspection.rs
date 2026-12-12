@@ -2,6 +2,7 @@
 use super::{Atom, Object, TypedDataError, TypedDocument};
 use aside_vm::typed_data::TypeKey;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 const SHORT_STRING_BYTES: usize = 256;
@@ -61,7 +62,7 @@ struct NativeDetail<'a> {
     object: u32,
     kind: &'a str,
     version: u32,
-    fields: BTreeMap<&'a str, FieldSummary<'a>>,
+    fields: BTreeMap<Cow<'a, str>, FieldSummary<'a>>,
     incoming_table_fields: Vec<IncomingField<'a>>,
     omitted_incoming_fields: usize,
 }
@@ -203,9 +204,15 @@ impl TypedDocument {
             };
             let mut fields = BTreeMap::new();
             for &(key, value) in table {
-                let name = self
-                    .short_string(key)
-                    .ok_or(TypedDataError::Contract("invalid native field name"))?;
+                let name = match (reference.kind.as_str(), reference.version, key, value) {
+                    ("aside.property", 2, Atom::Int(position), Atom::Object(owner)) => {
+                        Cow::Owned(format!("target.{owner}.{position}"))
+                    }
+                    _ => Cow::Borrowed(
+                        self.short_string(key)
+                            .ok_or(TypedDataError::Contract("invalid native field name"))?,
+                    ),
+                };
                 fields.insert(name, self.field_summary(value));
             }
             selected.insert(

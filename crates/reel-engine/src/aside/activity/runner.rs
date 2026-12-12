@@ -28,15 +28,18 @@ impl Activities {
         self.head.is_some()
     }
     pub fn needs_time(&self) -> bool {
-        !self.events.is_empty()
+        self.events.len() > self.drivers || self.springs_moving
     }
     pub fn continuous_time_pending(&self) -> bool {
-        self.sampling != 0 || self.clock_events != 0
+        self.sampling != 0 || self.clock_events != 0 || self.springs_moving
     }
     pub fn poll_after(&self, sampling: std::time::Duration) -> Option<std::time::Duration> {
+        if !self.needs_time() {
+            return None;
+        }
         let (&key, _) = self.events.first_key_value()?;
         let deadline = self.deadline_after(f64::from_bits(key.0));
-        Some(if self.sampling == 0 {
+        Some(if self.sampling == 0 && !self.springs_moving {
             deadline
         } else {
             deadline.min(sampling)
@@ -54,7 +57,11 @@ impl Activities {
         }
         let heap = vm.heap();
         let deadline = self.events.iter().find_map(|(key, &leaf)| {
-            let clock = kind(heap, leaf).expect("indexed activity leaf") == Kind::Clock;
+            let kind = kind(heap, leaf).expect("indexed activity leaf");
+            if kind.is_driver() {
+                return None;
+            }
+            let clock = kind == Kind::Clock;
             let required = !clock || {
                 let activity = get(heap, leaf, Slot::Activity).expect("indexed activity owner");
                 self.waits.iter().any(|&(wait, owner, tick)| {
@@ -154,8 +161,14 @@ impl Activities {
 
     fn event_key(heap: &Heap, leaf: Value, deadline: f64) -> Result<EventKey, AdapterError> {
         let activity = get(heap, leaf, Slot::Activity)?;
+        let phase = match kind(heap, leaf)? {
+            Kind::Blend => 1,
+            Kind::Spring => 2,
+            _ => 0,
+        };
         Ok((
             deadline.to_bits(),
+            phase,
             root_get(heap, activity, RootSlot::Serial)?
                 .as_int()
                 .unwrap() as u64,
@@ -169,6 +182,12 @@ impl Activities {
             self.events.remove(&Self::event_key(heap, leaf, deadline)?);
             if Self::needs_sampling(heap, leaf)? {
                 self.sampling -= 1;
+            }
+            if kind(heap, leaf)?.is_driver() {
+                self.drivers -= 1;
+                if self.drivers == 0 {
+                    self.springs_moving = false;
+                }
             }
             if kind(heap, leaf)? == Kind::Clock {
                 self.clock_events -= 1;
@@ -211,28 +230,50 @@ impl Activities {
         if Self::needs_sampling(heap, leaf)? {
             self.sampling += 1;
         }
+        if kind(heap, leaf)?.is_driver() {
+            self.drivers += 1;
+            // Adoption can schedule a moving spring without starting a round.
+            // Request one sample to recover its saved velocity and settle it.
+            self.springs_moving = true;
+        }
         self.clock_events += usize::from(clock);
         set(heap, leaf, Slot::Event, Value::float(deadline))
     }
 
     fn needs_sampling(heap: &Heap, leaf: Value) -> Result<bool, AdapterError> {
-        Ok(kind(heap, leaf)? == Kind::Tween
+        Ok(matches!(kind(heap, leaf)?, Kind::Tween | Kind::Keyframes)
             && heap.sequence_len(get(heap, leaf, Slot::Tracks)?)? != 0)
     }
 
     fn sample(heap: &mut Heap, leaf: Value, time: f64, end: bool) -> Result<(), AdapterError> {
-        if matches!(kind(heap, leaf)?, Kind::Delay | Kind::Clock) {
+        let kind = kind(heap, leaf)?;
+        if !matches!(kind, Kind::Tween | Kind::Keyframes) {
             return Ok(());
         }
         let action = get(heap, leaf, Slot::Action)?;
         let duration = action::duration(heap, action)?;
         let start_time = get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
-        let t = if end || duration == 0. {
+        let parameters = payload(heap, action, PARAMETERS)?;
+        let interval = if kind == Kind::Keyframes && !end {
+            Some(action::motion::interval(
+                heap,
+                parameters,
+                time - start_time,
+            )?)
+        } else {
+            None
+        };
+        let t = if let Some((_, _, fraction)) = interval {
+            fraction
+        } else if end || duration == 0. {
             1.
         } else {
             ((time - start_time) / duration).clamp(0., 1.)
         };
-        let easing = payload(heap, action, EASING)?;
+        let easing = match interval {
+            Some((_, row, _)) => heap.sequence_get(row, 1)?,
+            None => parameters,
+        };
         let t = if t == 0. || t == 1. {
             t
         } else if let Some(code) = easing.as_int() {
@@ -245,27 +286,35 @@ impl Activities {
             value
         };
         let target = payload(heap, action, TARGET)?;
-        let fields = heap.host_fields(target)?;
         let tracks = get(heap, leaf, Slot::Tracks)?;
-        for i in (0..heap.sequence_len(tracks)?).step_by(Track::LEN) {
+        for (channel, i) in (0..heap.sequence_len(tracks)?)
+            .step_by(Track::LEN)
+            .enumerate()
+        {
             let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
-            let start = track(heap, tracks, i, Track::Start)?.as_float().unwrap();
-            let end = track(heap, tracks, i, Track::End)?.as_float().unwrap();
+            let (start, end) = if let Some((a, b, _)) = interval {
+                let index = channel as u32 + 2;
+                (
+                    stage::number(heap.sequence_get(a, index)?)?,
+                    stage::number(heap.sequence_get(b, index)?)?,
+                )
+            } else {
+                (
+                    track(heap, tracks, i, Track::Start)?.as_float().unwrap(),
+                    track(heap, tracks, i, Track::End)?.as_float().unwrap(),
+                )
+            };
             let value = Value::float(if t == 1. {
                 end
             } else {
                 start * (1. - t) + end * t
             });
-            let (_, old) = heap.table_entry(fields, field)?;
-            if !value.same_bits(old) {
-                heap.write_host_property(
-                    PropertyId {
-                        host: target,
-                        field,
-                    },
-                    value,
-                    false,
-                )?;
+            let property = PropertyId {
+                host: target,
+                field,
+            };
+            if !value.same_bits(heap.host_property(property)?) {
+                heap.write_host_property(property, value, false)?;
             }
         }
         Ok(())
@@ -383,9 +432,14 @@ impl Activities {
             return self.start_leaf(heap, current, time, forcing);
         }
         let target = payload(heap, action, TARGET)?;
-        let fields = heap.host_fields(target)?;
         let tracks = get(heap, current, Slot::Tracks)?;
         let goals = payload(heap, action, GOALS)?;
+        let action_kind = kind(heap, current)?;
+        if action_kind.is_driver()
+            && action::motion::driver::check_inputs(heap, action, action_kind).is_err()
+        {
+            return self.begin_cleanup(heap, activity, State::Cancelled, None);
+        }
         // Check this segment before stopping any other producer. Future segments
         // are intentionally read here, after prior segments and script changes.
         for i in (0..heap.sequence_len(tracks)?).step_by(Track::LEN) {
@@ -396,7 +450,10 @@ impl Activities {
             let start = if present(explicit) {
                 explicit
             } else {
-                heap.table_entry(fields, field)?.1
+                heap.host_property(PropertyId {
+                    host: target,
+                    field,
+                })?
             };
             if stage::number(start).is_err()
                 || present(explicit)
@@ -462,9 +519,17 @@ impl Activities {
             let start = stage::number(if present(explicit) {
                 explicit
             } else {
-                heap.table_entry(fields, field)?.1
+                heap.host_property(PropertyId {
+                    host: target,
+                    field,
+                })?
             })?;
-            heap.set_field(tracks, i + Track::Start as u32, Value::float(start))?;
+            let initial = if action_kind == Kind::Spring {
+                0.
+            } else {
+                start
+            };
+            heap.set_field(tracks, i + Track::Start as u32, Value::float(initial))?;
             heap.set_field(
                 tracks,
                 i + Track::Version as u32,
@@ -531,7 +596,12 @@ impl Activities {
         }
         let parent = node(heap, activity, parent_index)?;
         match kind(heap, parent)? {
-            Kind::Tween | Kind::Delay | Kind::Clock => {
+            Kind::Tween
+            | Kind::Keyframes
+            | Kind::Blend
+            | Kind::Spring
+            | Kind::Delay
+            | Kind::Clock => {
                 unreachable!("leaf actions have no children")
             }
             Kind::Sequence => {
@@ -660,7 +730,7 @@ impl Activities {
         if present(next) {
             root_set(heap, next, RootSlot::Previous, previous)?;
         }
-        if let Some(Round::Reconcile(scan, _) | Round::Sample(scan)) = &mut self.round
+        if let Some(Round::Reconcile(scan, _)) = &mut self.round
             && scan.is_some_and(|scan| scan.activity.same_bits(activity))
         {
             *scan = present(next).then_some(Scan {
@@ -697,12 +767,27 @@ impl Activities {
         if present(owner) && heap.host_fields(owner).is_err() {
             return self.begin_cleanup(heap, activity, State::Cancelled, None);
         }
-        if kind(heap, current)? != Kind::Tween {
+        let kind = kind(heap, current)?;
+        if !kind.has_tracks() {
             return Ok(());
         }
-        let target = payload(heap, get(heap, current, Slot::Action)?, TARGET)?;
-        if heap.host_fields(target).is_err() {
+        let action = get(heap, current, Slot::Action)?;
+        if kind.is_driver() && action::motion::driver::check_inputs(heap, action, kind).is_err() {
             return self.begin_cleanup(heap, activity, State::Cancelled, None);
+        }
+        let target = payload(heap, action, TARGET)?;
+        if heap.property_fields(target).is_err() {
+            return self.begin_cleanup(heap, activity, State::Cancelled, None);
+        }
+        // Check inactive segments as well. Clearing and repopulating a model
+        // may reuse field numbers, but it never revives the old references.
+        if heap.is_model_table(target)? {
+            let goals = payload(heap, action, GOALS)?;
+            for i in (0..heap.sequence_len(goals)?).step_by(action::GOAL_LEN) {
+                if heap.property_ref(heap.sequence_get(goals, i)?).is_err() {
+                    return self.begin_cleanup(heap, activity, State::Cancelled, None);
+                }
+            }
         }
         if phase(heap, current)? == Phase::Active {
             let tracks = get(heap, current, Slot::Tracks)?;
@@ -808,6 +893,11 @@ impl Activities {
                     let revisions = (
                         heap.host_retirement_revision(),
                         heap.host_write_revision(),
+                        if self.drivers == 0 {
+                            0
+                        } else {
+                            heap.binding_revision()
+                        },
                         skipping,
                     );
                     self.round = Some(if self.reconciled_hosts == Some(revisions) {
@@ -867,10 +957,13 @@ impl Activities {
                                 Job::Complete => self.complete(heap, current, time)?,
                             }
                         }
-                    } else if self.events.len() <= 1 {
+                    } else if self.sampling == 0 && self.drivers == 0 {
+                        // Timers need no work between their deadlines.
+                        self.round = Some(Round::SampleDone);
+                    } else if self.events.len() == 1 && self.drivers == 0 {
                         // Only running leaves are scheduled. The lone leaf can
                         // sample here without holding a cursor between slices.
-                        self.round = Some(Round::Sample(None));
+                        self.round = Some(Round::SampleDone);
                         if let Some((_, &leaf)) = self.events.first_key_value()
                             && Self::sample(heap, leaf, self.target_time, false).is_err()
                         {
@@ -878,27 +971,44 @@ impl Activities {
                             self.begin_cleanup(heap, activity, State::Failed, None)?;
                         }
                     } else {
-                        let first = self.first(heap)?;
-                        self.round = Some(Round::Sample(present(first).then_some(Scan {
-                            activity: first,
-                            index: 0,
-                        })));
+                        self.springs_moving = false;
+                        self.round = Some(Round::Sample(None));
                     }
                 }
-                Round::Sample(Some(scan)) => {
-                    let current = node(heap, scan.activity, i64::from(scan.index))?;
-                    self.round = Some(Round::Sample(Self::scan_next(heap, scan)?));
-                    if state(heap, scan.activity)? == State::Running
-                        && kind(heap, current)? == Kind::Tween
-                        && phase(heap, current)? == Phase::Active
-                        && Self::sample(heap, current, self.target_time, false).is_err()
-                    {
-                        self.begin_cleanup(heap, scan.activity, State::Failed, None)?;
+                Round::SampleDone => self.finish_sample(),
+                Round::Sample(after) => {
+                    use std::ops::Bound::{Excluded, Unbounded};
+                    // Only active leaves have events. A key, rather than a
+                    // borrowed iterator, survives both budget yields and removal.
+                    let next = match after {
+                        None => self.events.first_key_value(),
+                        Some(key) => self.events.range((Excluded(key), Unbounded)).next(),
+                    };
+                    let Some((&key, &current)) = next else {
+                        self.finish_sample();
+                        continue;
+                    };
+                    self.round = Some(Round::Sample(Some(key)));
+                    let kind = kind(heap, current)?;
+                    let result = if kind.is_driver() {
+                        let earlier_driver = after.is_some_and(|key| key.1 != 0);
+                        action::motion::driver::sample(
+                            heap,
+                            current,
+                            kind,
+                            self.target_time,
+                            earlier_driver,
+                        )
+                    } else {
+                        Self::sample(heap, current, self.target_time, false).map(|()| false)
+                    };
+                    match result {
+                        Ok(moving) => self.springs_moving |= moving,
+                        Err(_) => {
+                            let activity = get(heap, current, Slot::Activity)?;
+                            self.begin_cleanup(heap, activity, State::Failed, None)?;
+                        }
                     }
-                }
-                Round::Sample(None) => {
-                    self.time = self.target_time;
-                    self.round = self.skip_pending.map(|_| Round::CheckHosts);
                 }
             }
         }
@@ -918,6 +1028,11 @@ impl Activities {
             pending: self.round.is_some(),
             woke,
         })
+    }
+
+    fn finish_sample(&mut self) {
+        self.time = self.target_time;
+        self.round = self.skip_pending.map(|_| Round::CheckHosts);
     }
 
     pub(in crate::aside) fn observe_time(&mut self, seconds: f64) -> Result<(), AdapterError> {

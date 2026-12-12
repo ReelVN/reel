@@ -3,7 +3,7 @@ use super::{
     GpuError,
     renderer::{Budgets, Reservation, reserve},
     scissor::Scissor,
-    scopes::{GroupPlan, push_stack},
+    scopes::{GroupPlan, ordinary_draw, push_stack},
 };
 use reel_core::budget::BudgetCategory;
 use reel_core::texture::TextureFormat;
@@ -213,7 +213,7 @@ fn plan_drawing(
         let at = next;
         next += 1;
         match &command.op {
-            FrameOp::Draw(draw) if ordinary(draw) => events.push(Some((at, scissor))),
+            FrameOp::Draw(draw) if ordinary_draw(draw) => events.push(Some((at, scissor))),
             FrameOp::PushClip(clip) => {
                 if let Some(rect) = Scissor::from_clip(clip, outer, size, 4) {
                     push_stack(&mut clips, scissor, &mut reserve_scratch)?;
@@ -313,16 +313,6 @@ fn parent_pixel_grid(group: &FrameGroup) -> bool {
         && group.mask_effect.is_none()
         && group.filters.is_empty()
         && group.invert == 0.
-}
-fn ordinary(draw: &FrameDraw) -> bool {
-    match draw {
-        FrameDraw::Fill { composite, .. } | FrameDraw::Stroke { composite, .. } => {
-            composite.blend == Default::default()
-        }
-        FrameDraw::GlyphRun(run) => run.composite.blend == Default::default(),
-        FrameDraw::Sprites(sprites) => sprites.composite.blend == Default::default(),
-        FrameDraw::BlurredRoundedRect(_) => false,
-    }
 }
 fn opaque(draw: &FrameDraw, images: &[OpaqueImage]) -> bool {
     let FrameDraw::Fill {

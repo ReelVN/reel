@@ -151,6 +151,7 @@ fn group_envelopes_are_allocation_free() {
                 .unwrap();
             let (_, _, rate) = voice.snapshot();
             assert!(rate.is_valid());
+            assert!((0.0..=1.0).contains(&voice.level()));
         }
         output.render(
             &mut pcm,

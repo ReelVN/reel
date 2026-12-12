@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn header(heap: &Heap, value: Value) -> Result<LogicalReference, TypedDataError> {
     let kind = action::kind(heap, value)?;
     let fields = match kind {
-        action::Kind::Tween => {
+        kind if kind.has_tracks() => {
             3 + 2 * heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32
         }
         action::Kind::Sequence | action::Kind::Parallel => 2,
@@ -13,6 +13,9 @@ pub(super) fn header(heap: &Heap, value: Value) -> Result<LogicalReference, Type
     };
     let name = match kind {
         action::Kind::Tween => "tween",
+        action::Kind::Keyframes => "keyframes",
+        action::Kind::Blend => "blend_pose",
+        action::Kind::Spring => "spring",
         action::Kind::Sequence => "sequence",
         action::Kind::Parallel => "parallel",
         action::Kind::Repeat => "repeat",
@@ -34,18 +37,23 @@ pub(super) fn field(
 ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
     let kind = action::kind(heap, value)?;
     Ok(match kind {
-        action::Kind::Tween => match index {
+        kind if kind.has_tracks() => match index {
             0 => ("target".into(), payload(heap, value, TARGET)?),
             1 => ("duration".into(), payload(heap, value, DURATION)?),
-            2 => ("easing".into(), payload(heap, value, EASING)?),
+            2 => (
+                if kind == action::Kind::Tween {
+                    "easing"
+                } else {
+                    "parameters"
+                }
+                .into(),
+                payload(heap, value, PARAMETERS)?,
+            ),
             _ => {
                 let goals = payload(heap, value, GOALS)?;
                 let offset = (index - 3) / 2 * action::GOAL_LEN as u32;
                 let target = payload(heap, value, TARGET)?;
-                let field = heap
-                    .sequence_get(goals, offset)?
-                    .as_int()
-                    .ok_or(HeapError::TypeMismatch)? as u32;
+                let field = graph::field_id(heap, heap.sequence_get(goals, offset)?)?;
                 let name = stage
                     .resource_property_name(
                         heap,
@@ -55,7 +63,7 @@ pub(super) fn field(
                         },
                     )?
                     .ok_or(TypedDataError::Contract(
-                        "tween target must be a public scene property",
+                        "expected a public scene property or named model field",
                     ))?;
                 let goal = (index - 3).is_multiple_of(2);
                 (
@@ -86,6 +94,9 @@ pub(super) fn allocate(
 ) -> Result<Value, TypedDataError> {
     let kind = match header.kind.as_str() {
         "reel.action.tween" => action::Kind::Tween,
+        "reel.action.keyframes" => action::Kind::Keyframes,
+        "reel.action.blend_pose" => action::Kind::Blend,
+        "reel.action.spring" => action::Kind::Spring,
         "reel.action.sequence" => action::Kind::Sequence,
         "reel.action.parallel" => action::Kind::Parallel,
         "reel.action.repeat" => action::Kind::Repeat,
@@ -120,14 +131,14 @@ pub(super) fn connect(
 ) -> Result<(), TypedDataError> {
     let kind = action::kind(heap, value)?;
     match name {
-        "target" if kind == action::Kind::Tween => {
-            stage.animation_target(heap, field)?;
+        "target" if kind.has_tracks() => {
+            stage.motion_target(heap, field)?;
             heap.set_host_payload(value, TARGET, field)?;
         }
         "duration" if kind != action::Kind::Clock => {
             let duration = if present(field) {
                 Value::float(stage::nonnegative(field)?)
-            } else if kind.is_leaf() {
+            } else if kind.is_leaf() && !kind.is_driver() {
                 return Err(TypedDataError::Contract(
                     "finite action duration is missing",
                 ));
@@ -137,14 +148,17 @@ pub(super) fn connect(
             heap.set_host_payload(value, DURATION, duration)?;
         }
         "easing" if kind == action::Kind::Tween => {
-            if !field.as_int().is_some_and(|v| (0..=21).contains(&v))
+            if !field.as_int().is_some_and(easing::Easing::valid_code)
                 && aside_std::curve_key_count(heap, field).is_err()
             {
                 return Err(TypedDataError::Contract(
                     "logical tween requires a built-in easing or scalar curve",
                 ));
             }
-            heap.set_host_payload(value, EASING, field)?;
+            heap.set_host_payload(value, PARAMETERS, field)?;
+        }
+        "parameters" if kind.has_tracks() && kind != action::Kind::Tween => {
+            heap.set_host_payload(value, PARAMETERS, field)?;
         }
         "interval" if kind == action::Kind::Clock => {
             stage::positive(field)?;
@@ -160,17 +174,17 @@ pub(super) fn connect(
             }
             heap.set_host_payload(value, action::TIMES, field)?;
         }
-        _ if kind == action::Kind::Tween => {
+        _ if kind.has_tracks() => {
             let target = payload(heap, value, TARGET)?;
             let goals = payload(heap, value, GOALS)?;
             if let Some(name) = name.strip_prefix("from.") {
                 let expected = stage.resource_property_index(heap, target, name)?;
                 let len = heap.sequence_len(goals)?;
                 if len < action::GOAL_LEN as u32
-                    || heap
-                        .sequence_get(goals, len - action::GOAL_LEN as u32)?
-                        .as_int()
-                        != Some(i64::from(expected))
+                    || graph::field_id(
+                        heap,
+                        heap.sequence_get(goals, len - action::GOAL_LEN as u32)?,
+                    )? != expected
                 {
                     return Err(TypedDataError::Contract(
                         "tween from requires its matching goal",
@@ -195,7 +209,7 @@ pub(super) fn connect(
                 field,
             )?;
             for v in [
-                Value::int(i64::from(field_index)),
+                graph::goal_field(heap, target, field_index)?,
                 Value::NULL,
                 Value::float(end),
             ] {
@@ -209,18 +223,33 @@ pub(super) fn connect(
 pub(super) fn finish(heap: &Heap, value: Value, cursor: &mut u32) -> Result<bool, TypedDataError> {
     let kind = action::kind(heap, value)?;
     if kind.is_leaf() {
-        if kind == action::Kind::Clock {
+        if kind.is_driver() {
+            if present(payload(heap, value, DURATION)?) {
+                return Err(TypedDataError::Contract("pose controls have no deadline"));
+            }
+            let count = heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32;
+            action::motion::driver::validate(heap, kind, payload(heap, value, PARAMETERS)?, count)?;
+        } else if kind == action::Kind::Clock {
             stage::positive(payload(heap, value, action::TIMES)?)?;
         } else {
             stage::nonnegative(payload(heap, value, DURATION)?)?;
         }
         if kind == action::Kind::Tween {
-            let easing = payload(heap, value, EASING)?;
-            if !easing.as_int().is_some_and(|v| (0..=21).contains(&v))
+            let easing = payload(heap, value, PARAMETERS)?;
+            if !easing.as_int().is_some_and(easing::Easing::valid_code)
                 && aside_std::curve_key_count(heap, easing).is_err()
             {
                 return Err(TypedDataError::Contract("logical tween easing is missing"));
             }
+        }
+        if kind == action::Kind::Keyframes {
+            let count = heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32;
+            action::motion::validate_frames(
+                heap,
+                payload(heap, value, PARAMETERS)?,
+                count,
+                action::duration(heap, value)?,
+            )?;
         }
         return Ok(true);
     }

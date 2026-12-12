@@ -153,6 +153,28 @@ pub(super) fn is_cue(heap: &Heap, value: Value) -> bool {
         .and_then(Value::as_int)
         .is_some_and(|tag| tag == CUE_TAG || tag == START_CUE_TAG)
 }
+fn active_audio(
+    live: &[Live],
+    heap: &Heap,
+    value: Value,
+) -> Result<Option<(MediaId, RootToken)>, AdapterError> {
+    if !is_media(heap, value) {
+        return Err(HeapError::TypeMismatch.into());
+    }
+    if heap.host_payload(value, Slot::Result as u32)?.tag() != ValueTag::Null {
+        return Ok(None);
+    }
+    let id = heap
+        .host_payload(value, Slot::Id as u32)?
+        .as_int()
+        .map(|id| MediaId(id as u64));
+    Ok(id
+        .and_then(|id| {
+            live.iter()
+                .find(|entry| entry.id == id && entry.result.is_none() && entry.video.is_none())
+        })
+        .map(|entry| (entry.id, entry.root)))
+}
 fn position(heap: &Heap, value: Value) -> Result<Value, AdapterError> {
     let record = heap.host_payload(value, Slot::Position as u32)?;
     Ok(heap.host_property(aside_vm::PropertyId {
@@ -499,7 +521,19 @@ impl SessionVm {
             return Ok(());
         }
         let args = self.vm.host_arguments(ticket)?;
-        if symbol == "reel::audio::duck" {
+        if symbol == "reel::playback::level" {
+            let level = match active_audio(&self.media.live, self.vm.heap(), args[0])? {
+                Some((id, _)) => self
+                    .media
+                    .backend
+                    .as_ref()
+                    .expect("live media backend")
+                    .level(id),
+                None => 0.,
+            };
+            self.vm
+                .respond(ticket, HostResponse::Ready(Value::float(f64::from(level))))?;
+        } else if symbol == "reel::audio::duck" {
             let target = args[0];
             let voice = args[1];
             let gain = args[2];

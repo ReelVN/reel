@@ -163,19 +163,91 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
 }
 
 #[test]
+fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
+    let code = r#"fn opening() {
+        let state = model({sat: 0.5, face: {source: "face.png"}});
+        let body = {source: "still.png"};
+        let portrait: LayeredImageNode = layered_image([body, bind(state.face)], 0, 23, 17,
+            saturation: bind(state.sat), brightness: (1, 0.5, 1), color_offset: 0.1);
+        if portrait.x != 23 || portrait.y != 17 { throw "positional arguments shifted"; }
+        stage.replace(portrait);
+        narrator("inherited");
+        state.face = {source: "face.png", saturation: 0.5};
+        narrator("override equals current value");
+        state.sat = 0;
+        portrait.with(brightness: 0.75, color_offset: [0.25, 0, -0.25], x: 19);
+        narrator("local saturation only");
+        state.face = null;
+        portrait.saturation = 0.25;
+        state.face = {source: "face.png"};
+        narrator("inherited again");
+        state.sat = 1;
+        let mut rejected = 0;
+        try { portrait.with(saturation: 0, brightness: [1, -1, 1]); } catch err { rejected += 1; }
+        try { portrait.color_offset = [0, 1]; } catch err { rejected += 1; }
+        try { let empty = layered_image([], saturation: -1); } catch err { rejected += 1; }
+        if rejected != 3 || state.sat != 1 || portrait.x != 19 || body.has_own("saturation") {
+            throw "invalid color, position or descriptor mutation";
+        }
+        narrator("binding still connected");
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        let mut ids = None;
+        for (step, (body_sat, face_sat)) in
+            [(0.5, 0.5), (0.5, 0.5), (0., 0.5), (0.25, 0.25), (1., 1.)]
+                .into_iter()
+                .enumerate()
+        {
+            if step > 0 {
+                let id = session.view().interaction.unwrap().id();
+                for _ in 0..2 {
+                    session
+                        .handle_local_input(session.root_owner(), InputAction::Advance(id))
+                        .unwrap();
+                }
+            }
+            drive(&mut vm, &mut session);
+            let current = vm
+                .stage()
+                .nodes()
+                .filter(|n| matches!(n.kind, NodeKind::Image { .. }))
+                .map(|n| n.id)
+                .collect::<Vec<_>>();
+            assert_eq!(current.len(), 2);
+            assert_eq!(ids.get_or_insert_with(|| current.clone()), &current);
+            for (body, saturation) in [(true, body_sat), (false, face_sat)] {
+                let color = adjustment(&vm, body);
+                assert_eq!(color.saturation, saturation, "step {step}, body={body}");
+                assert_eq!(color.gain, if step < 2 { [1., 0.5, 1.] } else { [0.75; 3] });
+                assert_eq!(
+                    color.offset,
+                    if step < 2 {
+                        [0.1; 3]
+                    } else {
+                        [0.25, 0., -0.25]
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
     let code = r#"fn opening() {
         let body = model({source:"body.png", x:7});
+        let face_x = bind(body.x, scale: 2, offset: 3);
         let pose = model({face: null});
         stage.replace(layered_image([body, bind(pose.face)]));
         narrator("body");
-        pose.face = {source:"face.png"};
+        pose.face = {source:"face.png", x:face_x};
         narrator("smile");
         body.x = 19;
         narrator("move body");
         pose.face = null;
         narrator("hide");
-        pose.face = {source:"face.png"};
+        pose.face = {source:"face.png", x:face_x};
         narrator("show");
     }"#;
     let (mut session, mut vm) = models::prepared(code, true);
@@ -209,6 +281,7 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
         assert_eq!(body.props.x, x);
         assert_eq!(face.map(|n| n.props.visible), visible);
         if let Some(face) = face {
+            assert_eq!(face.props.x, x * 2. + 3.);
             assert_eq!(*ids.get_or_insert((body.id, face.id)), (body.id, face.id));
         }
     }

@@ -86,6 +86,71 @@ pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: b
 }
 
 #[test]
+fn numeric_bindings_reject_invalid_sources_and_coefficients_during_analysis() {
+    for expression in [
+        "bind(pose.name, scale: 2)",
+        "bind(pose.lean, offset: false)",
+        "bind(pose.lean, 2)",
+        "bind(pose.lean, scael: 2)",
+    ] {
+        let code = format!(
+            r#"
+            class Pose {{ let mut lean: float = 0.0; let name: string = "pose"; }}
+            fn opening() {{
+                let pose: Pose = model(Pose());
+                {expression};
+            }}
+        "#
+        );
+        assert!(
+            matches!(
+                source::compile_story(&code, "bindings", 1, "opening"),
+                Err(source::SourceError::Analysis(_) | source::SourceError::NativeArgument(_))
+            ),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn numeric_bindings_capture_coefficients_and_reject_partial_writes() {
+    let code = r#"
+        class Pose { let mut lean: float = 0.25; }
+        fn opening() {
+            let pose = model(Pose());
+            let mut factor = -2;
+            let mapped: Binding = bind(pose.lean, offset: 10, scale: factor);
+            factor = 7;
+            let node = stack(x: mapped, y: bind(pose["lean"], offset: 1),
+                opacity: bind(pose.lean, scale: 2));
+            stage.replace(node);
+            if node.x != 9.5 || node.y != 1.25 || node.opacity != 0.5 { throw "mapping"; }
+            let mut errors = 0;
+            let data = model({label: "pose"});
+            try { bind(data.label, scale: 2); } catch error { errors += 1; }
+            try { bind(pose.lean, offset: data.label); } catch error { errors += 1; }
+            try { node.x = 7; } catch error { errors += 1; }
+            try { unbind(mapped); } catch error { errors += 1; }
+            try { pose.lean = 0.75; } catch error { errors += 1; }
+            if errors != 5 || node.x != 9.5 || pose.lean != 0.25 { throw "non-atomic"; }
+            unbind(bind(node.y));
+            pose.lean = 0.5;
+            if node.x != 9 || value_of(mapped) != 9 || node.y != 1.25 || node.opacity != 1 {
+                throw "stale value";
+            }
+            narrator("done");
+        }
+    "#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = prepared(code, encoded);
+        drive(&mut vm, &mut session, true);
+        assert!(
+            matches!(session.view().interaction, Some(crate::InteractionView::Dialogue(d)) if d.text() == "done")
+        );
+    }
+}
+
+#[test]
 fn sequence_search_tracks_content_and_source_replacement_in_derived_properties() {
     let code = r#"fn opening() {
         let data=model({values:[1,2]});

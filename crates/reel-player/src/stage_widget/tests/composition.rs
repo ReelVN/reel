@@ -269,6 +269,7 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
         size_spread: 8.,
         size_end: None,
         size_curve: None,
+        opacity_curve: None,
         angle: 0.,
         angle_spread: 0.,
         radial_speed: 0.,

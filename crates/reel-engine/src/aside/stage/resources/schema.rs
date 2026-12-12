@@ -18,6 +18,11 @@ const SHAPES: &[(Shape, &str, &str)] = &[
     (Shape::Radio, "reel.radio", "reel::radio"),
     (Shape::Input, "reel.input", "reel::input"),
     (Shape::Image, "reel.image", "reel::image"),
+    (
+        Shape::LayeredImage,
+        "reel.layered_image",
+        "reel::layered_image",
+    ),
     (Shape::Video, "reel.video", "reel::video"),
     (Shape::Camera, "reel.camera", "reel::camera"),
     (
@@ -60,6 +65,7 @@ pub(super) fn properties(shape: Shape) -> &'static [aside_host::Property] {
         Shape::Radio => controls::RadioField::PROPERTIES,
         Shape::Input => input::InputField::PROPERTIES,
         Shape::Image | Shape::Video => appearance::ImageField::PROPERTIES,
+        Shape::LayeredImage => appearance::ImageField::COLOR_PROPERTIES,
         Shape::Camera => camera::CameraField::PROPERTIES,
         Shape::CameraPlane => camera::PlaneField::PROPERTIES,
         Shape::Scroll => scroll::ScrollField::PROPERTIES,

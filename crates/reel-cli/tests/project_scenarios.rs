@@ -821,6 +821,60 @@ fn project_scenario_rebuilds_transition_target_from_a_checkpoint_saved_during_pl
 
 #[test]
 #[cfg(feature = "native-tests")]
+fn project_scenario_blends_cropped_portrait_meshes_during_a_ui_transition() {
+    let project = scenario_project();
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 255]))
+        .save(project.path().join("resources/cloth.png"))
+        .unwrap();
+    std::fs::write(
+        project.path().join("src/main.aside"),
+        r##"
+        fn main() {
+            game.configure(width: 960, height: 540);
+            let base = model({turn: 0});
+            let layer = model({turn: 1});
+            let pose = model({turn: 0, hair: 0, mix: 0});
+            let shapes = {turn: warp_field(8, 16, |u,v| (0.75, 0))};
+            let actors = stack(width: 960, height: 540);
+            for left in [90, 380, 670] {
+                actors.add(image("cloth.png", fit: "stretch", width: 200, height: 850,
+                    x: left, y: bind(pose.hair, scale: 10, offset: -155),
+                    warp: (8, 16, shapes, pose)));
+            }
+            let panel = stack(width: 960, height: 72, y: 468, background: "#222222");
+            stage.replace(stack(width: 960, height: 540, background: "#00ff00") {
+                actors;
+                panel;
+            });
+            blend_pose(pose, base, layer, bind(pose.mix)).run(owner: actors);
+            spring(pose, {hair: bind(pose.turn)}).run(owner: actors);
+            await stage.presented();
+            await stage.capture();
+            let change = keyframes(pose, [(0, {mix: 0}), (0.25, {mix: 1})]).run(owner: actors);
+            stage.transition(target: panel, duration: 0.2, change: || {
+                panel.add(text("A new pose", width: 500, height: 64));
+            });
+            await change;
+            if pose.turn != 1 || pose.hair <= 0 { throw "pose driver stopped"; }
+            await stage.presented();
+            await stage.capture();
+            actors.remove();
+        }
+        "##,
+    )
+    .unwrap();
+    let (_, stats) =
+        execute_project_with_capture(project.path(), Duration::from_secs(90), true, &[], false);
+    assert_eq!(stats.len(), 2, "source and ASB should render");
+    for capture in stats {
+        assert_eq!(capture.count, 2);
+        assert_eq!(capture.centers[0], [0, 0, 255, 255]);
+        assert_eq!(capture.centers[1], [0, 255, 0, 255]);
+    }
+}
+
+#[test]
+#[cfg(feature = "native-tests")]
 fn project_scenario_gpu_transition_keeps_ancestor_opacity_after_root_reconstruction() {
     let project = scenario_project();
     for (name, color) in [("old.png", [255, 0, 0, 255]), ("new.png", [0, 0, 255, 255])] {

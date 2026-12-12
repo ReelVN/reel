@@ -138,6 +138,8 @@ impl Heap {
                 self.disconnect_host_properties(target_value)?;
                 self.reset_model_properties(target_value)?;
             }
+            // A tracked property may disappear without a write to its value.
+            self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);
         }
         let empty = || Payload::Values(crate::payload::Values::default());
         let a = self.objects.get_mut(target).unwrap();
@@ -637,7 +639,7 @@ mod tests {
         }
         let host = heap.alloc_host(table, &[], None).unwrap();
         heap.observe_host_properties(host, 2, 0).unwrap();
-        heap.property_work.push(PropertyId { host, field: 0 });
+        heap.work_push(PropertyId { host, field: 0 }).unwrap();
         heap.property_proposal = Some(Value::int(42));
         {
             let view = heap.table_read(table).unwrap();

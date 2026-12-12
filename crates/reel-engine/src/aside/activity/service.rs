@@ -480,6 +480,8 @@ impl Activities {
         self.events.clear();
         self.deadline_cache.set(None);
         self.sampling = 0;
+        self.drivers = 0;
+        self.springs_moving = false;
         self.clock_events = 0;
         self.cleanup = None;
         self.control = None;

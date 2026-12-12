@@ -25,6 +25,45 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     api.refine("reel::delay", action.clone(), &[("seconds", number())]);
+    let motion_target = TypeHint::Union(vec![TypeHint::Table, named("reel::types::Node")]);
+    api.refine(
+        "reel::motion",
+        action.clone(),
+        &[
+            ("target", motion_target.clone()),
+            ("to", TypeHint::Table),
+            ("duration", number()),
+            ("from", aside_host::source::nullable(TypeHint::Table)),
+        ],
+    );
+    api.refine(
+        "reel::keyframes",
+        action.clone(),
+        &[
+            ("target", motion_target.clone()),
+            ("frames", TypeHint::Array),
+        ],
+    );
+    api.refine(
+        "reel::blend_pose",
+        action.clone(),
+        &[
+            ("target", TypeHint::Table),
+            ("base", TypeHint::Table),
+            ("layer", TypeHint::Table),
+            ("additive", TypeHint::Bool),
+        ],
+    );
+    api.refine(
+        "reel::spring",
+        action.clone(),
+        &[
+            ("target", motion_target),
+            ("follow", TypeHint::Table),
+            ("frequency", number()),
+            ("damping", number()),
+        ],
+    );
     let launch = [
         (
             "owner",
@@ -155,6 +194,80 @@ aside_host::native_documentation! {
         /// `from` can supply starting values. Omitted properties remain unchanged.
         /// Easing accepts a named curve or `std::math::curve` value. `run` starts the action.
         "reel::tween";
+        /// Animate named numeric fields of a model table or animatable node properties.
+        /// Only the fields in `to` are claimed. Omitted starts use their values at activation.
+        /// Use a pose with at most 64 fields, names of at most 64 bytes and up to 16
+        /// endpoints per action. Easing follows tween, including "spring_out" for
+        /// damped overshoot and "step_end" for a held value. Keep overshoot within
+        /// the target's accepted range. Run with the owning node to retire the motion with it.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({lean: 0.0, breath: 0.0});
+        ///     let actor = stack(x: bind(pose.lean));
+        ///     stage.replace(actor);
+        ///     motion(pose, {lean: 8}, duration: 0.4, easing: "spring_out").run(owner: actor);
+        /// }
+        /// ```
+        "reel::motion";
+        /// Create a reusable timeline from (seconds, values) pairs. Start at zero,
+        /// use strictly increasing times and include the same numeric fields at every key.
+        /// A third tuple element overrides the easing for the segment entering that key.
+        /// A clip accepts 2..64 keys and up to 256 field values. Combine independent
+        /// tracks with parallel and loop clips with repeat. The starting key is reapplied
+        /// on every iteration. The input array may be reused after construction.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({breath: 0.0});
+        ///     let body = stack(y: bind(pose.breath));
+        ///     stage.replace(body);
+        ///     let idle = keyframes(pose, [
+        ///         (0, {breath: 0}), (1.8, {breath: -2}), (4, {breath: 0})
+        ///     ], easing: "sine_in_out");
+        ///     repeat(idle, times: 2).run(owner: body);
+        /// }
+        /// ```
+        "reel::keyframes";
+        /// Blend live numeric fields into a separate output model. Each field of
+        /// the layer selects a matching field in the base and target models.
+        /// Weight is a number or a bound property, clamped to 0..1. Normally the
+        /// result moves from base to layer. With additive enabled, add the weighted
+        /// layer to the base. Both source actions keep their own time.
+        /// Run this continuous action with an owner. Stop it to release its fields.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let idle = model({turn: 0.1});
+        ///     let glance = model({turn: -0.7});
+        ///     let pose = model({turn: 0.0, amount: 0.0});
+        ///     let actor = stack(rotation: bind(pose.turn));
+        ///     stage.replace(actor);
+        ///     blend_pose(pose, idle, glance, bind(pose.amount)).run(owner: actor);
+        ///     motion(pose, {amount: 1}, duration: 0.25).run(owner: actor);
+        /// }
+        /// ```
+        "reel::blend_pose";
+        /// Follow numeric inputs with a damped spring after keyframes and pose
+        /// blending. Each named destination starts at its current value at rest.
+        /// Supply constants or bind properties. Frequency is in Hz (0.01..60).
+        /// Damping is a ratio (0.01..1), where 1 gives critical damping.
+        /// Allow room for overshoot. Avoid feedback loops between drivers.
+        /// This continuous action sleeps at rest. Use stop or remove its owner.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({turn: 0.0, fringe: 0.0});
+        ///     let actor = stack(x: bind(pose.turn)) {
+        ///         image("fringe.png", x: bind(pose.fringe));
+        ///     };
+        ///     stage.replace(actor);
+        ///     spring(pose, {fringe: bind(pose.turn)}, frequency: 3, damping: 0.6)
+        ///         .run(owner: actor);
+        ///     motion(pose, {turn: 6}, duration: 0.2).run(owner: actor);
+        /// }
+        /// ```
+        "reel::spring";
         /// Describe a wait of nonnegative seconds. Compose it with `sequence` or
         /// `parallel`, then start it with `run`.
         "reel::delay";
@@ -223,7 +336,8 @@ const ACTIVITY: i64 = super::host_tag::HostTag::Activity as i64;
 // Immutable description and stage-node schemas.
 const TARGET: u32 = 1;
 const DURATION: u32 = 2;
-const EASING: u32 = 3;
+// A tween easing, a packed clip, or a driver's immutable input tuple.
+const PARAMETERS: u32 = 3;
 const GOALS: u32 = 4;
 
 #[derive(Clone, Copy)]
@@ -359,7 +473,8 @@ enum Round {
     CheckHosts,
     Reconcile(Option<Scan>, Option<ReadingId>),
     Events,
-    Sample(Option<Scan>),
+    Sample(Option<EventKey>),
+    SampleDone,
 }
 
 struct Cleanup {
@@ -396,7 +511,8 @@ pub(super) struct Launch<Describe> {
     pub skip: Option<(Value, ReadingId)>,
 }
 
-type EventKey = (u64, u64, u32);
+// Deadline, evaluation phase, launch serial, occurrence index.
+type EventKey = (u64, u8, u64, u32);
 #[derive(Default)]
 pub(super) struct Activities {
     logical: resources::Restoring,
@@ -408,13 +524,15 @@ pub(super) struct Activities {
     // Every indexed leaf is also traced through the active root's graph.
     events: BTreeMap<EventKey, Value>,
     sampling: usize,
+    drivers: usize,
+    springs_moving: bool,
     clock_events: usize,
     deadline_cache: std::cell::Cell<Option<(u64, Option<f64>)>>,
     native: Option<NativeWork>,
     cleanup: Option<Cleanup>,
     control: Option<Control>,
     round: Option<Round>,
-    reconciled_hosts: Option<(u64, u64, Option<ReadingId>)>,
+    reconciled_hosts: Option<(u64, u64, u64, Option<ReadingId>)>,
     clock_round: bool,
     time: f64,
     observed_time: f64,

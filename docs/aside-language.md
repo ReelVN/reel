@@ -141,6 +141,7 @@ fn panel(title, children = []) {
 ```
 
 - `bind(target.prop)` creates a readable/writable `PropertyRef` to an observable model or host property; `unbind(ref)` detaches and returns its current value. Observable tables keep stable field identity in insertion order across edits.
+- Supplying `scale` or `offset` to `bind` creates a read-only numeric reference. The coefficients are evaluated once. Each read yields the source multiplied by the scale plus the offset as a finite float. The VM validates all connected results before publishing a write.
 - `derive(|| expr)` creates a read-only `DerivedBinding` that lazily tracks observable reads in a `NoWait`, side-effect-free context (`DerivedSafe` natives only), recomputing when upstream versions change and settling nested derivations within the same batch before host projection. Cycles, invalid bindings, and retired sources raise errors.
 
 ## 11. Tasks, Awaitables, and cancellation

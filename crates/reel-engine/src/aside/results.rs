@@ -14,6 +14,11 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         api.native_mut(symbol).starts_task();
     }
     api.refine(
+        "reel::stage::frame_sample",
+        TypeHint::Tuple(vec![TypeHint::Int, TypeHint::Float]),
+        &[],
+    );
+    api.refine(
         "reel::stage::presented",
         named("reel::types::Presentation"),
         &[],
@@ -132,6 +137,11 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
+        /// Return (accepted frames, current logical seconds) for this session.
+        /// Count fully prepared frames accepted while running, including frames
+        /// with no presentation waiters. Reading this sample never requests a draw.
+        /// Divide the change in count by the change in seconds to measure submission rate.
+        "reel::stage::frame_sample";
         /// Wait until an accepted frame includes current stage changes and prepared assets.
         /// Return an awaitable result owned by the supplied node or current owner.
         /// Other tasks and media continue while presentation is pending.
@@ -276,6 +286,7 @@ pub(super) struct Results {
     stage_revision: u64,
     requested: u64,
     presented: u64,
+    accepted_frames: i64,
     presentations: VecDeque<RootToken>,
     presentation_charge: Option<HeapReservation>,
     presentation_remaining: usize,
@@ -931,7 +942,8 @@ impl SessionVm {
         self.results.requested
     }
 
-    /// A host calls this only after accepting the frame carrying this request.
+    /// Call once per fully prepared frame accepted while running. Multiple
+    /// frames can carry the same request, including zero when no task waits.
     pub fn accept_presentation(
         &mut self,
         session: &Session,
@@ -941,6 +953,7 @@ impl SessionVm {
         if request > self.results.requested {
             return Err(AdapterError::Input("unknown presentation request"));
         }
+        self.results.accepted_frames = self.results.accepted_frames.saturating_add(1);
         if request > self.results.presented {
             self.results.presented = request;
             self.results.changed();
@@ -954,6 +967,14 @@ impl SessionVm {
         ticket: HostTicket,
         symbol: &str,
     ) -> Result<(), AdapterError> {
+        if symbol == "reel::stage::frame_sample" {
+            let frames = Value::int(self.results.accepted_frames);
+            let seconds = Value::float(self.logical_time());
+            let sample = self.vm.heap_mut().alloc_tuple(&[frames, seconds])?;
+            self.vm.respond(ticket, HostResponse::Ready(sample))?;
+            self.issued = None;
+            return Ok(());
+        }
         let arguments = self.vm.host_arguments(ticket)?;
         let object = if symbol == "reel::scope::spawn" {
             arguments[1]

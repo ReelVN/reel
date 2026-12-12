@@ -59,6 +59,7 @@ fn kind(lease: ResourceLease) -> NodeKind {
         tile_scale: 1.,
         corner_colors: None,
         corners: None,
+        warp: None,
         alpha_layout: Default::default(),
         adjustment: ADJUSTMENT,
     }

@@ -1,7 +1,7 @@
 //! Image, text and button fields share constructor and source-type declarations.
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
-    Properties,
+    Properties, PropertySchema,
     source::{named, nullable, number},
 };
 
@@ -30,6 +30,17 @@ fn source_rect() -> TypeHint {
 }
 fn corners() -> TypeHint {
     nullable(TypeHint::Tuple(vec![TypeHint::Tuple(vec![number(); 2]); 4]))
+}
+fn warp() -> TypeHint {
+    nullable(TypeHint::Union(vec![
+        TypeHint::Tuple(vec![TypeHint::Int, TypeHint::Int, TypeHint::Array]),
+        TypeHint::Tuple(vec![
+            TypeHint::Int,
+            TypeHint::Int,
+            TypeHint::Table,
+            TypeHint::Table,
+        ]),
+    ]))
 }
 fn colors() -> TypeHint {
     nullable(TypeHint::Union(vec![
@@ -130,7 +141,66 @@ pub(in crate::aside) enum ImageField {
     /// ```
     #[aside(name="corners",ty=Any,doc_type=corners(),default=null)]
     Corners,
+    /// Optional deformation grid (columns, rows, offsets). Each dimension is 1..32 cells.
+    /// Supply (columns + 1) * (rows + 1) pairs (dx, dy) in row-major order from the
+    /// top left. Offsets range from -2 to 2 in units of the fitted width and height.
+    /// Assign a new grid to change the shape. To animate it, tween warp_weight.
+    /// For independent motions, use (columns, rows, shapes, pose). Each of up to
+    /// eight named shapes supplies its own offset array. The matching numeric
+    /// field on a shared model table (up to 64 fields) controls that shape.
+    /// Missing fields contribute zero. Each field clamps to -1..1 and summed
+    /// offsets clamp to -2..2 before the overall warp_weight is applied.
+    /// Replace the grid to edit its shape data. Use motion or keyframes on the
+    /// pose to animate several layers without rebuilding arrays in script.
+    /// Use ordinary fit on a whole image or prepared texture, without corners, slice
+    /// or repeat. Layout, pointer input and the content clip keep the original box.
+    ///
+    /// ```aside
+    /// fn main() {
+    ///     let hair = image("hair.png", warp: (1, 1, [(0, 0), (0, 0), (0.05, 0), (0.05, 0)]),
+    ///                      warp_weight: 0);
+    ///     hair.warp_weight = 0.5;
+    ///     stage.replace(hair);
+    /// }
+    /// ```
+    ///
+    /// ```aside
+    /// fn main() {
+    ///     let pose = model({sway: 0.0, lift: 0.0});
+    ///     let shapes = {
+    ///         sway: [(0, 0), (0, 0), (0.08, 0), (0.08, 0)],
+    ///         lift: [(0, 0), (0, 0), (0, -0.03), (0, -0.01)]
+    ///     };
+    ///     let hair = image("hair.png", warp: (1, 1, shapes, pose));
+    ///     stage.replace(hair);
+    ///     motion(pose, {sway: 0.5, lift: 0.3}).run(owner: hair);
+    /// }
+    /// ```
+    #[aside(name="warp",ty=Any,doc_type=warp(),default=null)]
+    Warp,
+    /// Signed strength of the image deformation, from -1 to 1. Zero preserves
+    /// the fitted geometry, 1 applies the grid, and -1 reverses its displacements.
+    #[aside(name="warp_weight",ty=Any,doc_type=number(),default=1,validate=super::warp::validate_weight,animatable)]
+    WarpWeight,
 }
+
+// Layered images expose just the color portion of the ordinary image schema.
+impl ImageField {
+    pub(in crate::aside) const COLORS: std::ops::Range<usize> =
+        Self::Saturation.index()..Self::ColorOffset.index() + 1;
+    pub(in crate::aside) const COLOR_COUNT: usize = Self::COLORS.end - Self::COLORS.start;
+    pub(in crate::aside) const COLOR_PROPERTIES: &'static [aside_host::Property] = Self::PROPERTIES
+        .split_at(Self::COLORS.start)
+        .1
+        .split_at(Self::COLOR_COUNT)
+        .0;
+    pub(in crate::aside) const COLOR_NAMES: &'static [&'static str] = Self::NAMES
+        .split_at(Self::COLORS.start)
+        .1
+        .split_at(Self::COLOR_COUNT)
+        .0;
+}
+
 #[derive(Properties)]
 #[expect(
     dead_code,

@@ -182,7 +182,12 @@ impl Building {
             } else {
                 1
             };
+            // The immutable grid needs no copy. Prepay validation and local ink bounds.
+            let mesh_work = self
+                .image_warp()
+                .map_or(0, |warp| 2 * warp.offsets.len() as u64);
             let mapping_work = 2 * self.mappings.len() as u64
+                + mesh_work
                 + 4 * c.path.len() as u64
                 + 2 * self.resources.leases().len() as u64
                 + c.scopes.len() as u64
@@ -319,8 +324,10 @@ impl Building {
         let scene = Self::scene(&self.source, cursor).unwrap();
         let command = &scene.commands()[cursor.position];
         let sprite_bytes = self.sprite_bytes()?;
+        let mesh_bytes = self.image_warp().map_or(0, ImageWarp::storage_bytes);
         let mut bytes = payload_bytes(scene, command)
             .and_then(|n| n.checked_add(sprite_bytes))
+            .and_then(|n| n.checked_add(mesh_bytes))
             .ok_or_else(|| self.error(BuildErrorKind::Bytes))?;
         let stack_bytes = match command {
             Command::PushClip(_) => growth_bytes(&cursor.scopes)
@@ -557,7 +564,13 @@ impl Building {
             &self.resources,
         )
         .map_err(|kind| self.error(kind))?;
-        let op = self.sprite_op(op)?;
+        let image_warp = image.and_then(|range| range.image_warp.as_ref());
+        let op = if let Some(warp) = image_warp {
+            let mesh = FrameMesh::from_fill(op, warp).map_err(|kind| self.error(kind))?;
+            FrameOp::Draw(FrameDraw::Mesh(mesh))
+        } else {
+            self.sprite_op(op)?
+        };
         validate_op(&op).map_err(|kind| self.error(kind))?;
         let ink = initial_ink(&op);
         self.job = Some(CopyJob {
@@ -565,8 +578,12 @@ impl Building {
                 origin: CommandOrigin { source, local, at },
                 op,
             },
-            // A zero allocation also proves there are no variable-size fields to copy.
-            field: if allocation == 0 { COPY_FIELDS_END } else { 0 },
+            // Mesh offsets are shared and already admitted in full.
+            field: if allocation == 0 || image_warp.is_some() {
+                COPY_FIELDS_END
+            } else {
+                0
+            },
             index: 0,
             ink,
             descend,

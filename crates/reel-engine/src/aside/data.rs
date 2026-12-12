@@ -258,7 +258,12 @@ impl Capture {
                     Ok(v)
                 }
                 let object = if reference.is_some() {
-                    Object::Table(buffer(len)?)
+                    let mut entries = buffer(len)?;
+                    if info.kind == ObjectKind::PropertyRef {
+                        // Targets may be visited before the source State has been discovered.
+                        entries.push((Atom::Null, Atom::Null));
+                    }
+                    Object::Table(entries)
                 } else {
                     match info.kind {
                         ObjectKind::String => Object::String(buffer(len)?),
@@ -506,9 +511,13 @@ impl Capture {
                                     context.error.replace(Some(e.into()));
                                     AdapterError::Input("typed State field contract failed")
                                 })?;
+                            self.capture_model_binding(heap, context, field.cell, object, offset)?;
                         }
                         (key, heap.cell_read(field.cell)?)
                     } else {
+                        if let Some(context) = context {
+                            self.capture_model_binding(heap, context, value, object, offset)?;
+                        }
                         let (key, value) = heap.table_entry(value, offset as u32)?;
                         (self.atom(heap, key, context)?, value)
                     };

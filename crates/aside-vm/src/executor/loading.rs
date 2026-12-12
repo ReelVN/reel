@@ -171,26 +171,58 @@ impl Vm {
                 slots.write(&mut heap, at(constants, symbol.0), value)?;
             }
         }
-        // Native function values are immutable code constants. Keep one rooted
-        // closure per function so reading a native name has stable identity and
-        // neither allocates nor adds a synthetic author-visible global.
+        // Preserve module slot positions across snapshot restoration, including
+        // registrations that are only called directly or bound to receivers.
         for (index, function) in p.functions.iter().enumerate() {
             if matches!(function.kind, FunctionKind::Native(_)) {
                 let position = (p.symbols.len() + native_values.data.len()) as u32;
-                if initialize {
-                    let value = heap.alloc_record(
-                        ObjectKind::Closure,
-                        &[
-                            Value::int(index as i64),
-                            Value::int(p.content_version as i64),
-                            Value::int(function.module.0 as i64),
-                        ],
-                    )?;
-                    slots.write(&mut heap, at(constants, position), value)?;
-                }
                 native_values
                     .data
                     .push((FunctionId(index as u32), position));
+            }
+        }
+        if initialize {
+            // Only closure operands and linked globals read a native as a value.
+            // Prepare each once so reads keep stable identity and never allocate.
+            let closures = p.functions.iter().flat_map(|function| {
+                function
+                    .descriptors
+                    .iter()
+                    .filter_map(|descriptor| match descriptor {
+                        Descriptor::Closure { function, .. } => Some(*function),
+                        _ => None,
+                    })
+            });
+            let linked = p.modules.iter().flat_map(|module| {
+                module
+                    .globals
+                    .iter()
+                    .filter_map(|global| global.linked_function)
+            });
+            for id in closures.chain(linked) {
+                let function = &p.functions[id.index()];
+                if !matches!(function.kind, FunctionKind::Native(_)) {
+                    continue;
+                }
+                let index = native_values
+                    .data
+                    .binary_search_by_key(&id.0, |(function, _)| function.0)
+                    .expect("registered native callable");
+                let slot = at(constants, native_values.data[index].1);
+                match slots.read(slot) {
+                    Ok(_) => continue,
+                    Err(HeapError::UninitializedSlot) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let value = heap.alloc_record(
+                    ObjectKind::Closure,
+                    &[
+                        Value::int(i64::from(id.0)),
+                        Value::int(p.content_version as i64),
+                        Value::int(i64::from(function.module.0)),
+                    ],
+                )?;
+                slots.write(&mut heap, slot, value)?;
             }
         }
         let globals = slots.open_module_set(

@@ -254,6 +254,7 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
 }
 pub(super) fn initial_ink(op: &FrameOp) -> InkBounds {
     let geometry = match op {
+        FrameOp::Draw(FrameDraw::Mesh(mesh)) => return mesh.ink_bounds(),
         FrameOp::Draw(FrameDraw::Fill { shape, .. } | FrameDraw::Stroke { shape, .. }) => shape,
         _ => return InkBounds::Empty,
     };
@@ -266,6 +267,7 @@ pub(super) fn initial_ink(op: &FrameOp) -> InkBounds {
 pub(super) fn draw_ink(op: &FrameOp, ink: InkBounds, aa: f64) -> InkBounds {
     match op {
         FrameOp::Draw(FrameDraw::Sprites(FrameSprites { transform, .. }))
+        | FrameOp::Draw(FrameDraw::Mesh(FrameMesh { transform, .. }))
         | FrameOp::Draw(FrameDraw::Fill { transform, .. }) => {
             inflate_aa(ink.transformed(*transform), aa)
         }

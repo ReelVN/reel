@@ -109,18 +109,7 @@ impl GroupPlan {
                     if let Some(parent) = stack.last_mut() {
                         parent.other_content = true;
                     }
-                    let source_over = match other {
-                        FrameOp::Draw(
-                            FrameDraw::Fill { composite, .. } | FrameDraw::Stroke { composite, .. },
-                        ) => composite.blend == Default::default(),
-                        FrameOp::Draw(FrameDraw::Sprites(s)) => {
-                            s.composite.blend == Default::default()
-                        }
-                        FrameOp::Draw(FrameDraw::GlyphRun(run)) => {
-                            run.composite.blend == Default::default()
-                        }
-                        _ => false,
-                    };
+                    let source_over = matches!(other, FrameOp::Draw(draw) if ordinary_draw(draw));
                     if !source_over && let Some(group) = stack.last_mut() {
                         group.source_over = false;
                     }
@@ -146,6 +135,18 @@ impl GroupPlan {
             .get(push / 8)
             .is_some_and(|bits| bits & (1 << (push % 8)) != 0)
     }
+}
+
+/// Keep scope caching, offscreen planning and occlusion on the same blend rule.
+pub(super) fn ordinary_draw(draw: &FrameDraw) -> bool {
+    let composite = match draw {
+        FrameDraw::Fill { composite, .. } | FrameDraw::Stroke { composite, .. } => composite,
+        FrameDraw::GlyphRun(run) => &run.composite,
+        FrameDraw::Sprites(sprites) => &sprites.composite,
+        FrameDraw::Mesh(mesh) => &mesh.composite,
+        FrameDraw::BlurredRoundedRect(_) => return false,
+    };
+    composite.blend == Default::default()
 }
 
 pub(super) fn source_over(group: &FrameGroup, empty: bool) -> bool {

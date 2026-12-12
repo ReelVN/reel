@@ -14,7 +14,11 @@ aside_host::native_documentation! {
         /// A repeated emit adds a batch. Pause freezes it; stop clears it. Finite batches
         /// can finish; owner retirement cancels them. State and random sequence survive saves.
         /// `size_curve: Curve | null` multiplies the interpolated size at normalized age
-        /// 0..1; negative multipliers clamp to zero. `angle` and `angle_spread` set the
+        /// 0..1. Negative size multipliers clamp to zero. `opacity_curve: Curve | null`
+        /// multiplies the linear fade from `opacity_start` to `opacity_end` at the same
+        /// age and clamps the result to 0..1. Set both endpoints to 1 to use the curve
+        /// directly. Omit either curve to keep that channel's linear interpolation.
+        /// `angle` and `angle_spread` set the
         /// initial rotation in degrees. `radial_speed` and `radial_spread` add a uniformly
         /// sampled speed to Cartesian velocity; `direction` and `direction_spread`
         /// choose its direction in degrees (0 points right; 180 spread covers the circle).
@@ -27,7 +31,6 @@ aside_host::native_documentation! {
 }
 use aside_vm::executor::HostResponse;
 use aside_vm::{Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag};
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_ui::stage::{
     NodeId, NodeKind,
     particles::{
@@ -102,6 +105,7 @@ pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
         ("direction_spread", number(180.)),
         ("damping", number(0.)),
         ("prewarm", number(0.)),
+        ("opacity_curve", Some(Const::Null)),
     ]
     .into_iter()
     .map(|(name, default)| aside_host::NativeParameter {
@@ -124,7 +128,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
                 match parameter.name.as_str() {
                     "node" => named("reel::types::ParticlesNode"),
                     "burst" => TypeHint::Int,
-                    "size_curve" => nullable(named("std::math::Curve")),
+                    "size_curve" | "opacity_curve" => nullable(named("std::math::Curve")),
                     "duration" | "size_end" => nullable(number()),
                     _ => number(),
                 },
@@ -188,6 +192,7 @@ fn configuration(args: &[Value], seed: u64) -> Result<ParticleConfig, AdapterErr
         spin: n(17)?,
         spin_spread: n(18)?,
         size_curve: None,
+        opacity_curve: None,
         angle: n(23)?,
         angle_spread: n(24)?,
         radial_speed: n(25)?,
@@ -330,7 +335,6 @@ impl Live {
 pub(super) struct Particles {
     live: VecDeque<Live>,
     charge: Option<HeapReservation>,
-    projection_pool: Option<BudgetPool>,
     time: f64,
     remaining: usize,
     // Last node-retirement version checked; ordinary property changes keep this pass valid.
@@ -341,28 +345,15 @@ impl Particles {
     pub(super) fn owners_changed(&mut self) {
         self.remaining = self.live.len();
     }
-    fn pool(&mut self, heap: &Heap) -> &BudgetPool {
-        self.projection_pool.get_or_insert_with(|| {
-            BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: heap.budget_usage().limit(),
-                },
-            )
-        })
-    }
     /// Admission prepares the replacement before changing either the activity
     /// or the stage. Old UI views retain their independent CPU-output lease.
     fn project(
-        &mut self,
-        heap: &Heap,
-        stage: &reel_ui::stage::Stage,
+        stage: &stage::StageBinding,
         target: NodeId,
         sequence: u64,
         replacement: Option<ParticleEmission>,
     ) -> Result<ParticleBatches, AdapterError> {
-        let NodeKind::Particles(node) = &stage.node(target).unwrap().kind else {
+        let NodeKind::Particles(node) = &stage.scene.node(target).unwrap().kind else {
             unreachable!()
         };
         // Maintenance rotates its queue; saved records therefore need not
@@ -381,16 +372,8 @@ impl Particles {
             .cloned()
             .chain(replacement)
             .chain(node.batches[at + usize::from(replacing)..].iter().cloned());
-        ParticleBatches::try_new(self.pool(heap), count, entries)
+        ParticleBatches::try_new(&stage.projection_pool, count, entries)
             .map_err(|_| AdapterError::Allocation)
-    }
-    #[cfg(test)]
-    pub(super) fn projection_pool(&self) -> &BudgetPool {
-        self.projection_pool.as_ref().unwrap()
-    }
-    #[cfg(test)]
-    pub(super) fn set_projection_pool(&mut self, pool: BudgetPool) {
-        self.projection_pool = Some(pool);
     }
     pub fn has_active(&self) -> bool {
         !self.live.is_empty()
@@ -478,13 +461,7 @@ impl SessionVm {
             let sequence = live.sequence;
             if let Some(terminal) = terminal {
                 if self.stage.scene.node(target).is_some() {
-                    let batches = self.particles.project(
-                        self.vm.heap(),
-                        &self.stage.scene,
-                        target,
-                        sequence,
-                        None,
-                    )?;
+                    let batches = Particles::project(&self.stage, target, sequence, None)?;
                     self.stage.scene.set_particle_batches(target, batches)?;
                 }
                 results::finish_task(self.vm.heap_mut(), result, terminal)?;
@@ -521,15 +498,16 @@ impl SessionVm {
         budget: super::NativeBudget,
     ) -> Result<super::NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let curve = args[22];
-        let count = if curve.tag() == ValueTag::Null {
-            0
-        } else {
-            aside_std::curve_key_count(self.vm.heap(), curve)?
-        };
-        let required_work = count
-            .saturating_mul(count.max(1).ilog2() + 2)
-            .saturating_add(1);
+        // Admit both curves before allocating either one or consuming a sequence number.
+        let mut curves = [(args[22], 0_u32), (args[31], 0_u32)];
+        let mut required_work = 1_u32;
+        for (curve, count) in &mut curves {
+            if curve.tag() != ValueTag::Null {
+                *count = aside_std::curve_key_count(self.vm.heap(), *curve)?;
+                let work = count.saturating_mul((*count).max(1).ilog2() + 2);
+                required_work = required_work.saturating_add(work);
+            }
+        }
         if budget.with_minimum(required_work) < required_work {
             return Ok(super::NativeDispatch::BudgetYield {
                 work: 0,
@@ -597,9 +575,16 @@ impl SessionVm {
                 "emission duration exceeds representable range",
             ));
         }
-        if count != 0 {
-            let pool = self.particles.pool(self.vm.heap());
-            let mut ticket = pool
+        for ((curve, count), destination) in curves
+            .into_iter()
+            .zip([&mut config.size_curve, &mut config.opacity_curve])
+        {
+            if count == 0 {
+                continue;
+            }
+            let mut ticket = self
+                .stage
+                .projection_pool
                 .reserve(ParticleCurve::bytes(count as usize))
                 .map_err(|_| AdapterError::Allocation)?;
             let mut keys = Vec::new();
@@ -611,7 +596,7 @@ impl SessionVm {
             for index in 0..count {
                 keys.push(aside_std::curve_key(self.vm.heap(), curve, index)?);
             }
-            config.size_curve = Some(ParticleCurve::new(keys, ticket));
+            *destination = Some(ParticleCurve::new(keys, ticket));
         }
         let completion = duration.map(|duration| Completion::new(&config, duration));
         // Capture current effective dimensions, including scope overrides and
@@ -657,9 +642,8 @@ impl SessionVm {
             paused: false,
         };
         let batches = if completed.is_none() {
-            Some(self.particles.project(
-                self.vm.heap(),
-                &self.stage.scene,
+            Some(Particles::project(
+                &self.stage,
                 id,
                 sequence,
                 Some(projection),
@@ -718,13 +702,7 @@ impl SessionVm {
         let target = live.target;
         let sequence = live.sequence;
         let batches = if self.stage.scene.node(target).is_some() {
-            Some(self.particles.project(
-                self.vm.heap(),
-                &self.stage.scene,
-                target,
-                sequence,
-                None,
-            )?)
+            Some(Particles::project(&self.stage, target, sequence, None)?)
         } else {
             None
         };
@@ -768,9 +746,8 @@ impl SessionVm {
                     projection.paused = paused;
                     let target = live.target;
                     let sequence = live.sequence;
-                    let batches = self.particles.project(
-                        self.vm.heap(),
-                        &self.stage.scene,
+                    let batches = Particles::project(
+                        &self.stage,
                         target,
                         sequence,
                         Some(projection.clone()),

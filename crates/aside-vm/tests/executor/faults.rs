@@ -1633,7 +1633,9 @@ fn exact_b01_native_default_fixture_prepares_cells_defaults_and_author_values_be
             v.discard_delivery(d).unwrap();
             collect(&mut v);
             assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
-            assert_eq!(v.heap().stats().live_objects, u32::from(via_value));
+            // Both Native and Function call targets resolve statically. Neither
+            // reads a closure constant or retains the temporary argument array.
+            assert_eq!(v.heap().stats().live_objects, 0);
         }
     }
 }

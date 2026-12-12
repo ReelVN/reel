@@ -675,6 +675,15 @@ impl MediaBackend for MediaPlayer {
             Some(entry.request.start_position)
         }
     }
+    fn level(&self, id: MediaId) -> f32 {
+        if let Some(entry) = self.entries.get(&id)
+            && let Phase::Playing(media) = entry.phase
+            && let Some(service) = &self.service
+        {
+            return service.level(media);
+        }
+        0.
+    }
     fn started(&self, id: MediaId) -> Result<bool, &'static str> {
         self.entries
             .get(&id)

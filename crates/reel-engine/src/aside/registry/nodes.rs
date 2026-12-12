@@ -69,14 +69,27 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "image",
         type_name: "reel::types::ImageNode",
         fields: Fields::of::<appearance::ImageField>(),
-        abi_version: 2,
+        abi_version: 3,
+        children: false,
+    },
+    NodeConstructor {
+        name: "layered_image",
+        type_name: "reel::types::LayeredImageNode",
+        fields: Fields {
+            names: appearance::ImageField::COLOR_NAMES,
+            properties: appearance::ImageField::COLOR_PROPERTIES,
+            documentation: |index| {
+                appearance::ImageField::documentation(appearance::ImageField::COLORS.start + index)
+            },
+        },
+        abi_version: 4,
         children: false,
     },
     NodeConstructor {
         name: "video",
         type_name: "reel::types::VideoNode",
         fields: Fields::of::<appearance::ImageField>(),
-        abi_version: 2,
+        abi_version: 3,
         children: false,
     },
     NodeConstructor {
@@ -239,7 +252,7 @@ pub(in crate::aside) fn node_constructors() -> impl Iterator<Item = (&'static st
 
 pub(in crate::aside) fn node_type(symbol: &str) -> Option<&'static str> {
     match symbol {
-        "reel::list" | "reel::view" | "reel::layered_image" => Some("reel::types::Node"),
+        "reel::list" | "reel::view" => Some("reel::types::Node"),
         _ => find(symbol).map(|node| node.type_name),
     }
 }
@@ -279,6 +292,22 @@ pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
                 .collect()
         };
         parameters.extend(NodeProperty::PROPERTIES.iter().map(Property::parameter));
+        if matches!(node.name, "image" | "video") {
+            // Append the warp pair after layout so earlier positional calls still work.
+            parameters[appearance::ImageField::Warp.index()..].rotate_left(2);
+        }
+        if node.name == "layered_image" {
+            // Keep the original positional layout arguments immediately after layers.
+            parameters.rotate_left(node.fields.properties.len());
+            parameters.insert(
+                0,
+                NativeParameter {
+                    name: "layers".into(),
+                    ty: BuiltinType::Any,
+                    default: None,
+                },
+            );
+        }
         // The shared property schema validates the resolved value after binding.
         for parameter in &mut parameters {
             parameter.ty = BuiltinType::Any;

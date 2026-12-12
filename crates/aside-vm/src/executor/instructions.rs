@@ -2,6 +2,26 @@
 use super::*;
 
 impl Vm {
+    pub(super) fn create_property_ref(
+        &mut self,
+        s: &ScriptFrame,
+        property: crate::PropertyId,
+        action: TableAction,
+    ) -> Result<Value, FaultKind> {
+        match action {
+            TableAction::PropertyRef { writable, .. } => {
+                self.heap.alloc_property_ref(property, writable)
+            }
+            TableAction::NumericPropertyRef { scale, offset, .. } => {
+                let (scale, offset) = self.read_pair(s.regs, scale.0, offset.0)?;
+                self.heap
+                    .alloc_numeric_property_ref(property, scale, offset)
+            }
+            _ => unreachable!(),
+        }
+        .map_err(heap_fault)
+    }
+
     /// All opcode identities and operand positions come from bytecode::instruction_spec.
     pub(super) fn execute(
         &mut self,
@@ -240,32 +260,41 @@ impl Vm {
             }
             Opcode::PropertyRef => {
                 let host = self.read(s.regs, r(b))?;
-                let Descriptor::Property { key, writable } = self.program.package().functions
-                    [s.code.function.index()]
-                .descriptors[c as usize] else {
-                    unreachable!()
+                let (key, action) = match self.program.package().functions[s.code.function.index()]
+                    .descriptors[c as usize]
+                {
+                    Descriptor::Property { key, writable } => (
+                        key,
+                        TableAction::PropertyRef {
+                            dest: r(a),
+                            object: r(b),
+                            writable,
+                        },
+                    ),
+                    Descriptor::NumericProperty { key, scale, offset } => (
+                        key,
+                        TableAction::NumericPropertyRef {
+                            dest: r(a),
+                            object: r(b),
+                            scale,
+                            offset,
+                        },
+                    ),
+                    _ => unreachable!(),
                 };
                 let key = self.read(s.regs, key)?;
                 if matches!(
                     self.heap.read_object(host).map_err(heap_fault)?.kind(),
                     ObjectKind::Instance | ObjectKind::Super
                 ) {
-                    let reference = self.class_property_ref(host, key, writable)?;
+                    let property = self.class_property(host, key)?;
+                    let reference = self.create_property_ref(s, property, action)?;
                     self.write(s.regs, r(a), reference)?;
                     s.pc = next_pc;
                     return Ok(true);
                 }
                 let fields = self.heap.property_fields(host).map_err(heap_fault)?;
-                self.start_table(
-                    s,
-                    fields,
-                    key,
-                    TableAction::PropertyRef {
-                        dest: r(a),
-                        object: r(b),
-                        writable,
-                    },
-                )?;
+                self.start_table(s, fields, key, action)?;
                 return Ok(false);
             }
             Opcode::MemberGet | Opcode::MemberSet => {
@@ -316,6 +345,10 @@ impl Vm {
                         .observe_read(property.host, Some(property.field))
                         .map_err(heap_fault)?;
                     let value = self.heap.host_property(property).map_err(heap_fault)?;
+                    let value = self
+                        .heap
+                        .map_property_value(object, value)
+                        .map_err(heap_fault)?;
                     self.write(s.regs, r(a), value)?;
                     s.pc = next_pc;
                     return Ok(true);

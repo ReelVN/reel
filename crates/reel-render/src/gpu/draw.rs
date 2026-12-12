@@ -315,6 +315,29 @@ impl Context<'_> {
             ),
             FrameDraw::GlyphRun(run) => return self.glyphs(frame, target, run, outer, origin),
             FrameDraw::Sprites(batch) => return self.draw_sprites(target, batch, outer, at),
+            FrameDraw::Mesh(draw) => {
+                self.composite_supported(draw.composite, at)?;
+                let brush = &draw.brush;
+                let image = self.image_resource(brush.image.resource, at)?;
+                let sampling = image.sampling(brush.image.source_rect, [false; 2]);
+                let mesh = mesh::Mesh::warped_image(
+                    self.mesh_allocation(),
+                    draw,
+                    outer,
+                    self.size,
+                    image.uv_transform(),
+                    sampling,
+                    at,
+                )?;
+                return self.paint_resource(
+                    target,
+                    mesh,
+                    &image,
+                    [false; 2],
+                    brush.image.appearance.map(|a| a.transformed(outer)),
+                    brush.sampler.quality,
+                );
+            }
             FrameDraw::BlurredRoundedRect(_) => {
                 return Err(GpuError::Unsupported {
                     at,
@@ -424,13 +447,7 @@ impl Context<'_> {
             }
         };
         let sampling = if let Brush::Image(brush) = brush {
-            mesh::ImageSampling::for_image(
-                brush.image.source_rect,
-                image.layout,
-                image.normalized_origin(),
-                repeat,
-                image.backing.is_some(),
-            )
+            image.sampling(brush.image.source_rect, repeat)
         } else {
             Default::default()
         };

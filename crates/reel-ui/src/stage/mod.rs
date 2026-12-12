@@ -285,6 +285,10 @@ impl Default for TextInputOptions {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "image projection shares grid storage and updates the weight inline without allocating per frame"
+)]
 pub enum NodeKind {
     Particles(particles::ParticleNode),
     Text(reel_core::text::Text),
@@ -346,6 +350,8 @@ pub enum NodeKind {
         corner_colors: Option<[Color; 4]>,
         /// Four local content points, ordered from top-left clockwise.
         corners: Option<std::sync::Arc<[crate::kurbo::Point; 4]>>,
+        /// Optional weighted image grid. Only the painted vertices move.
+        warp: Option<crate::frame::ImageWarp>,
         /// Shared-texture color adjustment applied after the image's tint colors.
         adjustment: crate::frame::ImageColorAdjustment,
         slice_center: bool,

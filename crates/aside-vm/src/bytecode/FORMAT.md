@@ -24,7 +24,7 @@ Record layouts follow `model.rs`:
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |
-| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Table`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 TableSources` |
+| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Table`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 TableSources`, `11 NumericProperty` |
 | `BindingInitialization` | `0 Explicit`, `1 Parameter(u32)` |
 | `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Function(u32 FunctionId)` (inside `Option`) |
 | `TableSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
@@ -96,7 +96,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0058 | ArraySpread | x,y | next (elements snapshot) | yes | - |
 | 0059 | MakeClass | d,q:Class(nominal type,base,fields,methods,initializers) | next | yes | - |
 | 005a | SuperGet | d,x,q:Super(lexical base,symbol) | next | yes | - |
-| 005b | PropertyRef | d,x,q:Property(key,read/write) | next | yes | - |
+| 005b | PropertyRef | d,x,q:Property(key,read/write) or NumericProperty(key,scale,offset) | next | yes | - |
 | 005c | ChildrenPush | x,y | append composable host value to array; ignore null | yes | - |
 | 005d | MakeRange | d,x,y | ascending exclusive int range | yes | - |
 | 005e | MakeRangeInclusive | d,x,y | ascending inclusive int range | yes | - |

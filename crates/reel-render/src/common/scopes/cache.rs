@@ -174,15 +174,7 @@ fn keys(drawing: &FrameDrawing, capture: bool) -> impl Iterator<Item = u8> + '_ 
             }
             FrameOp::PopGroup => 4,
             FrameOp::PushContext(_) | FrameOp::PopContext => 5,
-            FrameOp::Draw(
-                FrameDraw::Fill { composite, .. } | FrameDraw::Stroke { composite, .. },
-            ) => u8::from(composite.blend == Default::default()),
-            FrameOp::Draw(FrameDraw::Sprites(s)) => {
-                u8::from(s.composite.blend == Default::default())
-            }
-            FrameOp::Draw(FrameDraw::GlyphRun(run)) => {
-                u8::from(run.composite.blend == Default::default())
-            }
+            FrameOp::Draw(draw) => u8::from(ordinary_draw(draw)),
             _ => 0,
         };
         kind | (u8::from(boundary) << 7)

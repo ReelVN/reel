@@ -5,6 +5,7 @@ use aside_vm::typed_data::{Registry, RegistryInitCursor};
 use std::sync::Arc;
 
 mod feedback;
+mod motion;
 mod random;
 mod weather;
 
@@ -59,7 +60,7 @@ fn opening(){
     let reference=bind(s.count);
     s.reference=[reference,reference];
     s.reference_alias=s.reference;
-    s.sprite=image("sprite.png",x:reference,width:100,height:50);
+    s.sprite=image("sprite.png",x:reference,y:bind(s.count,scale:-2,offset:3),width:100,height:50);
     s.alias=s.sprite;
     s.group=stack(){s.sprite;};
     stage.replace(s.group);
@@ -129,6 +130,7 @@ fn image_state_and_children_share_one_graph_identity_source_asb() {
         );
         let id = current.stage.id(current.vm.heap(), sprite).unwrap();
         assert_eq!(current.stage.scene.node(id).unwrap().props.x, 7.);
+        assert_eq!(current.stage.scene.node(id).unwrap().props.y, -11.);
         assert_eq!(field(&current, loaded, "count").as_int(), Some(7));
         let references = field(&current, loaded, "reference");
         assert!(references.same_bits(field(&current, loaded, "reference_alias")));
@@ -154,6 +156,16 @@ fn image_state_and_children_share_one_graph_identity_source_asb() {
             )
             .unwrap();
         assert_eq!(field(&current, loaded, "count").as_int(), Some(19));
+        let y = aside_vm::PropertyId {
+            host: sprite,
+            field: super::super::registry::IMAGE_PREFIX.len() as u32
+                + stage::NodeProperty::Y.index() as u32,
+        };
+        assert_eq!(
+            current.vm.heap().host_property(y).unwrap().as_float(),
+            Some(-35.)
+        );
+        assert!(!current.vm.heap().property_source(y).unwrap().1);
         registry.release(current.vm.heap_mut()).unwrap();
         current.vm.heap_mut().release_root(root).unwrap();
     }

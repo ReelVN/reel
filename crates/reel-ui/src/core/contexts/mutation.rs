@@ -852,16 +852,36 @@ impl PaintCtx<'_> {
         self.image_draws
             .push(crate::core::recorded_paint::ResourceDraw {
                 command: self.command_cursor.get(),
-                resource: resource.clone(),
+                resource: Some(resource.clone()),
                 sampler,
                 source_rect: self.widget_state.image_source_rect,
                 sprites: None,
+                warp: None,
             });
         painter
             .fill(shape, peniko::Color::WHITE)
             .transform(transform)
             .brush_transform(Some(source_transform))
             .draw();
+    }
+
+    /// Attach a grid to the immediately following rectangular image fill.
+    /// With no host resource, the painter supplies its own image brush.
+    pub(crate) fn record_image_warp(
+        &mut self,
+        warp: &crate::frame::ImageWarp,
+        resource: Option<&crate::resources::ResourceLease>,
+        sampler: peniko::ImageSampler,
+    ) {
+        self.image_draws
+            .push(crate::core::recorded_paint::ResourceDraw {
+                command: self.command_cursor.get(),
+                resource: resource.cloned(),
+                sampler,
+                source_rect: self.widget_state.image_source_rect,
+                sprites: None,
+                warp: Some(warp.clone()),
+            });
     }
 
     /// Record centered sprites with one shared image, sampling state and lease.
@@ -886,10 +906,11 @@ impl PaintCtx<'_> {
         self.image_draws
             .push(crate::core::recorded_paint::ResourceDraw {
                 command: self.command_cursor.get(),
-                resource: resource.clone(),
+                resource: Some(resource.clone()),
                 sampler,
                 source_rect: self.widget_state.image_source_rect,
                 sprites: Some(instances),
+                warp: None,
             });
         painter
             .fill(bounds, peniko::Color::WHITE)

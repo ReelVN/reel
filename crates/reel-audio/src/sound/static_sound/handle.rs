@@ -70,6 +70,13 @@ impl StaticSoundHandle {
 		self.shared.state()
 	}
 
+	/// Absolute peak of the latest output block across channels, clamped to 0..1.
+	/// Includes this sound's gain, ducking, fade and pan, before track mixing.
+	#[must_use]
+	pub fn level(&self) -> f32 {
+		self.shared.level()
+	}
+
 	/// Returns the current playback position of the sound (in seconds).
 	/// A pending absolute seek reports its target until the output applies it.
 	#[must_use]

@@ -20,10 +20,12 @@ pub(crate) struct CachedPaint {
 }
 pub(crate) struct ResourceDraw {
     pub command: usize,
-    pub resource: ResourceLease,
+    /// Absent for grids whose regular image brush already owns its pixels.
+    pub resource: Option<ResourceLease>,
     pub sampler: ImageSampler,
     pub source_rect: Option<crate::kurbo::Rect>,
     pub sprites: Option<Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>>,
+    pub warp: Option<crate::frame::ImageWarp>,
 }
 impl CachedPaint {
     pub fn clear(&mut self) {
@@ -74,7 +76,6 @@ impl CachedPaint {
                 owner,
                 image,
                 None,
-                None,
             );
             record_owner_range(
                 &mut command_owners,
@@ -82,16 +83,17 @@ impl CachedPaint {
                 binding.command + 1,
                 owner,
                 ImagePaint {
-                    resource: Some(crate::resources::ResourceImageBrush {
-                        resource: binding.resource.handle(),
-                        sampler: binding.sampler,
+                    resource: binding.resource.as_ref().map(|resource| {
+                        crate::resources::ResourceImageBrush {
+                            resource: resource.handle(),
+                            sampler: binding.sampler,
+                        }
                     }),
                     sampling_transform: true,
                     source_rect: binding.source_rect,
                     ..image
                 },
-                Some(&binding.resource),
-                binding.sprites.clone(),
+                Some(binding),
             );
             next = binding.command + 1;
         }
@@ -102,7 +104,6 @@ impl CachedPaint {
                 self.scene.commands().len(),
                 owner,
                 image,
-                None,
                 None,
             );
         }
@@ -123,8 +124,7 @@ pub(crate) fn record_owner_range(
     end: usize,
     owner: WidgetId,
     image: ImagePaint,
-    lease: Option<&ResourceLease>,
-    sprites: Option<Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>>,
+    binding: Option<&ResourceDraw>,
 ) {
     let crate::frame::ImagePaint {
         color: image_color,
@@ -137,8 +137,9 @@ pub(crate) fn record_owner_range(
         return;
     }
     if let Some(last) = ranges.last_mut()
-        && sprites.is_none()
+        && binding.is_none_or(|draw| draw.sprites.is_none() && draw.warp.is_none())
         && last.sprites.is_none()
+        && last.image_warp.is_none()
         && last.owner == owner
         && last.image_color == image_color
         && last.image_appearance == image_appearance
@@ -155,10 +156,11 @@ pub(crate) fn record_owner_range(
             image_color,
             image_appearance,
             image_resource,
-            image_lease: lease.cloned(),
+            image_lease: binding.and_then(|draw| draw.resource.clone()),
             image_sampling_transform,
             image_source_rect,
-            sprites,
+            sprites: binding.and_then(|draw| draw.sprites.clone()),
+            image_warp: binding.and_then(|draw| draw.warp.clone()),
         });
     }
 }

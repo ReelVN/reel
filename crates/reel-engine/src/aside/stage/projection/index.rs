@@ -131,6 +131,9 @@ impl Index {
             let binding = &handles[&id];
             let host = heap.import_handle(binding.handle)?;
             self.watch(heap, heap.host_fields(host)?, id)?;
+            if let Some(pose) = warp::pose(binding.warp_source.as_deref()) {
+                self.watch(heap, heap.import_handle(pose)?, id)?;
+            }
             if binding.shape == shape::Shape::ScrollBar {
                 let target = scrollbar::target(heap, heap.host_fields(host)?)?;
                 if let Ok(fields) = heap.host_fields(target) {

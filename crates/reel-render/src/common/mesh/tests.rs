@@ -1,6 +1,170 @@
 use super::*;
 
 #[test]
+fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
+    use reel_ui::{
+        frame::{FrameImage, FrameMesh, ImageWarp, WarpOffsets},
+        imaging::Composite,
+        peniko::{ImageBrush, ImageSampler},
+        resources::ResourceHandle,
+    };
+    let limits = super::super::GpuLimits::default();
+    let shared = Budgets::new(limits);
+    let local = Budgets::new(limits);
+    let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 20);
+    let at = RecordLocation {
+        fragment: 0,
+        command: 0,
+        mask_depth: 0,
+        owner: reel_ui::widgets::Label::new("").prepare().id(),
+    };
+    let admit = |points: Vec<[f32; 2]>| {
+        let ticket = shared
+            .resources
+            .reserve(WarpOffsets::bytes(points.capacity()))
+            .unwrap();
+        WarpOffsets::new(points, ticket)
+    };
+    let mut offsets = vec![[0.; 2]; 6];
+    offsets[1] = [-0.25, -0.5];
+    let draw = FrameMesh {
+        transform: Affine::translate((5., 6.)),
+        bounds: Rect::new(10., 20., 90., 60.),
+        brush: ImageBrush {
+            image: FrameImage {
+                resource: ResourceHandle {
+                    registry: 1,
+                    slot: 0,
+                    generation: 1,
+                },
+                color: [0.5, 0.25, 0.125, 1.],
+                appearance: None,
+                source_rect: Some(Rect::new(4., 6., 44., 26.)),
+            },
+            sampler: ImageSampler {
+                alpha: 0.5,
+                ..Default::default()
+            },
+        },
+        brush_transform: Affine::translate((-1., -4.)) * Affine::scale(0.5),
+        composite: Composite {
+            alpha: 0.5,
+            ..Default::default()
+        },
+        warp: ImageWarp {
+            columns: 2,
+            rows: 1,
+            offsets: admit(offsets),
+            weight: -0.5,
+        },
+    };
+    let origin = [8. / 128., 16. / 64.];
+    let layout = reel_core::texture::TextureLayout {
+        logical_size: [48, 32],
+        content_size: [48, 32],
+        storage_size: [128, 64],
+    };
+    let sampling = ImageSampling::for_image(
+        draw.brush.image.source_rect,
+        layout,
+        origin,
+        [false; 2],
+        true,
+    );
+    let texture_uv =
+        Affine::translate((origin[0], origin[1])) * Affine::scale_non_uniform(1. / 128., 1. / 64.);
+    let mesh = Mesh::warped_image(
+        allocation(),
+        &draw,
+        Affine::scale(2.),
+        [260, 144],
+        texture_uv,
+        sampling,
+        at,
+    )
+    .unwrap();
+    assert_eq!(mesh.vertices.len(), 6);
+    assert_eq!(mesh.indices, [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
+    // The top middle vertex moved from (50, 20) to (60, 30) before stage transforms.
+    assert_eq!(mesh.vertices[1].position, [0., 0.]);
+    assert_eq!(mesh.vertices[1].uv, [32. / 128., 22. / 64.]);
+    assert_eq!(mesh.vertices[5].uv, [52. / 128., 42. / 64.]);
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.color, [0.125, 0.0625, 0.03125, 0.25]);
+        assert_eq!(
+            vertex.source_window,
+            [12. / 128., 22. / 64., 40. / 128., 20. / 64.]
+        );
+    }
+    drop(mesh);
+
+    // Six horizontal strips, two fully visible, two crossing the viewport
+    // edges and one at each end entirely outside. Removing strips must keep
+    // the original UV interpolation, including when an endpoint folds back in.
+    let mut draw = draw;
+    draw.transform = Affine::translate((0., -30.));
+    draw.warp.rows = 6;
+    draw.warp.offsets = admit(vec![[0.; 2]; 21]);
+    let project = |draw: &FrameMesh, allocation: Allocation| {
+        Mesh::warped_image(
+            allocation,
+            draw,
+            Affine::IDENTITY,
+            [100, 20],
+            texture_uv,
+            sampling,
+            at,
+        )
+    };
+    // The storage limit fits the retained five lines but not the original seven.
+    let clipped_bytes = (15 * size_of::<Vertex>() + 48 * size_of::<u32>()) as u64;
+    let constrained = Budgets::new(super::super::GpuLimits {
+        transient_bytes: clipped_bytes,
+        ..limits
+    });
+    let tight = Allocation::new(&shared, &constrained, clipped_bytes, 1 << 20);
+    let mesh = project(&draw, tight).unwrap();
+    assert_eq!(constrained.transient.usage().bytes, clipped_bytes);
+    assert_eq!(mesh.vertices.len(), 15);
+    assert_eq!(mesh.indices.len(), 48);
+    assert_eq!(mesh.vertices[6].uv, [12. / 128., 32. / 64.]);
+    assert_eq!(mesh.vertices[6].position[1], 0.);
+    let clipped = |draw: &FrameMesh| project(draw, allocation()).unwrap();
+    let mut reflected = draw.clone();
+    reflected.transform = Affine::new([1., 0., 0., -1., 0., 50.]);
+    let flipped = clipped(&reflected);
+    assert_eq!(flipped.indices, mesh.indices);
+    for (actual, original) in flipped.vertices.iter().zip(&mesh.vertices) {
+        assert_eq!(actual.uv, original.uv);
+        assert_eq!(actual.position[1], -original.position[1]);
+    }
+    drop(flipped);
+    drop(mesh);
+    assert_eq!(constrained.transient.usage().bytes, 0);
+    // Shear moves only the right end of the second line into the one-pixel
+    // guard. Both vertices of the first band must survive in that column.
+    let mut sheared = draw.clone();
+    sheared.transform = Affine::new([1., 0.25, 0., 1., 0., -50.]);
+    assert_eq!(clipped(&sheared).vertices.len(), 21);
+    let mut folded = draw.warp.offsets.to_vec();
+    folded[19][1] = 1.;
+    draw.warp.offsets = admit(folded);
+    assert_eq!(clipped(&draw).vertices.len(), 18);
+    draw.transform = Affine::translate((0., 50.));
+    let hidden = project(&draw, Allocation::new(&shared, &local, 0, 0)).unwrap();
+    assert!(hidden.indices.is_empty());
+    assert_eq!(hidden.vertices.capacity(), 0);
+    // A discarded row may still have an invalid source transform.
+    draw.brush_transform = Affine::scale_non_uniform(1., f64::from(f32::MAX) * 64. / 58.);
+    assert!(matches!(
+        project(&draw, allocation()),
+        Err(GpuError::Unsupported { .. })
+    ));
+    assert_eq!(shared.transient.usage().bytes, 0);
+    assert_eq!(local.transient.usage().bytes, 0);
+}
+
+#[test]
 fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
     let limits = super::super::GpuLimits::default();
     let shared = Budgets::new(limits);

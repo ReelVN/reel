@@ -51,6 +51,7 @@ impl<'a> View<'a> {
     /// Rebase once and write bounded chunks. Offsets are relative to this view;
     /// index values remain relative to the complete batch's vertex buffer.
     /// The caller owns copy alignment, including a final unused half-word.
+    #[cfg(feature = "wgpu")]
     pub fn indices(&self, mut write: impl FnMut(usize, &[u8])) {
         let mut packed = [0_u8; 1024];
         let (mut used, mut offset, mut vertex) = (0, 0, self.first_vertex as u32);
@@ -78,6 +79,22 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Unlike WGPU's bounded writes, GXM already has aligned storage for the
+    /// whole range. Fill it in place and leave the final padding lane zero.
+    #[cfg(any(feature = "gxm", test))]
+    fn pack_indices<T>(&self, mut output: &mut [T], encode: impl Fn(u32) -> T) {
+        let mut base = self.first_vertex as u32;
+        for segment in self.segments {
+            let indices = &segment.mesh.indices;
+            let (destination, rest) = output.split_at_mut(indices.len());
+            for (slot, &index) in destination.iter_mut().zip(indices) {
+                *slot = encode(base + index);
+            }
+            output = rest;
+            base += segment.key.vertices as u32;
+        }
+    }
+
     /// GXM copies CPU storage into mapped native memory. A single segment keeps
     /// its original vertices; merged segments allocate only the final layout.
     #[cfg(any(feature = "gxm", test))]
@@ -99,8 +116,13 @@ impl<'a> View<'a> {
             std::borrow::Cow::Owned(vertices)
         };
         let mut indices = vec![0_u32; capacity.indices as usize / 4];
-        let bytes = bytemuck::cast_slice_mut(&mut indices);
-        self.indices(|offset, source| bytes[offset..offset + source.len()].copy_from_slice(source));
+        match self.format {
+            Format::U16 => self.pack_indices(bytemuck::cast_slice_mut(&mut indices), |index| {
+                debug_assert!(index <= u32::from(u16::MAX));
+                (index as u16).to_le()
+            }),
+            Format::U32 => self.pack_indices(&mut indices, u32::to_le),
+        }
         Ok(Packed {
             vertices,
             indices,

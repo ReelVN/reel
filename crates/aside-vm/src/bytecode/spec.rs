@@ -405,6 +405,11 @@ impl super::Descriptor {
             }
             Self::Super { base, .. } => visitor.emit(*base, Access::Read)?,
             Self::Property { key, .. } => visitor.emit(*key, Access::Read)?,
+            Self::NumericProperty { key, scale, offset } => {
+                for reg in [key, scale, offset] {
+                    visitor.emit(*reg, Access::Read)?;
+                }
+            }
             Self::Pattern(pattern) => {
                 visitor.work(pattern.nodes.len() as u64)?;
                 for node in &pattern.nodes {

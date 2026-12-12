@@ -34,6 +34,13 @@ impl StageBinding {
         // the whole batch before publishing its stage properties.
         let mut first_update = None;
         let mut remaining_updates = Vec::new();
+        let mut queue_update = |update| {
+            if first_update.is_none() {
+                first_update = Some(update);
+            } else {
+                remaining_updates.push(update);
+            }
+        };
         for id in nodes {
             #[cfg(test)]
             {
@@ -65,27 +72,56 @@ impl StageBinding {
                     .transpose()?
                     .unwrap_or(false)
             {
-                let Some(skin) = binding.image_skin else {
-                    continue;
-                };
-                let fallback = heap
-                    .table_entry(fields, appearance::ImageField::SourceRect.index() as u32)?
-                    .1;
-                let selection = image_skin::select(heap, heap.import_handle(skin)?, fallback)?;
-                if binding.text_source == Some(heap.handle(selection.0)?)
-                    && let NodeKind::Image { source_rect, .. } = &node.kind
-                    && *source_rect == read_source_rect(heap, selection.1)?
-                {
-                    continue;
+                if warp::pose_changed(heap, binding.warp_source.as_deref())? {
+                    // A shared pose changes independently of the image fields.
+                    // Reuse the validated fit and properties unless a skin can
+                    // also switch the source. Publish with the rest of the batch.
+                    let mut kind = node.kind.clone();
+                    if binding.image_skin.is_none()
+                        && let Some(asset) = binding.text_source
+                        && let NodeKind::Image { warp, .. } = &mut kind
+                    {
+                        let table = heap.table_read(fields)?;
+                        let (updated, stamp) = warp::project(
+                            heap,
+                            &self.projection_pool,
+                            table.value(appearance::ImageField::Warp.index() as u32)?,
+                            table.value(appearance::ImageField::WarpWeight.index() as u32)?,
+                            true,
+                            warp.as_ref().zip(binding.warp_source.as_deref()),
+                        )?;
+                        *warp = updated;
+                        queue_update((
+                            id,
+                            kind,
+                            node.props.clone(),
+                            version,
+                            binding.mask_source,
+                            binding.effect_source,
+                            Some((asset, None, stamp)),
+                        ));
+                        continue;
+                    }
+                } else {
+                    let Some(skin) = binding.image_skin else {
+                        continue;
+                    };
+                    let fallback = heap
+                        .table_entry(fields, appearance::ImageField::SourceRect.index() as u32)?
+                        .1;
+                    let selection = image_skin::select(heap, heap.import_handle(skin)?, fallback)?;
+                    if binding.text_source == Some(heap.handle(selection.0)?)
+                        && let NodeKind::Image { source_rect, .. } = &node.kind
+                        && *source_rect == read_source_rect(heap, selection.1)?
+                    {
+                        continue;
+                    }
+                    selected_skin = Some(selection);
                 }
-                selected_skin = Some(selection);
             }
             let mut projected_image = None;
             let (mut kind, offset) = match &node.kind {
-                _ if binding.shape == shape::Shape::PageStack => (
-                    NodeKind::Stack,
-                    super::super::pages::PageField::PROPERTIES.len(),
-                ),
+                NodeKind::Stack => (NodeKind::Stack, binding.shape.prefix()),
                 _ if binding.shape == shape::Shape::TabBar => (
                     super::super::pages::tab_kind(heap, fields, read_limit)?,
                     super::super::pages::TabField::PROPERTIES.len(),
@@ -248,6 +284,7 @@ impl StageBinding {
                     source,
                     origin,
                     corners,
+                    warp,
                     ..
                 } => {
                     let table = heap.table_read(fields)?;
@@ -264,7 +301,6 @@ impl StageBinding {
                     };
                     let asset_handle = heap.handle(asset)?;
                     let skin_handle = skin.then(|| heap.handle(raw_source)).transpose()?;
-                    projected_image = Some((asset_handle, skin_handle));
                     let mut selected_source = if binding.shape == shape::Shape::Video
                         || binding.text_source == Some(asset_handle)
                     {
@@ -282,6 +318,22 @@ impl StageBinding {
                     let slice_value = table.value(2)?;
                     let slice = read_slice(heap, slice_value)?;
                     let repeat = read_image_repeat(heap, table.value(4)?, slice_value)?;
+                    let corners = property_values::image_corners(
+                        heap,
+                        table.value(14)?,
+                        slice,
+                        repeat,
+                        corners.as_ref(),
+                    )?;
+                    let (warp, warp_source) = warp::project(
+                        heap,
+                        &self.projection_pool,
+                        table.value(15)?,
+                        table.value(16)?,
+                        slice.is_none() && repeat == [false; 2] && corners.is_none(),
+                        warp.as_ref().zip(binding.warp_source.as_deref()),
+                    )?;
+                    projected_image = Some((asset_handle, skin_handle, warp_source));
                     (
                         NodeKind::Image {
                             source: selected_source,
@@ -291,13 +343,8 @@ impl StageBinding {
                             repeat,
                             tile_scale: positive(table.value(5)?)?,
                             corner_colors: read_corner_colors(heap, table.value(6)?)?,
-                            corners: property_values::image_corners(
-                                heap,
-                                table.value(14)?,
-                                slice,
-                                repeat,
-                                corners.as_ref(),
-                            )?,
+                            corners,
+                            warp,
                             slice_center: boolean(table.value(7)?)?,
                             adjustment: read_image_adjustment(heap, fields)?,
                             source_rect: read_source_rect(heap, rect)?,
@@ -341,7 +388,7 @@ impl StageBinding {
             } else {
                 version
             };
-            let update = (
+            queue_update((
                 id,
                 kind,
                 props,
@@ -349,12 +396,7 @@ impl StageBinding {
                 mask_source,
                 effect_source,
                 projected_image,
-            );
-            if first_update.is_none() {
-                first_update = Some(update);
-            } else {
-                remaining_updates.push(update);
-            }
+            ));
         }
         for (id, kind, props, version, mask_source, effect_source, projected_image) in
             first_update.into_iter().chain(remaining_updates)
@@ -371,8 +413,15 @@ impl StageBinding {
                         .1,
                 );
             }
-            if let Some((asset, skin)) = projected_image {
+            if let Some((asset, skin, warp_source)) = projected_image {
                 binding.text_source = Some(asset);
+                self.projection_index.invalid |=
+                    warp::pose(binding.warp_source.as_deref()) != warp::pose(warp_source.as_ref());
+                match (&mut binding.warp_source, warp_source) {
+                    (Some(old), Some(new)) => **old = new,
+                    (None, Some(new)) => binding.warp_source = Some(Box::new(new)),
+                    (_, None) => binding.warp_source = None,
+                }
                 self.projection_index.invalid |= binding.image_skin != skin;
                 binding.image_skin = skin;
             } else if matches!(kind, NodeKind::Text(_) | NodeKind::TextInput { .. }) {
