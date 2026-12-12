@@ -34,7 +34,7 @@ Inside the project, `reel build --release` compiles the scripts into `build/rele
 
 ## Web and Android
 
-In the project directory, run `reel export --release -t web` and then `reel serve` to play locally. Upload the entire `dist/web/release/` directory to a static HTTPS host. The first version downloads the game at startup and limits the combined package and archives to 256 MiB. Audio formats depend on the browser. Video is unsupported on Web.
+Run `reel export --release -t web` in the project directory, then `reel serve` to play locally. Upload the entire `dist/web/release/` directory to an HTTPS host that supports HTTP byte ranges. Serve RPK files without compression. The [Web player](crates/reel-web/README.md) loads and caches resources on demand, prefetches upcoming images and streams audio and video in formats the browser can decode.
 
 Android exports require a JDK and the Android SDK. Set the application ID and title in `distribution.toml`. The optional Web settings below separate saves for games on the same site.
 

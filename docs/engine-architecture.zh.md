@@ -135,9 +135,9 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 
 ### 音视频播放
 
-[reel-audio](../crates/reel-audio/src/lib.rs) 负责混音，[reel-media](../crates/reel-media/src/lib.rs) 通过桌面端的 CPAL 或 Vita 的 `AudioOut` 输出音频。实时回调禁止分配内存、读写文件或等待主线程。后台线程通过有界无锁队列接收并释放已停用的声音和渲染器。
+[reel-audio](../crates/reel-audio/src/lib.rs) 负责原生平台的混音，[reel-media](../crates/reel-media/src/lib.rs) 通过桌面端和 Android 的 CPAL 或 Vita 的 `AudioOut` 输出音频。原生播放器根据解码后的 PCM 大小和内存预算选择整段加载或流式播放。实时回调禁止分配内存、读写文件或等待主线程。后台线程通过有界无锁队列接收并释放已停用的声音和渲染器。
 
-视频解码器的数量受限，播放进度与音频或会话时钟同步。桌面端使用软件解码，Vita 通过 `AvPlayer` 直接使用 NV12 视频帧，避免额外复制。
+视频解码器的数量受限。桌面端和 Android 使用软件解码，Vita 通过 `AvPlayer` 直接使用 NV12 视频帧，避免额外复制。Web 采用浏览器媒体时钟，音轨接入 Web Audio。当前会话与读档中的候选会话共用 RGBA 帧内存预算。
 
 ## 9. 对白、历史与阅读
 

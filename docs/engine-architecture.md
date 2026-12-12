@@ -135,9 +135,9 @@ Visible demand takes priority. Explicit hints enter the bounded prediction list 
 
 ### Audio and video playback
 
-[reel-audio](../crates/reel-audio/src/lib.rs) mixes audio. [reel-media](../crates/reel-media/src/lib.rs) sends it to CPAL on desktop or `AudioOut` on Vita. The real-time callback never allocates, performs file I/O, or waits for the main thread. Maintenance threads reclaim retired sounds and renderers through bounded lock-free queues.
+[reel-audio](../crates/reel-audio/src/lib.rs) mixes native audio. [reel-media](../crates/reel-media/src/lib.rs) sends it to CPAL on desktop and Android or `AudioOut` on Vita. Native players select static or streaming playback based on decoded PCM size and memory limits. The real-time callback never allocates, performs file I/O or waits for the main thread. Maintenance threads reclaim retired sounds and renderers through bounded lock-free queues.
 
-Video playback uses a bounded number of decoders and follows the audio or session clock. Desktop uses software decoding. Vita reads NV12 frames from `AvPlayer` without an extra copy.
+Video playback uses a bounded number of decoders. Desktop and Android decode in software. Vita reads NV12 frames from `AvPlayer` without an extra copy. Web uses browser media clocks and routes audio through Web Audio. Live and restoring sessions share a budget for retained RGBA frames.
 
 ## 9. Dialogue, history, and reading
 

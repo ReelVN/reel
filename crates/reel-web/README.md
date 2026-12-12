@@ -11,11 +11,14 @@ reel export --release -t web
 reel serve dist/web/release
 ```
 
-Open the address printed by `reel serve`. To publish the game, copy the entire `dist/web/release/` directory to a static host. Set the MIME type of `.wasm` files to `application/wasm`. The generated page loads the compiled project, all language catalogs and the selected Web resources. No browser-side source compilation is needed.
+Open the address printed by `reel serve`. To publish, copy the entire `dist/web/release/` directory to a static HTTPS host. Re-export games created with earlier Web players. Keep the generated page, runtime and data from the same build together.
 
-- The combined size of `game.asb`, `game.rtp` and all RPK volumes must fit within **256 MiB** before archive decompression. The browser downloads the archives at startup and decodes resources on demand. Use smaller files in `resources/@web/` when necessary.
+- Startup reads `game.asb` and `game.rtp` (up to 256 MiB each) and `game.web.json` (up to 32 MiB). The progress bar measures these three files. There is no combined download limit for the game. The usual budgets for individual assets, indexes and decoded images still apply.
+- Serve `.wasm` as `application/wasm`. For RPK files, support [HTTP byte ranges](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Range_requests) with `206 Partial Content` and the exact `Content-Range`. Disable compression and content transformation for RPK files. A host that sends the entire volume for a partial read causes a load error.
+- On-demand reads and automatic image prefetch share up to four requests, each at most 1 MiB. Cache Storage keeps up to 256 chunks per origin. Unchanged content remains reusable after repacking. If storage is unavailable the player fetches from the server.
+- Serve `media/` with the correct audio and video MIME types and byte-range support for seeking. Browser media elements stream these files into Web Audio. Video frames are drawn on the common stage. Test codecs on each target browser and use `resources/@web/` to supply compatible versions. Queued files can have a gap while the next one loads.
+- A tap, click or key press may be required to [start playback](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/play). Each game session supports up to 32 audio tracks and four video players. The live session and any pending restore share a 128 MiB budget for retained video frames. Browser decoder buffers, the canvas and GPU textures use additional memory.
 - The browser stores saves and persistent data in `localStorage`. Set a stable, unique `[web]` `id` in `distribution.toml` to keep saves when moving a game within the same origin. Without an ID, the ASB URL identifies the game, ignoring its query and fragment. Storage denial or quota exhaustion fails the script's storage request and preserves the previous record.
-- Audio plays once the browser allows the Web Audio context to run. A tap, click or key press on the page can activate sound. Format support follows the browser's `decodeAudioData`. The player retains at most 128 MiB of decoded PCM. Queued clips may have gaps between segments. Video playback is unavailable.
 
 ## Build the runtime
 
@@ -37,7 +40,7 @@ To try the [standalone demo](web/example.html), copy `web/example.html` into the
 
 Size the canvas with CSS. Click or tap the canvas to give it keyboard focus. Multiple canvases on a page share one WebAssembly module.
 
-For a custom page, place the runtime in `./reel/` and the output of `reel export --release -t web --data-only` in `./game/`. Keep all archive volumes next to the ASB. The loader passes the ASB query string to each archive request and rejects redirects.
+For a custom page, place the runtime in `./reel/` and the output of `reel export --release -t web --data-only` in `./game/`. Keep the exported directory structure intact. The loader forwards the ASB query string to the RTP, index and RPK requests and rejects redirects. Media URLs use the content hash in the filename. If hosting data on a different origin, enable CORS for all game files and expose `Content-Range` and `Content-Encoding` to the page.
 
 ```js
 import { mountGame } from "./reel/preview.js";
@@ -46,7 +49,7 @@ const game = await mountGame(document.querySelector("canvas"), {
     code: "./game/game.asb",
     saveKey: "org.example.lasttrain",
     locale: navigator.language,
-    onProgress: (bytes) => console.log("Game bytes loaded", bytes),
+    onProgress: (bytes) => console.log("Startup bytes loaded", bytes),
     onAudioBlocked: (blocked) => {
         if (blocked) console.log("Tap the page to enable sound.");
     },

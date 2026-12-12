@@ -62,6 +62,12 @@ RPK (kind `1`) and RTP (kind `2`) share the seekable `REELPAK\0` format:
 
 Storage modes:
 - `0` (raw): contiguous bytes (`stored_length == logical_length`, `directory_offset == 0`).
-- `1` (blocked): `64 KiB` independent logical blocks (shorter final block) followed by `ceil(logical_length / 65536)` 16-byte directory entries `(relative_offset:u64, stored_length:u32, codec:u32)` where `codec 0` is raw and `codec 1` is raw LZ4 (used when smaller than the logical block). Release RPK exports compress with LZ4HC level 9.
+- `1` (blocked): `64 KiB` independent logical blocks (shorter final block) followed by `ceil(logical_length / 65536)` 16-byte directory entries `(relative_offset:u64, stored_length:u32, codec:u32)` where `codec 0` is raw and `codec 1` is raw LZ4 (used when smaller than the logical block). Native release RPK exports compress eligible entries with LZ4HC level 9.
 
 Mounting loads only the header and main index; range reads fetch addressed directory records and blocks into a reusable 128 KiB workspace while checking cancellation between chunks.
+
+## Web resource index (`game.web.json` v1)
+
+A Web release adds a UTF-8 JSON object with `version: 1` and `assets` keyed by logical path. Each value specifies `file`, `offset`, `length`, `total` and `hash`. The byte offset, entry length and containing file size must be nonnegative safe JavaScript integers. The hash is the lowercase hexadecimal BLAKE3 digest of the logical bytes.
+
+Ordinary entries use raw storage in a volume declared by the ASB. Media files use `media/<hash>.<extension>`, offset zero and `length == total`. Equal media contents with the same extension share a file. The RTP still stores the text pool and catalogs. The browser admits the resource index separately from the text index and rejects overlapping logical paths.

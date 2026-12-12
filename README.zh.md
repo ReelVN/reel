@@ -34,7 +34,7 @@ reel dev
 
 ## Web 和 Android
 
-在项目目录运行 `reel export --release -t web`，再用 `reel serve` 本地试玩。发布时把整个 `dist/web/release/` 目录上传到 HTTPS 静态站点。首版一次下载全部游戏数据，编译包和资源卷合计上限为 256 MiB。音频格式取决于浏览器，暂不支持视频。
+在项目目录运行 `reel export --release -t web`，再用 `reel serve` 本地试玩。发布时把整个 `dist/web/release/` 目录上传到支持 HTTP 字节范围请求的 HTTPS 站点，并关闭 RPK 文件的传输压缩。[Web 播放器](crates/reel-web/README.md) 按需加载并缓存资源，自动预取即将用到的图片。音视频可以边下边播，支持的格式取决于浏览器。
 
 Android 导出需要 JDK 和 Android SDK。在 `distribution.toml` 中设置应用 ID 和标题。下面的 Web 配置可选，用于在同一站点区分不同游戏的存档。
 

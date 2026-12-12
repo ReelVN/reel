@@ -4,7 +4,8 @@
 
 ## 未发布
 
-- 用 `reel export --release -t web` 生成可部署的静态网页游戏，用 `reel serve` 在本机试玩。WebGPU 播放器支持分卷、翻译、触控、浏览器存档和 Web Audio。启动时下载的游戏包合计最多 256 MiB，暂不支持视频。
+- 用 `reel export --release -t web` 生成静态网页游戏，用 `reel serve` 在本机试玩。WebGPU 播放器支持分卷、翻译、触控和浏览器存档。
+- Web 游戏总容量可以超过 256 MiB。播放器按需下载资源，自动预取后续图片，再次打开时复用缓存。音频和舞台视频由浏览器流式解码。旧版 Web 工程需重新导出，部署时上传整个目录并开启 HTTP 字节范围请求。
 - 用 `reel export --release -t android` 生成未签名的原生 APK。工具包自带 ARM64 播放器，支持触控、前后台切换和应用私有存档。导出需要 JDK 和 Android SDK，安装前请签名。
 - `reel init` 创建一个带分支选项、字体和字体许可证的可玩项目。已有文件不会被覆盖。
 - `reel check` 与 `reel dev` 支持相同的项目目录和 `--entry`。可以在启动播放器前单独检查某一章。检查成功时，`--format json` 输出的 `story_entry` 标明所选入口。
