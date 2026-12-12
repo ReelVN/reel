@@ -234,7 +234,10 @@ fn storage_error(error: impl std::fmt::Display) -> IoError {
 }
 
 fn fetch_error(error: JsValue) -> IoError {
-    storage_error(format!("Could not load Web resource: {error:?}"))
+    storage_error(format!(
+        "Could not load Web resource: {}",
+        crate::browser_message(error)
+    ))
 }
 
 struct Reading {

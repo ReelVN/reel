@@ -25,3 +25,13 @@ pub use analysis::WebAnalysis;
 pub use game::WebGame;
 #[cfg(target_arch = "wasm32")]
 pub use preview::WebPreview;
+
+#[cfg(target_arch = "wasm32")]
+fn browser_message(error: wasm_bindgen::JsValue) -> String {
+    // Debug formatting of a JS Error includes the entire generated JS stack.
+    js_sys::Reflect::get(&error, &"message".into())
+        .ok()
+        .and_then(|value| value.as_string())
+        .or_else(|| error.as_string())
+        .unwrap_or_else(|| format!("{error:?}"))
+}

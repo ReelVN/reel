@@ -48,9 +48,9 @@ export interface GameOptions {
     locale?: string;
     /** Stable per-game identity. Defaults to the ASB URL without query or fragment. */
     saveKey?: string;
-    /** Reports cumulative ASB, RTP and RPK bytes, excluding runtime downloads. */
+    /** Reports cumulative ASB, RTP and resource index bytes during startup. */
     onProgress?: (loadedBytes: number) => void;
-    /** Show a prompt while the browser requires a tap or key press to start audio. */
+    /** Show a prompt while the browser requires a tap or key press to start media. */
     onAudioBlocked?: (blocked: boolean) => void;
     /** Called when the game exits normally, excluding disposal and cancellation. */
     onExit?: () => void;

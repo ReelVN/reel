@@ -90,7 +90,7 @@ impl Mixer {
 }
 
 fn js_error(value: JsValue) -> String {
-    format!("Web Audio: {value:?}")
+    format!("Web Audio: {}", crate::browser_message(value))
 }
 
 pub(super) fn get_element(

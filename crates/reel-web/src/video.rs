@@ -47,7 +47,7 @@ impl Default for VideoBudget {
 }
 
 fn js_error(error: JsValue) -> String {
-    format!("Web video: {error:?}")
+    format!("Web video: {}", crate::browser_message(error))
 }
 
 // Reuse a single readback surface. No video-sized allocation or canvas resize

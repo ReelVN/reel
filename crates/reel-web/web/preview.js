@@ -22,42 +22,248 @@ async function loadAsset(source, signal) {
 const buttons = [1, 4, 2];
 const navigationKeys = new Set(["Space", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 
-async function downloadGameFile(url, signal, progress) {
-    const response = await fetch(url, { signal, redirect: "error" });
-    if (!response.ok || !response.body) {
-        throw new Error(`Could not load ${url.pathname} (HTTP ${response.status}).`);
-    }
-    const available = WebGame.byteLimit() - progress.loaded;
-    const length = response.headers.has("Content-Encoding") ? 0
+// Escape each validated path component so %, ? and # remain literal.
+function gameFile(code, path) {
+    const file = new URL(path.split("/").map(encodeURIComponent).join("/"), code);
+    file.search = code.search;
+    return file;
+}
+
+async function readBytes(response, signal, limit, progress) {
+    const size = response.headers.has("Content-Encoding") ? 0
         : Number(response.headers.get("Content-Length"));
-    if (length > available) throw new Error("Game download exceeds 256 MiB.");
-    // Hosts may omit Content-Length or compress a file in transit. Enforce the
-    // limit on the actual ASB/RTP/RPK bytes before allocating each larger buffer.
-    let bytes = new Uint8Array(length);
-    let written = 0;
     const reader = response.body.getReader();
     try {
+        if (!Number.isSafeInteger(size) || size < 0 || size > limit) {
+            throw new Error(`Invalid size for ${response.url} (limit ${limit} bytes).`);
+        }
+        // Content-Length may be missing or refer to a compressed startup file.
+        let bytes = new Uint8Array(progress ? size : limit);
+        let written = 0;
         while (true) {
+            signal.throwIfAborted();
             const { value, done } = await reader.read();
             if (done) break;
             const end = written + value.length;
-            if (end > available) throw new Error("Game download exceeds 256 MiB.");
+            if (end > limit) throw new Error(`Download exceeds ${limit} bytes for ${response.url}.`);
             if (end > bytes.length) {
-                const capacity = Math.min(available, Math.max(end, bytes.length * 2));
-                const next = new Uint8Array(capacity);
+                const next = new Uint8Array(Math.min(limit, Math.max(end, bytes.length * 2)));
                 next.set(bytes);
                 bytes = next;
             }
             bytes.set(value, written);
             written = end;
-            progress.loaded += value.length;
-            progress.notify?.(progress.loaded);
-            signal.throwIfAborted();
+            if (progress) {
+                progress.loaded += value.length;
+                progress.notify?.(progress.loaded);
+            }
         }
+        signal.throwIfAborted();
+        return bytes.subarray(0, written);
+    } catch (error) {
+        reader.cancel().catch(() => {});
+        throw error;
     } finally {
         reader.releaseLock();
     }
-    return bytes.subarray(0, written);
+}
+
+async function downloadGameFile(url, signal, limit, progress) {
+    const response = await fetch(url, { signal, redirect: "error", cache: "no-cache" });
+    if (response.status !== 200 || !response.body) {
+        response.body?.cancel().catch(() => {});
+        throw new Error(`Could not load ${url.pathname} (HTTP ${response.status}).`);
+    }
+    return readBytes(response, signal, limit, progress);
+}
+
+async function downloadRange(url, start, length, total, signal) {
+    const end = start + length - 1;
+    const response = await fetch(url, {
+        headers: { Range: `bytes=${start}-${end}` },
+        redirect: "error",
+        cache: "no-store",
+        signal,
+    });
+    const partial = response.status === 206 &&
+        response.headers.get("Content-Range") === `bytes ${start}-${end}/${total}`;
+    const whole = response.status === 200 && start === 0 && length === total;
+    const encoding = response.headers.get("Content-Encoding");
+    if ((!partial && !whole) || !response.body || (encoding && encoding !== "identity")) {
+        // Don't buffer a multi-GB volume when the host ignores Range.
+        response.body?.cancel().catch(() => {});
+        throw new Error(`Cannot read ${url.pathname} (HTTP ${response.status}). Serve byte ranges with Content-Range and no compression.`);
+    }
+    const bytes = await readBytes(response, signal, length);
+    if (bytes.length !== length) throw new Error(`Incomplete range from ${url.pathname}.`);
+    return bytes;
+}
+
+// Survive repacking or updating unrelated assets. Cache failures never prevent
+// a game from starting. The per-origin cache holds up to 256 one-MiB chunks.
+function rangeLoader(code, lifetime) {
+    const prefix = new URL(code);
+    prefix.search = "";
+    prefix.hash = "";
+    // Accessing window.caches itself can throw when storage is disabled.
+    async function openCache() {
+        return globalThis.caches?.open("reel-ranges-v1");
+    }
+    const storage = openCache().catch(() => null);
+
+    async function load(file, start, length, total, hash, request, offset) {
+        const signal = AbortSignal.any([lifetime, request]);
+        const cache = await storage;
+        signal.throwIfAborted();
+        const key = `${prefix}?reel=${hash}&start=${offset}&length=${length}`;
+        if (cache) {
+            try {
+                const hit = await cache.match(key);
+                if (hit?.body) {
+                    const bytes = await readBytes(hit, signal, length);
+                    if (bytes.length === length) return bytes;
+                }
+            } catch {
+                // Eviction, corrupt entries and denied storage fall back to HTTP.
+            }
+        }
+        signal.throwIfAborted();
+        const bytes = await downloadRange(gameFile(code, file), start, length, total, signal);
+        if (cache && length <= (1 << 20)) {
+            try {
+                // Cache Storage rejects 206 responses. Store each chunk as a
+                // complete response. Check after insertion so concurrent tabs
+                // share the same limit. Evict the oldest keys in batches.
+                await cache.put(key, new Response(bytes));
+                const keys = await cache.keys();
+                if (keys.length > 256) {
+                    for (const old of keys.slice(0, keys.length - 224)) await cache.delete(old);
+                }
+            } catch {
+                // A quota error must not discard the bytes already fetched.
+            }
+        }
+        signal.throwIfAborted();
+        return bytes;
+    }
+
+    load.invalidate = async (hash) => {
+        const cache = await storage;
+        if (!cache) return;
+        try {
+            for (const key of await cache.keys()) {
+                if (key.url.startsWith(`${prefix}?reel=${hash}&`)) await cache.delete(key);
+            }
+        } catch {
+            // Corrupt content is rejected by the engine even if deletion fails.
+        }
+    };
+    return load;
+}
+
+function mediaSession(document, code, files, signal, options) {
+    const view = document.defaultView;
+    const streams = new Map();
+    let audio;
+    let lastBlocked = false;
+
+    function status() {
+        const blocked = audio?.state === "suspended" || [...streams.values()].some(state => state.blocked);
+        const show = blocked && !document.hidden && !signal.aborted;
+        if (show !== lastBlocked) {
+            lastBlocked = show;
+            options.onAudioBlocked?.(show);
+        }
+    }
+
+    function getAudioContext() {
+        if (!audio) {
+            audio = new view.AudioContext();
+            audio.addEventListener("statechange", status, { signal });
+            status();
+        }
+        return audio;
+    }
+
+    function getMediaElement(source, video) {
+        const file = files.get(source);
+        if (!file) throw new Error(`Missing Web media file for ${source}.`);
+        const element = document.createElement(video ? "video" : "audio");
+        const state = { playing: false, blocked: false };
+        streams.set(element, state);
+        if (video) {
+            element.playsInline = true;
+            if (element.requestVideoFrameCallback) {
+                const frame = (_, metadata) => {
+                    element.reelFrame = metadata.mediaTime;
+                    state.token = element.requestVideoFrameCallback(frame);
+                };
+                state.token = element.requestVideoFrameCallback(frame);
+            }
+        }
+        element.preservesPitch = false;
+        element.crossOrigin = "anonymous";
+        element.preload = "auto";
+        element.src = new URL(file, code).href;
+        return element;
+    }
+
+    function playMedia(element, playing) {
+        const state = streams.get(element);
+        if (!state) return;
+        // Ignore delayed rejections after a pause, replacement or disposal.
+        state.attempt = undefined;
+        state.playing = playing;
+        state.blocked = false;
+        if (!playing || signal.aborted || document.hidden) {
+            element.pause();
+            if (playing == null || signal.aborted) {
+                streams.delete(element);
+                if (state.token !== undefined) element.cancelVideoFrameCallback(state.token);
+                element.removeAttribute("src");
+                element.load();
+            }
+        } else {
+            const attempt = element.play();
+            state.attempt = attempt;
+            attempt.catch((error) => {
+                if (state.attempt !== attempt || signal.aborted) return;
+                if (error.name === "NotAllowedError") state.blocked = true;
+                else element.reelPlaybackError = String(error);
+                status();
+            });
+        }
+        status();
+    }
+
+    function resume() {
+        if (document.hidden) return;
+        if (audio?.state === "suspended") {
+            audio.resume().catch((error) => {
+                if (!signal.aborted) options.onError?.(error);
+            });
+        }
+        for (const [element, state] of streams) {
+            if (state.blocked) playMedia(element, true);
+        }
+    }
+
+    for (const type of ["pointerdown", "pointerup", "keydown"]) {
+        view.addEventListener(type, resume, { signal, capture: true });
+    }
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) audio?.suspend().catch(() => {});
+        else resume();
+        for (const [element, state] of streams) {
+            if (state.playing && !element.ended) playMedia(element, true);
+        }
+        status();
+    }, { signal });
+    signal.addEventListener("abort", () => {
+        for (const element of streams.keys()) playMedia(element, null);
+        audio?.close().catch(() => {});
+    }, { once: true });
+    return { getAudioContext, getMediaElement, playMedia };
 }
 
 export async function mountGame(canvas, options = {}) {
@@ -75,45 +281,19 @@ export async function mountGame(canvas, options = {}) {
     signal.throwIfAborted();
     const view = canvas.ownerDocument.defaultView;
     view.addEventListener("pagehide", dispose, { signal });
-    let audio;
-    function getAudioContext() {
-        if (audio) return audio;
-        audio = new view.AudioContext();
-        const resume = () => {
-            if (audio.state === "suspended" && !canvas.ownerDocument.hidden) {
-                audio.resume().catch((error) => {
-                    if (!signal.aborted) onError?.(error);
-                });
-            }
-        };
-        const status = () => options.onAudioBlocked?.(
-            audio.state === "suspended" && !canvas.ownerDocument.hidden,
-        );
-        for (const type of ["pointerdown", "pointerup", "keydown"]) {
-            view.addEventListener(type, resume, { signal, capture: true });
-        }
-        canvas.ownerDocument.addEventListener("visibilitychange", () => {
-            if (canvas.ownerDocument.hidden) audio.suspend().catch(() => {});
-            else resume();
-        }, { signal });
-        audio.addEventListener("statechange", status, { signal });
-        signal.addEventListener("abort", () => audio.close().catch(() => {}), { once: true });
-        status();
-        return audio;
-    }
     let game;
     try {
         await initialize();
         signal.throwIfAborted();
         const progress = { loaded: 0, notify: onProgress };
-        game = new WebGame(await downloadGameFile(url, signal, progress));
-        for (const path of game.archiveNames()) {
-            // ASB paths have already passed the archive path validator. Escape
-            // every component so literal %, ? and # cannot alter the request URL.
-            const archive = new URL(path.split("/").map(encodeURIComponent).join("/"), url);
-            archive.search = url.search;
-            game.addArchive(await downloadGameFile(archive, signal, progress));
-        }
+        const limit = WebGame.bootFileLimit();
+        game = new WebGame(await downloadGameFile(url, signal, limit, progress));
+        const [text] = game.archiveNames();
+        const rtp = await downloadGameFile(gameFile(url, text), signal, limit, progress);
+        const index = await downloadGameFile(gameFile(url, "game.web.json"), signal, WebGame.manifestLimit(), progress);
+        const json = new TextDecoder("utf-8", { fatal: true }).decode(index);
+        game.setResources(rtp, json, rangeLoader(url, signal));
+        const media = mediaSession(canvas.ownerDocument, url, game.mediaFiles(), signal, options);
         await mountPlayer(canvas, {
             locale, signal,
             onError(error) {
@@ -127,7 +307,7 @@ export async function mountGame(canvas, options = {}) {
         }, (player) => {
             const release = game;
             game = undefined; // wasm-bindgen transfers ownership even if startup fails.
-            player.startGame(release, saveKey, getAudioContext);
+            player.startGame(release, saveKey, media.getAudioContext, media.getMediaElement, media.playMedia);
         });
         return { dispose };
     } catch (error) {
