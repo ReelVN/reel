@@ -715,7 +715,7 @@ impl StageView {
                     if let Some(restriction) = restriction {
                         failure = Some(format!(
                             "{}: image {source:?}: {restriction}; tiled and repacked images support ordinary image nodes and source_rect",
-                            origin.as_deref().unwrap_or("stage")
+                            origin.unwrap_or("stage")
                         ));
                         return resolved;
                     }
@@ -864,14 +864,14 @@ fn resolve_image_nodes(
     }
 }
 
-fn image_source(kind: &NodeKind) -> Option<(&str, &Option<String>)> {
+fn image_source(kind: &NodeKind) -> Option<(&str, Option<&str>)> {
     match kind {
         NodeKind::Image { source, origin, .. }
             if !source.is_empty() && source.lease().is_none() =>
         {
-            Some((source.key(), origin))
+            Some((source.key(), origin.as_deref()))
         }
-        NodeKind::Particles(batch) => Some((&batch.source, &batch.origin)),
+        NodeKind::Particles(batch) => Some((&batch.source, batch.origin.as_deref())),
         _ => None,
     }
 }

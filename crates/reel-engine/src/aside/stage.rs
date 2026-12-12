@@ -787,13 +787,19 @@ impl StageBinding {
             heap.alloc_ordered_table(&entries)?
         };
         let shape = shape::Shape::from_symbol(symbol);
-        let appearance_origin = origin.as_deref().map(Arc::from);
+        let appearance_origin = origin.map(Arc::<str>::from);
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
             ((kind, None), Some(declaration))
         } else {
             (
-                shape.project(heap, fields, origin, read_limit, &self.projection_pool)?,
+                shape.project(
+                    heap,
+                    fields,
+                    appearance_origin.clone(),
+                    read_limit,
+                    &self.projection_pool,
+                )?,
                 None,
             )
         };

@@ -356,7 +356,7 @@ pub enum NodeKind {
         adjustment: crate::frame::ImageColorAdjustment,
         slice_center: bool,
         /// Author constructor location, retained through later source changes.
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     },
     /// Author input scope with ordinary children. Keyboard callbacks or
     /// keyboard/gamepad bindings make the scope focusable and eligible as the

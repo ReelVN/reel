@@ -138,7 +138,7 @@ impl ParticleBatches {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleNode {
     pub source: String,
-    pub origin: Option<String>,
+    pub origin: Option<Arc<str>>,
     pub seed: u64,
     /// Multiplies sampled sprite sizes without changing emission trajectories.
     pub size_scale: f64,

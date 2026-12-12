@@ -32,7 +32,7 @@ fn hidden_modal_prepares_its_visible_children_without_foreground_demand() {
 fn image(source: &str) -> NodeKind {
     NodeKind::Image {
         source: source.into(),
-        origin: Some(format!("{source}:1")),
+        origin: Some(format!("{source}:1").into()),
         sampling: Default::default(),
         source_rect: None,
         fit: Default::default(),

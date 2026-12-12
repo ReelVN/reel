@@ -140,7 +140,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 pub(super) fn kind(
     heap: &Heap,
     args: &[Value],
-    origin: Option<String>,
+    origin: Option<std::sync::Arc<str>>,
     limit: usize,
 ) -> Result<NodeKind, AdapterError> {
     let source = text::read_string(heap, args[0], limit)?;

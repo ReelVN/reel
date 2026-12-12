@@ -194,7 +194,7 @@ impl ResourceIndex {
                 };
                 add(
                     Cow::Borrowed(source),
-                    origin.as_deref(),
+                    origin,
                     (!cursor).then_some((node.node.id, node.has_fixed_image_size())),
                     node.needs_intrinsic_image_size(),
                     false,

@@ -14,7 +14,6 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[test]
 fn moving_images_reuse_fixed_property_storage() {
-    let mut baseline = None;
     for constructor in [
         "image(\"scene.png\")",
         "image(\"scene.png\", sampling: \"nearest\", alpha_layout: \"top_bottom\")",
@@ -54,18 +53,11 @@ fn moving_images_reuse_fixed_property_storage() {
             allocations.reallocations,
             allocations.bytes_allocated,
         );
-        assert!(
-            allocations.allocations <= 1200,
-            "single-node motion allocated a staging buffer: {allocations:?}"
+        assert_eq!(
+            cost,
+            (0, 0, 0),
+            "moving {constructor} allocated: {allocations:?}"
         );
-        if let Some(baseline) = baseline {
-            assert_eq!(
-                cost, baseline,
-                "image enum decoding added temporary storage"
-            );
-        } else {
-            baseline = Some(cost);
-        }
         println!(
             "projection constructor={constructor} frames=1200 elapsed_us={} allocations={} reallocations={} bytes={}",
             elapsed.as_micros(),

@@ -131,7 +131,7 @@ impl Shape {
         self,
         heap: &Heap,
         fields: Value,
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
         limit: usize,
         projection_pool: &BudgetPool,
     ) -> Result<(NodeKind, Option<Box<warp::Stamp>>), AdapterError> {
