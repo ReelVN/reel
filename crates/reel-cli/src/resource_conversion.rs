@@ -849,10 +849,12 @@ fn prepare_with_rules<'a>(
         let source_bytes = fs::metadata(&source)?.len();
         prepared.report.source_bytes += source_bytes;
         let recipe = rule.map(|rule| &rule.recipe);
-        if matches!(recipe, None | Some(Recipe::Copy)) && has_mp4_extension(&source) {
+        // Browser decoders determine support for unconverted media on the Web.
+        if target.as_str() != "web"
+            && matches!(recipe, None | Some(Recipe::Copy))
+            && has_mp4_extension(&source)
+        {
             let mut file = io::BufReader::new(File::open(&source)?);
-            // Archive validation uses the common MP4 profile outside Vita.
-            // Desktop application layout is independent of the codec profile.
             let validation = if target.as_str() != "vita" {
                 reel_media::video::validate_desktop_mp4(file, source_bytes)
             } else if has_mp4_header(&mut file)? {

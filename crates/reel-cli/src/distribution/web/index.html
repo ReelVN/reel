@@ -64,7 +64,7 @@
     <canvas tabindex="0" aria-label="Game"></canvas>
     <main>
         <h1></h1>
-        <progress max="@SIZE@" aria-label="Game download"></progress>
+        <progress max="@SIZE@" aria-label="Startup files"></progress>
         <p role="status">Loading player…</p>
         <button id="restart" hidden>Retry</button>
     </main>
@@ -125,7 +125,7 @@
                 onProgress(bytes) {
                     progress.value = bytes;
                     status.textContent = bytes === progress.max ? "Starting game…"
-                        : "Loading game · " + Math.floor(100 * progress.position) + "%";
+                        : "Loading startup files · " + Math.floor(100 * progress.position) + "%";
                 },
                 onError: finish,
                 onExit: () => finish(),

@@ -429,14 +429,26 @@ fn web_release_separates_player_game_and_save_identity() {
     }
     fs::write(root.join("src/main.aside"), "fn main() { 1 }").unwrap();
     fs::write(root.join("resources/@web/logo.bin"), b"small").unwrap();
+    fs::write(root.join("resources/background.bin"), [7; 4096]).unwrap();
+    let clip = include_bytes!("../../reel-media/tests/fixtures/baseline-aac.mp4");
+    fs::write(root.join("resources/intro.MP4"), clip).unwrap();
+    fs::write(root.join("resources/alias.mp4"), clip).unwrap();
     fs::write(
         root.join("distribution.toml"),
         "[web]\nid = 'org.example.train'\ntitle = '</title><script> & @REV@'\n[android]\n",
     )
     .unwrap();
     let runtime = root.join("player");
-    fs::write(runtime.join("preview.js"), "export function mountGame() {}").unwrap();
-    fs::write(runtime.join("reel_web.js"), "export class WebGame {}").unwrap();
+    fs::write(
+        runtime.join("preview.js"),
+        "export function mountGame() { game.setResources() }",
+    )
+    .unwrap();
+    fs::write(
+        runtime.join("reel_web.js"),
+        "export class WebGame { setResources() {} }",
+    )
+    .unwrap();
     fs::write(runtime.join("private.txt"), "not a runtime asset").unwrap();
     let wasm = runtime.join("reel_web_bg.wasm");
     fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
@@ -473,13 +485,26 @@ fn web_release_separates_player_game_and_save_identity() {
         (player.to_owned(), revision.to_owned())
     };
     let first = publish();
+    let index: reel_package::distribution::WebManifest =
+        serde_json::from_slice(&fs::read(output.join("game.web.json")).unwrap()).unwrap();
+    let media = &index.assets["intro.MP4"];
+    assert_eq!(media.file, index.assets["alias.mp4"].file);
+    assert_eq!(media.file, format!("media/{}.mp4", blake3::hash(clip)));
+    assert_eq!(fs::read(output.join(&media.file)).unwrap(), clip);
+    let background = &index.assets["background.bin"];
+    let volume = fs::read(output.join(&background.file)).unwrap();
+    assert_eq!(background.total, volume.len() as u64);
+    let start = background.offset as usize;
+    assert_eq!(volume[start..start + background.length as usize], [7; 4096]);
+    let directory = ArchiveIndex::read(&mut std::io::Cursor::new(volume)).unwrap();
+    assert!(directory.get("intro.MP4").is_none());
     fs::write(root.join("resources/@web/logo.bin"), b"updated").unwrap();
     let second = publish();
     assert_eq!(first.0, second.0);
     assert_ne!(first.1, second.1);
     fs::write(
         runtime.join("preview.js"),
-        "export function mountGame() { return 1 }",
+        "export function mountGame() { return game.setResources() }",
     )
     .unwrap();
     let third = publish();

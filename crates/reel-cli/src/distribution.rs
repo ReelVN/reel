@@ -198,6 +198,7 @@ fn resource_volumes(
     files: &BTreeMap<String, PathBuf>,
     staging: &Path,
     target: u64,
+    web: bool,
 ) -> io::Result<(Vec<String>, u64)> {
     let mut names = vec!["resources.rpk".to_owned()];
     let mut writer = ArchiveWriter::new_lz4hc(
@@ -205,7 +206,17 @@ fn resource_volumes(
         ArchiveKind::Resources,
     )?;
     let mut bytes = 0;
+    let mut index = web.then(|| reel_package::distribution::WebManifest {
+        version: 1,
+        assets: BTreeMap::new(),
+    });
     for (name, path) in files {
+        if let Some(index) = &mut index
+            && let Some(length) = web::stage_media(index, staging, name, path)?
+        {
+            bytes += length;
+            continue;
+        }
         let mut file = File::open(path)?;
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
             writer.finish()?.sync_all()?;
@@ -216,11 +227,11 @@ fn resource_volumes(
             )?;
             names.push(volume);
         }
-        let entry = if resource_conversion::has_mp4_extension(path)
-            && resource_conversion::has_mp4_header(&mut file)?
+        let entry = if web
+            || (resource_conversion::has_mp4_extension(path)
+                && resource_conversion::has_mp4_header(&mut file)?)
         {
-            // H.264/AAC payloads are already compressed. Contiguous storage
-            // lets the player seek without reading an LZ4 block directory.
+            // Web byte ranges and native MP4 seeks address the payload directly.
             writer.add_raw(name, &mut file)?
         } else {
             writer.add(name, &mut file)?
@@ -228,6 +239,9 @@ fn resource_volumes(
         bytes += entry.length;
     }
     writer.finish()?.sync_all()?;
+    if let Some(index) = index {
+        bytes += web::write_index(index, staging, &names)?;
+    }
     Ok((names, bytes))
 }
 
@@ -556,7 +570,12 @@ fn stage_export(
             manifest.text = Some("game.rtp".into());
         }
         if release {
-            let (volumes, bytes) = resource_volumes(&resources, staging, options.pack_bytes.get())?;
+            let (volumes, bytes) = resource_volumes(
+                &resources,
+                staging,
+                options.pack_bytes.get(),
+                target.as_str() == "web",
+            )?;
             manifest.resources = volumes;
             asset_bytes += bytes;
         } else {
@@ -573,6 +592,9 @@ fn stage_export(
             })
             .map_err(io::Error::other)?;
         File::create_new(staging.join(MAIN_PACKAGE))?.write_all(&encoded)?;
+        if release && target.as_str() == "web" {
+            web::check_startup(staging)?;
+        }
         let runtime_bytes = if let Some((_, destination)) = runtime {
             runtime_files.iter().try_fold(0u64, |total, (name, file)| {
                 copy(file, &destination.join(name)).map(|bytes| total + bytes)
