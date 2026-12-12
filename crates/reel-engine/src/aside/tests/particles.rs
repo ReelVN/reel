@@ -491,7 +491,7 @@ fn particle_scope_and_owner_cancel_only_their_batches() {
         models::advance_dialogue(&mut vm, &mut session);
         collect(&mut vm);
         assert!(!vm.particles.has_active());
-        assert_eq!(vm.particles.projection_pool().usage().bytes, 0);
+        assert_eq!(vm.stage.projection_pool.usage().bytes, 0);
         assert!(
             vm.stage()
                 .nodes()
@@ -550,7 +550,7 @@ fn particle_projection_lease_outlives_vm_and_drops_on_consumer_thread() {
         true,
     );
     models::drive(&mut vm, &mut session, false);
-    let pool = vm.particles.projection_pool().clone();
+    let pool = vm.stage.projection_pool.clone();
     let old = batch(&vm);
     let retained = pool.usage().bytes;
     assert!(retained > 0);
@@ -599,18 +599,18 @@ fn particle_failed_admission_keeps_old_batch_and_sequence() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         let old = batch(&vm);
-        let pool = vm.particles.projection_pool().clone();
-        vm.particles.set_projection_pool(BudgetPool::new(
+        let pool = vm.stage.projection_pool.clone();
+        vm.stage.projection_pool = BudgetPool::new(
             BudgetCategory::CpuOutput,
             QueueLimits {
                 max_requests: 0,
                 max_bytes: 0,
             },
-        ));
+        );
         models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(batch(&vm).batches, old.batches);
         assert_eq!(batch(&vm).samples().count(), 3);
-        vm.particles.set_projection_pool(pool);
+        vm.stage.projection_pool = pool;
         models::advance_dialogue(&mut vm, &mut session);
         assert_eq!(batch(&vm).batches.len(), 2);
         assert_eq!(
@@ -671,7 +671,7 @@ fn repeated_particle_emissions_release_projection_storage() {
         assert!(!vm.particles.has_active());
         assert!(batch(&vm).batches.is_empty());
         retained.clear();
-        let projection = vm.particles.projection_pool().usage();
+        let projection = vm.stage.projection_pool.usage();
         assert_eq!(
             projection.bytes, 0,
             "all dead batch arrays actually dropped"

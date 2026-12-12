@@ -471,7 +471,10 @@ impl LogicalReferences for SceneRestore<'_> {
                     Some(input::initialize(heap, value, fields, declaration)?),
                 )
             } else {
-                (shape.project(heap, fields, None, self.limit)?, None)
+                (
+                    shape.project(heap, fields, None, self.limit, &stage.projection_pool)?,
+                    None,
+                )
             };
             controls::project_group(heap, value, &mut kind)?;
             text_input::project(heap, value, &mut kind)?;

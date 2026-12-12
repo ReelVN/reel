@@ -547,7 +547,10 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         columns: 1,
         rows: 1,
         weight: 0.5,
-        offsets: Arc::new([[0., 0.], [0., 0.], [0.1, 0.], [-0.1, 0.]]),
+        offsets: WarpOffsets::new(
+            vec![[0., 0.], [0., 0.], [0.1, 0.], [-0.1, 0.]],
+            pool.reserve(WarpOffsets::bytes(4)).unwrap(),
+        ),
     };
     let mesh = FrameMesh::from_fill(commands[1].op.clone(), &warp).unwrap();
     commands.push(command(FrameOp::Draw(FrameDraw::Mesh(mesh))));

@@ -133,6 +133,7 @@ impl Shape {
         fields: Value,
         origin: Option<String>,
         limit: usize,
+        projection_pool: &BudgetPool,
     ) -> Result<(NodeKind, Option<Box<warp::Stamp>>), AdapterError> {
         let get = |index| Ok::<_, HeapError>(heap.table_entry(fields, index)?.1);
         let mut source_stamp = None;
@@ -167,6 +168,7 @@ impl Shape {
                 let corners = property_values::image_corners(heap, get(14)?, slice, repeat, None)?;
                 let (warp, stamp) = warp::project(
                     heap,
+                    projection_pool,
                     get(15)?,
                     get(16)?,
                     slice.is_none() && repeat == [false; 2] && corners.is_none(),
@@ -264,11 +266,11 @@ impl Shape {
             }
             Self::Radio => descriptor!("reel.radio", validate_fields::<controls::RadioField>),
             Self::Input => descriptor!("reel.input", |h, _, i, v| input::validate(h, i, v)),
-            Self::Image => descriptor!("reel.image", |h, _, i, v| {
+            Self::Image => descriptor!("reel.image", |h, host, i, v| {
                 if i == 0 && image_skin::is_skin(h, v) {
                     Ok(())
                 } else {
-                    validate_image_property(h, i, v)
+                    property_values::validate_image_update(h, host, i, v)
                 }
             }),
             Self::LayeredImage => descriptor!("reel.layered_image", |h, _, i, v| {
@@ -279,11 +281,11 @@ impl Shape {
                     validate_layout_property(h, i - count, v)
                 }
             }),
-            Self::Video => descriptor!("reel.video", |h, _, i, v| {
+            Self::Video => descriptor!("reel.video", |h, host, i, v| {
                 if i == 0 {
                     Err(HeapError::ReadOnly)
                 } else {
-                    validate_image_property(h, i, v)
+                    property_values::validate_image_update(h, host, i, v)
                 }
             }),
             Self::Particles => descriptor!("reel.particles", |h, host, i, v| {

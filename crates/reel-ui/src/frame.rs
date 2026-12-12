@@ -267,7 +267,7 @@ pub struct FrameImage {
 mod sprites;
 pub use sprites::{FrameSprite, FrameSprites, SpriteInstance, SpriteInstances};
 mod mesh;
-pub use mesh::{FrameMesh, ImageWarp};
+pub use mesh::{FrameMesh, ImageWarp, WarpOffsets};
 mod image_color;
 pub use image_color::{ImageAlphaLayout, ImageAppearance, ImageColorAdjustment};
 /// Four linear premultiplied colors and their unit square in frame coordinates.

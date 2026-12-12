@@ -470,10 +470,9 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
             };
             assert_eq!(grid.weight, step as f32 / 2. - 1.);
             assert_eq!(node.props.x, f64::from(step) * 5.);
-            assert!(std::sync::Arc::ptr_eq(
-                offsets.get_or_insert_with(|| grid.offsets.clone()),
-                &grid.offsets
-            ));
+            let first = offsets.get_or_insert_with(|| grid.offsets.clone());
+            assert!(std::ptr::eq(first.as_ptr(), grid.offsets.as_ptr()));
+            assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
         }
         advance_clock(&mut vm, &session, 2., 1);
         assert!(matches!(
@@ -486,6 +485,9 @@ fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
             &node.kind,
             reel_ui::stage::NodeKind::Image { warp: None, .. }
         ));
+        assert_eq!(vm.stage.projection_pool.usage().tickets, 1);
+        drop(offsets);
+        assert_eq!(vm.stage.projection_pool.usage().bytes, 0);
     }
 }
 

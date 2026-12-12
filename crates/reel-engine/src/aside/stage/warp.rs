@@ -2,10 +2,11 @@
 //! model fields and publish one immutable grid for all drawing backends.
 use super::*;
 use aside_vm::HeapReservation;
-use reel_ui::frame::ImageWarp;
+use reel_ui::frame::{ImageWarp, WarpOffsets};
 use std::rc::Rc;
 
 const MAX_SHAPES: usize = 8;
+pub(super) const FIT_MESSAGE: &str = "warp excludes corners, nine-slicing and repetition";
 type Offset = [f32; 2];
 type Version = (HeapHandle, u64);
 
@@ -114,10 +115,35 @@ impl Grid {
         Ok(())
     }
 
-    fn decode(&self, heap: &Heap, points: Value) -> Result<Vec<Offset>, AdapterError> {
-        let mut offsets = Vec::with_capacity(self.count as usize);
-        self.visit(heap, points, |point| offsets.push(point))?;
-        Ok(offsets)
+    fn offsets(&self) -> Result<Vec<Offset>, AdapterError> {
+        let mut points = Vec::new();
+        points
+            .try_reserve_exact(self.count as usize)
+            .map_err(|_| AdapterError::Allocation)?;
+        Ok(points)
+    }
+
+    fn project_offsets(
+        &self,
+        heap: &Heap,
+        pool: &BudgetPool,
+        mix: Option<&Mix>,
+        weights: &[f32; MAX_SHAPES],
+    ) -> Result<WarpOffsets, AdapterError> {
+        // Keep the previous grid charged until its last recorded view drops.
+        let mut ticket = pool
+            .reserve(WarpOffsets::bytes(self.count as usize))
+            .map_err(|_| AdapterError::Allocation)?;
+        let mut points = self.offsets()?;
+        ticket
+            .resize(WarpOffsets::bytes(points.capacity()))
+            .map_err(|_| AdapterError::Allocation)?;
+        if let Some(mix) = mix {
+            mix.blend(weights, &mut points);
+        } else {
+            self.visit(heap, self.points, |point| points.push(point))?;
+        }
+        Ok(WarpOffsets::new(points, ticket))
     }
 
     fn mix(&self, heap: &Heap, pose: Value) -> Result<Mix, AdapterError> {
@@ -125,15 +151,21 @@ impl Grid {
         let bytes = size_of::<Mix>()
             + 2 * size_of::<usize>()
             + count * (size_of::<Channel>() + self.count as usize * size_of::<Offset>());
-        let charge = heap.budget_usage().reserve(bytes as u64)?;
-        let mut channels = Vec::with_capacity(count);
+        let mut charge = heap.budget_usage().reserve(bytes as u64)?;
+        let mut channels = Vec::new();
+        channels
+            .try_reserve_exact(count)
+            .map_err(|_| AdapterError::Allocation)?;
+        let mut allocated = bytes + (channels.capacity() - count) * size_of::<Channel>();
+        charge.resize(allocated as u64)?;
         for i in 0..count {
             let (name, points) = heap.table_entry(self.points, i as u32)?;
             let position = channel_position(heap, pose, name)?;
-            channels.push(Channel {
-                position,
-                offsets: self.decode(heap, points)?,
-            });
+            let mut offsets = self.offsets()?;
+            allocated += (offsets.capacity() - self.count as usize) * size_of::<Offset>();
+            charge.resize(allocated as u64)?;
+            self.visit(heap, points, |point| offsets.push(point))?;
+            channels.push(Channel { position, offsets });
         }
         Ok(Mix {
             pose: heap.handle(pose)?,
@@ -289,24 +321,26 @@ impl Mix {
         Ok(weights)
     }
 
-    fn blend(&self, weights: &[f32; MAX_SHAPES]) -> Arc<[Offset]> {
+    fn blend(&self, weights: &[f32; MAX_SHAPES], result: &mut Vec<Offset>) {
         if let [first, second] = self.channels.as_slice() {
             // Both channels have the validated grid length. Collect the exact
-            // zip directly into the shared slice, clamping only the final sum.
+            // zip directly into the reserved output, clamping only the final sum.
             let blend_axis = |a: f32, b: f32| {
                 let mut value = 0.0_f32;
                 value += a * weights[0];
                 value += b * weights[1];
                 value.clamp(-2., 2.)
             };
-            return first
-                .offsets
-                .iter()
-                .zip(&second.offsets)
-                .map(|(a, b)| [blend_axis(a[0], b[0]), blend_axis(a[1], b[1])])
-                .collect();
+            result.extend(
+                first
+                    .offsets
+                    .iter()
+                    .zip(&second.offsets)
+                    .map(|(a, b)| [blend_axis(a[0], b[0]), blend_axis(a[1], b[1])]),
+            );
+            return;
         }
-        let mut result = vec![[0.; 2]; self.channels[0].offsets.len()];
+        result.resize(self.channels[0].offsets.len(), [0.; 2]);
         for (&strength, channel) in weights.iter().zip(&self.channels) {
             if strength == 0. {
                 continue;
@@ -316,16 +350,16 @@ impl Mix {
                 point[1] += delta[1] * strength;
             }
         }
-        for [x, y] in &mut result {
+        for [x, y] in result {
             *x = x.clamp(-2., 2.);
             *y = y.clamp(-2., 2.);
         }
-        result.into()
     }
 }
 
 pub(super) fn project(
     heap: &Heap,
+    pool: &BudgetPool,
     value: Value,
     strength: Value,
     ordinary_fit: bool,
@@ -336,9 +370,7 @@ pub(super) fn project(
         return Ok((None, None));
     }
     if !ordinary_fit {
-        return Err(AdapterError::Input(
-            "warp excludes corners, nine-slicing and repetition",
-        ));
+        return Err(AdapterError::Input(FIT_MESSAGE));
     }
     let grid = Grid::read(heap, value)?;
     let descriptor = heap.handle(value)?;
@@ -374,14 +406,14 @@ pub(super) fn project(
         {
             old.offsets.clone()
         } else {
-            mix.blend(&stamp.weights)
+            grid.project_offsets(heap, pool, Some(&mix), &stamp.weights)?
         };
         stamp.mix = Some(mix);
         blended
     } else if let Some((old, _)) = previous {
         old.offsets.clone()
     } else {
-        grid.decode(heap, grid.points)?.into()
+        grid.project_offsets(heap, pool, None, &stamp.weights)?
     };
     let image = ImageWarp {
         columns: grid.columns,

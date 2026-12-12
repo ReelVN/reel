@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     use reel_ui::{
-        frame::{FrameImage, FrameMesh, ImageWarp},
+        frame::{FrameImage, FrameMesh, ImageWarp, WarpOffsets},
         imaging::Composite,
         peniko::{ImageBrush, ImageSampler},
         resources::ResourceHandle,
@@ -18,7 +18,14 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
         mask_depth: 0,
         owner: reel_ui::widgets::Label::new("").prepare().id(),
     };
-    let mut offsets = [[0.; 2]; 6];
+    let admit = |points: Vec<[f32; 2]>| {
+        let ticket = shared
+            .resources
+            .reserve(WarpOffsets::bytes(points.capacity()))
+            .unwrap();
+        WarpOffsets::new(points, ticket)
+    };
+    let mut offsets = vec![[0.; 2]; 6];
     offsets[1] = [-0.25, -0.5];
     let draw = FrameMesh {
         transform: Affine::translate((5., 6.)),
@@ -47,7 +54,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
         warp: ImageWarp {
             columns: 2,
             rows: 1,
-            offsets: offsets.into(),
+            offsets: admit(offsets),
             weight: -0.5,
         },
     };
@@ -97,7 +104,7 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     let mut draw = draw;
     draw.transform = Affine::translate((0., -30.));
     draw.warp.rows = 6;
-    draw.warp.offsets = vec![[0.; 2]; 21].into();
+    draw.warp.offsets = admit(vec![[0.; 2]; 21]);
     let project = |draw: &FrameMesh, allocation: Allocation| {
         Mesh::warped_image(
             allocation,
@@ -139,7 +146,9 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     let mut sheared = draw.clone();
     sheared.transform = Affine::new([1., 0.25, 0., 1., 0., -50.]);
     assert_eq!(clipped(&sheared).vertices.len(), 21);
-    std::sync::Arc::make_mut(&mut draw.warp.offsets)[19][1] = 1.;
+    let mut folded = draw.warp.offsets.to_vec();
+    folded[19][1] = 1.;
+    draw.warp.offsets = admit(folded);
     assert_eq!(clipped(&draw).vertices.len(), 18);
     draw.transform = Affine::translate((0., 50.));
     let hidden = project(&draw, Allocation::new(&shared, &local, 0, 0)).unwrap();

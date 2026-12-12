@@ -147,6 +147,7 @@ aside_host::native_documentation! {
         "reel::stage::replace";
     }
 }
+use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use std::sync::Arc;
 pub(super) mod appearance;
 pub(super) mod camera;
@@ -445,6 +446,8 @@ pub(super) struct StageBinding {
     last_sync: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64, u64)>,
     checked_detached_roots: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64)>,
     projection_index: projection::Index,
+    /// Immutable UI payloads can outlive the VM node that produced them.
+    pub(super) projection_pool: BudgetPool,
     pub(super) types: super::source::HostTypes,
     pub(super) text_filter_function: Option<aside_vm::bytecode::FunctionId>,
     pub(in crate::aside) page_methods: Option<[aside_vm::bytecode::FunctionId; 8]>,
@@ -534,6 +537,13 @@ impl StageBinding {
             last_sync: None,
             checked_detached_roots: None,
             projection_index: projection::Index::new(heap)?,
+            projection_pool: BudgetPool::new(
+                BudgetCategory::CpuOutput,
+                QueueLimits {
+                    max_requests: u32::MAX,
+                    max_bytes: heap.budget_usage().limit(),
+                },
+            ),
             types: super::source::HostTypes::new(heap)?,
             text_filter_function: None,
             page_methods: None,
@@ -786,7 +796,10 @@ impl StageBinding {
             let (kind, declaration) = input::prepare(heap, fields)?;
             ((kind, None), Some(declaration))
         } else {
-            (shape.project(heap, fields, origin, read_limit)?, None)
+            (
+                shape.project(heap, fields, origin, read_limit, &self.projection_pool)?,
+                None,
+            )
         };
         let mut props = read_props(
             heap,

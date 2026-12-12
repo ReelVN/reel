@@ -4,6 +4,42 @@
 //! Image deformation shared by recorded widgets, portable frames and retained scenes.
 use super::*;
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct Storage {
+    points: Vec<[f32; 2]>,
+    // Restored drawings are covered by the retained frame's own reservation.
+    #[serde(skip)]
+    _ticket: Option<BudgetTicket>,
+}
+
+/// Immutable displacement pairs shared by a stage node and its recorded views.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WarpOffsets(Arc<Storage>);
+
+impl WarpOffsets {
+    /// CPU output reservation for the vector capacity and shared owner.
+    pub fn bytes(capacity: usize) -> u64 {
+        (size_of::<Storage>() + 2 * size_of::<usize>() + capacity * size_of::<[f32; 2]>()) as u64
+    }
+
+    /// The producer reserves before allocating and adjusts to actual capacity.
+    pub fn new(points: Vec<[f32; 2]>, ticket: BudgetTicket) -> Self {
+        assert_eq!(ticket.bytes(), Self::bytes(points.capacity()));
+        Self(Arc::new(Storage {
+            points,
+            _ticket: Some(ticket),
+        }))
+    }
+}
+
+impl std::ops::Deref for WarpOffsets {
+    type Target = [[f32; 2]];
+    fn deref(&self) -> &Self::Target {
+        &self.0.points
+    }
+}
+
 /// Displacements from a regular grid over the fitted image. Coordinates are
 /// fractions of the unwarped width and height, before applying the weight.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -15,7 +51,7 @@ pub struct ImageWarp {
     /// Displacement multiplier in -1..=1. Zero restores the fitted rectangle.
     pub weight: f32,
     /// One offset per vertex, left to right and then top to bottom.
-    pub offsets: Arc<[[f32; 2]]>,
+    pub offsets: WarpOffsets,
 }
 
 impl PartialEq for ImageWarp {
@@ -23,7 +59,7 @@ impl PartialEq for ImageWarp {
         self.weight == other.weight
             && self.columns == other.columns
             && self.rows == other.rows
-            && (Arc::ptr_eq(&self.offsets, &other.offsets) || self.offsets == other.offsets)
+            && (Arc::ptr_eq(&self.offsets.0, &other.offsets.0) || *self.offsets == *other.offsets)
     }
 }
 
@@ -41,7 +77,7 @@ impl ImageWarp {
     }
 
     pub(super) fn storage_bytes(&self) -> usize {
-        std::mem::size_of_val(self.offsets.as_ref()) + 2 * size_of::<usize>()
+        WarpOffsets::bytes(self.offsets.0.points.capacity()) as usize
     }
 
     fn vertices(&self, bounds: Rect) -> impl DoubleEndedIterator<Item = ([f32; 2], [f32; 2])> + '_ {

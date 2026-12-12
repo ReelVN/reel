@@ -31,7 +31,6 @@ aside_host::native_documentation! {
 }
 use aside_vm::executor::HostResponse;
 use aside_vm::{Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag};
-use reel_core::budget::{BudgetCategory, BudgetPool, QueueLimits};
 use reel_ui::stage::{
     NodeId, NodeKind,
     particles::{
@@ -336,7 +335,6 @@ impl Live {
 pub(super) struct Particles {
     live: VecDeque<Live>,
     charge: Option<HeapReservation>,
-    projection_pool: Option<BudgetPool>,
     time: f64,
     remaining: usize,
     // Last node-retirement version checked; ordinary property changes keep this pass valid.
@@ -347,28 +345,15 @@ impl Particles {
     pub(super) fn owners_changed(&mut self) {
         self.remaining = self.live.len();
     }
-    fn pool(&mut self, heap: &Heap) -> &BudgetPool {
-        self.projection_pool.get_or_insert_with(|| {
-            BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: heap.budget_usage().limit(),
-                },
-            )
-        })
-    }
     /// Admission prepares the replacement before changing either the activity
     /// or the stage. Old UI views retain their independent CPU-output lease.
     fn project(
-        &mut self,
-        heap: &Heap,
-        stage: &reel_ui::stage::Stage,
+        stage: &stage::StageBinding,
         target: NodeId,
         sequence: u64,
         replacement: Option<ParticleEmission>,
     ) -> Result<ParticleBatches, AdapterError> {
-        let NodeKind::Particles(node) = &stage.node(target).unwrap().kind else {
+        let NodeKind::Particles(node) = &stage.scene.node(target).unwrap().kind else {
             unreachable!()
         };
         // Maintenance rotates its queue; saved records therefore need not
@@ -387,16 +372,8 @@ impl Particles {
             .cloned()
             .chain(replacement)
             .chain(node.batches[at + usize::from(replacing)..].iter().cloned());
-        ParticleBatches::try_new(self.pool(heap), count, entries)
+        ParticleBatches::try_new(&stage.projection_pool, count, entries)
             .map_err(|_| AdapterError::Allocation)
-    }
-    #[cfg(test)]
-    pub(super) fn projection_pool(&self) -> &BudgetPool {
-        self.projection_pool.as_ref().unwrap()
-    }
-    #[cfg(test)]
-    pub(super) fn set_projection_pool(&mut self, pool: BudgetPool) {
-        self.projection_pool = Some(pool);
     }
     pub fn has_active(&self) -> bool {
         !self.live.is_empty()
@@ -484,13 +461,7 @@ impl SessionVm {
             let sequence = live.sequence;
             if let Some(terminal) = terminal {
                 if self.stage.scene.node(target).is_some() {
-                    let batches = self.particles.project(
-                        self.vm.heap(),
-                        &self.stage.scene,
-                        target,
-                        sequence,
-                        None,
-                    )?;
+                    let batches = Particles::project(&self.stage, target, sequence, None)?;
                     self.stage.scene.set_particle_batches(target, batches)?;
                 }
                 results::finish_task(self.vm.heap_mut(), result, terminal)?;
@@ -611,8 +582,9 @@ impl SessionVm {
             if count == 0 {
                 continue;
             }
-            let pool = self.particles.pool(self.vm.heap());
-            let mut ticket = pool
+            let mut ticket = self
+                .stage
+                .projection_pool
                 .reserve(ParticleCurve::bytes(count as usize))
                 .map_err(|_| AdapterError::Allocation)?;
             let mut keys = Vec::new();
@@ -670,9 +642,8 @@ impl SessionVm {
             paused: false,
         };
         let batches = if completed.is_none() {
-            Some(self.particles.project(
-                self.vm.heap(),
-                &self.stage.scene,
+            Some(Particles::project(
+                &self.stage,
                 id,
                 sequence,
                 Some(projection),
@@ -731,13 +702,7 @@ impl SessionVm {
         let target = live.target;
         let sequence = live.sequence;
         let batches = if self.stage.scene.node(target).is_some() {
-            Some(self.particles.project(
-                self.vm.heap(),
-                &self.stage.scene,
-                target,
-                sequence,
-                None,
-            )?)
+            Some(Particles::project(&self.stage, target, sequence, None)?)
         } else {
             None
         };
@@ -781,9 +746,8 @@ impl SessionVm {
                     projection.paused = paused;
                     let target = live.target;
                     let sequence = live.sequence;
-                    let batches = self.particles.project(
-                        self.vm.heap(),
-                        &self.stage.scene,
+                    let batches = Particles::project(
+                        &self.stage,
                         target,
                         sequence,
                         Some(projection.clone()),

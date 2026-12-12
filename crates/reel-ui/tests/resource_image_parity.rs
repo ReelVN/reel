@@ -53,14 +53,17 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
         columns: 1,
         rows: 2,
         weight: -0.5,
-        offsets: Arc::new([
-            [0., 0.],
-            [0., 0.],
-            [0.25, 0.],
-            [0.25, 0.],
-            [0., 0.],
-            [0., 0.],
-        ]),
+        offsets: WarpOffsets::new(
+            vec![
+                [0., 0.],
+                [0., 0.],
+                [0.25, 0.],
+                [0.25, 0.],
+                [0., 0.],
+                [0., 0.],
+            ],
+            pool.reserve(WarpOffsets::bytes(6)).unwrap(),
+        ),
     };
     for (source, slice, repeat, warp) in [
         (None, None, [false, false], None),
@@ -121,7 +124,7 @@ fn image_resource_and_inline_image_emit_equivalent_sampling_geometry() {
                         FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
                             let expected = warp.as_ref().unwrap();
                             assert_eq!(mesh.warp, *expected);
-                            assert!(Arc::ptr_eq(&mesh.warp.offsets, &expected.offsets));
+                            assert_eq!(mesh.warp.offsets.as_ptr(), expected.offsets.as_ptr());
                             assert_eq!(mesh.brush_transform, Affine::translate((4., 3.)));
                             assert_eq!(mesh.brush.image.source_rect, crop);
                             if fit == ObjectFit::Stretch {

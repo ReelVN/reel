@@ -84,6 +84,7 @@ impl StageBinding {
                         let table = heap.table_read(fields)?;
                         let (updated, stamp) = warp::project(
                             heap,
+                            &self.projection_pool,
                             table.value(appearance::ImageField::Warp.index() as u32)?,
                             table.value(appearance::ImageField::WarpWeight.index() as u32)?,
                             true,
@@ -326,6 +327,7 @@ impl StageBinding {
                     )?;
                     let (warp, warp_source) = warp::project(
                         heap,
+                        &self.projection_pool,
                         table.value(15)?,
                         table.value(16)?,
                         slice.is_none() && repeat == [false; 2] && corners.is_none(),

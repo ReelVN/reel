@@ -4,17 +4,15 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Layered images now apply the scale and offset of bound layer properties. Logical saves reconnect bound model and State fields even when the destination appears before its source.
+- Updating an image now rejects a combination of `warp` with corners, nine-slicing or repetition before it changes the image. Switch modes in one `.with()` call.
 - Give each particle its own fade-in, hold and fade-out with the optional `opacity_curve` on `emit`. Rebuild projects using `emit` with the matching CLI and player.
 - Mix poses with `blend_pose`, add secondary motion with `spring`, and scale or offset a shared numeric channel with read-only `bind(value, scale: ..., offset: ...)`. Saves preserve the mix, follower velocity and playback order. Use the matching compiler and runtime for transformed bindings.
 - Read the current audio peak with `Playback.level()` for voice-driven animation. Silent, paused and unsupported playback returns zero.
 - Long keyframe tracks now seek directly to the active segment. Partly visible portrait meshes reserve temporary space only for the rows that may be visible.
-
 - Use `stage.frame_sample()` to measure accepted frames over logical time. Sampling leaves the draw schedule unchanged, even when no script is waiting for a frame.
-
 - Drive multiple portrait layers from a shared model with `motion` and `keyframes`. Images can mix up to eight named displacement fields. Use `warp_field` to sample each field once. Added `spring_out` and `step_end` easing, plus logical save support for model field bindings and motion tracks.
-
 - Animate a fitted image with a regular displacement grid (`warp`) and a signed `warp_weight` tween. Desktop and Vita use the same geometry and texture coordinates. Rebuild ASB files with the matching CLI before updating the player.
-
 - Set `saturation`, `brightness` and `color_offset` on a `layered_image` or its `LayeredImageNode`. Each layer inherits the settings it omits. Rebuild game ASB files for this runtime because the constructor's native ABI changed. The ASB format remains at version 1.
 
 ## 0.4.15 — 2026-12-12

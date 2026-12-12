@@ -139,6 +139,69 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
 }
 
 #[test]
+fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() {
+            let pose = model({lean: 0});
+            let grid = (1, 1, {lean: warp_field(1, 1, |u, v| (v, 0))}, pose);
+            let group = stack {
+                image("actor.png", warp: grid);
+                image("hair.png", warp: grid);
+            };
+            stage.replace(group);
+            await motion(pose, {lean: 1}, duration: 1).run(owner: group);
+        }"#,
+        true,
+    );
+    assert!(matches!(
+        drive(&mut vm, &mut session),
+        RunOutcome::Waiting(_)
+    ));
+    vm.sync_stage(&session).unwrap();
+    let pool = vm.stage.projection_pool.clone();
+    let one_grid = reel_ui::frame::WarpOffsets::bytes(4);
+    assert_eq!(pool.usage().bytes, 2 * one_grid);
+    let grids = |vm: &SessionVm| {
+        let stage = vm.stage();
+        let root = stage.node(stage.root().unwrap()).unwrap();
+        root.children
+            .iter()
+            .map(|&id| {
+                let reel_ui::stage::NodeKind::Image {
+                    warp: Some(warp), ..
+                } = &stage.node(id).unwrap().kind
+                else {
+                    panic!("missing warp")
+                };
+                warp.offsets.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    let retained = grids(&vm);
+    // One replacement fits, but the second must fail before either is published.
+    let pressure = pool.reserve(pool.available_bytes() - one_grid).unwrap();
+    advance_clock(&mut vm, &session, 0.5, 1);
+    assert!(matches!(
+        vm.sync_stage(&session),
+        Err(AdapterError::Allocation)
+    ));
+    assert_eq!(pool.available_bytes(), one_grid);
+    for (current, old) in grids(&vm).iter().zip(&retained) {
+        assert_eq!(current.as_ptr(), old.as_ptr());
+    }
+    drop(pressure);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(pool.usage().bytes, 4 * one_grid);
+    for current in grids(&vm) {
+        assert_eq!(current[3], [0.5, 0.]);
+    }
+    drop(vm);
+    assert_eq!(pool.usage().bytes, 2 * one_grid);
+    drop(retained);
+    assert_eq!(pool.usage().bytes, 0);
+}
+
+#[test]
 fn motion_rejects_invalid_descriptions_before_claiming_properties() {
     let code = r#"fn opening() {
         let pose = model({sway: 0});
