@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Returning to a repacked image or another view of the same atlas now reuses its uploaded texture while it remains cached. Repeated expression changes no longer upload duplicate copies of that page.
 - Layered images now apply the scale and offset of bound layer properties. Logical saves reconnect bound model and State fields even when the destination appears before its source.
 - Updating an image now rejects a combination of `warp` with corners, nine-slicing or repetition before it changes the image. Switch modes in one `.with()` call.
 - Give each particle its own fade-in, hold and fade-out with the optional `opacity_curve` on `emit`. Rebuild projects using `emit` with the matching CLI and player.
