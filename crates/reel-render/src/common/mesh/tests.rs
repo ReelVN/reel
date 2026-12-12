@@ -90,6 +90,36 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
         );
     }
     drop(mesh);
+
+    // Six horizontal strips, two fully visible, two crossing the viewport
+    // edges and one at each end entirely outside. Removing strips must keep
+    // the original UV interpolation, including when an endpoint folds back in.
+    let mut draw = draw;
+    draw.transform = Affine::translate((0., -30.));
+    draw.warp.rows = 6;
+    draw.warp.offsets = vec![[0.; 2]; 21].into();
+    let clipped = |draw: &FrameMesh| {
+        Mesh::warped_image(
+            allocation(),
+            draw,
+            Affine::IDENTITY,
+            [100, 20],
+            texture_uv,
+            sampling,
+            at,
+        )
+        .unwrap()
+    };
+    let mesh = clipped(&draw);
+    assert_eq!(mesh.vertices.len(), 15);
+    assert_eq!(mesh.indices.len(), 48);
+    assert_eq!(mesh.vertices[6].uv, [12. / 128., 32. / 64.]);
+    assert_eq!(mesh.vertices[6].position[1], 0.);
+    drop(mesh);
+    std::sync::Arc::make_mut(&mut draw.warp.offsets)[19][1] = 1.;
+    assert_eq!(clipped(&draw).vertices.len(), 18);
+    draw.transform = Affine::translate((0., 50.));
+    assert!(clipped(&draw).indices.is_empty());
     assert_eq!(shared.transient.usage().bytes, 0);
     assert_eq!(local.transient.usage().bytes, 0);
 }

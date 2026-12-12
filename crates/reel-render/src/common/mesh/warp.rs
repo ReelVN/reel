@@ -33,12 +33,9 @@ impl Mesh {
         let warp = &draw.warp;
         debug_assert!(warp.is_valid());
         let columns = usize::from(warp.columns);
-        let rows = usize::from(warp.rows);
         let stride = columns + 1;
         mesh.allocation
             .grow(&mut mesh.vertices, warp.offsets.len())?;
-        mesh.allocation
-            .grow(&mut mesh.indices, columns * rows * 6)?;
 
         let transform = outer * draw.transform;
         let source_uv = texture_uv * draw.brush_transform;
@@ -63,6 +60,22 @@ impl Mesh {
             });
         }
 
+        // Tall portraits often extend well beyond the viewport. Test the
+        // displaced positions, retaining both endpoints of any crossing band.
+        let limit = 1. + 2. / size[1] as f32;
+        let lines = mesh.vertices.chunks_exact(stride);
+        let top = outside_bands(lines.clone(), limit);
+        if top == usize::from(warp.rows) {
+            mesh.vertices.clear();
+            return Ok(mesh);
+        }
+        let bottom = outside_bands(lines.rev(), limit);
+        let rows = usize::from(warp.rows) - top - bottom;
+        mesh.vertices.truncate((top + rows + 1) * stride);
+        mesh.vertices.drain(..top * stride);
+        mesh.allocation
+            .grow(&mut mesh.indices, columns * rows * 6)?;
+
         // Preserve the ordinary image quad's top-left to bottom-right diagonal.
         for row in 0..rows {
             for column in 0..columns {
@@ -74,4 +87,16 @@ impl Mesh {
         }
         Ok(mesh)
     }
+}
+
+/// Two adjacent rows entirely beyond the same vertical edge cannot cover
+/// a pixel. Stop at the first crossing, even on folded or inverted grids.
+fn outside_bands<'a>(mut lines: impl Iterator<Item = &'a [Vertex]>, limit: f32) -> usize {
+    let first = lines.next().expect("validated image grid");
+    let side = first[0].position[1].signum();
+    let outside = |line: &[Vertex]| line.iter().all(|v| side * v.position[1] > limit);
+    if !outside(first) {
+        return 0;
+    }
+    lines.take_while(|line| outside(line)).count()
 }
