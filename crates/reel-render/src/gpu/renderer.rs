@@ -53,16 +53,16 @@ impl Prepared {
     }
 }
 pub(super) struct Inflight {
-    capture: Option<Arc<super::capture::ReadbackStorage>>,
-    id: u64,
-    done: Arc<AtomicBool>,
-    _frames: Vec<RenderFrame>,
+    _capture: Option<Arc<super::capture::ReadbackStorage>>,
+    present_id: Option<u64>,
+    pending_fence: Option<Arc<AtomicBool>>,
+    frames: Vec<RenderFrame>,
     _tickets: Vec<Reservation>,
-    _images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
+    images: HashMap<reel_ui::resources::ResourceHandle, Arc<super::resources::Image>>,
     _white: Option<Arc<super::resources::WhiteTexture>>,
     _glyphs: super::glyph_cache::FrameGlyphs,
     _effects: Vec<Arc<super::effect::Compiled>>,
-    _targets: Vec<Arc<super::target_cache::Allocation>>,
+    targets: Vec<Arc<super::target_cache::Allocation>>,
     _retained_inputs: Vec<Arc<super::target_cache::Allocation>>,
     _transition_reads: Vec<super::retained::TransitionRead>,
     _effect_pins: Vec<super::targets::Target>,
@@ -70,6 +70,27 @@ pub(super) struct Inflight {
     _admission: BudgetTicket,
     geometry: Vec<super::geometry::Storage>,
 }
+impl Inflight {
+    // Check all remaps before publishing any completions. A finished flight may
+    // still be waiting for room in the caller's event queue.
+    fn poll_completion(&mut self) -> Result<(), GpuError> {
+        if self
+            .pending_fence
+            .as_ref()
+            .is_some_and(|done| done.load(Ordering::Acquire))
+        {
+            let mut mapped = true;
+            for slot in &self.geometry {
+                mapped &= slot.storage.ready()?;
+            }
+            if mapped {
+                self.pending_fence = None;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct CacheRetry {
     cause: GpuError,
     released: bool,
@@ -266,8 +287,6 @@ impl Renderer {
     ) -> Result<bool, GpuError> {
         self.gpu.check()?;
         self.feedback.prune();
-        self.images.retire(&[]);
-        self.glyphs.retire(&[]);
         let result = self.gpu.device.poll(wgpu::PollType::Poll);
         self.gpu.check()?;
         result.map_err(|e| GpuError::Device(e.to_string()))?;
@@ -286,86 +305,69 @@ impl Renderer {
             resources_available = true;
             limit -= 1;
         }
-        for pending in &mut self.retained.pending.lock().unwrap().entries {
-            if limit != 0 && std::mem::take(&mut pending.notify_ready) {
-                resources_available = true;
-                limit -= 1;
-            }
-            if pending.flight.done.load(Ordering::Acquire) {
-                for slot in &pending.flight.geometry {
-                    slot.storage.ready()?;
-                }
-            }
-        }
-        self.retained
-            .pending
-            .lock()
-            .unwrap()
-            .entries
-            .retain_mut(|pending| {
-                if limit != 0
-                    && pending.flight.done.load(Ordering::Acquire)
-                    && pending
-                        .flight
-                        .geometry
-                        .iter()
-                        .all(|slot| slot.storage.ready().unwrap_or(false))
-                {
-                    self.geometry.recycle(&mut pending.flight.geometry);
-                    self.effect_uniforms.recycle(
-                        &mut pending.flight.effect_uniform_slots,
-                        &self.budgets.transient,
-                    );
+        {
+            let mut retained = self.retained.pending.lock().unwrap();
+            for pending in &mut retained.entries {
+                if limit != 0 && std::mem::take(&mut pending.notify_ready) {
                     resources_available = true;
                     limit -= 1;
-                    false
-                } else {
-                    true
                 }
-            });
-        for submission in &self.inflight {
-            if submission.done.load(Ordering::Acquire) {
-                for slot in &submission.geometry {
-                    slot.storage.ready()?;
-                }
+                pending.flight.poll_completion()?;
             }
-        }
-        self.inflight.retain_mut(|s| {
-            if limit != 0
-                && s.done.load(Ordering::Acquire)
-                && s.geometry
-                    .iter()
-                    .all(|slot| slot.storage.ready().unwrap_or(false))
-            {
-                if s.capture.is_none() {
-                    completed(
-                        s.id,
-                        s._frames.last().expect("submission owns its output frame"),
-                    );
+            retained.entries.retain_mut(|pending| {
+                if limit == 0 || pending.flight.pending_fence.is_some() {
+                    return true;
                 }
-                self.images.discard_uploaded_pixels(&s._images);
-                self.geometry.recycle(&mut s.geometry);
-                self.effect_uniforms
-                    .recycle(&mut s.effect_uniform_slots, &self.budgets.transient);
+                self.geometry.recycle(&mut pending.flight.geometry);
+                self.effect_uniforms.recycle(
+                    &mut pending.flight.effect_uniform_slots,
+                    &self.budgets.transient,
+                );
+                resources_available = true;
                 limit -= 1;
                 false
-            } else {
-                true
+            });
+        }
+        for submission in &mut self.inflight {
+            submission.poll_completion()?;
+        }
+        self.inflight.retain_mut(|submission| {
+            if limit == 0 || submission.pending_fence.is_some() {
+                return true;
             }
+            if let Some(id) = submission.present_id {
+                completed(
+                    id,
+                    submission
+                        .frames
+                        .last()
+                        .expect("submission owns its output frame"),
+                );
+            }
+            self.images.discard_uploaded_pixels(&submission.images);
+            self.geometry.recycle(&mut submission.geometry);
+            self.effect_uniforms.recycle(
+                &mut submission.effect_uniform_slots,
+                &self.budgets.transient,
+            );
+            limit -= 1;
+            false
         });
+        // Collect cache entries after the last upload and frame leases can drop.
         self.images.retire(&[]);
         self.glyphs.retire(&[]);
         self.pipelines.prune_masks();
         Ok(resources_available)
     }
     pub(super) fn retire(&self, resources: &[reel_core::identity::ResourceVersion]) {
-        if !resources.is_empty() {
-            self.effect_uniforms.clear();
-        }
         self.images.retire(resources);
         self.glyphs.retire(resources);
+        if resources.is_empty() {
+            return;
+        }
+        self.effect_uniforms.clear();
         for submission in &self.inflight {
-            for frame in &submission._frames {
+            for frame in &submission.frames {
                 for lease in frame.resources().leases() {
                     if resources.contains(lease.version()) {
                         lease.prohibit_new_leases();
@@ -1077,7 +1079,7 @@ impl Renderer {
             } else {
                 None
             };
-            let mut prepared = Prepared {
+            let prepared = Prepared {
                 capture: None,
                 cache_targets: !capture,
                 encoder: ctx.encoder,
@@ -1106,39 +1108,24 @@ impl Renderer {
                 owner: self.owner.clone(),
             };
             if let Some(token) = retained {
-                let done = Arc::new(AtomicBool::new(false));
-                for slot in &mut prepared.effect_uniform_slots {
-                    slot.upload(&self.gpu);
-                }
-                self.gpu.submit(prepared.encoder);
-                self.effect_results.submitted();
-                self.effect_uniforms.submitted();
-                self.glyphs.publish(&prepared.glyphs);
-                for pending in prepared.effect_pending {
-                    self.effect_results
-                        .publish(pending, &self.budgets.transient);
-                }
-                let signal = done.clone();
-                self.gpu
-                    .queue
-                    .on_submitted_work_done(move || signal.store(true, Ordering::Release));
+                let flight = self.submit_flight(prepared, None);
                 target_cache.reserve_metadata(
                     size,
                     quality,
-                    &prepared.targets,
+                    &flight.targets,
                     &self.budgets.transient,
                     self.gpu.limits.transient_bytes,
                 );
-                target_cache.publish(size, quality, &prepared.targets);
+                target_cache.publish(size, quality, &flight.targets);
                 if let Some(coverage) = self.gpu.coverage_quality(quality) {
                     coverage_target_cache.reserve_metadata(
                         size,
                         coverage,
-                        &prepared.targets,
+                        &flight.targets,
                         &self.budgets.transient,
                         self.gpu.limits.transient_bytes,
                     );
-                    coverage_target_cache.publish(size, coverage, &prepared.targets);
+                    coverage_target_cache.publish(size, coverage, &flight.targets);
                 }
                 self.retained
                     .pending
@@ -1147,24 +1134,7 @@ impl Renderer {
                     .entries
                     .push(super::retained::Pending {
                         notify_ready: true,
-                        flight: Inflight {
-                            capture: None,
-                            id: 0,
-                            done,
-                            _frames: prepared.frames,
-                            _tickets: prepared.tickets,
-                            _images: prepared.images,
-                            _white: prepared.white,
-                            _glyphs: prepared.glyphs,
-                            _effects: prepared.effects,
-                            _targets: prepared.targets,
-                            _retained_inputs: prepared.retained_inputs,
-                            _transition_reads: prepared.transition_reads,
-                            _effect_pins: prepared.effect_pins,
-                            effect_uniform_slots: prepared.effect_uniform_slots,
-                            _admission: prepared.admission,
-                            geometry: prepared.geometry,
-                        },
+                        flight,
                     });
                 // Subsequent sampling uses this queue, just like effect-result
                 // reuse. The flight keeps every producer lease until completion.
@@ -1182,7 +1152,56 @@ impl Renderer {
         }
         Ok(())
     }
-    pub fn submit(&mut self, mut prepared: Prepared) -> Result<u64, GpuError> {
+    // Retained transition inputs use the same submission and buffer lifetime
+    // as ordinary frames, but only a submitted frame advances feedback.
+    fn submit_flight(&self, mut prepared: Prepared, id: Option<u64>) -> Inflight {
+        for slot in &mut prepared.effect_uniform_slots {
+            slot.upload(&self.gpu);
+        }
+        if id.is_some() {
+            for frame in &mut prepared.frames {
+                frame.retain_feedback();
+            }
+        }
+        self.gpu.submit(prepared.encoder);
+        if id.is_some() {
+            for pending in prepared.feedback_pending {
+                self.feedback.publish(pending);
+            }
+        }
+        self.effect_results.submitted();
+        self.effect_uniforms.submitted();
+        for pending in prepared.effect_pending {
+            self.effect_results
+                .publish(pending, &self.budgets.transient);
+        }
+        self.glyphs.publish(&prepared.glyphs);
+        let pending_fence = Arc::new(AtomicBool::new(false));
+        let signal = pending_fence.clone();
+        self.gpu
+            .queue
+            .on_submitted_work_done(move || signal.store(true, Ordering::Release));
+        Inflight {
+            present_id: id.filter(|_| prepared.capture.is_none()),
+            _capture: prepared.capture,
+            pending_fence: Some(pending_fence),
+            frames: prepared.frames,
+            _tickets: prepared.tickets,
+            images: prepared.images,
+            _white: prepared.white,
+            _glyphs: prepared.glyphs,
+            _effects: prepared.effects,
+            targets: prepared.targets,
+            _retained_inputs: prepared.retained_inputs,
+            _transition_reads: prepared.transition_reads,
+            _effect_pins: prepared.effect_pins,
+            effect_uniform_slots: prepared.effect_uniform_slots,
+            _admission: prepared.admission,
+            geometry: prepared.geometry,
+        }
+    }
+
+    pub fn submit(&mut self, prepared: Prepared) -> Result<u64, GpuError> {
         self.validate_prepared(&prepared)?;
         self.feedback.validate(&prepared.feedback_pending)?;
         if self.inflight.len() >= self.gpu.limits.max_inflight {
@@ -1190,7 +1209,6 @@ impl Renderer {
         }
         let id = self.next;
         self.next = id.checked_add(1).ok_or(GpuError::IdentityExhausted)?;
-        let done = Arc::new(AtomicBool::new(false));
         if prepared.cache_targets {
             self.targets.reserve_metadata(
                 prepared.size,
@@ -1209,60 +1227,17 @@ impl Renderer {
                 );
             }
         }
-        for slot in &mut prepared.effect_uniform_slots {
-            slot.upload(&self.gpu);
-        }
-        for frame in &mut prepared.frames {
-            frame.retain_feedback();
-        }
-        self.gpu.submit(prepared.encoder);
-        for pending in prepared.feedback_pending {
-            self.feedback.publish(pending);
-        }
-        self.effect_results.submitted();
-        self.effect_uniforms.submitted();
-        for pending in prepared.effect_pending {
-            self.effect_results
-                .publish(pending, &self.budgets.transient);
-        }
-        self.glyphs.publish(&prepared.glyphs);
-        let signal = done.clone();
-        self.gpu
-            .queue
-            .on_submitted_work_done(move || signal.store(true, Ordering::Release));
-        let cache_targets = prepared.cache_targets;
-        self.inflight.push(Inflight {
-            capture: prepared.capture,
-            id,
-            done,
-            _frames: prepared.frames,
-            _tickets: prepared.tickets,
-            _images: prepared.images,
-            _white: prepared.white,
-            _glyphs: prepared.glyphs,
-            _effects: prepared.effects,
-            _targets: prepared.targets,
-            _retained_inputs: prepared.retained_inputs,
-            _transition_reads: prepared.transition_reads,
-            _effect_pins: prepared.effect_pins,
-            effect_uniform_slots: prepared.effect_uniform_slots,
-            _admission: prepared.admission,
-            geometry: prepared.geometry,
-        });
+        let (cache_targets, size, quality) =
+            (prepared.cache_targets, prepared.size, prepared.quality);
+        let flight = self.submit_flight(prepared, Some(id));
+        self.inflight.push(flight);
         self.gpu.check()?;
         self.images.submitted();
         if cache_targets {
-            self.targets.publish(
-                prepared.size,
-                prepared.quality,
-                &self.inflight.last().unwrap()._targets,
-            );
-            if let Some(coverage_quality) = self.gpu.coverage_quality(prepared.quality) {
-                self.coverage_targets.publish(
-                    prepared.size,
-                    coverage_quality,
-                    &self.inflight.last().unwrap()._targets,
-                );
+            let targets = &self.inflight.last().unwrap().targets;
+            self.targets.publish(size, quality, targets);
+            if let Some(coverage) = self.gpu.coverage_quality(quality) {
+                self.coverage_targets.publish(size, coverage, targets);
             }
         }
         Ok(id)

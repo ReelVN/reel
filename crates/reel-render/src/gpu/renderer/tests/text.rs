@@ -124,10 +124,11 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
             .entries
             .iter()
             .all(|pending| {
-                !pending
+                pending
                     .flight
-                    .done
-                    .load(std::sync::atomic::Ordering::Acquire)
+                    .pending_fence
+                    .as_ref()
+                    .is_some_and(|signal| !signal.load(std::sync::atomic::Ordering::Acquire))
             })
     );
     let prepared = subject.prepare(&transitioning).unwrap();

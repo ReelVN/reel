@@ -101,11 +101,12 @@ impl ImageCache {
         had_storage
     }
     pub(super) fn retire(&self, versions: &[ResourceVersion]) {
-        let uploads = self.uploads.lock().unwrap();
-        for upload in uploads.iter() {
-            for copy in &upload.copies {
-                if versions.contains(copy.source.version()) {
-                    copy.source.prohibit_new_leases();
+        if !versions.is_empty() {
+            for upload in self.uploads.lock().unwrap().iter() {
+                for copy in &upload.copies {
+                    if versions.contains(copy.source.version()) {
+                        copy.source.prohibit_new_leases();
+                    }
                 }
             }
         }
