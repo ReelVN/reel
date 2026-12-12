@@ -516,7 +516,8 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
             assert_default_tuple_dag(&live, live.delivery_value(delivery).unwrap(), true);
             live.discard_delivery(delivery).unwrap();
             collect(&mut live);
-            assert_eq!(live.heap.stats().live_objects, u32::from(native));
+            // A direct entry does not need a rooted first-class function value.
+            assert_eq!(live.heap.stats().live_objects, 0);
             let mut vm = Vm::load(
                 program.clone(),
                 support.clone(),
@@ -587,7 +588,7 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
             assert_default_tuple_dag(&restored, restored.delivery_value(delivery).unwrap(), false);
             restored.discard_delivery(delivery).unwrap();
             collect(&mut restored);
-            assert_eq!(restored.heap.stats().live_objects, u32::from(native));
+            assert_eq!(restored.heap.stats().live_objects, 0);
             vm.cancel_task(task).unwrap();
             loop {
                 match vm.run_slice(task, SliceBudget::default(), || 0) {
@@ -597,7 +598,7 @@ fn default_tuple_materialization_shares_the_cursor_through_source_asb_restore_gc
                 }
             }
             collect(&mut vm);
-            assert_eq!(vm.heap.stats().live_objects, u32::from(native));
+            assert_eq!(vm.heap.stats().live_objects, 0);
         }
     }
 }
@@ -686,7 +687,7 @@ fn constant_default_type_failures_report_the_original_script_or_native_call() {
                 assert_eq!(vm.native_entries, 0);
                 vm.discard_delivery(delivery).unwrap();
                 collect(&mut vm);
-                assert_eq!(vm.heap.stats().live_objects, u32::from(native));
+                assert_eq!(vm.heap.stats().live_objects, 0);
             }
         }
     }

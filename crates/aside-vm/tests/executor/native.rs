@@ -941,5 +941,6 @@ fn native_callable_host_entry_and_callback_use_exactly_one_frame_per_call() {
     collect(&mut v);
     assert_eq!(v.stats().slots.active_ranges, v.pooled_root_ranges());
     assert!(v.heap().info(closure).is_err());
-    assert_eq!(v.heap().stats().live_objects, 1); // Loaded native function constant.
+    // Calling through the host alone needs no permanent script closure.
+    assert_eq!(v.heap().stats().live_objects, 0);
 }
