@@ -13,7 +13,11 @@ mod host;
 #[cfg(target_arch = "wasm32")]
 mod preview;
 #[cfg(target_arch = "wasm32")]
+mod remote;
+#[cfg(target_arch = "wasm32")]
 mod saves;
+#[cfg(target_arch = "wasm32")]
+mod video;
 
 #[cfg(all(target_arch = "wasm32", feature = "authoring"))]
 pub use analysis::WebAnalysis;

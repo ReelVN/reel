@@ -3649,6 +3649,7 @@ version = "0.4.15"
 dependencies = [
  "aside-compiler",
  "aside-lsp",
+ "blake3",
  "console_error_panic_hook",
  "js-sys",
  "reel-core",

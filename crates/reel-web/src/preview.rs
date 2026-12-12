@@ -34,6 +34,8 @@ enum Run {
     Game {
         save_key: String,
         get_audio_context: js_sys::Function,
+        get_media_element: js_sys::Function,
+        play_media: js_sys::Function,
     },
 }
 
@@ -116,6 +118,8 @@ impl WebPreview {
         game: WebGame,
         save_key: String,
         get_audio_context: js_sys::Function,
+        get_media_element: js_sys::Function,
+        play_media: js_sys::Function,
     ) -> Result<(), JsValue> {
         let mut options = self.options();
         let (compiled, assets) = game.load(&mut options).map_err(js_error)?;
@@ -126,6 +130,8 @@ impl WebPreview {
             Run::Game {
                 save_key,
                 get_audio_context,
+                get_media_element,
+                play_media,
             },
         )
         .map_err(js_error)
@@ -297,7 +303,7 @@ impl WebPreview {
         limits.max_tasks = 256;
         let session = Session::new(SessionId(1), Epoch(1))?;
         let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
-            .with_asset_context(assets.clone(), options.catalogs.clone());
+            .with_asset_context(assets, options.catalogs.clone());
         let game = match run {
             #[cfg(feature = "authoring")]
             Run::Preview => {
@@ -309,8 +315,11 @@ impl WebPreview {
             Run::Game {
                 save_key,
                 get_audio_context,
+                get_media_element,
+                play_media,
             } => {
-                let factory = crate::audio::factory(assets, get_audio_context);
+                let factory =
+                    crate::audio::factory(get_audio_context, get_media_element, play_media);
                 driver = driver.with_media(factory())?;
                 Some((save_key, factory))
             }

@@ -4,8 +4,56 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 /// Conventional code-package filename placed beside an exported platform player.
 pub const MAIN_PACKAGE: &str = "game.asb";
-/// Maximum combined size of the ASB and encoded archives held by the Web loader.
-pub const WEB_PACKAGE_BYTES: usize = 256 << 20;
+/// Maximum encoded size of each startup file (code or text) on the Web.
+pub const WEB_BOOT_FILE_BYTES: usize = 256 << 20;
+/// Maximum encoded size of the browser's resource directory.
+pub const WEB_MANIFEST_BYTES: usize = 32 << 20;
+/// Name of the Web resource directory beside the code package.
+pub const WEB_MANIFEST: &str = "game.web.json";
+
+/// Browser index for HTTP range reads and direct media playback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebManifest {
+    /// Format revision, currently 1.
+    pub version: u32,
+    /// Selected resources by logical path, independent of physical volume layout.
+    pub assets: BTreeMap<String, WebAsset>,
+}
+
+/// One contiguous, uncompressed entry in a Web export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAsset {
+    /// Relative path of a resource volume or content-addressed media file.
+    pub file: String,
+    /// First byte of the entry in its containing file.
+    pub offset: u64,
+    /// Number of bytes belonging to this entry.
+    pub length: u64,
+    /// Size of the containing file, for checking Content-Range.
+    pub total: u64,
+    /// Lowercase hexadecimal BLAKE3 digest of the entry bytes.
+    pub hash: String,
+}
+
+/// MIME type for a browser media filename with a lowercase extension.
+pub fn web_media_type(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        "wav" | "wave" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
+        _ => return None,
+    })
+}
+
 /// Reserved text-archive entry containing the original bytecode text pool.
 pub const TEXT_POOL_ENTRY: &str = "__reel/text.pool";
 
