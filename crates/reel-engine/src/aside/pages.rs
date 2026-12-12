@@ -302,27 +302,26 @@ impl SessionVm {
             let output = if let Some(output) = self.vm.reactive_output(t)? {
                 output
             } else {
-                let mut args = self.vm.host_arguments(t)?.to_vec();
-                args.push(Value::NULL);
                 let origin = self.stage_origin(t);
                 let symbol = if tab {
                     "reel::tab_bar"
                 } else {
                     "reel::page_stack"
                 };
+                let (args, heap) = self.vm.host_arguments_and_heap(t)?;
                 let root = self.stage.dispatch(
-                    &mut self.vm,
+                    heap,
                     self.root_owner,
                     symbol,
-                    &args,
+                    args,
                     self.read_limit,
                     origin,
                 )?;
-                let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
-                let entries = self.vm.heap_mut().alloc_array(&[])?;
-                let items = observable::array(self.vm.heap_mut())?;
-                let version = self.vm.heap().info(args[1])?.content_version;
-                let s = self.vm.heap_mut().alloc_array(&[
+                let output = heap.alloc_derived(Value::NULL)?;
+                let entries = heap.alloc_array(&[])?;
+                let items = observable::array(heap)?;
+                let version = heap.info(args[1])?.content_version;
+                let s = heap.alloc_array(&[
                     Value::int(if tab { TAB } else { PAGE }),
                     root,
                     entries,
@@ -333,8 +332,8 @@ impl SessionVm {
                     Value::int(version as i64),
                     Value::int(0),
                 ])?;
-                self.vm.heap_mut().set_derived_state(output, s)?;
-                self.vm.heap_mut().set_host_payload(root, 3, output)?;
+                heap.set_derived_state(output, s)?;
+                heap.set_host_payload(root, 3, output)?;
                 if !tab {
                     self.attach_page_methods(root)?;
                 }

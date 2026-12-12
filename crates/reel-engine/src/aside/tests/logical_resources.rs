@@ -235,7 +235,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
         current
             .stage
             .dispatch(
-                &mut current.vm,
+                current.vm.heap_mut(),
                 owner,
                 "reel::stage::replace",
                 &[sprite],
@@ -495,7 +495,7 @@ fn restore_document(
 fn mount(vm: &mut SessionVm, session: &Session, node: Value) -> reel_ui::stage::NodeId {
     vm.stage
         .dispatch(
-            &mut vm.vm,
+            vm.vm.heap_mut(),
             vm.root_owner,
             "reel::stage::replace",
             &[node],

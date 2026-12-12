@@ -53,7 +53,7 @@ impl SessionVm {
         if symbol == "reel::page_stack::commit_selection" {
             return self.commit_page_selection(t);
         }
-        let args = self.vm.host_arguments(t)?.to_vec();
+        let args = self.vm.host_arguments(t)?;
         let (root, key) = (args[0], args[1]);
         self.stage.id(self.vm.heap(), root)?;
         let s = state(self.vm.heap(), root)?;
@@ -255,7 +255,7 @@ impl SessionVm {
             args.push(children);
             let origin = self.stage_origin(t);
             let wrapper = self.stage.dispatch(
-                &mut self.vm,
+                self.vm.heap_mut(),
                 self.root_owner,
                 "reel::stack",
                 &args,

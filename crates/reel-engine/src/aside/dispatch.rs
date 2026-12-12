@@ -5,6 +5,7 @@ use self::routes::Kind;
 pub(super) use self::routes::{Route, resolve};
 use super::*;
 use smallvec::SmallVec;
+use std::borrow::Cow;
 
 type HostArgs = SmallVec<[Value; 16]>;
 
@@ -68,26 +69,34 @@ impl SessionVm {
         }
         match kind {
             RunFlow => self.dispatch_run_flow(session, ticket, budget),
-            Scrollbar => {
-                if work < 5 {
+            Scrollbar | StageConstruct => {
+                let scrollbar = matches!(kind, Scrollbar);
+                if scrollbar && work < 5 {
                     return Ok(NativeDispatch::BudgetYield {
                         work: 0,
                         required_work: 5,
                     });
                 }
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
                 let origin = self.stage_origin(ticket);
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let work = if scrollbar { 5 } else { args.len() as u32 };
+                let mut arguments = Cow::Borrowed(args);
+                if matches!(symbol, "reel::image" | "reel::video") {
+                    // The public constructor keeps the warp pair after layout.
+                    arguments.to_mut()[stage::appearance::ImageField::Warp.index()..]
+                        .rotate_right(2);
+                }
                 let value = self.stage.dispatch(
-                    &mut self.vm,
+                    heap,
                     self.root_owner,
                     symbol,
-                    &args,
+                    &arguments,
                     self.read_limit,
                     origin,
                 )?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 5 })
+                Ok(NativeDispatch::Ready { work })
             }
             ScrollbarOffset => {
                 let args = self.vm.host_arguments(ticket)?;
@@ -584,27 +593,6 @@ impl SessionVm {
                     self.start_text_callback(session, node, target, closure, value)?;
                 }
                 Ok(progress)
-            }
-            StageConstruct => {
-                let mut arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
-                if matches!(symbol, "reel::image" | "reel::video") {
-                    // Stage fields group the two trailing warp arguments with image properties.
-                    arguments[stage::appearance::ImageField::Warp.index()..].rotate_right(2);
-                }
-                let origin = self.stage_origin(ticket);
-                let value = self.stage.dispatch(
-                    &mut self.vm,
-                    self.root_owner,
-                    symbol,
-                    &arguments,
-                    self.read_limit,
-                    origin,
-                )?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
-                Ok(NativeDispatch::Ready {
-                    work: arguments.len() as u32,
-                })
             }
             PlaybackPosition => {
                 self.dispatch_media(session, ticket, symbol)?;

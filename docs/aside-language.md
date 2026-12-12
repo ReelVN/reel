@@ -174,6 +174,8 @@ fn panel(title, children = []) {
 - `Continue` — save the native continuation and resume it with `NativeInput::Continue`.
 - `Error` / `ForwardFault` — raise or propagate a fault.
 
+An issued ticket lets a host borrow the frame's rooted arguments while using the heap. Bound arguments include defaults. The supplied-argument view preserves explicit nulls and omits defaults and the bound receiver. Both borrows end before the host responds or resumes execution.
+
 Trusted pure natives may register as read-only leaf computations executing inside VM slices, and standard zero-argument derivations may commit synchronously at frame boundaries under the same budget accounting.
 
 ## 15. Host ABI, properties, and standard library

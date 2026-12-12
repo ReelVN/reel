@@ -278,7 +278,6 @@ impl SessionVm {
 
     fn layered_step(&mut self, ticket: HostTicket) -> Result<u32, AdapterError> {
         if ticket.input == NativeInput::Entry {
-            let args = self.vm.host_arguments(ticket)?.to_vec();
             let (output, state) = if let Some(output) = self.vm.reactive_output(ticket)? {
                 let state = self.vm.heap().derived_state(output)?;
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
@@ -291,12 +290,11 @@ impl SessionVm {
             } else {
                 // The public constructor appends color after the original layout
                 // parameters. The stage stores node-specific properties first.
-                let mut layout = args[1..].to_vec();
+                let mut layout = self.vm.host_arguments(ticket)?[1..].to_vec();
                 layout.rotate_right(ImageField::COLOR_COUNT);
-                layout.push(Value::NULL);
                 let origin = self.stage_origin(ticket);
                 let node = self.stage.dispatch(
-                    &mut self.vm,
+                    self.vm.heap_mut(),
                     self.root_owner,
                     "reel::layered_image",
                     &layout,
@@ -481,7 +479,7 @@ impl SessionVm {
             if creating {
                 let origin = self.stage_origin(ticket);
                 node = self.stage.dispatch(
-                    &mut self.vm,
+                    self.vm.heap_mut(),
                     self.root_owner,
                     "reel::image",
                     &constructor,

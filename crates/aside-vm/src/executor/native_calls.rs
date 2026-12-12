@@ -7,6 +7,44 @@ pub(super) struct CalleeRead<'a> {
     pub(super) script_receiver: Option<Value>,
 }
 
+impl NativeFrame {
+    fn bound_arguments<'a>(&self, slots: &'a FrameSlots) -> Result<&'a [Value], HeapError> {
+        if self.inline_argument {
+            slots.borrow_initialized_window(self.roots, 1, 1)
+        } else {
+            slots.borrow_initialized(self.bound)
+        }
+    }
+
+    fn provided_arguments<'a>(
+        &self,
+        slots: &'a FrameSlots,
+        program: &'a VerifiedProgram,
+    ) -> Result<ProvidedArguments<'a>, VmError> {
+        let values = if self.inline_argument || self.argument_plan.is_some() {
+            self.bound_arguments(slots)?
+        } else {
+            slots.borrow_initialized(self.args)?
+        };
+        let positions = if self.inline_argument {
+            Some(&[0][..])
+        } else if let Some(NativeArgumentPlan::Fixed(plan)) = self.argument_plan {
+            program.native_call_slots(plan)
+        } else {
+            None
+        };
+        Ok(ProvidedArguments {
+            values,
+            positions,
+            positional_start: matches!(
+                self.argument_plan,
+                Some(NativeArgumentPlan::PositionalReceiver)
+            )
+            .then_some(1),
+        })
+    }
+}
+
 impl Vm {
     /// Register a trusted callable host object. Its first native parameter is
     /// the object itself; argument binding and effects share ordinary calls.
@@ -565,46 +603,30 @@ impl Vm {
         call.names.is_empty()
             && matches!(call.arguments, Arguments::Window(window) if window.len == count)
     }
+    /// Borrow the bound native arguments, including defaults and any receiver.
     pub fn host_arguments(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
-        let n = self.ticket(ticket)?;
-        Ok(if n.inline_argument {
-            self.slots.borrow_initialized_window(n.roots, 1, 1)?
-        } else {
-            self.slots.borrow_initialized(n.bound)?
-        })
+        Ok(self.ticket(ticket)?.bound_arguments(&self.slots)?)
     }
+
+    /// Borrow bound arguments and the heap together. The arguments stay rooted
+    /// in their native frame until the host releases this borrow and responds.
+    pub fn host_arguments_and_heap(
+        &mut self,
+        ticket: HostTicket,
+    ) -> Result<(&[Value], &mut Heap), VmError> {
+        let arguments = self.ticket(ticket)?.bound_arguments(&self.slots)?;
+        Ok((arguments, &mut self.heap))
+    }
+
     /// Borrow only supplied arguments; omission remains distinct from explicit null.
     pub fn host_provided_arguments(
         &self,
         ticket: HostTicket,
     ) -> Result<ProvidedArguments<'_>, VmError> {
-        let n = self.ticket(ticket)?;
-        Ok(ProvidedArguments {
-            values: if n.inline_argument {
-                self.slots.borrow_initialized_window(n.roots, 1, 1)?
-            } else {
-                self.slots
-                    .borrow_initialized(if n.argument_plan.is_some() {
-                        n.bound
-                    } else {
-                        n.args
-                    })?
-            },
-            positional_start: matches!(
-                n.argument_plan,
-                Some(NativeArgumentPlan::PositionalReceiver)
-            )
-            .then_some(1),
-            positions: if n.inline_argument {
-                Some(&[0])
-            } else {
-                n.argument_plan.and_then(|plan| match plan {
-                    NativeArgumentPlan::Fixed(plan) => self.program.native_call_slots(plan),
-                    NativeArgumentPlan::PositionalReceiver => None,
-                })
-            },
-        })
+        self.ticket(ticket)?
+            .provided_arguments(&self.slots, &self.program)
     }
+
     /// Split the existing argument roots from mutable heap access for a native
     /// operation. The callback cannot resume the VM or outlive the native frame.
     pub fn with_host_provided_arguments<T>(
@@ -612,32 +634,9 @@ impl Vm {
         ticket: HostTicket,
         body: impl FnOnce(&mut Heap, ProvidedArguments<'_>) -> T,
     ) -> Result<T, VmError> {
-        let n = self.ticket(ticket)?;
-        let provided = ProvidedArguments {
-            values: if n.inline_argument {
-                self.slots.borrow_initialized_window(n.roots, 1, 1)?
-            } else {
-                self.slots
-                    .borrow_initialized(if n.argument_plan.is_some() {
-                        n.bound
-                    } else {
-                        n.args
-                    })?
-            },
-            positional_start: matches!(
-                n.argument_plan,
-                Some(NativeArgumentPlan::PositionalReceiver)
-            )
-            .then_some(1),
-            positions: if n.inline_argument {
-                Some(&[0])
-            } else {
-                n.argument_plan.and_then(|plan| match plan {
-                    NativeArgumentPlan::Fixed(plan) => self.program.native_call_slots(plan),
-                    NativeArgumentPlan::PositionalReceiver => None,
-                })
-            },
-        };
+        let provided = self
+            .ticket(ticket)?
+            .provided_arguments(&self.slots, &self.program)?;
         Ok(body(&mut self.heap, provided))
     }
     pub fn host_continuation(&self, ticket: HostTicket) -> Result<&[Value], VmError> {

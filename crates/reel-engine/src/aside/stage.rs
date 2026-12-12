@@ -194,7 +194,6 @@ use super::{AdapterError, registry, text};
 use aside_host::PropertySchema;
 use aside_host::{CallContext, NativeBinding};
 use aside_vm::bytecode::Effects;
-use aside_vm::executor::Vm;
 
 /// One host schema feeds construction, writes and animation; NodeProps remains in reel-ui.
 #[derive(aside_host::Properties)]
@@ -706,14 +705,13 @@ impl StageBinding {
 
     pub fn dispatch(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         owner: RootOwner,
         symbol: &str,
         args: &[Value],
         read_limit: usize,
         origin: Option<String>,
     ) -> Result<Value, AdapterError> {
-        let heap = vm.heap_mut();
         if symbol == "reel::stage::replace" {
             let node = args[0];
             let id = self.id(heap, node)?;
@@ -734,11 +732,11 @@ impl StageBinding {
         }
 
         if symbol == "reel::scrollbar" {
-            return self.create_scrollbar(vm, owner, args, read_limit, origin);
+            return self.create_scrollbar(heap, owner, args, read_limit, origin);
         }
 
         self.create(
-            vm,
+            heap,
             (
                 symbol,
                 registry::node_type(symbol).expect("node constructor type"),
@@ -751,14 +749,12 @@ impl StageBinding {
 
     pub(super) fn create(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         (symbol, type_name): (&str, &str),
-        args: &[Value],
+        raw_args: &[Value],
         read_limit: usize,
         origin: Option<String>,
     ) -> Result<Value, AdapterError> {
-        let heap = vm.heap_mut();
-        let raw_args = args;
         // Resolve values before creating the node. Keep the original references
         // for binding, and copy the arguments only when resolution changes one.
         let mut resolved = Cow::Borrowed(raw_args);
@@ -837,47 +833,32 @@ impl StageBinding {
         } else {
             None
         };
-        if matches!(
-            kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
-            let input = args[args.len() - 1];
-            if input.tag() != ValueTag::Null {
-                for index in 0..heap.sequence_len(input)? {
-                    let child = heap.sequence_get(input, index)?;
-                    children.push(self.id(heap, child)?);
-                }
+        // Constructors put the optional children argument after all fields.
+        // Internal constructors can omit it when they build their own children.
+        if let Some(&input) = args.get(field_count)
+            && input.tag() != ValueTag::Null
+        {
+            let count = heap.sequence_len(input)?;
+            children.reserve(count as usize);
+            for index in 0..count {
+                children.push(self.id(heap, heap.sequence_get(input, index)?)?);
             }
-            if !children.is_empty() {
-                children = self.scene.composition_roots(&children)?;
-            }
-            if let Some(art) = slider_art
-                && [art.track, art.thumb]
-                    .into_iter()
-                    .flatten()
-                    .any(|part| !children.contains(&part))
-            {
-                return Err(AdapterError::Input(
-                    "slider art must be a direct child of the slider",
-                ));
-            }
-            for &child in &children {
-                heap.array_push(references, self.value(heap, child)?)?;
-            }
+        }
+        if !children.is_empty() {
+            children = self.scene.composition_roots(&children)?;
+        }
+        if let Some(art) = slider_art
+            && [art.track, art.thumb]
+                .into_iter()
+                .flatten()
+                .any(|part| !children.contains(&part))
+        {
+            return Err(AdapterError::Input(
+                "slider art must be a direct child of the slider",
+            ));
+        }
+        for &child in &children {
+            heap.array_push(references, self.value(heap, child)?)?;
         }
         let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
         self.initialize_node_properties(
