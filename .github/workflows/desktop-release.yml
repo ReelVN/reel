@@ -3,16 +3,27 @@ name: Desktop release
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build with the current workflow
+        required: true
+        type: string
 
 permissions: {}
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: desktop-release-${{ github.ref }}
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
 
 jobs:
   runtimes:
     name: Build Web and Android runtimes
     runs-on: ubuntu-22.04
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     permissions:
       contents: read
     env:
@@ -24,12 +35,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+
+      - name: Pin all builds to the release commit
+        id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install cross-compilation tools
         run: |
           rustup target add wasm32-unknown-unknown aarch64-linux-android
-          sdkmanager "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
           cargo install wasm-bindgen-cli --version 0.2.129 --locked
           cargo install cargo-ndk --version 4.1.2 --locked
 
@@ -83,13 +99,13 @@ jobs:
       run:
         shell: pwsh
     env:
-      RELEASE_TAG: ${{ github.ref_name }}
       RUST_TARGET: ${{ matrix.target }}
       BINARY_DIRECTORY: target/desktop-build/${{ matrix.target }}/release
       ARCHIVE: ${{ matrix.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.runtimes.outputs.commit }}
           persist-credentials: false
 
       - name: Verify engine version and runner architecture
@@ -167,7 +183,6 @@ jobs:
         working-directory: desktop-release
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           archives=(
