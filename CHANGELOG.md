@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.4.15 — 2026-12-12
+
 - Export a static game site with `reel export --release -t web` and preview it locally with `reel serve`. The WebGPU player supports split archives, translations, touch input and browser saves.
 - Web games can exceed 256 MiB. The player fetches resources on demand, prefetches upcoming images and reuses cached data across visits. Audio and stage video stream through browser decoders. Re-export earlier Web builds and serve the complete directory with HTTP byte ranges enabled.
 - Export an unsigned native APK with `reel export --release -t android`. The bundled ARM64 player supports touch input, suspension and app-private saves. Packaging requires a JDK and the Android SDK. Sign before installation.
