@@ -32,7 +32,6 @@ mod narrative;
 mod observable;
 mod pages;
 mod particles;
-mod publication;
 mod registry;
 mod results;
 mod scopes;
@@ -823,19 +822,22 @@ impl SessionVm {
         } else {
             Value::NULL
         };
-        let mut publication = publication::Publication::stage(session, |s| {
-            if wait {
-                s.prepare_say(self.owner, lines, locale, reveal_skippable)
-            } else {
-                s.prepare_open_say(self.owner, lines, locale, reveal_skippable)
-            }
-        })?;
-        publication.attach_media(dialogue::history_media::read(
+        let mut publication = if wait {
+            session.prepare_say(self.owner, lines, locale, reveal_skippable)?
+        } else {
+            session.prepare_open_say(self.owner, lines, locale, reveal_skippable)?
+        };
+        let media = dialogue::history_media::read(
             self.vm.heap(),
             portrait,
             &voice,
             self.read_limit,
-        )?);
+        )?;
+        if let Some(group) = &mut publication.history
+            && let Some(line) = group.lines.first_mut()
+        {
+            line.media = media;
+        }
         let interaction = publication.id();
         if wait {
             self.accept_wait(session, ticket, publication, None)?;
@@ -887,8 +889,7 @@ impl SessionVm {
         for &(value, _) in rows {
             self.vm.heap_mut().array_push(references, value)?;
         }
-        let publication =
-            publication::Publication::stage(session, |s| s.begin_choice(self.owner, &inputs))?;
+        let publication = session.prepare_choice(self.owner, &inputs)?;
         let root = self
             .vm
             .heap_mut()
@@ -914,7 +915,7 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         ticket: HostTicket,
-        publication: publication::Publication,
+        publication: crate::PreparedInteraction,
         keys: Option<RetainedKeys>,
     ) -> Result<(), AdapterError> {
         let wait = ticket.wait_id();

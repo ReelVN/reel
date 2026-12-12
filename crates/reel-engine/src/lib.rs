@@ -13,7 +13,7 @@ pub mod audio;
 mod dialogue_stream;
 mod input;
 mod interaction;
-use interaction::Interaction;
+use interaction::{Interaction, PreparedInteraction};
 pub use interaction::{
     ChoiceInput, ChoiceInteraction, ChoiceOption, DialogueInteraction, DialogueLine,
     DialogueLineInput, DialogueMode, HistoryGroup, HistoryInput, HistoryLine, Reveal, TextContent,
@@ -619,7 +619,7 @@ impl Session {
         lines: &[DialogueLineInput<'_>],
         page_locale: &str,
         reveal_skippable: bool,
-    ) -> Result<InteractionId, SessionError> {
+    ) -> Result<PreparedInteraction, SessionError> {
         let id = self.prepare_interaction(owner)?;
         if page_locale.is_empty() {
             return Err(SessionError::EmptyLocale);
@@ -708,14 +708,10 @@ impl Session {
         } else {
             None
         };
-        // Everything fallible is complete. Both publications use reserved storage.
-        self.reading_data.active = Some(Interaction::Dialogue(dialogue));
-        self.check_skip_boundary();
-        if let Some(history) = history {
-            self.reading_data.history.push(history);
-        }
-        self.next_interaction = id.generation.checked_add(1);
-        Ok(id)
+        Ok(PreparedInteraction {
+            interaction: Interaction::Dialogue(dialogue),
+            history,
+        })
     }
 
     /// Append history without changing the active dialogue, choices or read progress.
@@ -800,6 +796,14 @@ impl Session {
         owner: OwnerHandle,
         options: &[ChoiceInput<'_>],
     ) -> Result<InteractionId, SessionError> {
+        Ok(self.prepare_choice(owner, options)?.commit(self))
+    }
+
+    fn prepare_choice(
+        &self,
+        owner: OwnerHandle,
+        options: &[ChoiceInput<'_>],
+    ) -> Result<PreparedInteraction, SessionError> {
         let id = self.prepare_interaction(owner)?;
         if options.is_empty() {
             return Err(SessionError::EmptyChoices);
@@ -825,13 +829,13 @@ impl Session {
                 label: copy_text(option.label)?,
             });
         }
-        self.reading_data.active = Some(Interaction::Choice(ChoiceInteraction {
-            id,
-            options: copied,
-        }));
-        self.check_skip_boundary();
-        self.next_interaction = id.generation.checked_add(1);
-        Ok(id)
+        Ok(PreparedInteraction {
+            interaction: Interaction::Choice(ChoiceInteraction {
+                id,
+                options: copied,
+            }),
+            history: None,
+        })
     }
 
     /// Reveal a bounded number of logical graphemes on every current ADV line.

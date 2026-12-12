@@ -243,18 +243,6 @@ impl HistoryLog {
         self.len += 1;
     }
 
-    pub(crate) fn pop(&mut self) -> Option<HistoryGroup> {
-        if self.pages.back()?.rows.is_empty() {
-            self.pages.pop_back();
-        }
-        let tail = Arc::make_mut(self.pages.back_mut()?);
-        let group = tail.rows.pop()?;
-        tail.payload_bytes -= group_bytes(&group);
-        tail.line_count -= group.lines.len().max(1);
-        self.len -= 1;
-        Some(group)
-    }
-
     pub(crate) fn retain_from(&mut self, index: usize) {
         let Some((page, row)) = self.locate(index) else {
             *self = Self::default();

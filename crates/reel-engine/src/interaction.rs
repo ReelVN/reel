@@ -365,3 +365,31 @@ impl Interaction {
         }
     }
 }
+
+/// Prepared synchronously for the next session generation. Dropping a rejected
+/// submission leaves the current interaction, history and reading mode intact.
+pub(super) struct PreparedInteraction {
+    pub(super) interaction: Interaction,
+    pub(super) history: Option<HistoryGroup>,
+}
+
+impl PreparedInteraction {
+    pub(super) fn id(&self) -> InteractionId {
+        self.interaction.id()
+    }
+
+    pub(super) fn commit(self, session: &mut super::Session) -> InteractionId {
+        let id = self.id();
+        session.reading_data.active = Some(self.interaction);
+        session.next_interaction = id.generation.checked_add(1);
+        session.check_skip_boundary();
+        if let Some(history) = self.history {
+            session.reading_data.history.push(history);
+            session
+                .reading_data
+                .history
+                .enforce_limits(session.history_limits);
+        }
+        id
+    }
+}

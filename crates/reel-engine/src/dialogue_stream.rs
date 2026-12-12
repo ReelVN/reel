@@ -40,11 +40,8 @@ impl Session {
         page_locale: &str,
         reveal_skippable: bool,
     ) -> Result<InteractionId, SessionError> {
-        let id = self.prepare_say(owner, lines, page_locale, reveal_skippable)?;
-        self.reading_data
-            .history
-            .enforce_limits(self.history_limits);
-        Ok(id)
+        let prepared = self.prepare_say(owner, lines, page_locale, reveal_skippable)?;
+        Ok(prepared.commit(self))
     }
 
     pub(crate) fn clear_dialogue_advance_request(&mut self) {
@@ -62,11 +59,8 @@ impl Session {
         locale: &str,
         reveal_skippable: bool,
     ) -> Result<InteractionId, SessionError> {
-        let id = self.prepare_open_say(owner, lines, locale, reveal_skippable)?;
-        self.reading_data
-            .history
-            .enforce_limits(self.history_limits);
-        Ok(id)
+        let prepared = self.prepare_open_say(owner, lines, locale, reveal_skippable)?;
+        Ok(prepared.commit(self))
     }
 
     pub(crate) fn prepare_open_say(
@@ -75,19 +69,19 @@ impl Session {
         lines: &[DialogueLineInput<'_>],
         locale: &str,
         reveal_skippable: bool,
-    ) -> Result<InteractionId, SessionError> {
+    ) -> Result<PreparedInteraction, SessionError> {
         let mut pending = reserved_vec(lines.len())?;
         for line in lines {
             pending.push(copy_text(line.content_id)?);
         }
-        let id = self.prepare_say(owner, lines, locale, reveal_skippable)?;
-        let Some(Interaction::Dialogue(dialogue)) = &mut self.reading_data.active else {
+        let mut prepared = self.prepare_say(owner, lines, locale, reveal_skippable)?;
+        let Interaction::Dialogue(dialogue) = &mut prepared.interaction else {
             unreachable!()
         };
         dialogue.open = true;
         dialogue.awaiting_advance = false;
         dialogue.pending_read_ids = pending;
-        Ok(id)
+        Ok(prepared)
     }
 
     pub(crate) fn open_dialogue(
