@@ -157,7 +157,7 @@ fn observed(heap: &mut Heap, value: Value) -> Result<Value, HeapError> {
     }
     let (property, _) = heap.property_ref(value)?;
     heap.observe_read(property.host, Some(property.field))?;
-    heap.host_property(property)
+    heap.property_argument(value)
 }
 
 // The first two entries identify a reusable scalar descriptor. Remaining pairs

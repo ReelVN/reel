@@ -217,19 +217,17 @@ impl TypedDocument {
                 return Err("invalid logical reference metadata".into());
             }
             let reference = &value.metadata.references[&id];
-            if reference.version != 1
+            let model_binding = reference.kind == "aside.property" && reference.version == 2;
+            if (!model_binding && reference.version != 1)
                 || !matches!(&value.data.objects[id as usize],Object::Table(v) if v.len() == reference.fields as usize)
             {
                 return Err("logical resource fields do not match their header".into());
             }
         }
         for &id in value.metadata.properties.keys() {
-            if !value
-                .metadata
-                .references
-                .get(&id)
-                .is_some_and(|r| r.kind == "aside.property" && r.fields == 1)
-            {
+            if !value.metadata.references.get(&id).is_some_and(|r| {
+                r.kind == "aside.property" && matches!((r.version, r.fields), (1, 1) | (2, 2..))
+            }) {
                 return Err("invalid property reference metadata".into());
             }
         }
@@ -305,6 +303,16 @@ pub(super) struct CaptureState {
     cells: HashMap<HeapHandle, (Value, u32)>,
 }
 impl CaptureState {
+    pub(super) fn add_binding_target(&mut self, id: u32) -> Result<(), AdapterError> {
+        let reference = self.metadata.references.get_mut(&id).unwrap();
+        reference.version = 2;
+        reference.fields = reference
+            .fields
+            .checked_add(1)
+            .ok_or(AdapterError::Allocation)?;
+        Ok(())
+    }
+
     pub(super) fn has_resource(&self, object: u32) -> bool {
         self.metadata.references.contains_key(&object)
     }
@@ -552,7 +560,7 @@ struct ClassMapping {
     fields: Vec<Option<u32>>,
     present: BTreeSet<u32>,
 }
-fn reserve_slot<T>(
+pub(super) fn reserve_slot<T>(
     values: &mut Vec<T>,
     charge: &mut HeapReservation,
 ) -> Result<(), TypedDataError> {
@@ -604,6 +612,50 @@ pub(super) struct RestoreState {
     resources_connected: bool,
 }
 impl RestoreState {
+    fn connect_model_binding(
+        &self,
+        heap: &mut Heap,
+        values: Value,
+        reference: u32,
+        entry: (Atom, Atom),
+    ) -> Result<(), TypedDataError> {
+        let invalid = TypedDataError::Contract("invalid model binding target");
+        let (Atom::Int(position), Atom::Object(owner)) = entry else {
+            return Err(invalid);
+        };
+        let Ok(position) = u32::try_from(position) else {
+            return Err(invalid);
+        };
+        let value = heap.sequence_get(values, owner)?;
+        let target = if let Some(&schema) = self.document.metadata.instances.get(&owner) {
+            let Some(&current) = self.mappings[schema as usize].fields.get(position as usize)
+            else {
+                return Err(invalid);
+            };
+            let Some(current) = current else {
+                // The current State schema dropped this destination.
+                return Ok(());
+            };
+            aside_vm::PropertyId {
+                host: heap.instance_field(value, current)?.cell,
+                field: 0,
+            }
+        } else {
+            if !heap.is_model_table(value)? || position >= heap.table_len(value)? {
+                return Err(invalid);
+            }
+            aside_vm::PropertyId {
+                host: value,
+                field: heap.model_field(value, position)?,
+            }
+        };
+        if !heap.property_binding(target)?.same_bits(Value::NULL) {
+            return Err(TypedDataError::Contract("duplicate model binding target"));
+        }
+        heap.bind_host_property(target, heap.sequence_get(values, reference)?)?;
+        Ok(())
+    }
+
     fn connect_property(
         &self,
         heap: &mut Heap,
@@ -868,7 +920,21 @@ impl RestoreState {
             .range(self.next_property..)
             .next()
         {
-            self.connect_property(heap, values, id, property, context)?;
+            if self.resources_connected {
+                // Node fields and model values must all be populated before a
+                // binding can read a source. Reconnect before activity claims.
+                let Object::Table(entries) = &self.document.data.objects[id as usize] else {
+                    unreachable!()
+                };
+                if let Some(&entry) = entries.get(self.resource_field as usize + 1) {
+                    self.connect_model_binding(heap, values, id, entry)?;
+                    self.resource_field += 1;
+                    return Ok(false);
+                }
+                self.resource_field = 0;
+            } else {
+                self.connect_property(heap, values, id, property, context)?;
+            }
             self.next_property = id + 1;
             return Ok(false);
         }
@@ -881,6 +947,7 @@ impl RestoreState {
         else {
             if !self.resources_connected {
                 self.resources_connected = true;
+                self.next_property = 0;
                 self.next_resource = 0;
                 return Ok(false);
             }

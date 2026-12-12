@@ -25,6 +25,47 @@ impl Property {
     }
 }
 impl Capture {
+    /// Serialize the current value normally so State type checks and node construction
+    /// can run before bindings. Store each direct connection on its shared reference.
+    pub(super) fn capture_model_binding(
+        &mut self,
+        heap: &Heap,
+        context: &typed::Context<'_>,
+        host: Value,
+        owner: usize,
+        position: usize,
+    ) -> Result<(), AdapterError> {
+        if !heap.data_is_observable(host)? {
+            return Ok(());
+        }
+        let field = if heap.is_model_table(host)? {
+            heap.model_field(host, position as u32)?
+        } else {
+            0 // State cells each own a single property.
+        };
+        let binding = heap.property_binding(aside_vm::PropertyId { host, field })?;
+        if binding.same_bits(Value::NULL) {
+            return Ok(());
+        }
+        let Atom::Object(id) = self.atom(heap, binding, Some(context))? else {
+            unreachable!("a stored binding is a property reference")
+        };
+        let Object::Table(entries) = &mut self.document.objects[id as usize] else {
+            unreachable!()
+        };
+        let before = entries.capacity();
+        typed::reserve_slot(entries, &mut self.charge).map_err(|error| {
+            context.error.replace(Some(error));
+            AdapterError::Input("logical binding target allocation failed")
+        })?;
+        self.document.payload_bytes += (entries.capacity() - before) * size_of::<(Atom, Atom)>();
+        // Use the serialized table position, never a runtime field ID that may have
+        // gaps after remove(). State positions are remapped by schema on restore.
+        entries.push((Atom::Int(position as i64), Atom::Object(owner as u32)));
+        self.typed.as_mut().unwrap().add_binding_target(id)?;
+        Ok(())
+    }
+
     pub(super) fn capture_binding(
         &mut self,
         heap: &Heap,
@@ -48,7 +89,7 @@ impl Capture {
         let Object::Table(entries) = &mut self.document.objects[object as usize] else {
             unreachable!()
         };
-        entries.push((key, owner));
+        entries[0] = (key, owner);
         self.typed
             .as_mut()
             .unwrap()

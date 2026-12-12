@@ -237,16 +237,17 @@ fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
 fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
     let code = r#"fn opening() {
         let body = model({source:"body.png", x:7});
+        let face_x = bind(body.x, scale: 2, offset: 3);
         let pose = model({face: null});
         stage.replace(layered_image([body, bind(pose.face)]));
         narrator("body");
-        pose.face = {source:"face.png"};
+        pose.face = {source:"face.png", x:face_x};
         narrator("smile");
         body.x = 19;
         narrator("move body");
         pose.face = null;
         narrator("hide");
-        pose.face = {source:"face.png"};
+        pose.face = {source:"face.png", x:face_x};
         narrator("show");
     }"#;
     let (mut session, mut vm) = models::prepared(code, true);
@@ -280,6 +281,7 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
         assert_eq!(body.props.x, x);
         assert_eq!(face.map(|n| n.props.visible), visible);
         if let Some(face) = face {
+            assert_eq!(face.props.x, x * 2. + 3.);
             assert_eq!(*ids.get_or_insert((body.id, face.id)), (body.id, face.id));
         }
     }

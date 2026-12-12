@@ -2,6 +2,64 @@
 use super::*;
 
 #[test]
+fn restored_pose_keeps_model_and_state_bindings_before_their_sources() {
+    let source = r#"
+        use std::resume::{state, root};
+        class Scene {
+            let mut reflected: float = 0.0;
+            let pose: table = {obsolete: 0, mirror: 0.0, turn: 0.0};
+            let mut sprite: ImageNode | null = null;
+            let mut moving: Activity | null = null;
+        }
+        state(Scene, "cast");
+        root(main, "game");
+        fn main(s: Scene = model(Scene())) { s }
+        fn opening() {
+            let s = main();
+            let pose = s.pose;
+            let sprite = image("sprite.png", x: 2.0);
+            s.sprite = sprite;
+            pose.turn = bind(sprite.x);
+            let mirrored = bind(pose.turn, scale: -2, offset: 1);
+            s.reflected = mirrored;
+            pose.mirror = mirrored;
+            pose.remove("obsolete");
+            pose.extra = bind(s.reflected, offset: 3);
+            sprite.y = bind(pose.extra);
+            stage.replace(sprite);
+            s.moving = motion(pose, {turn: 10}, duration: 2).run(owner: sprite);
+            persistent.write("capture",s);
+        }
+    "#;
+    for encoded in [false, true] {
+        let (session, mut old, _, value) = pending_resource_write(source, encoded);
+        advance_clock(&mut old, &session, 0.5, 1);
+        assert_eq!(field(&old, value, "reflected").as_float(), Some(-7.));
+        let document = capture_document(&mut old, value);
+        document.inspect(&["aside.property".into()]).unwrap();
+        let changed = source.replace("class Scene {", "class Scene { let added: int = 1;");
+        let (session, mut current, _, _) = pending_resource_write(&changed, encoded);
+        let (root, loaded) = restore_document(&mut current, document);
+        let sprite = field(&current, loaded, "sprite");
+        let id = mount(&mut current, &session, sprite);
+        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+        advance_clock(&mut current, &session, 1., 1);
+        current.sync_stage(&session).unwrap();
+        let props = &current.stage.scene.node(id).unwrap().props;
+        assert_eq!((props.x, props.y), (8., -12.));
+        assert_eq!(field(&current, loaded, "reflected").as_float(), Some(-15.));
+        let mirror = aside_vm::PropertyId {
+            host: field(&current, loaded, "pose"),
+            field: 0,
+        };
+        let heap = current.vm.heap();
+        assert_eq!(heap.host_property(mirror).unwrap().as_float(), Some(-15.));
+        assert!(!heap.property_source(mirror).unwrap().1);
+        current.vm.heap_mut().release_root(root).unwrap();
+    }
+}
+
+#[test]
 fn restored_springs_wake_and_keep_their_launch_order_across_independent_handles() {
     let source = r#"
         use std::resume::{state, root};
