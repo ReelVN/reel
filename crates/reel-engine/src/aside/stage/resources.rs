@@ -516,6 +516,7 @@ impl LogicalReferences for SceneRestore<'_> {
                 })
                 .transpose()?;
             binding.image_skin = image_skin::binding(heap, shape, fields)?;
+            binding.warp_source = warp::initial_stamp(heap, &kind, fields)?;
             binding.text_source = if binding.image_skin.is_none()
                 && matches!(
                     shape,
@@ -687,6 +688,7 @@ impl StageBinding {
                 text_history: None,
                 text_source: None,
                 image_skin: None,
+                warp_source: None,
                 text_listening: false,
                 mask_source: None,
                 effect_source: None,

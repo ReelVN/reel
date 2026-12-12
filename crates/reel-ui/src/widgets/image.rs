@@ -12,6 +12,7 @@ use crate::core::{
     PropertiesRef, Property, RegisterCtx, Update, UpdateCtx, UsesProperty, Widget, WidgetId,
     WidgetMut,
 };
+use crate::frame::ImageWarp;
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, BezPath, Insets, Point, Rect, Size};
 use crate::layout::{LenReq, Length};
@@ -56,6 +57,7 @@ pub struct Image {
     tile_scale: f64,
     corner_colors: Option<[Color; 4]>,
     corners: Option<Arc<[Point; 4]>>,
+    warp: Option<ImageWarp>,
     adjustment: crate::frame::ImageColorAdjustment,
     content_size: Size,
     paint_visible: bool,
@@ -186,6 +188,7 @@ impl Image {
             tile_scale: 1.,
             corner_colors: None,
             corners: None,
+            warp: None,
             adjustment: Default::default(),
             content_size: Size::ZERO,
             paint_visible: true,
@@ -212,6 +215,7 @@ impl Image {
             tile_scale: 1.,
             corner_colors: None,
             corners: None,
+            warp: None,
             adjustment: Default::default(),
             content_size: Size::ZERO,
             paint_visible: true,
@@ -289,6 +293,13 @@ impl Image {
     /// Supply local positions for the four corners of the visible fitted image.
     pub fn with_corners(mut self, corners: Option<Arc<[Point; 4]>>) -> Self {
         self.corners = corners;
+        self
+    }
+
+    /// Apply a normalized grid to a single fitted image or atlas view.
+    /// This excludes corner mapping, tiled resources, nine-slice and repetition.
+    pub fn with_warp(mut self, warp: Option<ImageWarp>) -> Self {
+        self.warp = warp;
         self
     }
 
@@ -383,6 +394,14 @@ impl Image {
     pub fn set_corners(this: &mut WidgetMut<'_, Self>, corners: Option<Arc<[Point; 4]>>) {
         if this.widget.corners != corners {
             this.widget.corners = corners;
+            this.ctx.request_render();
+        }
+    }
+
+    /// Replace the image grid or its weight without changing layout or resources.
+    pub fn set_warp(this: &mut WidgetMut<'_, Self>, warp: Option<ImageWarp>) {
+        if this.widget.warp != warp {
+            this.widget.warp = warp;
             this.ctx.request_render();
         }
     }
@@ -911,6 +930,31 @@ impl Widget for Image {
         });
         if let Some(corners) = &self.corners {
             self.paint_corners(ctx, painter, bounds, content_box, sampling, **corners);
+            return;
+        }
+        if let Some(warp) = &self.warp {
+            // Clip only protruding grids. The ordinary image transform and
+            // source window stay unchanged for both host and inline images.
+            let ink = transform.transform_rect_bbox(warp.ink_bounds(bounds));
+            let needs_clip = !content_box.contains_rect(ink);
+            if needs_clip {
+                painter.push_fill_clip(content_box);
+            }
+            ctx.record_image_warp(warp, self.resource.as_ref(), self.sampler());
+            let brush = self
+                .image_data
+                .as_ref()
+                .map_or(crate::peniko::Brush::Solid(Color::WHITE), |image| {
+                    crate::peniko::Brush::Image(image.clone())
+                });
+            painter
+                .fill(bounds, &brush)
+                .transform(transform)
+                .brush_transform(Some(sampling))
+                .draw();
+            if needs_clip {
+                painter.pop_clip();
+            }
             return;
         }
         if self.alpha_layout == crate::frame::ImageAlphaLayout::Native

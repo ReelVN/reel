@@ -245,6 +245,7 @@ impl StageBinding {
                     source,
                     origin,
                     corners,
+                    warp,
                     ..
                 } => {
                     let table = heap.table_read(fields)?;
@@ -261,7 +262,6 @@ impl StageBinding {
                     };
                     let asset_handle = heap.handle(asset)?;
                     let skin_handle = skin.then(|| heap.handle(raw_source)).transpose()?;
-                    projected_image = Some((asset_handle, skin_handle));
                     let mut selected_source = if binding.shape == shape::Shape::Video
                         || binding.text_source == Some(asset_handle)
                     {
@@ -279,6 +279,21 @@ impl StageBinding {
                     let slice_value = table.value(2)?;
                     let slice = read_slice(heap, slice_value)?;
                     let repeat = read_image_repeat(heap, table.value(4)?, slice_value)?;
+                    let corners = property_values::image_corners(
+                        heap,
+                        table.value(14)?,
+                        slice,
+                        repeat,
+                        corners.as_ref(),
+                    )?;
+                    let (warp, warp_source) = warp::project(
+                        heap,
+                        table.value(15)?,
+                        table.value(16)?,
+                        slice.is_none() && repeat == [false; 2] && corners.is_none(),
+                        warp.as_ref().zip(binding.warp_source.as_deref().copied()),
+                    )?;
+                    projected_image = Some((asset_handle, skin_handle, warp_source));
                     (
                         NodeKind::Image {
                             source: selected_source,
@@ -288,13 +303,8 @@ impl StageBinding {
                             repeat,
                             tile_scale: positive(table.value(5)?)?,
                             corner_colors: read_corner_colors(heap, table.value(6)?)?,
-                            corners: property_values::image_corners(
-                                heap,
-                                table.value(14)?,
-                                slice,
-                                repeat,
-                                corners.as_ref(),
-                            )?,
+                            corners,
+                            warp,
                             slice_center: boolean(table.value(7)?)?,
                             adjustment: read_image_adjustment(heap, fields)?,
                             source_rect: read_source_rect(heap, rect)?,
@@ -368,8 +378,13 @@ impl StageBinding {
                         .1,
                 );
             }
-            if let Some((asset, skin)) = projected_image {
+            if let Some((asset, skin, warp_source)) = projected_image {
                 binding.text_source = Some(asset);
+                match (&mut binding.warp_source, warp_source) {
+                    (Some(old), Some(new)) => **old = new,
+                    (None, Some(new)) => binding.warp_source = Some(Box::new(new)),
+                    (_, None) => binding.warp_source = None,
+                }
                 self.projection_index.invalid |= binding.image_skin != skin;
                 binding.image_skin = skin;
             } else if matches!(kind, NodeKind::Text(_) | NodeKind::TextInput { .. }) {

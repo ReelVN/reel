@@ -151,9 +151,10 @@ pub(super) mod scrollbar;
 pub(super) mod shape;
 pub(super) mod source;
 pub(super) mod text_input;
+mod warp;
 
 /// Specific numeric fields share one registration and dispatch order.
-pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_host::Property]); 7]
+pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_host::Property]); 8]
 {
     [
         ("camera", camera::CameraField::PROPERTIES),
@@ -163,6 +164,7 @@ pub(in crate::aside) fn animation_prefixes() -> [(&'static str, &'static [aside_
         ("grid", flow::GridField::PROPERTIES),
         ("popup", popup::PopupField::PROPERTIES),
         ("particles", super::particles::ParticleField::PROPERTIES),
+        ("image", appearance::ImageField::PROPERTIES),
     ]
 }
 
@@ -457,6 +459,7 @@ struct NodeBinding {
     text_history: Option<Box<text_input::History>>,
     text_source: Option<HeapHandle>,
     image_skin: Option<HeapHandle>,
+    warp_source: Option<Box<warp::Stamp>>,
     mask_source: Option<(HeapHandle, u64)>,
     effect_source: Option<(HeapHandle, u64)>,
     text_listening: bool,
@@ -784,6 +787,7 @@ impl StageBinding {
             },
         )?;
         let image_skin = image_skin::binding(heap, shape, fields)?;
+        let warp_source = warp::initial_stamp(heap, &kind, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
         let mask_source = mask_handle(heap, fields, prefix.len(), Value::NULL)?;
@@ -917,6 +921,7 @@ impl StageBinding {
                     None
                 },
                 image_skin,
+                warp_source,
                 text_listening: symbol == "reel::text" && args[1].tag() != ValueTag::Null,
                 mask_source,
                 effect_source,

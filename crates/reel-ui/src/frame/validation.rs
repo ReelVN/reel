@@ -146,6 +146,13 @@ pub(super) fn validate_op(op: &FrameOp) -> Result<(), BuildErrorKind> {
                 && s.bounds.height() > 0.
                 && valid_brush(&Brush::Image(s.brush))
         }
+        FrameOp::Draw(FrameDraw::Mesh(mesh)) => {
+            mesh.bounds.is_finite()
+                && mesh.bounds.width() > 0.
+                && mesh.bounds.height() > 0.
+                && mesh.warp.is_valid()
+                && valid_brush(&Brush::Image(mesh.brush))
+        }
         FrameOp::Draw(FrameDraw::GlyphRun(g)) => {
             valid_brush(&g.brush)
                 && match &g.style {

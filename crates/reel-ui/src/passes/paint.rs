@@ -152,29 +152,12 @@ impl LayerCollector {
     }
 
     fn record_owner(&mut self, start: usize, owner: WidgetId, image: crate::frame::ImagePaint) {
-        self.record_owner_range(
+        record_owner_range(
+            &mut self.command_owners,
             start,
             self.current_scene.commands().len(),
             owner,
             image,
-            None,
-        );
-    }
-    fn record_owner_range(
-        &mut self,
-        start: usize,
-        end: usize,
-        owner: WidgetId,
-        image: crate::frame::ImagePaint,
-        lease: Option<&crate::resources::ResourceLease>,
-    ) {
-        record_owner_range(
-            &mut self.command_owners,
-            start,
-            end,
-            owner,
-            image,
-            lease,
             None,
         );
     }

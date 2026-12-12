@@ -522,7 +522,7 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         adjustment,
         Default::default(),
     );
-    let commands = [None, appearance]
+    let mut commands = [None, appearance]
         .into_iter()
         .map(|appearance| {
             command(FrameOp::Draw(FrameDraw::Fill {
@@ -543,8 +543,17 @@ fn image_color_appearance_restores_with_one_shared_resource() {
             }))
         })
         .collect::<Vec<_>>();
-    let bytes =
-        (size_of::<FrameDrawing>() + commands.capacity() * size_of::<FrameCommand>()) as u64;
+    let warp = ImageWarp {
+        columns: 1,
+        rows: 1,
+        weight: 0.5,
+        offsets: Arc::new([[0., 0.], [0., 0.], [0.1, 0.], [-0.1, 0.]]),
+    };
+    let mesh = FrameMesh::from_fill(commands[1].op.clone(), &warp).unwrap();
+    commands.push(command(FrameOp::Draw(FrameDraw::Mesh(mesh))));
+    let bytes = (size_of::<FrameDrawing>()
+        + commands.capacity() * size_of::<FrameCommand>()
+        + warp.storage_bytes()) as u64;
     let scene = RetainedScene {
         drawing: Arc::new(FrameDrawing {
             commands,
@@ -569,6 +578,15 @@ fn image_color_appearance_restores_with_one_shared_resource() {
     assert_eq!(saved.0.resources.len(), 1);
     let restored = restore(&saved).unwrap();
     assert_eq!(restored.drawing().resources().leases().len(), 1);
+    let FrameOp::Draw(FrameDraw::Mesh(mesh)) = &restored.drawing().commands()[2].op else {
+        panic!("lost image mesh after restoring the drawing");
+    };
+    assert_eq!(mesh.warp, warp);
+    assert_eq!(mesh.brush.image.appearance, appearance);
+    assert_eq!(
+        mesh.brush.image.resource,
+        restored.drawing().resources().leases()[0].handle()
+    );
     for (command, expected) in restored.drawing().commands().iter().zip([None, appearance]) {
         let FrameOp::Draw(FrameDraw::Fill {
             brush: Brush::Image(image),

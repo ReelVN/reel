@@ -4,11 +4,11 @@
 use super::{
     GpuError, glyph_plan,
     scissor::Scissor,
-    scopes::{GroupPlan, inline_group_fill, push_stack},
+    scopes::{GroupPlan, inline_group_fill, ordinary_draw, push_stack},
     source_view::SourceView,
 };
 use reel_ui::{
-    frame::{FrameDraw, FrameDrawing, FrameOp, RenderFrame},
+    frame::{FrameDrawing, FrameOp, RenderFrame},
     kurbo::Affine,
 };
 pub(crate) mod reuse;
@@ -944,17 +944,6 @@ impl Plan {
             },
             retained,
         ))
-    }
-}
-
-fn ordinary_draw(draw: &FrameDraw) -> bool {
-    match draw {
-        FrameDraw::Fill { composite, .. } | FrameDraw::Stroke { composite, .. } => {
-            composite.blend == Default::default()
-        }
-        FrameDraw::GlyphRun(run) => run.composite.blend == Default::default(),
-        FrameDraw::Sprites(sprites) => sprites.composite.blend == Default::default(),
-        FrameDraw::BlurredRoundedRect(_) => false,
     }
 }
 

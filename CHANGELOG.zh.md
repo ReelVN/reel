@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 图片支持规则形变网格 `warp`，可使用 `tween` 控制带方向的形变权重 `warp_weight`。桌面和 Vita 使用相同的几何与纹理坐标。更新播放器前请使用配套命令行工具重新构建 ASB。
+
 - `layered_image` 构造器和返回的 `LayeredImageNode` 支持统一设置饱和度、亮度和颜色偏移（`saturation`、`brightness`、`color_offset`）。每个图层继承未单独指定的属性。构造器的原生 ABI 已更新，使用新运行时前请重新构建游戏 ASB。ASB 文件格式仍为版本 1。
 
 ## 0.4.15 — 2026-12-12

@@ -42,9 +42,16 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                 }
                 let constructor_symbol = format!("reel::{constructor}");
                 let prefix = registry::node_prefix(&constructor_symbol).len();
-                let fields = source::properties(&constructor_symbol)
+                let mut properties: Vec<_> = source::properties(&constructor_symbol)
                     .into_iter()
                     .enumerate()
+                    .collect();
+                if matches!(constructor, "image" | "video") {
+                    // Preserve existing positional field order, as in the constructor.
+                    properties[super::appearance::ImageField::Warp.index()..].rotate_left(2);
+                }
+                let fields = properties
+                    .into_iter()
                     .filter(|(_, doc)| {
                         doc.property.writable
                             && !(constructor == "video" && doc.property.name == "source")
@@ -93,7 +100,10 @@ pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
                 standard_derived_commit: false,
                 read_only_leaf: None,
                 symbol: schema.symbol.clone(),
-                abi_version: 1,
+                abi_version: match schema.type_name {
+                    "reel::types::ImageNode" | "reel::types::VideoNode" => 2,
+                    _ => 1,
+                },
                 parameters,
                 rest: None,
                 result: BuiltinType::Any,

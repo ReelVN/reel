@@ -163,6 +163,14 @@ impl Shape {
                 };
                 let slice = read_slice(heap, get(2)?)?;
                 let repeat = read_image_repeat(heap, get(4)?, get(2)?)?;
+                let corners = property_values::image_corners(heap, get(14)?, slice, repeat, None)?;
+                let (warp, _) = warp::project(
+                    heap,
+                    get(15)?,
+                    get(16)?,
+                    slice.is_none() && repeat == [false; 2] && corners.is_none(),
+                    None,
+                )?;
                 NodeKind::Image {
                     source: if self == Self::Video {
                         let source = text::read_string(heap, get(0)?, limit)?;
@@ -183,7 +191,8 @@ impl Shape {
                     repeat,
                     tile_scale: positive(get(5)?)?,
                     corner_colors: read_corner_colors(heap, get(6)?)?,
-                    corners: property_values::image_corners(heap, get(14)?, slice, repeat, None)?,
+                    corners,
+                    warp,
                     slice_center: boolean(get(7)?)?,
                     adjustment: read_image_adjustment(heap, fields)?,
                     source_rect: read_source_rect(heap, source_rect)?,

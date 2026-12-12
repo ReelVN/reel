@@ -423,7 +423,12 @@ impl SessionVm {
                 }
             }
             ActionConstruct => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                if symbol == "reel::tween" {
+                    // The activity builder consumes all animation endpoints before 'from'.
+                    let last = args.len() - 1;
+                    args.swap(last - 1, last);
+                }
                 let value = match symbol {
                     "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
                     "reel::tween" => activity::action::tween(
@@ -558,7 +563,11 @@ impl SessionVm {
                 Ok(progress)
             }
             StageConstruct => {
-                let arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let mut arguments = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                if matches!(symbol, "reel::image" | "reel::video") {
+                    // Stage fields group the two trailing warp arguments with image properties.
+                    arguments[stage::appearance::ImageField::Warp.index()..].rotate_right(2);
+                }
                 let origin = self.stage_origin(ticket);
                 let value = self.stage.dispatch(
                     &mut self.vm,

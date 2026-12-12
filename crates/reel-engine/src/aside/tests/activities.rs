@@ -436,6 +436,59 @@ pub(super) fn advance_clock(
 }
 
 #[test]
+fn image_warp_tweens_share_offsets_and_reject_invalid_geometry() {
+    let code = r#"fn opening() {
+        let grid = (1, 1, [(0, 0), (0, 0), (0.05, 0), (0.05, 0)]);
+        let node = image("hair.png", width: 40, height: 60, warp: grid, warp_weight: -1);
+        let mut rejected = 0;
+        try { node.warp = (1, 2, [(0, 0)]); } catch err { rejected += 1; }
+        try { node.warp_weight = 2; } catch err { rejected += 1; }
+        try { let other = image("hair.png", warp: grid, slice: 4); } catch err { rejected += 1; }
+        if rejected != 3 || node.warp_weight != -1 { throw "bad warp validation"; }
+        stage.replace(node);
+        await tween(node, duration: 2, warp_weight: 1, x: 20).run(owner: node);
+        node.warp = null;
+        narrator("ordinary image");
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        assert!(matches!(
+            drive(&mut vm, &mut session),
+            RunOutcome::Waiting(_)
+        ));
+        let mut offsets = None;
+        for step in 1..4 {
+            advance_clock(&mut vm, &session, f64::from(step) / 2., 1);
+            vm.sync_stage(&session).unwrap();
+            let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+            let reel_ui::stage::NodeKind::Image {
+                warp: Some(grid), ..
+            } = &node.kind
+            else {
+                panic!("expected an animated image");
+            };
+            assert_eq!(grid.weight, step as f32 / 2. - 1.);
+            assert_eq!(node.props.x, f64::from(step) * 5.);
+            assert!(std::sync::Arc::ptr_eq(
+                offsets.get_or_insert_with(|| grid.offsets.clone()),
+                &grid.offsets
+            ));
+        }
+        advance_clock(&mut vm, &session, 2., 1);
+        assert!(matches!(
+            drive(&mut vm, &mut session),
+            RunOutcome::Waiting(_)
+        ));
+        vm.sync_stage(&session).unwrap();
+        let node = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+        assert!(matches!(
+            &node.kind,
+            reel_ui::stage::NodeKind::Image { warp: None, .. }
+        ));
+    }
+}
+
+#[test]
 fn author_tween_await_clock_projection_and_steady_heap_cost() {
     let code = r#"fn opening() {
         let node = text("moving", x: 20, opacity: 0);

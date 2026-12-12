@@ -27,6 +27,8 @@ pub struct CommandOwnerRange {
     pub image_source_rect: Option<Rect>,
     /// Ordered sprite data or an admission failure at this recorded command.
     pub sprites: Option<Result<crate::frame::SpriteInstances, crate::frame::BuildErrorKind>>,
+    /// Immutable displacement grid for one recorded image rectangle.
+    pub image_warp: Option<crate::frame::ImageWarp>,
 }
 
 /// Reliable provenance captured when a widget's cached paint is appended.
@@ -106,7 +108,7 @@ impl VisualLayerPlan {
             if let Some(range) = layer
                 .command_owners()
                 .iter()
-                .find(|range| range.image_resource.is_some())
+                .find(|range| range.image_resource.is_some() || range.image_warp.is_some())
             {
                 return Err(crate::frame::BuildError {
                     kind: crate::frame::BuildErrorKind::UnsupportedRecord,

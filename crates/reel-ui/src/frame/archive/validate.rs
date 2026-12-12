@@ -111,7 +111,7 @@ pub(super) fn command(
                             _ => true,
                         }
                 }
-                FrameDraw::BlurredRoundedRect(_) => true,
+                FrameDraw::BlurredRoundedRect(_) | FrameDraw::Mesh(_) => true,
                 FrameDraw::Sprites(s) => s.instances.iter().copied().all(FrameSprite::is_valid),
             }
         }

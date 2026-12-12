@@ -69,7 +69,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "image",
         type_name: "reel::types::ImageNode",
         fields: Fields::of::<appearance::ImageField>(),
-        abi_version: 2,
+        abi_version: 3,
         children: false,
     },
     NodeConstructor {
@@ -89,7 +89,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "video",
         type_name: "reel::types::VideoNode",
         fields: Fields::of::<appearance::ImageField>(),
-        abi_version: 2,
+        abi_version: 3,
         children: false,
     },
     NodeConstructor {
@@ -292,6 +292,10 @@ pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
                 .collect()
         };
         parameters.extend(NodeProperty::PROPERTIES.iter().map(Property::parameter));
+        if matches!(node.name, "image" | "video") {
+            // Append the warp pair after layout so earlier positional calls still work.
+            parameters[appearance::ImageField::Warp.index()..].rotate_left(2);
+        }
         if node.name == "layered_image" {
             // Keep the original positional layout arguments immediately after layers.
             parameters.rotate_left(node.fields.properties.len());

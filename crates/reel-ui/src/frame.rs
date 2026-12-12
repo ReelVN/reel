@@ -266,6 +266,8 @@ pub struct FrameImage {
 }
 mod sprites;
 pub use sprites::{FrameSprite, FrameSprites, SpriteInstance, SpriteInstances};
+mod mesh;
+pub use mesh::{FrameMesh, ImageWarp};
 mod image_color;
 pub use image_color::{ImageAlphaLayout, ImageAppearance, ImageColorAdjustment};
 /// Four linear premultiplied colors and their unit square in frame coordinates.
@@ -308,6 +310,8 @@ pub enum FrameDraw {
     GlyphRun(FrameGlyphRun),
     Sprites(FrameSprites),
     BlurredRoundedRect(#[serde(with = "wire::BlurredRectDef")] imaging::BlurredRoundedRect),
+    /// A single image mapped onto a displaced grid, in painter order.
+    Mesh(FrameMesh),
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FrameGlyphRun {
@@ -1407,6 +1411,7 @@ fn validate_draw(d: &FrameDraw) -> Result<(), BuildErrorKind> {
         }
         FrameDraw::BlurredRoundedRect(d) => (d.transform, None, d.composite),
         FrameDraw::Sprites(d) => (d.transform, None, d.composite),
+        FrameDraw::Mesh(d) => (d.transform, Some(d.brush_transform), d.composite),
     };
     if finite(t) && bt.is_none_or(finite) && valid_composite(c) {
         Ok(())

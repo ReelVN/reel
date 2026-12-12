@@ -31,6 +31,13 @@ fn source_rect() -> TypeHint {
 fn corners() -> TypeHint {
     nullable(TypeHint::Tuple(vec![TypeHint::Tuple(vec![number(); 2]); 4]))
 }
+fn warp() -> TypeHint {
+    nullable(TypeHint::Tuple(vec![
+        TypeHint::Int,
+        TypeHint::Int,
+        TypeHint::Array,
+    ]))
+}
 fn colors() -> TypeHint {
     nullable(TypeHint::Union(vec![
         TypeHint::Array,
@@ -130,6 +137,27 @@ pub(in crate::aside) enum ImageField {
     /// ```
     #[aside(name="corners",ty=Any,doc_type=corners(),default=null)]
     Corners,
+    /// Optional deformation grid (columns, rows, offsets). Each dimension is 1..32 cells.
+    /// Supply (columns + 1) * (rows + 1) pairs (dx, dy) in row-major order from the
+    /// top left. Offsets range from -2 to 2 in units of the fitted width and height.
+    /// Assign a new grid to change the shape. To animate it, tween warp_weight.
+    /// Use ordinary fit on a whole image or prepared texture, without corners, slice
+    /// or repeat. Layout, pointer input and the content clip keep the original box.
+    ///
+    /// ```aside
+    /// fn main() {
+    ///     let hair = image("hair.png", warp: (1, 1, [(0, 0), (0, 0), (0.05, 0), (0.05, 0)]),
+    ///                      warp_weight: 0);
+    ///     hair.warp_weight = 0.5;
+    ///     stage.replace(hair);
+    /// }
+    /// ```
+    #[aside(name="warp",ty=Any,doc_type=warp(),default=null)]
+    Warp,
+    /// Signed strength of the image deformation, from -1 to 1. Zero preserves
+    /// the fitted geometry, 1 applies the grid, and -1 reverses its displacements.
+    #[aside(name="warp_weight",ty=Any,doc_type=number(),default=1,validate=super::warp::validate_weight,animatable)]
+    WarpWeight,
 }
 
 // Layered images expose just the color portion of the ordinary image schema.

@@ -304,6 +304,9 @@ impl Plan {
                             FrameDraw::Sprites(s) => {
                                 padding(transformed(s.ink_bounds(), s.transform), outer)
                             }
+                            FrameDraw::Mesh(mesh) => {
+                                padding(transformed(mesh.ink_bounds(), mesh.transform), outer)
+                            }
                             FrameDraw::BlurredRoundedRect(_) => InkBounds::Unbounded,
                         };
                         if let Some(scope) = scopes.last_mut()

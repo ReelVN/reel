@@ -426,6 +426,8 @@ pub(in crate::aside) fn validate_image_property(
         14 => read_image_corners(heap, value)
             .map(|_| ())
             .map_err(|_| HeapError::TypeMismatch),
+        15 => warp::validate_grid(heap, value),
+        16 => warp::validate_weight(heap, value),
         _ => validate_layout_property(heap, index - registry::IMAGE_PREFIX.len() as u32, value),
     }
 }

@@ -1,4 +1,5 @@
 use super::{Gpu, GpuError};
+use crate::common::mesh::ImageSampling;
 pub(super) use crate::common::resources::ResourceSource;
 use crate::common::resources::TextureUploadLayout;
 use reel_core::image_coverage::IMAGE_COVERAGE_BANDS;
@@ -78,6 +79,19 @@ impl Image {
             offset[0] / f64::from(self.size[0]),
             offset[1] / f64::from(self.size[1]),
         )) * reel_ui::kurbo::Affine::scale_non_uniform(x, y)
+    }
+    pub(super) fn sampling(
+        &self,
+        source: Option<reel_ui::kurbo::Rect>,
+        repeat: [bool; 2],
+    ) -> ImageSampling {
+        ImageSampling::for_image(
+            source,
+            self.layout,
+            self.normalized_origin(),
+            repeat,
+            self.backing.is_some(),
+        )
     }
     pub(super) fn atlas(
         backing: std::sync::Arc<Image>,

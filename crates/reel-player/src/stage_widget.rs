@@ -707,6 +707,9 @@ impl StageView {
                         NodeKind::Image {
                             corners: Some(_), ..
                         } => Some("image corners require a whole image or prepared texture"),
+                        NodeKind::Image { warp: Some(_), .. } => {
+                            Some("image warp requires a whole image or prepared texture")
+                        }
                         _ => None,
                     };
                     if let Some(restriction) = restriction {

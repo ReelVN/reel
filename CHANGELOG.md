@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Animate a fitted image with a regular displacement grid (`warp`) and a signed `warp_weight` tween. Desktop and Vita use the same geometry and texture coordinates. Rebuild ASB files with the matching CLI before updating the player.
+
 - Set `saturation`, `brightness` and `color_offset` on a `layered_image` or its `LayeredImageNode`. Each layer inherits the settings it omits. Rebuild game ASB files for this runtime because the constructor's native ABI changed. The ASB format remains at version 1.
 
 ## 0.4.15 — 2026-12-12

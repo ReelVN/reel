@@ -1,7 +1,7 @@
 //! Share identical source pixels within an already admitted parent window.
 use super::*;
 use reel_ui::{
-    frame::{FrameEffect, FrameGroup, FrameImage, ImageAppearance, InkBounds},
+    frame::{FrameDraw, FrameEffect, FrameGroup, FrameImage, ImageAppearance, InkBounds},
     imaging::record::Geometry,
     kurbo::Rect,
     peniko::Brush,

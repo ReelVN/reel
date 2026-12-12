@@ -240,6 +240,7 @@ pub(in crate::aside) fn tween(
                     | ("flow", NodeKind::Row(_) | NodeKind::Column(_))
                     | ("grid", NodeKind::Grid(_))
                     | ("particles", NodeKind::Particles(_))
+                    | ("image", NodeKind::Image { .. })
             ) {
                 return Err(AdapterError::Input(
                     "animation property does not belong to this node kind",

@@ -1,6 +1,100 @@
 use super::*;
 
 #[test]
+fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
+    use reel_ui::{
+        frame::{FrameImage, FrameMesh, ImageWarp},
+        imaging::Composite,
+        peniko::{ImageBrush, ImageSampler},
+        resources::ResourceHandle,
+    };
+    let limits = super::super::GpuLimits::default();
+    let shared = Budgets::new(limits);
+    let local = Budgets::new(limits);
+    let allocation = || Allocation::new(&shared, &local, limits.transient_bytes, 1 << 20);
+    let at = RecordLocation {
+        fragment: 0,
+        command: 0,
+        mask_depth: 0,
+        owner: reel_ui::widgets::Label::new("").prepare().id(),
+    };
+    let mut offsets = [[0.; 2]; 6];
+    offsets[1] = [-0.25, -0.5];
+    let draw = FrameMesh {
+        transform: Affine::translate((5., 6.)),
+        bounds: Rect::new(10., 20., 90., 60.),
+        brush: ImageBrush {
+            image: FrameImage {
+                resource: ResourceHandle {
+                    registry: 1,
+                    slot: 0,
+                    generation: 1,
+                },
+                color: [0.5, 0.25, 0.125, 1.],
+                appearance: None,
+                source_rect: Some(Rect::new(4., 6., 44., 26.)),
+            },
+            sampler: ImageSampler {
+                alpha: 0.5,
+                ..Default::default()
+            },
+        },
+        brush_transform: Affine::translate((-1., -4.)) * Affine::scale(0.5),
+        composite: Composite {
+            alpha: 0.5,
+            ..Default::default()
+        },
+        warp: ImageWarp {
+            columns: 2,
+            rows: 1,
+            offsets: offsets.into(),
+            weight: -0.5,
+        },
+    };
+    let origin = [8. / 128., 16. / 64.];
+    let layout = reel_core::texture::TextureLayout {
+        logical_size: [48, 32],
+        content_size: [48, 32],
+        storage_size: [128, 64],
+    };
+    let sampling = ImageSampling::for_image(
+        draw.brush.image.source_rect,
+        layout,
+        origin,
+        [false; 2],
+        true,
+    );
+    let texture_uv =
+        Affine::translate((origin[0], origin[1])) * Affine::scale_non_uniform(1. / 128., 1. / 64.);
+    let mesh = Mesh::warped_image(
+        allocation(),
+        &draw,
+        Affine::scale(2.),
+        [260, 144],
+        texture_uv,
+        sampling,
+        at,
+    )
+    .unwrap();
+    assert_eq!(mesh.vertices.len(), 6);
+    assert_eq!(mesh.indices, [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]);
+    // The top middle vertex moved from (50, 20) to (60, 30) before stage transforms.
+    assert_eq!(mesh.vertices[1].position, [0., 0.]);
+    assert_eq!(mesh.vertices[1].uv, [32. / 128., 22. / 64.]);
+    assert_eq!(mesh.vertices[5].uv, [52. / 128., 42. / 64.]);
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.color, [0.125, 0.0625, 0.03125, 0.25]);
+        assert_eq!(
+            vertex.source_window,
+            [12. / 128., 22. / 64., 40. / 128., 20. / 64.]
+        );
+    }
+    drop(mesh);
+    assert_eq!(shared.transient.usage().bytes, 0);
+    assert_eq!(local.transient.usage().bytes, 0);
+}
+
+#[test]
 fn bounded_color_proof_follows_images_cache_clip_and_mixed_batches() {
     let limits = super::super::GpuLimits::default();
     let shared = Budgets::new(limits);
