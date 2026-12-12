@@ -1,47 +1,45 @@
-//! Browser-owned audio output. All Rust work runs on the control thread.
-//! Web Audio decodes asynchronously and clocks playback independently of rendering.
-use js_sys::{Function, Uint8Array};
-use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
+//! Browser media streams share one Web Audio mix. All Rust work runs on the
+//! control thread. The browser owns decoding, buffering and output.
+use crate::video::{VideoBudget, Videos};
+use js_sys::{Function, Reflect};
 use reel_engine::{
     audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
     media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult},
+    video::{VideoPlaybackState, VideoRequest},
 };
-use reel_player::assets::{AssetKind, Assets, LoadId};
+use reel_ui::resources::ResourceLease;
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
-    rc::Rc,
     time::Duration,
 };
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AudioBuffer, AudioBufferSourceNode, AudioContext, AudioContextState, AudioParam,
-    AudioScheduledSourceNode, GainNode, StereoPannerNode,
+    AudioContext, AudioContextState, AudioParam, GainNode, HtmlMediaElement, HtmlVideoElement,
+    MediaElementAudioSourceNode, StereoPannerNode,
 };
 
 const MAX_TRACKS: usize = 32;
 const MAX_QUEUE: usize = 64;
 const MASTER: usize = AudioGroup::ALL.len();
 
-pub(super) fn factory(assets: Assets, context: Function) -> impl Fn() -> Box<dyn MediaBackend> {
-    // Both the active story and any candidate restoring a snapshot use one
-    // decoder lane and PCM budget. They never share controls or playing nodes.
-    let decoder = Rc::new(Decoder {
-        busy: Cell::new(false),
-        pcm: BudgetPool::new(
-            BudgetCategory::CpuOutput,
-            QueueLimits {
-                max_requests: MAX_TRACKS as u32 * 2,
-                max_bytes: 128 << 20,
-            },
-        ),
-    });
+pub(super) fn factory(
+    context: Function,
+    get_media_element: Function,
+    play_media: Function,
+) -> impl Fn() -> Box<dyn MediaBackend> {
+    // A restore candidate shares the device and frame budget with the running
+    // session, but has its own buses, media elements and transport state.
+    let video_budget = VideoBudget::default();
     move || {
         Box::new(BrowserAudio {
-            assets: assets.clone(),
             context: context.clone(),
-            decoder: decoder.clone(),
+            get_media_element: get_media_element.clone(),
+            play_media: play_media.clone(),
+            videos: Videos::new(
+                get_media_element.clone(),
+                play_media.clone(),
+                video_budget.clone(),
+            ),
             mixer: None,
             levels: [1.; MASTER + 1],
             tracks: BTreeMap::new(),
@@ -52,62 +50,7 @@ pub(super) fn factory(assets: Assets, context: Function) -> impl Fn() -> Box<dyn
     }
 }
 
-struct Decoder {
-    busy: Cell<bool>,
-    pcm: BudgetPool,
-}
-
-struct Sound {
-    buffer: AudioBuffer,
-    _pcm: BudgetTicket,
-}
-
-type PendingSound = Rc<RefCell<Option<Result<Sound, String>>>>;
-
-impl Decoder {
-    fn start(
-        self: &Rc<Self>,
-        context: &AudioContext,
-        bytes: &[u8],
-    ) -> Result<PendingSound, String> {
-        let encoded = Uint8Array::from(bytes);
-        let promise = context
-            .decode_audio_data(&encoded.buffer())
-            .map_err(js_error)?;
-        let pending = PendingSound::default();
-        let result = Rc::downgrade(&pending);
-        let decoder = self.clone();
-        decoder.busy.set(true);
-        spawn_local(async move {
-            let decoded = JsFuture::from(promise).await;
-            decoder.busy.set(false);
-            // Dropping the track cancels delivery even when the browser cannot
-            // interrupt an in-flight decodeAudioData call.
-            if let Some(result) = result.upgrade() {
-                *result.borrow_mut() = Some(
-                    decoded
-                        .and_then(JsCast::dyn_into::<AudioBuffer>)
-                        .map_err(js_error)
-                        .and_then(|buffer| {
-                            let bytes = u64::from(buffer.length())
-                                * u64::from(buffer.number_of_channels())
-                                * 4;
-                            let ticket = decoder.pcm.reserve(bytes).map_err(
-                                |_| "Web audio exceeds the 128 MiB decoded sound budget",
-                            )?;
-                            Ok(Sound {
-                                buffer,
-                                _pcm: ticket,
-                            })
-                        }),
-                );
-            }
-        });
-        Ok(pending)
-    }
-}
-
-struct Mixer {
+pub(super) struct Mixer {
     context: AudioContext,
     buses: Vec<GainNode>,
 }
@@ -127,10 +70,61 @@ impl Mixer {
         buses[MASTER].connect_with_audio_node(&context.destination())?;
         Ok(Self { context, buses })
     }
+
+    pub(super) fn connect_video(
+        &self,
+        element: &HtmlVideoElement,
+        volume: f64,
+    ) -> Result<(MediaElementAudioSourceNode, GainNode), String> {
+        let input = self
+            .context
+            .create_media_element_source(element)
+            .map_err(js_error)?;
+        let gain = self.context.create_gain().map_err(js_error)?;
+        gain.gain().set_value(volume as f32);
+        input.connect_with_audio_node(&gain).map_err(js_error)?;
+        gain.connect_with_audio_node(&self.buses[AudioGroup::Music as usize])
+            .map_err(js_error)?;
+        Ok((input, gain))
+    }
 }
 
 fn js_error(value: JsValue) -> String {
     format!("Web Audio: {value:?}")
+}
+
+pub(super) fn get_element(
+    get: &Function,
+    source: &str,
+    video: bool,
+) -> Result<HtmlMediaElement, String> {
+    get.call2(&JsValue::NULL, &source.into(), &video.into())
+        .and_then(JsCast::dyn_into)
+        .map_err(js_error)
+}
+
+pub(super) fn play_element(
+    play: &Function,
+    element: &HtmlMediaElement,
+    playing: Option<bool>,
+) -> Result<(), String> {
+    let state = playing.map_or(JsValue::NULL, JsValue::from);
+    play.call2(&JsValue::NULL, element, &state)
+        .map_err(js_error)?;
+    Ok(())
+}
+
+pub(super) fn element_error(element: &HtmlMediaElement) -> Option<String> {
+    if let Some(error) = element.error() {
+        return Some(format!(
+            "Browser media error {}: {}",
+            error.code(),
+            error.message()
+        ));
+    }
+    Reflect::get(element, &"reelPlaybackError".into())
+        .ok()?
+        .as_string()
 }
 
 fn ramp(param: &AudioParam, now: f64, target: f64, duration: Duration) -> Result<(), String> {
@@ -149,29 +143,67 @@ fn ramp(param: &AudioParam, now: f64, target: f64, duration: Duration) -> Result
     Ok(())
 }
 
-struct Voice {
-    source: AudioBufferSourceNode,
-    volume: GainNode,
-    duck: GainNode,
-    pan: StereoPannerNode,
-    clock: f64,
+struct Stream {
+    element: HtmlMediaElement,
+    input: MediaElementAudioSourceNode,
+    play: Function,
+    // Absent until the sealed queue starts, and while paused or suspended.
+    clock: Option<f64>,
 }
 
-impl Drop for Voice {
+impl Stream {
+    fn new(
+        mixer: &Mixer,
+        get: &Function,
+        play: &Function,
+        request: &AudioRequest,
+        volume: &GainNode,
+    ) -> Result<Self, String> {
+        let element = get_element(get, &request.source, false)?;
+        let input = mixer
+            .context
+            .create_media_element_source(&element)
+            .map_err(|error| {
+                let _ = play_element(play, &element, None);
+                js_error(error)
+            })?;
+        let stream = Self {
+            element,
+            input,
+            play: play.clone(),
+            clock: None,
+        };
+        stream
+            .input
+            .connect_with_audio_node(volume)
+            .map_err(js_error)?;
+        stream.element.set_default_playback_rate(request.rate.value);
+        stream.element.set_playback_rate(request.rate.value);
+        if !request.start_position.is_zero() {
+            stream
+                .element
+                .set_current_time(request.start_position.as_secs_f64());
+        }
+        Ok(stream)
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        if self.clock.take().is_some() {
+            play_element(&self.play, &self.element, Some(false))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Stream {
     fn drop(&mut self) {
-        let source: &AudioScheduledSourceNode = &self.source;
-        let _ = source.stop();
-        let _ = self.source.disconnect();
-        let _ = self.volume.disconnect();
-        let _ = self.duck.disconnect();
-        let _ = self.pan.disconnect();
+        let _ = play_element(&self.play, &self.element, None);
+        let _ = self.input.disconnect();
     }
 }
 
 enum Phase {
-    Loading(LoadId),
-    Decoding(PendingSound),
-    Ready(Sound),
+    Live(Stream),
     Done(MediaResult),
 }
 
@@ -179,190 +211,218 @@ struct Track {
     request: AudioRequest,
     phase: Phase,
     queue: VecDeque<AudioQueueItem>,
-    voice: Option<Voice>,
+    volume: GainNode,
+    duck: GainNode,
+    pan: StereoPannerNode,
     committed: bool,
     started: bool,
     paused: bool,
-    duck: f64,
     fade_out: Option<Duration>,
 }
 
-impl Track {
-    fn end(&self, buffer: &AudioBuffer) -> f64 {
-        let mut end = buffer.duration();
-        if let Some(limit) = self.request.end_position {
-            end = end.min(limit.as_secs_f64());
-        }
-        if let Some(limit) = self.request.loop_region.and_then(|region| region.end) {
-            end = end.min(limit.as_secs_f64());
-        }
-        end
+impl Drop for Track {
+    fn drop(&mut self) {
+        let _ = self.volume.disconnect();
+        let _ = self.duck.disconnect();
+        let _ = self.pan.disconnect();
     }
+}
 
-    fn start(&mut self, mixer: &Mixer, buffer: &AudioBuffer, end: f64) -> Result<(), String> {
-        let context = &mixer.context;
-        let source = context.create_buffer_source().map_err(js_error)?;
-        let volume = context.create_gain().map_err(js_error)?;
-        let pan = context.create_stereo_panner().map_err(js_error)?;
-        let duck = context.create_gain().map_err(js_error)?;
-        let now = context.current_time();
-        let request = &mut self.request;
-        source.set_buffer(Some(buffer));
-        let offset = request.start_position.as_secs_f64();
-        let rate = request.rate;
-        source.playback_rate().set_value(rate.value as f32);
-        ramp(&source.playback_rate(), now, rate.target, rate.remaining)?;
-        pan.pan().set_value(request.pan as f32);
-        duck.gain().set_value(self.duck as f32);
+impl Track {
+    fn new(
+        mixer: &Mixer,
+        get: &Function,
+        play: &Function,
+        request: AudioRequest,
+        paused: bool,
+    ) -> Result<Self, String> {
+        let volume = mixer.context.create_gain().map_err(js_error)?;
+        let duck = mixer.context.create_gain().map_err(js_error)?;
+        let pan = mixer.context.create_stereo_panner().map_err(js_error)?;
+        let stream = Stream::new(mixer, get, play, &request, &volume)?;
         volume.gain().set_value(0.);
-        ramp(&volume.gain(), now, request.volume, request.fade_in)?;
-        if let Some(duration) = self.fade_out {
-            ramp(&volume.gain(), now, 0., duration)?;
-        }
-        source.connect_with_audio_node(&volume).map_err(js_error)?;
+        pan.pan().set_value(request.pan as f32);
         volume.connect_with_audio_node(&duck).map_err(js_error)?;
         duck.connect_with_audio_node(&pan).map_err(js_error)?;
         pan.connect_with_audio_node(&mixer.buses[request.group as usize])
             .map_err(js_error)?;
-        if let Some(region) = request.loop_region
-            && self.queue.is_empty()
-        {
-            source.set_loop(true);
-            source.set_loop_start(region.start.as_secs_f64());
-            source.set_loop_end(end);
-            source
-                .start_with_when_and_grain_offset(now, offset)
-                .map_err(js_error)?;
-        } else {
-            source
-                .start_with_when_and_grain_offset_and_grain_duration(now, offset, end - offset)
-                .map_err(js_error)?;
-        }
-        request.fade_in = Duration::ZERO;
-        self.voice = Some(Voice {
-            source,
+        Ok(Self {
+            request,
+            phase: Phase::Live(stream),
+            queue: VecDeque::new(),
             volume,
-            pan,
             duck,
-            clock: now,
-        });
-        Ok(())
+            pan,
+            committed: false,
+            started: false,
+            paused,
+            fade_out: None,
+        })
     }
 
-    // Integrate the same linear rate ramp as the Web Audio node. A suspended
-    // context freezes its currentTime, so hidden tabs don't skip story audio.
+    fn position(&self) -> Duration {
+        if let Phase::Live(stream) = &self.phase
+            && stream.clock.is_some()
+            && !stream.element.seeking()
+            && stream.element.ready_state() >= HtmlMediaElement::HAVE_METADATA
+            && let Ok(position) = Duration::try_from_secs_f64(stream.element.current_time())
+        {
+            return position;
+        }
+        self.request.start_position
+    }
+
+    // Content time comes from the element. In particular, a stalled download
+    // must not advance the saved position or consume the speed transition.
     fn observe(&mut self, now: f64) {
-        let Some(voice) = &mut self.voice else { return };
-        let elapsed = (now - voice.clock).max(0.);
-        voice.clock = now;
-        let rate = &mut self.request.rate;
-        let transition = rate.remaining.as_secs_f64();
-        let changing = elapsed.min(transition);
-        let previous = rate.value;
-        if transition > 0. {
-            rate.value += (rate.target - previous) * (changing / transition);
-            rate.remaining = Duration::from_secs_f64(transition - changing);
-            if rate.remaining.is_zero() {
-                rate.value = rate.target;
-            }
-        }
-        let advance = (previous + rate.value) * 0.5 * changing + rate.value * (elapsed - changing);
-        self.request.start_position += Duration::from_secs_f64(advance);
+        self.request.start_position = self.position();
+        let Phase::Live(stream) = &mut self.phase else {
+            return;
+        };
+        let Some(clock) = &mut stream.clock else {
+            return;
+        };
+        let elapsed = Duration::from_secs_f64((now - *clock).max(0.));
+        *clock = now;
         if let Some(fade) = &mut self.fade_out {
-            *fade = fade.saturating_sub(Duration::from_secs_f64(elapsed));
+            *fade = fade.saturating_sub(elapsed);
+        }
+        let rate = &mut self.request.rate;
+        if rate.remaining.is_zero()
+            || stream.element.paused()
+            || stream.element.seeking()
+            || stream.element.ready_state() < HtmlMediaElement::HAVE_FUTURE_DATA
+        {
+            return;
+        }
+        if elapsed >= rate.remaining {
+            rate.value = rate.target;
+            rate.remaining = Duration::ZERO;
+        } else {
+            rate.value +=
+                (rate.target - rate.value) * (elapsed.as_secs_f64() / rate.remaining.as_secs_f64());
+            rate.remaining -= elapsed;
+        }
+        stream.element.set_playback_rate(rate.value);
+    }
+
+    fn maintain(&mut self, mixer: &Mixer, get: &Function, play: &Function, suspended: bool) {
+        if let Err(error) = self.update(mixer, get, play, suspended) {
+            self.finish(MediaResult::Failed(format!(
+                "{}: {error}",
+                self.request.source
+            )));
         }
     }
 
-    fn maintain(
+    fn update(
         &mut self,
-        assets: &Assets,
-        decoder: &Rc<Decoder>,
         mixer: &Mixer,
+        get: &Function,
+        play: &Function,
         suspended: bool,
     ) -> Result<(), String> {
         if !self.committed {
             return Ok(());
         }
-        let context = &mixer.context;
-        match &self.phase {
-            Phase::Loading(id) => {
-                if decoder.busy.get() {
-                    return Ok(());
-                }
-                if let Some((_, bytes)) = assets.poll_bytes(*id)? {
-                    self.phase = Phase::Decoding(decoder.start(context, bytes.as_slice())?);
-                }
-                return Ok(());
-            }
-            Phase::Decoding(pending) => {
-                let Some(sound) = pending.borrow_mut().take() else {
-                    return Ok(());
-                };
-                self.phase = Phase::Ready(sound?);
-            }
-            Phase::Done(_) => return Ok(()),
-            Phase::Ready(_) => {}
+        let Phase::Live(stream) = &self.phase else {
+            return Ok(());
+        };
+        if let Some(error) = element_error(&stream.element) {
+            return Err(error);
         }
-        if suspended || self.paused || context.state() != AudioContextState::Running {
+        if suspended || self.paused || mixer.context.state() != AudioContextState::Running {
             return Ok(());
         }
-        self.observe(context.current_time());
+
+        let now = mixer.context.current_time();
+        self.observe(now);
         if self.fade_out == Some(Duration::ZERO) {
-            self.finish(assets, MediaResult::Stopped);
+            self.finish(MediaResult::Stopped);
             return Ok(());
         }
-        let Phase::Ready(sound) = &self.phase else {
+
+        let Phase::Live(stream) = &mut self.phase else {
             unreachable!()
         };
-        let end = self.end(&sound.buffer);
-        let position = self.request.start_position.as_secs_f64();
+        let element = &stream.element;
+        let mut end = self.request.end_position.unwrap_or(Duration::MAX);
+        if let Some(limit) = self.request.loop_region.and_then(|region| region.end) {
+            end = end.min(limit);
+        }
+        // Duration can be NaN before metadata arrives or infinite until EOF.
+        if let Ok(duration) = Duration::try_from_secs_f64(element.duration()) {
+            end = end.min(duration);
+        }
+        let position = self.request.start_position;
+        let ended = element.ended() && !element.seeking();
+        if ended {
+            end = end.min(position);
+        }
         if let Some(region) = self.request.loop_region
             && self.queue.is_empty()
         {
-            let start = region.start.as_secs_f64();
-            if start >= end {
+            if region.start >= end {
                 return Err("Audio loop starts beyond the end of the sound".into());
             }
             if position >= end {
-                self.request.start_position =
-                    Duration::from_secs_f64(start + (position - end) % (end - start));
+                let length = (end - region.start).as_secs_f64();
+                let overshoot = (position - end).as_secs_f64() % length;
+                self.request.start_position = region.start + Duration::from_secs_f64(overshoot);
+                element.set_current_time(self.request.start_position.as_secs_f64());
+                if ended {
+                    stream.clock = None;
+                }
             }
         } else if position >= end {
-            self.request.start_position = Duration::from_secs_f64(end);
-            self.voice = None;
-            if let Some(next) = self.queue.pop_front() {
-                self.request.source = next.source;
-                self.request.start_position = next.start_position;
-                self.request.end_position = next.end_position;
-                self.request.loop_region = next.loop_region;
-                self.phase = Phase::Loading(assets.request(&self.request.source, AssetKind::Bytes));
-            } else {
-                self.finish(assets, MediaResult::Completed);
-            }
-            return Ok(());
+            self.request.start_position = end;
+            let Some(next) = self.queue.pop_front() else {
+                self.finish(MediaResult::Completed);
+                return Ok(());
+            };
+            self.request.source = next.source;
+            self.request.start_position = next.start_position;
+            self.request.end_position = next.end_position;
+            self.request.loop_region = next.loop_region;
+            *stream = Stream::new(mixer, get, play, &self.request, &self.volume)?;
         }
-        if self.voice.is_none() {
-            let buffer = sound.buffer.clone();
-            self.start(mixer, &buffer, end)?;
-            self.started = true;
+
+        if stream.clock.is_none() {
+            // Delegate whole-file loops to the browser. A queued successor must
+            // leave the loop at its next boundary, including for native loops.
+            let whole = self
+                .request
+                .loop_region
+                .is_some_and(|region| region.start.is_zero() && region.end.is_none())
+                && self.request.end_position.is_none();
+            stream.element.set_loop(whole && self.queue.is_empty());
+            play_element(&stream.play, &stream.element, Some(true))?;
+            stream.clock = Some(now);
+            if !self.started {
+                ramp(
+                    &self.volume.gain(),
+                    now,
+                    self.request.volume,
+                    self.request.fade_in,
+                )?;
+                self.request.fade_in = Duration::ZERO;
+                self.started = true;
+            }
         }
         Ok(())
     }
 
-    fn finish(&mut self, assets: &Assets, result: MediaResult) {
-        if let Phase::Loading(id) = self.phase {
-            assets.cancel(id);
-        }
-        self.voice = None;
-        self.queue.clear();
+    fn finish(&mut self, result: MediaResult) {
         self.phase = Phase::Done(result);
+        self.queue.clear();
     }
 }
 
 struct BrowserAudio {
-    assets: Assets,
     context: Function,
-    decoder: Rc<Decoder>,
+    get_media_element: Function,
+    play_media: Function,
+    videos: Videos,
     mixer: Option<Mixer>,
     levels: [f64; MASTER + 1],
     tracks: BTreeMap<MediaId, Track>,
@@ -371,55 +431,83 @@ struct BrowserAudio {
     closed: bool,
 }
 
-impl MediaBackend for BrowserAudio {
-    fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String> {
-        if self.closed || self.tracks.len() >= MAX_TRACKS {
-            return Err("Web audio is closed or all 32 tracks are in use".into());
-        }
-        if !request.rate.is_valid()
-            || !(-1.0..=1.).contains(&request.pan)
-            || !request.volume.is_finite()
-            || request.volume < 0.
-        {
-            return Err("Invalid audio rate, pan or volume".into());
+impl BrowserAudio {
+    fn allocate_id(&mut self) -> Result<MediaId, String> {
+        if self.closed {
+            return Err("Web media is closed".into());
         }
         if self.mixer.is_none() {
             self.mixer = Some(Mixer::new(&self.context, &self.levels).map_err(js_error)?);
         }
         self.next_id += 1;
-        let id = MediaId(self.next_id);
-        let load = self.assets.request(&request.source, AssetKind::Bytes);
-        self.tracks.insert(
-            id,
-            Track {
-                request,
-                phase: Phase::Loading(load),
-                queue: VecDeque::new(),
-                committed: false,
-                started: false,
-                paused,
-                duck: 1.,
-                fade_out: None,
-                voice: None,
-            },
-        );
+        Ok(MediaId(self.next_id))
+    }
+}
+
+impl MediaBackend for BrowserAudio {
+    fn play_audio(&mut self, request: AudioRequest, paused: bool) -> Result<MediaId, String> {
+        if self.tracks.len() >= MAX_TRACKS {
+            return Err("All 32 Web audio tracks are in use".into());
+        }
+        if !request.rate.is_valid()
+            || !(-1.0..=1.).contains(&request.pan)
+            || !(0.0..=f64::from(f32::MAX)).contains(&request.volume)
+        {
+            return Err("Invalid audio rate, pan or volume".into());
+        }
+        let id = self.allocate_id()?;
+        let track = Track::new(
+            self.mixer.as_ref().unwrap(),
+            &self.get_media_element,
+            &self.play_media,
+            request,
+            paused,
+        )?;
+        self.tracks.insert(id, track);
         Ok(id)
+    }
+
+    fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
+        let id = self.allocate_id()?;
+        self.videos
+            .play(id, request, paused, self.mixer.as_ref().unwrap())?;
+        Ok(id)
+    }
+
+    fn restore_video(&mut self, state: VideoPlaybackState) -> Result<MediaId, String> {
+        let id = self.allocate_id()?;
+        self.videos
+            .restore(id, state, self.mixer.as_ref().unwrap())?;
+        Ok(id)
+    }
+
+    fn take_video_frame(&mut self, id: MediaId) -> Option<ResourceLease> {
+        self.videos.take_video_frame(id)
     }
 
     fn commit_audio(&mut self, id: MediaId) {
         if let Some(track) = self.tracks.get_mut(&id) {
             track.committed = true;
+            // Start short effects in the initiating turn without waiting for a frame.
+            track.maintain(
+                self.mixer.as_ref().unwrap(),
+                &self.get_media_element,
+                &self.play_media,
+                self.suspended,
+            );
         }
     }
 
     fn queue_audio(&mut self, id: MediaId, item: AudioQueueItem) -> Result<(), String> {
         let track = self.tracks.get_mut(&id).ok_or("Missing audio track")?;
-        if matches!(track.phase, Phase::Done(_)) || track.queue.len() >= MAX_QUEUE {
-            return Err("Audio track has ended or its queue is full".into());
+        let Phase::Live(stream) = &track.phase else {
+            return Err("Audio track has ended".into());
+        };
+        if track.queue.len() >= MAX_QUEUE {
+            return Err("Audio queue is full".into());
         }
-        // Rebuild a looping source as a finite node at its current position.
         if track.queue.is_empty() && track.request.loop_region.is_some() {
-            track.voice = None;
+            stream.element.set_loop(false);
         }
         track.queue.push_back(item);
         Ok(())
@@ -433,59 +521,70 @@ impl MediaBackend for BrowserAudio {
     }
 
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String> {
+        if self.videos.contains(id) {
+            return self.videos.snapshot(id);
+        }
         let track = self.tracks.get(&id).ok_or("Missing audio track")?;
+        let mut request = track.request.clone();
+        request.start_position = track.position();
         Ok(MediaPlayback::Audio(AudioPlayback {
-            request: track.request.clone(),
+            request,
             queue: track.queue.iter().cloned().collect(),
             paused: track.paused,
             result: match &track.phase {
                 Phase::Done(result) => Some(result.clone()),
-                _ => None,
+                Phase::Live(_) => None,
             },
         }))
     }
 
     fn position(&self, id: MediaId) -> Option<Duration> {
-        Some(self.tracks.get(&id)?.request.start_position)
+        self.tracks
+            .get(&id)
+            .map(Track::position)
+            .or_else(|| self.videos.position(id))
     }
 
     fn command(&mut self, id: MediaId, command: MediaCommand) -> Result<(), String> {
+        if self.videos.contains(id) {
+            return self.videos.command(id, command);
+        }
         let Some(track) = self.tracks.get_mut(&id) else {
             return Ok(());
         };
-        if matches!(track.phase, Phase::Done(_)) {
-            return Ok(());
-        }
         let now = self.mixer.as_ref().unwrap().context.current_time();
         track.observe(now);
+        let Phase::Live(stream) = &mut track.phase else {
+            return Ok(());
+        };
         match command {
             MediaCommand::Seek(position) => {
-                track.voice = None;
+                let ended = stream.element.ended();
+                stream.element.set_current_time(position.as_secs_f64());
+                if ended {
+                    stream.clock = None;
+                }
                 track.request.start_position = position;
             }
-            MediaCommand::Stop => track.finish(&self.assets, MediaResult::Stopped),
+            MediaCommand::Stop => track.finish(MediaResult::Stopped),
             MediaCommand::Pause => {
+                stream.pause()?;
                 track.paused = true;
-                track.voice = None;
             }
             MediaCommand::Resume => track.paused = false,
             MediaCommand::Finish => return Err("finish is only available for video".into()),
             MediaCommand::Volume { value, duration } => {
-                if !value.is_finite() || value < 0. {
+                if !(0.0..=f64::from(f32::MAX)).contains(&value) {
                     return Err("Invalid audio volume".into());
                 }
-                if let Some(voice) = &track.voice {
-                    ramp(&voice.volume.gain(), now, value, duration)?;
-                }
+                ramp(&track.volume.gain(), now, value, duration)?;
                 track.request.volume = value;
             }
             MediaCommand::Pan { value, duration } => {
                 if !(-1.0..=1.).contains(&value) {
                     return Err("Invalid audio pan".into());
                 }
-                if let Some(voice) = &track.voice {
-                    ramp(&voice.pan.pan(), now, value, duration)?;
-                }
+                ramp(&track.pan.pan(), now, value, duration)?;
                 track.request.pan = value;
             }
             MediaCommand::Rate { value, duration } => {
@@ -493,19 +592,15 @@ impl MediaBackend for BrowserAudio {
                 if !rate.is_valid() {
                     return Err("Invalid audio rate".into());
                 }
-                if let Some(voice) = &track.voice {
-                    ramp(&voice.source.playback_rate(), now, value, duration)?;
-                }
+                stream.element.set_playback_rate(rate.value);
                 track.request.rate = rate;
             }
             MediaCommand::FadeOut(duration) => {
-                if let Some(voice) = &track.voice
-                    && !duration.is_zero()
-                {
-                    ramp(&voice.volume.gain(), now, 0., duration)?;
+                if stream.clock.is_some() && !duration.is_zero() {
+                    ramp(&track.volume.gain(), now, 0., duration)?;
                     track.fade_out = Some(duration);
                 } else {
-                    track.finish(&self.assets, MediaResult::Stopped);
+                    track.finish(MediaResult::Stopped);
                 }
             }
         }
@@ -518,7 +613,7 @@ impl MediaBackend for BrowserAudio {
         value: f64,
         duration: Duration,
     ) -> Result<(), String> {
-        if !value.is_finite() || value < 0. {
+        if !(0.0..=f64::from(f32::MAX)).contains(&value) {
             return Err("Invalid audio group volume".into());
         }
         let bus = group.map_or(MASTER, |group| group as usize);
@@ -539,32 +634,34 @@ impl MediaBackend for BrowserAudio {
     }
 
     fn duck_audio(&mut self, id: MediaId, gain: f64, duration: Duration) -> Result<(), String> {
-        let track = self.tracks.get_mut(&id).ok_or("Missing audio track")?;
-        if let Some(voice) = &track.voice {
-            let now = self.mixer.as_ref().unwrap().context.current_time();
-            ramp(&voice.duck.gain(), now, gain, duration)?;
-        }
-        track.duck = gain;
-        Ok(())
+        let track = self.tracks.get(&id).ok_or("Missing audio track")?;
+        let now = self.mixer.as_ref().unwrap().context.current_time();
+        ramp(&track.duck.gain(), now, gain, duration)
     }
 
     fn cancel(&mut self, id: MediaId) {
-        if let Some(mut track) = self.tracks.remove(&id) {
-            track.finish(&self.assets, MediaResult::Cancelled);
+        if self.tracks.remove(&id).is_none() {
+            self.videos.cancel(id);
         }
     }
 
     fn maintain(&mut self, _: Duration) {
         let Some(mixer) = &self.mixer else { return };
+        self.videos.maintain();
         for track in self.tracks.values_mut() {
-            if let Err(error) = track.maintain(&self.assets, &self.decoder, mixer, self.suspended) {
-                let message = format!("{}: {error}", track.request.source);
-                track.finish(&self.assets, MediaResult::Failed(message));
-            }
+            track.maintain(
+                mixer,
+                &self.get_media_element,
+                &self.play_media,
+                self.suspended,
+            );
         }
     }
 
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
+        if self.videos.contains(id) {
+            return self.videos.take_result(id);
+        }
         let track = self.tracks.get(&id)?;
         let Phase::Done(result) = &track.phase else {
             return None;
@@ -578,29 +675,39 @@ impl MediaBackend for BrowserAudio {
     }
 
     fn poll_after(&self) -> Option<Duration> {
-        (!self.tracks.is_empty()).then_some(Duration::from_millis(16))
+        let video = self.videos.poll_after();
+        if self.tracks.is_empty() {
+            return video;
+        }
+        let audio = Duration::from_millis(16);
+        Some(video.map_or(audio, |duration| duration.min(audio)))
     }
 
     fn suspend(&mut self) {
         self.suspended = true;
+        self.videos.suspend();
         if let Some(mixer) = &self.mixer {
             let now = mixer.context.current_time();
             for track in self.tracks.values_mut() {
                 track.observe(now);
-                track.voice = None;
+                if let Phase::Live(stream) = &mut track.phase
+                    && let Err(error) = stream.pause()
+                {
+                    track.finish(MediaResult::Failed(error));
+                }
             }
         }
     }
 
     fn resume(&mut self) {
         self.suspended = false;
+        self.videos.resume();
     }
 
     fn close(&mut self) {
         self.closed = true;
-        for (_, mut track) in std::mem::take(&mut self.tracks) {
-            track.finish(&self.assets, MediaResult::Cancelled);
-        }
+        self.tracks.clear();
+        self.videos.close();
         if let Some(mixer) = self.mixer.take() {
             for bus in mixer.buses {
                 let _ = bus.disconnect();
