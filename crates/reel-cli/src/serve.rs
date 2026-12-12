@@ -121,7 +121,7 @@ fn respond(stream: &mut TcpStream, root: &Path, hosts: &[String; 2]) -> io::Resu
 fn byte_range(value: &str, total: u64) -> Option<(u64, u64)> {
     let last = total.checked_sub(1)?;
     let (unit, range) = value.split_once('=')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
+    if !unit.eq_ignore_ascii_case("bytes") || range.contains('+') {
         return None;
     }
     let (first, end) = range.split_once('-')?;
@@ -206,7 +206,10 @@ fn content_type(path: &str) -> Option<&'static str> {
         WEB_MANIFEST => Some("application/json"),
         _ if path.starts_with("media/") => {
             let (hash, extension) = path.strip_prefix("media/")?.split_once('.')?;
-            valid_hash(hash).then(|| web_media_type(extension))?
+            if !valid_hash(hash) {
+                return None;
+            }
+            web_media_type(extension)
         }
         "game.asb" | "game.rtp" | "resources.rpk" => Some(BINARY),
         _ if path.starts_with("resources-") => {
@@ -237,4 +240,52 @@ fn open(root: &Path, path: &str) -> io::Result<File> {
         return Err(io::ErrorKind::NotFound.into());
     }
     File::open(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_reads_address_exact_bytes_without_falling_back_to_a_full_volume() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("resources.rpk"), b"0123456789").unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let hosts = [address.to_string(), format!("localhost:{}", address.port())];
+        let get = |range: &str| {
+            let mut client = TcpStream::connect(address).unwrap();
+            write!(
+                client,
+                "GET /resources.rpk?v=1 HTTP/1.1\r\nHost: {address}\r\nRange: bytes={range}\r\n\r\n"
+            )
+            .unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            respond(&mut server, &root, &hosts).unwrap();
+            drop(server);
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        };
+        for (range, expected, body) in [
+            ("2-4", "2-4", "234"),
+            ("7-", "7-9", "789"),
+            ("-2", "8-9", "89"),
+            ("9-20", "9-9", "9"),
+        ] {
+            let response = get(range);
+            let (headers, data) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 206 "));
+            assert!(headers.contains(&format!("Content-Range: bytes {expected}/10")));
+            assert!(headers.contains(&format!("Content-Length: {}", body.len())));
+            assert_eq!(data, body);
+        }
+        for invalid in ["10-", "9-3", "-0", "1-2,4-5", "+1-2"] {
+            let response = get(invalid);
+            assert!(response.starts_with("HTTP/1.1 416 "));
+            assert!(response.contains("Content-Range: bytes */10"));
+            assert!(response.ends_with("\r\n\r\n"));
+        }
+    }
 }
