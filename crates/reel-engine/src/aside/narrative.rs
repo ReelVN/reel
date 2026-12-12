@@ -892,6 +892,7 @@ impl Narrative {
                     saved.advance_requested = line.advance_requested;
                     saved.timing = line.timing.clone();
                     if update_text {
+                        saved.previously_read = line.previously_read;
                         saved.content = line.content.clone();
                         saved.grapheme_boundaries = line.grapheme_boundaries.clone();
                     }
