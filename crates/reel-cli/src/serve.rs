@@ -1,7 +1,8 @@
 //! Loopback preview for compiled Web exports. Never expose the project tree.
+use reel_package::distribution::{WEB_MANIFEST, web_media_type};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     thread,
@@ -70,26 +71,71 @@ fn respond(stream: &mut TcpStream, root: &Path, hosts: &[String; 2]) -> io::Resu
             return error(stream, "400 Bad Request");
         }
     }
-    let (path, head) = match request(&headers, hosts) {
+    let (path, head, range) = match request(&headers, hosts) {
         Ok(request) => request,
         Err(status) => return error(stream, status),
     };
     let Some(mime) = content_type(path) else {
         return error(stream, "404 Not Found");
     };
-    let Ok(file) = open(root, path) else {
+    let Ok(mut file) = open(root, path) else {
         return error(stream, "404 Not Found");
     };
-    let length = file.metadata()?.len();
+    let total = file.metadata()?.len();
+    let length = if let Some(value) = range {
+        let Some((start, end)) = byte_range(value, total) else {
+            return write!(
+                stream,
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        };
+        file.seek(SeekFrom::Start(start))?;
+        write!(
+            stream,
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\n"
+        )?;
+        end - start + 1
+    } else {
+        write!(stream, "HTTP/1.1 200 OK\r\n")?;
+        total
+    };
+    let cache = if path.starts_with("media/") || path.starts_with("player-") {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\n\
-        Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        "Content-Type: {mime}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\n\
+        Cache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     )?;
     if !head {
         io::copy(&mut file.take(length), stream)?;
     }
     Ok(())
+}
+
+// The asset loader requests closed intervals. Browser media decoders can also
+// request the tail or everything from a seek position to the end of the file.
+fn byte_range(value: &str, total: u64) -> Option<(u64, u64)> {
+    let last = total.checked_sub(1)?;
+    let (unit, range) = value.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (first, end) = range.split_once('-')?;
+    if first.is_empty() {
+        let length = end.parse::<u64>().ok()?;
+        return (length > 0).then_some((total.saturating_sub(length), last));
+    }
+    let first = first.parse::<u64>().ok()?;
+    let end = if end.is_empty() {
+        last
+    } else {
+        end.parse::<u64>().ok()?.min(last)
+    };
+    (first <= end).then_some((first, end))
 }
 
 fn error(stream: &mut TcpStream, status: &str) -> io::Result<()> {
@@ -100,7 +146,10 @@ fn error(stream: &mut TcpStream, status: &str) -> io::Result<()> {
     )
 }
 
-fn request<'a>(headers: &'a str, hosts: &[String; 2]) -> Result<(&'a str, bool), &'static str> {
+fn request<'a>(
+    headers: &'a str,
+    hosts: &[String; 2],
+) -> Result<(&'a str, bool, Option<&'a str>), &'static str> {
     const BAD_REQUEST: &str = "400 Bad Request";
     let mut lines = headers.lines();
     let mut words = lines.next().ok_or(BAD_REQUEST)?.split_ascii_whitespace();
@@ -110,8 +159,15 @@ fn request<'a>(headers: &'a str, hosts: &[String; 2]) -> Result<(&'a str, bool),
         return Err(BAD_REQUEST);
     }
     let mut host = None;
+    let mut range = None;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (key, value) = line.split_once(':').ok_or(BAD_REQUEST)?;
+        if method == "GET"
+            && key.eq_ignore_ascii_case("range")
+            && range.replace(value.trim()).is_some()
+        {
+            return Err(BAD_REQUEST);
+        }
         if key.eq_ignore_ascii_case("host") && host.replace(value.trim()).is_some() {
             return Err(BAD_REQUEST);
         }
@@ -137,6 +193,7 @@ fn request<'a>(headers: &'a str, hosts: &[String; 2]) -> Result<(&'a str, bool),
     Ok((
         if path.is_empty() { "index.html" } else { path },
         method == "HEAD",
+        range,
     ))
 }
 
@@ -146,6 +203,11 @@ fn content_type(path: &str) -> Option<&'static str> {
     const BINARY: &str = "application/octet-stream";
     match path {
         "index.html" => Some("text/html; charset=utf-8"),
+        WEB_MANIFEST => Some("application/json"),
+        _ if path.starts_with("media/") => {
+            let (hash, extension) = path.strip_prefix("media/")?.split_once('.')?;
+            valid_hash(hash).then(|| web_media_type(extension))?
+        }
         "game.asb" | "game.rtp" | "resources.rpk" => Some(BINARY),
         _ if path.starts_with("resources-") => {
             let number = path.strip_prefix("resources-")?.strip_suffix(".rpk")?;
@@ -153,7 +215,7 @@ fn content_type(path: &str) -> Option<&'static str> {
         }
         _ => {
             let (hash, file) = path.strip_prefix("player-")?.split_once('/')?;
-            if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if !valid_hash(hash) {
                 return None;
             }
             match file {
@@ -163,6 +225,10 @@ fn content_type(path: &str) -> Option<&'static str> {
             }
         }
     }
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn open(root: &Path, path: &str) -> io::Result<File> {
