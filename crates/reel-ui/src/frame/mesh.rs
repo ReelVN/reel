@@ -44,7 +44,7 @@ impl ImageWarp {
         std::mem::size_of_val(self.offsets.as_ref()) + 2 * size_of::<usize>()
     }
 
-    fn vertices(&self, bounds: Rect) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+    fn vertices(&self, bounds: Rect) -> impl DoubleEndedIterator<Item = ([f32; 2], [f32; 2])> + '_ {
         let stride = usize::from(self.columns) + 1;
         let width = bounds.width() as f32;
         let height = bounds.height() as f32;
@@ -130,7 +130,7 @@ impl FrameMesh {
 
     /// Row-major pairs of source and displaced local positions. The brush
     /// transform applies to the former and the image transform to the latter.
-    pub fn vertices(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+    pub fn vertices(&self) -> impl DoubleEndedIterator<Item = ([f32; 2], [f32; 2])> + '_ {
         self.warp.vertices(self.bounds)
     }
 

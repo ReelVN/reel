@@ -62,6 +62,12 @@ pub trait MediaBackend {
     }
     fn snapshot(&self, id: MediaId) -> Result<MediaPlayback, String>;
     fn position(&self, id: MediaId) -> Option<Duration>;
+    /// Latest audio block's absolute peak in 0..1, after per-playback processing
+    /// and before bus gain. Return zero for inactive or unsupported transports.
+    /// This read never advances playback, requests frames or allocates.
+    fn level(&self, _id: MediaId) -> f32 {
+        0.
+    }
     fn command(&mut self, id: MediaId, command: MediaCommand) -> Result<(), String>;
     fn take_video_frame(&mut self, _id: MediaId) -> Option<ResourceLease> {
         None

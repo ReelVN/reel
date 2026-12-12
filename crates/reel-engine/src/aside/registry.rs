@@ -793,6 +793,12 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             Effects::ALLOCATE,
         ),
         (
+            "level",
+            vec![parameter("activity", None)],
+            BuiltinType::Float,
+            Effects::HOST,
+        ),
+        (
             "seek",
             vec![parameter("activity", None), parameter("seconds", None)],
             BuiltinType::Null,
@@ -929,6 +935,27 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
                 parameter("easing", Some(bc::Const::Utf8("linear".into()))),
                 parameter("from", Some(bc::Const::Null)),
+            ],
+            false,
+        ),
+        (
+            "blend_pose",
+            vec![
+                parameter("target", None),
+                parameter("base", None),
+                parameter("layer", None),
+                parameter("weight", None),
+                parameter("additive", Some(bc::Const::Bool(false))),
+            ],
+            false,
+        ),
+        (
+            "spring",
+            vec![
+                parameter("target", None),
+                parameter("follow", None),
+                parameter("frequency", Some(bc::Const::FloatBits(3.0_f64.to_bits()))),
+                parameter("damping", Some(bc::Const::FloatBits(0.65_f64.to_bits()))),
             ],
             false,
         ),

@@ -71,6 +71,12 @@ aside_host::native_documentation! {
         /// The read participates in reactive dependency tracking. Terminal activities
         /// retain their final position; this does not wait for playback or a new frame.
         "reel::playback::position";
+        /// Sample the latest audio block's absolute peak across channels in 0..1.
+        /// Includes playback volume, ducking, fades and pan, before group and master gain.
+        /// Returns zero before output, while paused or suspended, after playback ends,
+        /// for video or on backends without metering. Read explicitly from an ordinary
+        /// task. The sample has no reactive dependency and never schedules a frame.
+        "reel::playback::level";
         /// Await a media activity or position cue. Ordinary `await activity` uses this
         /// same binding. Playback yields "Completed" or "Stopped"; cues yield a bool.
         /// Repeated awaits preserve the result. Playback and position cues propagate
@@ -92,12 +98,9 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     let audio_type = named("reel::types::AudioPlayback");
     api.refine("reel::audio::play", audio_type.clone(), &[]);
     api.refine("reel::video::play", playback_type.clone(), &[]);
-    api.refine(
-        "reel::playback::position",
-        TypeHint::Float,
-        &[("activity", playback_type.clone())],
-    );
     for (method, result) in [
+        ("position", TypeHint::Float),
+        ("level", TypeHint::Float),
         ("seek", TypeHint::Null),
         ("at", named("reel::types::MediaCue")),
         ("started", named("reel::types::MediaCue")),
@@ -105,17 +108,17 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
         api.refine(
             &format!("reel::playback::{method}"),
             result,
-            &if method == "started" {
-                vec![("activity", playback_type.clone())]
-            } else {
+            &if matches!(method, "seek" | "at") {
                 vec![("activity", playback_type.clone()), ("seconds", number())]
+            } else {
+                vec![("activity", playback_type.clone())]
             },
         );
     }
     let mut playback = NamedType::new(
         "reel::types::Playback",
         "An awaitable audio or video playback with controls for its content timeline.",
-        ["position", "seek", "at", "started"]
+        ["position", "level", "seek", "at", "started"]
             .into_iter()
             .map(|method| {
                 Member::method(

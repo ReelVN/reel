@@ -752,6 +752,51 @@ fn loops_forward() {
 	);
 }
 
+#[test]
+fn level_tracks_the_processed_stereo_block_and_forgets_previous_peaks() {
+	let frames = [
+		Frame::new(0.2, -0.8),
+		Frame::new(-0.3, 0.1),
+		Frame::new(-0.5, 0.3),
+		Frame::ZERO,
+		Frame::from_mono(4.0),
+		Frame::ZERO,
+		Frame::ZERO,
+		Frame::ZERO,
+		Frame::ZERO,
+	];
+	let data = StaticSoundData {
+		sample_rate: 8,
+		frames: Arc::new(frames).into(),
+		settings: StaticSoundSettings::new().volume(-3.0),
+		slice: None,
+	};
+	let (mut sound, mut handle) = data.split();
+	let info = MockInfoBuilder::new().build();
+	let mut block = [Frame::ZERO; 2];
+	handle.set_ducking(
+		Decibels(-3.0),
+		Tween {
+			duration: Duration::ZERO,
+			..Default::default()
+		},
+	);
+	assert_eq!(handle.level(), 0.);
+	for _ in 0..4 {
+		sound.on_start_processing();
+		sound.process(&mut block, 0.125, &info);
+		// Ducking interpolates across the first block. Compare with actual PCM.
+		let expected = block
+			.iter()
+			.flat_map(|frame| [frame.left.abs(), frame.right.abs()])
+			.fold(0.0_f32, f32::max)
+			.min(1.);
+		let peak = handle.level();
+		assert_eq!(peak, expected);
+		assert_eq!(handle.level(), peak, "reads do not consume the peak");
+	}
+}
+
 /// Tests that the volume of a `StaticSound` can be adjusted.
 #[test]
 #[allow(clippy::float_cmp)]

@@ -177,6 +177,22 @@ impl<'a> PropertyRead<'a> {
             property = source;
         }
     }
+    // A service can publish a read-only output but a numeric mapping has no
+    // inverse write operation. The source walk has already checked for cycles.
+    pub(super) fn check_publication_path(
+        &self,
+        mut property: PropertyId,
+        source: PropertyId,
+    ) -> Result<(), HeapError> {
+        while !source.same(property) {
+            let (reference, _) = self.edge(property)?;
+            if self.heap.property_mapping(reference)?.is_some() {
+                return Err(HeapError::ReadOnly);
+            }
+            property = self.heap.property_ref(reference)?.0;
+        }
+        Ok(())
+    }
     /// Resolve candidate bindings and scalar writes, rejecting distinct values
     /// that would write the same final binding endpoint.
     pub fn read(&self, property: PropertyId) -> Result<Value, HeapError> {
@@ -208,7 +224,7 @@ impl<'a> PropertyRead<'a> {
         let Some(writes) = self.writes else {
             return self.heap.host_property(property);
         };
-        let (source, _) = self.source(property)?;
+        let (source, writable) = self.source(property)?;
         let mut result = None;
         for index in 0..writes.len() {
             let (target, value) = self.input(index)?;
@@ -219,7 +235,50 @@ impl<'a> PropertyRead<'a> {
                 result = Some(value);
             }
         }
-        result.map_or_else(|| self.heap.host_property(source), Ok)
+        let value = result.map_or_else(|| self.heap.host_property(source), Ok)?;
+        if writable || source.same(property) {
+            return Ok(value);
+        }
+        self.mapped_value(property, source, value)
+    }
+
+    // Resolve a new connection against the entire proposal. Apply the innermost
+    // mapping first so intermediate rounding and validation match later updates.
+    fn mapped_value(
+        &self,
+        mut property: PropertyId,
+        source: PropertyId,
+        mut value: Value,
+    ) -> Result<Value, HeapError> {
+        let mut outer = None;
+        let mut reservation = self.heap.usage.reserve(0)?;
+        let mut inner = Vec::new();
+        while !source.same(property) {
+            self.tick(4)?;
+            let (reference, _) = self.edge(property)?;
+            let (next, permission) = self.heap.property_ref(reference)?;
+            if !permission && self.heap.property_mapping(reference)?.is_some() {
+                if outer.is_none() {
+                    outer = Some(reference);
+                } else {
+                    if inner.len() == inner.capacity() {
+                        let old = inner.capacity();
+                        let new = (old * 2).max(4);
+                        reservation.resize(((new + old) * size_of::<Value>()) as u64)?;
+                        inner
+                            .try_reserve_exact(new - old)
+                            .map_err(|_| HeapError::AllocationFailure)?;
+                        reservation.resize((inner.capacity() * size_of::<Value>()) as u64)?;
+                    }
+                    inner.push(reference);
+                }
+            }
+            property = next;
+        }
+        for reference in inner.into_iter().rev().chain(outer) {
+            value = self.heap.map_property_value(reference, value)?;
+        }
+        Ok(value)
     }
     pub fn host_property(&self, property: PropertyId) -> Result<Value, HeapError> {
         self.read(property)
@@ -309,13 +368,17 @@ impl Heap {
         &mut self,
         property: PropertyId,
         value: Value,
-        rebound: bool,
+        proposal: Proposal,
     ) -> Result<(), HeapError> {
-        if let Some(index) = self.batch_position(property) {
+        let previous = self.batch_position(property);
+        if previous.is_some_and(|index| self.property_batch[index].rebound) {
+            return Ok(());
+        }
+        let value = proposal.resolve(self, property, value)?;
+        let rebound = proposal.rebound();
+        if let Some(index) = previous {
             let previous = &mut self.property_batch[index];
-            // A candidate connection replaces its old incoming edge. Traversing
-            // that stale subscriber edge must not overwrite the seeded value.
-            if !previous.value.same_bits(value) && !previous.rebound {
+            if !previous.value.same_bits(value) {
                 return Err(HeapError::PropertyConflict);
             }
             previous.rebound |= rebound;
@@ -393,7 +456,7 @@ impl Heap {
         }
         let weak = self.alloc_weakref(target.host)?;
         let position = self.sequence_len(list)?;
-        self.packed_pair_push(list, weak, Value::int(i64::from(target.field)))?;
+        self.packed_pair_push(list, weak, self.subscriber_field(target.field, reference)?)?;
         self.property_bindings.push(PreparedBinding {
             target,
             source,
@@ -496,9 +559,9 @@ impl Heap {
                     return Ok(false);
                 }
                 if !rebound {
-                    self.batch_push(source, value, false)?;
+                    self.batch_push(source, value, Proposal::Input { rebound: false })?;
                 }
-                self.batch_push(target, value, rebound)?;
+                self.batch_push(target, value, Proposal::Input { rebound })?;
             }
             let mut cursor = 0;
             while cursor < self.property_batch.len() {
@@ -516,11 +579,18 @@ impl Heap {
                     let field = self
                         .sequence_get(list, index + 1)?
                         .as_int()
-                        .ok_or(HeapError::TypeMismatch)? as u32;
+                        .ok_or(HeapError::TypeMismatch)?;
                     if let Some(host) = self.subscriber_target(weak)?
                         && self.property_fields(host).is_ok()
                     {
-                        self.batch_push(PropertyId { host, field }, source.value, false)?;
+                        self.batch_push(
+                            PropertyId {
+                                host,
+                                field: field as u32,
+                            },
+                            source.value,
+                            Proposal::Subscriber { field },
+                        )?;
                     }
                     if self.property_batch.len() > MAX_PROPERTIES {
                         return Ok(false);
@@ -669,14 +739,17 @@ impl Heap {
                     return Err(HeapError::ReadOnly);
                 }
                 self.check_derived_configuration_cycle(target, source, Some(writes))?;
-            } else if !writable && !publication {
-                return Err(HeapError::ReadOnly);
+            } else if !writable {
+                if !publication {
+                    return Err(HeapError::ReadOnly);
+                }
+                PropertyRead::proposed(self, writes).check_publication_path(target, source)?;
             }
             let value = PropertyRead::proposed(self, writes).read(target)?;
             if !rebound {
-                self.batch_push(source, value, false)?;
+                self.batch_push(source, value, Proposal::Input { rebound: false })?;
             }
-            self.batch_push(target, value, rebound)?;
+            self.batch_push(target, value, Proposal::Input { rebound })?;
         }
         let mut cursor = 0;
         while cursor < self.property_batch.len() {
@@ -689,11 +762,18 @@ impl Heap {
                 let field = self
                     .sequence_get(list, index + 1)?
                     .as_int()
-                    .ok_or(HeapError::TypeMismatch)? as u32;
+                    .ok_or(HeapError::TypeMismatch)?;
                 if let Some(host) = self.subscriber_target(weak)?
                     && self.property_fields(host).is_ok()
                 {
-                    self.batch_push(PropertyId { host, field }, source.value, false)?;
+                    self.batch_push(
+                        PropertyId {
+                            host,
+                            field: field as u32,
+                        },
+                        source.value,
+                        Proposal::Subscriber { field },
+                    )?;
                 }
                 index += 2;
             }

@@ -488,12 +488,14 @@ fn queue_restore(options: MediaOptions) {
             .all(|segment| matches!(segment.phase, Phase::Playing(_))),
         "initial batch is prepared before first PCM"
     );
+    assert_eq!(player.level(id), 0.);
     until(|| {
         output.render();
         player.maintain(Duration::ZERO);
-        player.entries[&id].item == 1
+        player.entries[&id].item == 1 && player.level(id) > 0.
     });
     player.command(id, MediaCommand::Pause).unwrap();
+    assert_eq!(player.level(id), 0.);
     for _ in 0..4 {
         output.render();
     }
@@ -529,6 +531,7 @@ fn queue_restore(options: MediaOptions) {
     });
     assert!(peak > 0.1);
     let done = restored.audio_snapshot(second).unwrap();
+    assert_eq!(restored.level(second), 0.);
     assert!(done.queue.is_empty());
     assert_eq!(done.request.loop_region, None);
     assert_eq!(done.request.start_position, ms(180));
@@ -822,6 +825,8 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
         if await tiny != "Completed" || tiny.position() != 0.1 { throw "quantized empty segment"; }
         let crossfade = audio.play("assets/chime.wav", group: "music", looping: true, fade_in: 0.01);
         let sound = audio.play("assets/chime.wav", group: "voice", end: 0.2, rate: 0.5);
+        let held: float = sound.level();
+        if held != 0 { throw "unstarted audio level"; }
         if audio.queue(sound, "assets/chime.wav", start: 0.03, end: 0.12) != null { throw "queue result"; }
         audio.queue(sound, "assets/chime.wav", start: 0.1, end: 0.18);
         sound.pause();
@@ -832,7 +837,11 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
         if audio.rate(sound, 2, duration: 0.02) != sound { throw "rate result"; }
         audio.pan(sound, 1, duration: 0.01);
         audio.volume(sound, 0.5, duration: 0.01);
+        if !(await sound.at(0.05)) { throw "missing audio cue"; }
+        let peak = sound.level();
+        if peak <= 0 || peak > 1 { throw "live audio level"; }
         if await sound != "Completed" || await sound != "Completed" { throw "completion"; }
+        if sound.level() != 0 { throw "completed audio level"; }
         if sound.position() != 0.18 { throw "queue end not retained"; }
         sound.seek(0);
         if await sound != "Completed" { throw "seek restarted completed activity"; }
@@ -865,6 +874,7 @@ fn author_audio_source_and_bytecode_share_real_decode_playback_waits_and_retirem
         let mut cancelled = false;
         try { await owned; } catch error { cancelled = true; }
         if !cancelled { throw "owner cancellation"; }
+        if owned.level() != 0 { throw "cancelled audio level"; }
         let mut failed = false;
         try { await audio.play("assets/not-present.wav"); } catch error { failed = true; }
         if !failed { throw "missing resource"; }
@@ -1004,7 +1014,23 @@ fn real_audio_controls_freeze_position_mute_loop_and_reclaim_on_output_failure()
         player.maintain(Duration::ZERO);
         output.render() > 0.1
     });
+    assert!(player.level(id) > 0.);
+    player
+        .group_volume(Some(AudioGroup::Effects), 0., Duration::ZERO)
+        .unwrap();
+    for _ in 0..4 {
+        output.render();
+    }
+    assert_eq!(output.render(), 0.);
+    assert!(
+        player.level(id) > 0.,
+        "bus mute must preserve the source level"
+    );
+    player
+        .group_volume(Some(AudioGroup::Effects), 1., Duration::ZERO)
+        .unwrap();
     player.command(id, MediaCommand::Pause).unwrap();
+    assert_eq!(player.level(id), 0.);
     // Flush the renderer's already-generated block; paused playback remains live.
     for _ in 0..4 {
         output.render();
@@ -1026,6 +1052,7 @@ fn real_audio_controls_freeze_position_mute_loop_and_reclaim_on_output_failure()
         output.render();
     }
     assert_eq!(output.render(), 0.);
+    assert_eq!(player.level(id), 0.);
     player
         .command(
             id,
@@ -1037,6 +1064,7 @@ fn real_audio_controls_freeze_position_mute_loop_and_reclaim_on_output_failure()
         .unwrap();
     until(|| output.render() > 0.1);
     player.suspend();
+    assert_eq!(player.level(id), 0.);
     let before = output.clock_observation().generated_frames;
     for _ in 0..20 {
         assert_eq!(output.render(), 0.);

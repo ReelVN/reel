@@ -435,6 +435,12 @@ pub enum Descriptor {
         key: Reg,
         writable: bool,
     },
+    /// A read-only numeric property with coefficients evaluated at the binding site.
+    NumericProperty {
+        key: Reg,
+        scale: Reg,
+        offset: Reg,
+    },
     Pattern(PatternDesc),
     Spawn {
         call: CallDesc,
@@ -464,7 +470,7 @@ impl Descriptor {
             Self::Table(_) | Self::TableSources(_) => DescriptorKind::Table,
             Self::Class(_) => DescriptorKind::Class,
             Self::Super { .. } => DescriptorKind::Super,
-            Self::Property { .. } => DescriptorKind::Property,
+            Self::Property { .. } | Self::NumericProperty { .. } => DescriptorKind::Property,
             Self::Pattern(_) => DescriptorKind::Pattern,
             Self::Spawn { .. } => DescriptorKind::Spawn,
         }

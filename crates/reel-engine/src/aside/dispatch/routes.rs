@@ -161,6 +161,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         | "reel::localization::set_locale" => Localization,
         "reel::video::play"
         | "reel::playback::seek"
+        | "reel::playback::level"
         | "reel::playback::at"
         | "reel::playback::started"
         | "reel::audio::play"
@@ -216,9 +217,8 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::override::remove" => OverrideRemove,
         "reel::scope::add" => ScopeAdd,
         "reel::action::run" | "reel::clock" | "reel::wait" => ActionStart,
-        "reel::tween" | "reel::motion" | "reel::keyframes" | "reel::repeat" | "reel::delay" => {
-            ActionConstruct
-        }
+        "reel::tween" | "reel::motion" | "reel::keyframes" | "reel::blend_pose"
+        | "reel::spring" | "reel::repeat" | "reel::delay" => ActionConstruct,
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,
         "reel::activity::pause"

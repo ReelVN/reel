@@ -580,6 +580,12 @@ impl Wire for Descriptor {
                 key.put(w)?;
                 writable.put(w)?
             }
+            Self::NumericProperty { key, scale, offset } => {
+                11u8.put(w)?;
+                key.put(w)?;
+                scale.put(w)?;
+                offset.put(w)?
+            }
             Self::Pattern(x) => {
                 8u8.put(w)?;
                 x.put(w)?
@@ -616,6 +622,11 @@ impl Wire for Descriptor {
             7 => Ok(Self::Property {
                 key: Wire::get(r)?,
                 writable: Wire::get(r)?,
+            }),
+            11 => Ok(Self::NumericProperty {
+                key: Wire::get(r)?,
+                scale: Wire::get(r)?,
+                offset: Wire::get(r)?,
             }),
             8 => Ok(Self::Pattern(Wire::get(r)?)),
             9 => Ok(Self::Spawn {

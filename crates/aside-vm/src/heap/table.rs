@@ -639,7 +639,7 @@ mod tests {
         }
         let host = heap.alloc_host(table, &[], None).unwrap();
         heap.observe_host_properties(host, 2, 0).unwrap();
-        heap.property_work.push(PropertyId { host, field: 0 });
+        heap.work_push(PropertyId { host, field: 0 }).unwrap();
         heap.property_proposal = Some(Value::int(42));
         {
             let view = heap.table_read(table).unwrap();

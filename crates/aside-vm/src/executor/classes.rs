@@ -279,12 +279,11 @@ impl Vm {
         }
     }
 
-    pub(super) fn class_property_ref(
+    pub(super) fn class_property(
         &mut self,
         object: Value,
         key: Value,
-        writable: bool,
-    ) -> Result<Value, FaultKind> {
+    ) -> Result<crate::PropertyId, FaultKind> {
         let name = self
             .type_checks
             .symbol(self.program.package(), &self.heap, key)
@@ -301,15 +300,10 @@ impl Vm {
             return Err(FaultKind::Type);
         }
         let cell = self.member_cell(receiver, member).map_err(heap_fault)?;
-        self.heap
-            .alloc_property_ref(
-                crate::PropertyId {
-                    host: cell,
-                    field: 0,
-                },
-                writable,
-            )
-            .map_err(heap_fault)
+        Ok(crate::PropertyId {
+            host: cell,
+            field: 0,
+        })
     }
     pub(super) fn class_member_cost(&self, object: Value) -> Result<u64, VmError> {
         let class = match self.heap.read_object(object)?.kind() {

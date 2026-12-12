@@ -744,7 +744,11 @@ fn literal_alternatives_survive_bindable_types_and_bind_stays_positional() {
     let mut bind = ExternalSymbol::function(
         "bind",
         signature(
-            vec![parameter("location", TypeHint::Any, false)],
+            vec![
+                parameter("location", TypeHint::Any, false),
+                parameter("scale", TypeHint::Float, true),
+                parameter("offset", TypeHint::Float, true),
+            ],
             TypeHint::Named("Binding".into()),
         ),
     );
@@ -755,7 +759,7 @@ fn main() {
     host_option(mode: "vertical");
     host_option("horizontal");
     local_option(mode: 1);
-    bind(state.value);
+    bind(state.value, scale: 2.0);
 }"#;
     let mut options = ServerOptions::default();
     options.host.globals = vec![host_option, bind];
@@ -825,4 +829,7 @@ fn main() {
             .iter()
             .any(|item| item.label == "location:")
     );
+    let coefficients = complete(&mut workspace, "bind(state.value,");
+    assert!(coefficients.iter().any(|item| item.label == "offset:"));
+    assert!(!coefficients.iter().any(|item| item.label == "scale:"));
 }

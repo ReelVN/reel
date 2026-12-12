@@ -33,6 +33,43 @@ enum Slot {
     Proposed,
 }
 
+// Subscriber pairs already reserve a full i64 for the stable u32 field.
+// Keep direct bindings on the original path without looking up their reference.
+const MAPPED: i64 = 1 << 32;
+
+// Explicit writes and new connections are resolved before walking subscribers.
+// A replaced edge must be skipped before applying its old numeric mapping.
+#[derive(Clone, Copy)]
+enum Proposal {
+    Input { rebound: bool },
+    Subscriber { field: i64 },
+}
+
+impl Proposal {
+    fn rebound(self) -> bool {
+        matches!(self, Self::Input { rebound: true })
+    }
+
+    fn resolve(self, heap: &Heap, property: PropertyId, value: Value) -> Result<Value, HeapError> {
+        match self {
+            Self::Subscriber { field } if field & MAPPED != 0 => {
+                heap.map_property_value(heap.property_binding(property)?, value)
+            }
+            _ => Ok(value),
+        }
+    }
+}
+
+fn binding_number(value: Value) -> Result<f64, HeapError> {
+    value
+        .as_float()
+        .or_else(|| value.as_int().map(|v| v as f64))
+        .filter(|v| v.is_finite())
+        .ok_or(HeapError::PropertyInput(
+            "numeric binding requires finite numbers",
+        ))
+}
+
 impl Heap {
     /// Identify a reactive producer without exposing its executable closure.
     pub fn is_derived(&self, value: Value) -> Result<bool, HeapError> {
@@ -42,6 +79,29 @@ impl Heap {
     /// be read or bound until `initialize_property_ref` connects its current address.
     pub fn alloc_property_ref_shell(&mut self) -> Result<Value, HeapError> {
         self.alloc_record(ObjectKind::PropertyRef, &[Value::NULL; 4])
+    }
+    /// Allocate an unpublished read-only reference with captured numeric coefficients.
+    pub fn alloc_numeric_property_ref_shell(
+        &mut self,
+        scale: f64,
+        offset: f64,
+    ) -> Result<Value, HeapError> {
+        if !scale.is_finite() || !offset.is_finite() {
+            return Err(HeapError::PropertyInput(
+                "numeric binding requires finite coefficients",
+            ));
+        }
+        self.alloc_record(
+            ObjectKind::PropertyRef,
+            &[
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
+                Value::NULL,
+                Value::float(scale),
+                Value::float(offset),
+            ],
+        )
     }
     /// Connect an unpublished reference once, preserving its object identity.
     pub fn initialize_property_ref(
@@ -54,7 +114,8 @@ impl Heap {
         {
             return Err(HeapError::WrongKind);
         }
-        let writable = writable && self.property_access(property)?;
+        let writable =
+            self.property_access(property)? && writable && self.info(reference)?.len == 4;
         let generation = self.object(self.key(property.host)?)?.property_generation;
         self.barrier(property.host)?;
         let key = self.key(reference)?;
@@ -154,11 +215,62 @@ impl Heap {
         Ok((property, self.get_field(reference, 2)?.as_bool().unwrap()))
     }
 
-    /// Resolve a constructor argument without discarding the original reference.
+    pub(crate) fn alloc_numeric_property_ref(
+        &mut self,
+        property: PropertyId,
+        scale: Value,
+        offset: Value,
+    ) -> Result<Value, HeapError> {
+        let reference =
+            self.alloc_numeric_property_ref_shell(binding_number(scale)?, binding_number(offset)?)?;
+        self.initialize_property_ref(reference, property, false)?;
+        self.map_property_value(reference, self.host_property(property)?)?;
+        Ok(reference)
+    }
+
+    /// Return the scale and offset captured by a numeric binding, if present.
+    pub fn property_mapping(&self, reference: Value) -> Result<Option<(f64, f64)>, HeapError> {
+        let object = self.read_object(reference)?;
+        if object.kind() != ObjectKind::PropertyRef {
+            return Err(HeapError::WrongKind);
+        }
+        if object.len() == 4 {
+            return Ok(None);
+        }
+        let scale = object.field(4)?.as_float().ok_or(HeapError::TypeMismatch)?;
+        let offset = object.field(5)?.as_float().ok_or(HeapError::TypeMismatch)?;
+        Ok(Some((scale, offset)))
+    }
+
+    pub(crate) fn map_property_value(
+        &self,
+        reference: Value,
+        value: Value,
+    ) -> Result<Value, HeapError> {
+        let Some((scale, offset)) = self.property_mapping(reference)? else {
+            return Ok(value);
+        };
+        let result = binding_number(value)? * scale + offset;
+        if !result.is_finite() {
+            return Err(HeapError::PropertyInput(
+                "numeric binding result must be finite",
+            ));
+        }
+        Ok(Value::float(result))
+    }
+
+    fn subscriber_field(&self, field: u32, reference: Value) -> Result<Value, HeapError> {
+        let mapped = self.property_mapping(reference)?.is_some();
+        Ok(Value::int(
+            i64::from(field) | if mapped { MAPPED } else { 0 },
+        ))
+    }
+
+    /// Resolve a binding with its captured coefficients. Ordinary arguments pass through.
     pub fn property_argument(&self, value: Value) -> Result<Value, HeapError> {
         if self.is_property_ref(value) {
             let (property, _) = self.property_ref(value)?;
-            self.host_property(property)
+            self.map_property_value(value, self.host_property(property)?)
         } else {
             Ok(value)
         }
@@ -259,20 +371,24 @@ impl Heap {
     }
 
     pub(super) fn work_push(&mut self, property: PropertyId) -> Result<(), HeapError> {
+        self.push_property_value(property, Value::NULL)
+    }
+
+    fn push_property_value(&mut self, property: PropertyId, value: Value) -> Result<(), HeapError> {
         if self.property_work.len() == self.property_work.capacity() {
             let old = self.property_work.capacity();
             let new = (old * 2).max(8);
-            let bytes = ((new - old) * std::mem::size_of::<PropertyId>()) as u64;
+            let bytes = ((new - old) * size_of::<(PropertyId, Value)>()) as u64;
             self.ensure_bytes(bytes)?;
             self.property_work
                 .try_reserve_exact(new - old)
                 .map_err(|_| HeapError::AllocationFailure)?;
             let bytes =
-                ((self.property_work.capacity() - old) * std::mem::size_of::<PropertyId>()) as u64;
+                ((self.property_work.capacity() - old) * size_of::<(PropertyId, Value)>()) as u64;
             self.usage.charge(bytes);
             self.reserved += bytes;
         }
-        self.property_work.push(property);
+        self.property_work.push((property, value));
         Ok(())
     }
 
@@ -284,12 +400,12 @@ impl Heap {
         self.peek_weakref(reference)
     }
 
-    fn collect_properties(&mut self, property: PropertyId) -> Result<(), HeapError> {
+    fn collect_properties(&mut self, property: PropertyId, value: Value) -> Result<(), HeapError> {
         self.property_work.clear();
-        self.work_push(property)?;
+        self.push_property_value(property, value)?;
         let mut cursor = 0;
         while cursor < self.property_work.len() {
-            let source = self.property_work[cursor];
+            let (source, value) = self.property_work[cursor];
             cursor += 1;
             let subscribers = self.subscribers(source)?;
             if subscribers.same_bits(Value::NULL) {
@@ -298,11 +414,16 @@ impl Heap {
             let mut index = 0;
             while index < self.sequence_len(subscribers)? {
                 let weak = self.sequence_get(subscribers, index)?;
-                let field = self.sequence_get(subscribers, index + 1)?.as_int().unwrap() as u32;
+                let field = self.sequence_get(subscribers, index + 1)?.as_int().unwrap();
                 if let Some(host) = self.subscriber_target(weak)?
                     && self.property_fields(host).is_ok()
                 {
-                    self.work_push(PropertyId { host, field })?;
+                    let target = PropertyId {
+                        host,
+                        field: field as u32,
+                    };
+                    let mapped = Proposal::Subscriber { field }.resolve(self, target, value)?;
+                    self.push_property_value(target, mapped)?;
                     index += 2;
                 } else {
                     self.remove_subscriber(subscribers, index)?;
@@ -336,45 +457,49 @@ impl Heap {
         if self
             .property_work
             .first()
-            .is_some_and(|p| p.host.same_bits(host) && p.field == field)
+            .is_some_and(|(p, _)| p.host.same_bits(host) && p.field == field)
         {
             return Some(value);
         }
         let metadata = self.property_metadata(PropertyId { host, field }).ok()?;
-        (!metadata.same_bits(Value::NULL)
-            && self
-                .sequence_get(metadata, Slot::Proposed as u32)
-                .ok()?
-                .as_bool()
-                == Some(true))
-        .then_some(value)
+        if metadata.same_bits(Value::NULL) {
+            return None;
+        }
+        let index = self
+            .sequence_get(metadata, Slot::Proposed as u32)
+            .ok()?
+            .as_int()?;
+        self.property_work
+            .get(index as usize)
+            .map(|&(_, value)| value)
     }
 
     fn validate_properties(&mut self, value: Value) -> Result<(), HeapError> {
         for i in 0..self.property_work.len() {
-            let metadata = self.property_metadata(self.property_work[i])?;
+            let metadata = self.property_metadata(self.property_work[i].0)?;
             if !metadata.same_bits(Value::NULL) {
-                self.set_field(metadata, Slot::Proposed as u32, Value::bool(true))?;
+                self.set_field(metadata, Slot::Proposed as u32, Value::int(i as i64))?;
             }
         }
         self.property_proposal = Some(value);
         let result = self
             .property_work
             .iter()
-            .try_for_each(|p| self.validate_host_property(p.host, p.field, value));
+            .try_for_each(|&(p, proposed)| self.validate_host_property(p.host, p.field, proposed));
         self.property_proposal = None;
         for i in 0..self.property_work.len() {
-            let metadata = self.property_metadata(self.property_work[i])?;
+            let metadata = self.property_metadata(self.property_work[i].0)?;
             if !metadata.same_bits(Value::NULL) {
-                self.set_field(metadata, Slot::Proposed as u32, Value::bool(false))?;
+                self.set_field(metadata, Slot::Proposed as u32, Value::NULL)?;
             }
         }
         result
     }
 
-    fn prepare_properties(&mut self, value: Value, script: bool) -> Result<(), HeapError> {
+    fn prepare_properties(&mut self, script: bool) -> Result<(), HeapError> {
         for i in 0..self.property_work.len() {
-            let host = self.property_work[i].host;
+            let (property, value) = self.property_work[i];
+            let host = property.host;
             if script && !self.property_versions(host)?.same_bits(Value::NULL) {
                 self.track_host_writes(host)?;
             }
@@ -383,10 +508,10 @@ impl Heap {
         Ok(())
     }
 
-    fn commit_properties(&mut self, value: Value, script: bool) -> Result<(), HeapError> {
-        self.prepare_properties(value, script)?;
+    fn commit_properties(&mut self, script: bool) -> Result<(), HeapError> {
+        self.prepare_properties(script)?;
         for i in 0..self.property_work.len() {
-            let property = self.property_work[i];
+            let (property, value) = self.property_work[i];
             self.commit_property_value(property, value, script)?;
         }
         self.property_work.clear();
@@ -424,10 +549,13 @@ impl Heap {
         property: PropertyId,
         value: Value,
     ) -> Result<(), HeapError> {
-        let source = self.property_source(property)?.0;
-        self.collect_properties(source)?;
+        let (source, writable) = self.property_source(property)?;
+        if !writable && !source.same(property) {
+            PropertyRead::current(self).check_publication_path(property, source)?;
+        }
+        self.collect_properties(source, value)?;
         self.validate_properties(value)?;
-        self.commit_properties(value, false)
+        self.commit_properties(false)
     }
 
     /// Preflight an animation endpoint against every connected constraint.
@@ -440,7 +568,7 @@ impl Heap {
         if !writable {
             return Err(HeapError::ReadOnly);
         }
-        self.collect_properties(source)?;
+        self.collect_properties(source, value)?;
         self.validate_properties(value)
     }
 
@@ -467,9 +595,9 @@ impl Heap {
         if !writable {
             return Err(HeapError::ReadOnly);
         }
-        self.collect_properties(source)?;
+        self.collect_properties(source, value)?;
         self.validate_properties(value)?;
-        self.commit_properties(value, script)
+        self.commit_properties(script)
     }
 
     pub fn bind_host_property(
@@ -494,10 +622,10 @@ impl Heap {
             cursor = self.property_ref(binding)?.0;
         }
         self.check_derived_cycle(target, source)?;
-        let value = self.host_property(source)?;
-        self.collect_properties(target)?;
+        let value = self.map_property_value(reference, self.host_property(source)?)?;
+        self.collect_properties(target, value)?;
         if !writable {
-            for property in &self.property_work {
+            for (property, _) in &self.property_work {
                 let metadata = self.property_metadata(*property)?;
                 if !metadata.same_bits(Value::NULL)
                     && self
@@ -510,7 +638,7 @@ impl Heap {
             }
         }
         self.validate_properties(value)?;
-        self.prepare_properties(value, true)?;
+        self.prepare_properties(true)?;
         let target_meta = self.ensure_property_metadata(target)?;
         let source_meta = self.ensure_property_metadata(source)?;
         let mut list = self.sequence_get(source_meta, Slot::Subscribers as u32)?;
@@ -522,7 +650,7 @@ impl Heap {
         // Append before disconnecting the old edge; all allocations precede
         // publication, so allocation failure cannot destroy the old connection.
         self.array_push(list, weak)?;
-        if let Err(error) = self.array_push(list, Value::int(i64::from(target.field))) {
+        if let Err(error) = self.array_push(list, self.subscriber_field(target.field, reference)?) {
             self.array_pop(list)?;
             return Err(error);
         }
@@ -530,7 +658,7 @@ impl Heap {
         self.binding_changed()?;
         self.set_field(target_meta, Slot::Binding as u32, reference)?;
         self.reconnect_derived(source.host)?;
-        self.commit_properties(value, true)
+        self.commit_properties(true)
     }
 
     fn binding_changed(&mut self) -> Result<(), HeapError> {
@@ -555,7 +683,11 @@ impl Heap {
             if self
                 .subscriber_target(weak)?
                 .is_some_and(|host| host.same_bits(target.host))
-                && self.sequence_get(list, index + 1)?.as_int() == Some(i64::from(target.field))
+                && self
+                    .sequence_get(list, index + 1)?
+                    .as_int()
+                    .map(|field| field as u32)
+                    == Some(target.field)
             {
                 self.remove_subscriber(list, index)?;
                 break;
@@ -573,9 +705,9 @@ impl Heap {
             return Err(HeapError::ReadOnly);
         }
         let value = self.host_property(target)?;
-        self.collect_properties(target)?;
+        self.collect_properties(target, value)?;
         self.detach_property(target)?;
-        self.commit_properties(value, true)?;
+        self.commit_properties(true)?;
         Ok(value)
     }
 
@@ -640,9 +772,9 @@ impl Heap {
             {
                 let target = PropertyId { host, field };
                 let value = self.host_property(target)?;
-                self.collect_properties(target)?;
+                self.collect_properties(target, value)?;
                 self.detach_property(target)?;
-                self.commit_properties(value, true)?;
+                self.commit_properties(true)?;
             } else {
                 self.remove_subscriber(list, 0)?;
             }

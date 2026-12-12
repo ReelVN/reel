@@ -13,6 +13,7 @@ enum Key<'a> {
     TableSources(&'a [bc::TableSource]),
     Super(bc::Reg, bc::SymbolId),
     Property(bc::Reg, bool),
+    NumericProperty(bc::Reg, bc::Reg, bc::Reg),
     Spawn(&'a bc::CallDesc, bc::Reg),
 }
 
@@ -25,6 +26,9 @@ fn key(descriptor: &bc::Descriptor) -> Option<Key<'_>> {
         bc::Descriptor::TableSources(fields) => Key::TableSources(fields),
         bc::Descriptor::Super { base, member } => Key::Super(*base, *member),
         bc::Descriptor::Property { key, writable } => Key::Property(*key, *writable),
+        bc::Descriptor::NumericProperty { key, scale, offset } => {
+            Key::NumericProperty(*key, *scale, *offset)
+        }
         bc::Descriptor::Spawn { call, owner } => Key::Spawn(call, *owner),
         _ => return None,
     })

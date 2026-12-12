@@ -1,8 +1,10 @@
-//! Named pose channels and timed keys lower to the ordinary immutable action
-//! graph. No script callbacks or dictionary lookups run while a clip plays.
+//! Resolve names once. A clip has a single set of claims, independent of
+//! key count, and an immutable row of (time, incoming easing, values...) per key.
 use super::*;
 use crate::aside::text;
 use aside_vm::ObjectKind;
+
+pub(in crate::aside::activity) mod driver;
 
 const MAX_CHANNELS: u32 = 16;
 const MAX_KEYS: u32 = 64;
@@ -39,9 +41,6 @@ impl Clip {
             stage.id(heap, target)?;
         }
         let count = heap.table_len(fields)?;
-        if !(1..=MAX_CHANNELS).contains(&count) {
-            return Err(AdapterError::Input("motion requires 1..16 numeric fields"));
-        }
         let mut channels = Vec::with_capacity(count as usize);
         for index in 0..count {
             let (key, _) = heap.table_entry(fields, index)?;
@@ -111,21 +110,18 @@ impl Clip {
         Ok(values)
     }
 
-    fn segment(
+    fn goals(
         &self,
         heap: &mut Heap,
         start: &[Value],
         end: &[Value],
-        seconds: f64,
-        easing: Value,
     ) -> Result<Value, AdapterError> {
         let mut goals = [Value::NULL; MAX_CHANNELS as usize * GOAL_LEN];
         for (i, channel) in self.channels.iter().enumerate() {
             let first = i * GOAL_LEN;
             goals[first..first + GOAL_LEN].copy_from_slice(&[channel.goal, start[i], end[i]]);
         }
-        let goals = heap.alloc_array(&goals[..self.channels.len() * GOAL_LEN])?;
-        tween_description(heap, self.target, seconds, easing, goals)
+        Ok(heap.alloc_array(&goals[..self.channels.len() * GOAL_LEN])?)
     }
 }
 
@@ -152,15 +148,57 @@ fn node_field(
     ))
 }
 
+pub(in crate::aside) fn required_work(
+    heap: &Heap,
+    symbol: &str,
+    args: &[Value],
+) -> Result<u32, AdapterError> {
+    let (fields, rows) = match symbol {
+        "reel::keyframes" => {
+            let keys = heap.info(args[1])?;
+            if keys.kind != ObjectKind::Array || !(2..=MAX_KEYS).contains(&keys.len) {
+                return Err(AdapterError::Input(
+                    "keyframes requires an array of 2..64 timed keys",
+                ));
+            }
+            let first = heap.sequence_get(args[1], 0)?;
+            let info = heap.info(first)?;
+            if info.kind != ObjectKind::Tuple
+                || info.len != 2
+                || stage::number(heap.sequence_get(first, 0)?)? != 0.
+            {
+                return Err(AdapterError::Input("keyframes must start with (0, values)"));
+            }
+            (heap.sequence_get(first, 1)?, keys.len)
+        }
+        "reel::blend_pose" => (args[2], 3),
+        "reel::spring" => (args[1], 3),
+        _ => (args[1], 2),
+    };
+    let count = heap.table_len(fields)?;
+    if !(1..=MAX_CHANNELS).contains(&count) {
+        return Err(AdapterError::Input("motion requires 1..16 numeric fields"));
+    }
+    if rows * count > MAX_VALUES {
+        return Err(AdapterError::Input(
+            "keyframes accepts at most 256 field values",
+        ));
+    }
+    Ok(count * rows)
+}
+
 pub(in crate::aside) fn build(
     heap: &mut Heap,
     stage: &StageBinding,
     args: &[Value],
-    timeline: bool,
+    symbol: &str,
     read_limit: usize,
-) -> Result<(Value, u32), AdapterError> {
+) -> Result<Value, AdapterError> {
     let target = args[0];
-    if !timeline {
+    if symbol == "reel::blend_pose" || symbol == "reel::spring" {
+        return driver::build(heap, stage, args, symbol, read_limit);
+    }
+    if symbol == "reel::motion" {
         let clip = Clip::new(heap, stage, target, args[1], read_limit)?;
         let end = clip.values(heap, args[1], false)?;
         let start = if present(args[4]) {
@@ -169,37 +207,25 @@ pub(in crate::aside) fn build(
             [Value::NULL; MAX_CHANNELS as usize]
         };
         let easing = tween_easing(heap, args[3], read_limit)?;
-        let action = clip.segment(heap, &start, &end, stage::nonnegative(args[2])?, easing)?;
-        return Ok((action, clip.channels.len() as u32 * 2));
+        let goals = clip.goals(heap, &start, &end)?;
+        return tween_description(heap, target, stage::nonnegative(args[2])?, easing, goals);
     }
 
     let keys = args[1];
     let info = heap.info(keys)?;
-    if info.kind != ObjectKind::Array || !(2..=MAX_KEYS).contains(&info.len) {
-        return Err(AdapterError::Input(
-            "keyframes requires an array of 2..64 timed keys",
-        ));
-    }
     let default = tween_easing(heap, args[2], read_limit)?;
     let first = heap.sequence_get(keys, 0)?;
-    let info_first = heap.info(first)?;
-    if info_first.kind != ObjectKind::Tuple
-        || info_first.len != 2
-        || stage::number(heap.sequence_get(first, 0)?)? != 0.
-    {
-        return Err(AdapterError::Input("keyframes must start with (0, values)"));
-    }
     let fields = heap.sequence_get(first, 1)?;
     let clip = Clip::new(heap, stage, target, fields, read_limit)?;
-    let work = info.len * clip.channels.len() as u32;
-    if work > MAX_VALUES {
-        return Err(AdapterError::Input(
-            "keyframes accepts at most 256 field values",
-        ));
-    }
-    let mut previous = clip.values(heap, fields, false)?;
+    let start = clip.values(heap, fields, false)?;
+    let count = clip.channels.len();
+    let mut row = [Value::NULL; MAX_CHANNELS as usize + 2];
+    row[0] = Value::float(0.);
+    row[1] = Value::int(0);
+    row[2..2 + count].copy_from_slice(&start[..count]);
+    let mut rows = Vec::with_capacity(info.len as usize);
+    rows.push(heap.alloc_tuple(&row[..2 + count])?);
     let mut time = 0.;
-    let children = heap.alloc_array(&[])?;
     for i in 1..info.len {
         let key = heap.sequence_get(keys, i)?;
         let shape = heap.info(key)?;
@@ -216,11 +242,89 @@ pub(in crate::aside) fn build(
             default
         };
         let values = clip.values(heap, heap.sequence_get(key, 1)?, false)?;
-        let segment = clip.segment(heap, &previous, &values, next - time, easing)?;
-        heap.array_push(children, segment)?;
-        previous = values;
+        row[0] = Value::float(next);
+        row[1] = easing;
+        row[2..2 + count].copy_from_slice(&values[..count]);
+        rows.push(heap.alloc_tuple(&row[..2 + count])?);
         time = next;
     }
-    let action = description(heap, Kind::Sequence, children, time, Value::NULL)?;
-    Ok((action, work))
+    let frames = heap.alloc_tuple(&rows)?;
+    let goals = clip.goals(heap, &start, &row[2..])?;
+    let action = tracked_description(
+        heap,
+        Kind::Keyframes,
+        target,
+        Value::float(time),
+        frames,
+        goals,
+    )?;
+    Ok(action)
+}
+
+/// The search also handles a late sample that skips multiple segment boundaries.
+pub(in crate::aside::activity) fn interval(
+    heap: &Heap,
+    frames: Value,
+    elapsed: f64,
+) -> Result<(Value, Value, f64), AdapterError> {
+    let mut first = 0;
+    let mut last = heap.sequence_len(frames)? - 1;
+    let row_time = |row| stage::number(heap.sequence_get(row, 0)?);
+    while last - first > 1 {
+        let middle = (first + last) / 2;
+        if row_time(heap.sequence_get(frames, middle)?)? <= elapsed {
+            first = middle;
+        } else {
+            last = middle;
+        }
+    }
+    let a = heap.sequence_get(frames, first)?;
+    let b = heap.sequence_get(frames, last)?;
+    let t0 = row_time(a)?;
+    let fraction = ((elapsed - t0) / (row_time(b)? - t0)).clamp(0., 1.);
+    Ok((a, b, fraction))
+}
+
+pub(in crate::aside::activity) fn validate_frames(
+    heap: &Heap,
+    frames: Value,
+    channels: u32,
+    duration: f64,
+) -> Result<(), AdapterError> {
+    let invalid = AdapterError::Input("invalid saved keyframe data");
+    let info = heap.info(frames)?;
+    if info.kind != ObjectKind::Tuple
+        || !(2..=MAX_KEYS).contains(&info.len)
+        || !(1..=MAX_CHANNELS).contains(&channels)
+        || info.len * channels > MAX_VALUES
+    {
+        return Err(invalid);
+    }
+    let mut previous = 0.;
+    for index in 0..info.len {
+        let row = heap.sequence_get(frames, index)?;
+        let info = heap.info(row)?;
+        if info.kind != ObjectKind::Tuple || info.len != channels + 2 {
+            return Err(invalid);
+        }
+        let time = stage::number(heap.sequence_get(row, 0)?)?;
+        let easing = heap.sequence_get(row, 1)?;
+        if (index == 0 && time != 0.)
+            || (index != 0 && time <= previous)
+            || !(easing
+                .as_int()
+                .is_some_and(super::super::easing::Easing::valid_code)
+                || aside_std::curve_key_count(heap, easing).is_ok())
+        {
+            return Err(invalid);
+        }
+        for field in 2..info.len {
+            stage::number(heap.sequence_get(row, field)?)?;
+        }
+        previous = time;
+    }
+    if previous != duration {
+        return Err(invalid);
+    }
+    Ok(())
 }

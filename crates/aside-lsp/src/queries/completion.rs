@@ -486,9 +486,6 @@ impl Workspace {
                 let active = active_parameter(module, arguments, call_offset, &signature);
                 items.extend(literal_argument_items(&signature, active, None));
             }
-            if !signature.accepts_named_arguments {
-                return Ok(items);
-            }
             let mut supplied = BTreeSet::new();
             let mut positional = 0;
             for arg in arguments
@@ -513,10 +510,14 @@ impl Workspace {
                     _ => {}
                 }
             }
+            if positional < signature.positional_prefix {
+                return Ok(items);
+            }
             items.extend(
                 signature
                     .parameters
                     .into_iter()
+                    .skip(signature.positional_prefix)
                     .filter(|(name, label)| {
                         !name.is_empty() && !supplied.contains(name) && !label.starts_with("...")
                     })

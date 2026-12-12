@@ -176,6 +176,7 @@ fn voice_omission_settles_before_transport_and_respects_reading_boundaries() {
                 if await skipped != "Stopped" || skipped.position() != 2 {
                     throw "omitted voice did not settle";
                 }
+                if skipped.level() != 0 { throw "omitted voice has a level"; }
                 if await skipped.at(3) {
                     throw "omitted voice moved beyond its start";
                 }
@@ -335,6 +336,8 @@ fn source_types_playback_and_position_cues_use_real_audio_and_video_handles() {
             let code = format!(
                 r#"fn opening() {{
                 let root:Node=stack();stage.replace(root);{start}
+                let level: float = media.level();
+                if level != 0 {{throw "missing audio meter must report silence";}}
                 let cue:MediaCue=media.at(0);
                 if !await cue {{throw "cue result";}}
                 if media.pause()!=media || media.resume()!=media || media.stop()!=media {{throw "control identity";}}

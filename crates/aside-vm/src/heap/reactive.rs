@@ -355,7 +355,7 @@ impl Heap {
         }
         let mut cursor = 0;
         while cursor < self.property_work.len() {
-            let current = self.property_work[cursor];
+            let (current, _) = self.property_work[cursor];
             cursor += 1;
             let dependencies = self.host_payload(current.host, DerivedSlot::Dependencies as u32)?;
             if dependencies.same_bits(Value::NULL) {
@@ -375,7 +375,7 @@ impl Heap {
                 if !self
                     .property_work
                     .iter()
-                    .any(|p| p.host.same_bits(next.host) && p.field == next.field)
+                    .any(|(p, _)| p.host.same_bits(next.host) && p.field == next.field)
                 {
                     self.work_push(next)?;
                 }
@@ -667,7 +667,7 @@ impl Heap {
         let mut cursor = 0;
         let mut edges = 1usize;
         while cursor < self.property_work.len() {
-            let output = self.property_work[cursor].host;
+            let output = self.property_work[cursor].0.host;
             cursor += 1;
             let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
             if dependencies.same_bits(Value::NULL) {
@@ -683,7 +683,7 @@ impl Heap {
                     && !self
                         .property_work
                         .iter()
-                        .any(|item| item.host.same_bits(source))
+                        .any(|(item, _)| item.host.same_bits(source))
                 {
                     self.work_push(PropertyId {
                         host: source,

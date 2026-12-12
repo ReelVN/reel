@@ -9,7 +9,7 @@ pub(in crate::heap) enum SourceWalkProgress {
     Resolved {
         work: u64,
         source: PropertyId,
-        writable: bool,
+        access: Value,
     },
 }
 
@@ -18,7 +18,9 @@ pub(in crate::heap) enum SourceWalkProgress {
 enum Slot {
     Host,
     Field,
-    Writable,
+    // Ordinary paths keep the writable bool. A mapped path is always read-only
+    // and uses the same snapshot slot for its ordered list of numeric bindings.
+    Access,
     Edges,
     Proposal,
     Replacement,
@@ -62,7 +64,7 @@ impl Heap {
         for (slot, value) in [
             (Slot::Host, property.host),
             (Slot::Field, Value::int(i64::from(property.field))),
-            (Slot::Writable, Value::bool(writable)),
+            (Slot::Access, Value::bool(writable)),
             (Slot::Edges, Value::int(0)),
             (Slot::Proposal, Value::int(0)),
             (Slot::Replacement, Value::NULL),
@@ -96,12 +98,12 @@ impl Heap {
                     .as_int()
                     .ok_or(HeapError::TypeMismatch)? as u32,
             };
-            let writable = self.source_walk_get(walk, Slot::Writable)?.as_bool() == Some(true);
+            let mut access = self.source_walk_get(walk, Slot::Access)?;
             if self.source_walk_get(walk, Slot::Ready)?.as_bool() == Some(true) {
                 return Ok(SourceWalkProgress::Resolved {
                     work,
                     source,
-                    writable,
+                    access,
                 });
             }
             if work_budget - work < SOURCE_WORK {
@@ -148,7 +150,7 @@ impl Heap {
                 return Ok(SourceWalkProgress::Resolved {
                     work,
                     source,
-                    writable,
+                    access,
                 });
             }
             if !replacement.same_bits(Value::NULL) {
@@ -163,13 +165,25 @@ impl Heap {
                 self.source_walk_set(walk, Slot::Edges, Value::int(edges as i64))?;
             }
             let (next, permission) = self.property_ref(binding)?;
+            if !permission
+                && self.property_mapping(binding)?.is_some()
+                && self
+                    .source_walk_get(walk, Slot::ForbiddenHost)?
+                    .same_bits(Value::NULL)
+            {
+                // Slot zero holds the partial result while the cursor walks back
+                // from the final source to the target, one mapping per step.
+                if access.as_bool().is_some() {
+                    access = self.alloc_array(&[Value::NULL])?;
+                }
+                self.array_push(access, binding)?;
+            } else if access.as_bool() == Some(true) {
+                access = Value::bool(permission && self.property_access(next)?);
+            }
             for (slot, value) in [
                 (Slot::Host, next.host),
                 (Slot::Field, Value::int(i64::from(next.field))),
-                (
-                    Slot::Writable,
-                    Value::bool(writable && permission && self.property_access(next)?),
-                ),
+                (Slot::Access, access),
                 (Slot::Proposal, Value::int(0)),
                 (Slot::Replacement, Value::NULL),
                 (Slot::Matched, Value::bool(false)),

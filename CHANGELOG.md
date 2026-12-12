@@ -4,6 +4,10 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Mix poses with `blend_pose`, add secondary motion with `spring`, and scale or offset a shared numeric channel with read-only `bind(value, scale: ..., offset: ...)`. Saves preserve the mix, follower velocity and playback order. Use the matching compiler and runtime for transformed bindings.
+- Read the current audio peak with `Playback.level()` for voice-driven animation. Silent, paused and unsupported playback returns zero.
+- Long keyframe tracks now seek directly to the active segment. Partly visible portrait meshes reserve temporary space only for the rows that may be visible.
+
 - Use `stage.frame_sample()` to measure accepted frames over logical time. Sampling leaves the draw schedule unchanged, even when no script is waiting for a frame.
 
 - Drive multiple portrait layers from a shared model with `motion` and `keyframes`. Images can mix up to eight named displacement fields. Use `warp_field` to sample each field once. Added `spring_out` and `step_end` easing, plus logical save support for model field bindings and motion tracks.

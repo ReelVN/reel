@@ -39,7 +39,30 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     api.refine(
         "reel::keyframes",
         action.clone(),
-        &[("target", motion_target), ("frames", TypeHint::Array)],
+        &[
+            ("target", motion_target.clone()),
+            ("frames", TypeHint::Array),
+        ],
+    );
+    api.refine(
+        "reel::blend_pose",
+        action.clone(),
+        &[
+            ("target", TypeHint::Table),
+            ("base", TypeHint::Table),
+            ("layer", TypeHint::Table),
+            ("additive", TypeHint::Bool),
+        ],
+    );
+    api.refine(
+        "reel::spring",
+        action.clone(),
+        &[
+            ("target", motion_target),
+            ("follow", TypeHint::Table),
+            ("frequency", number()),
+            ("damping", number()),
+        ],
     );
     let launch = [
         (
@@ -206,6 +229,45 @@ aside_host::native_documentation! {
         /// }
         /// ```
         "reel::keyframes";
+        /// Blend live numeric fields into a separate output model. Each field of
+        /// the layer selects a matching field in the base and target models.
+        /// Weight is a number or a bound property, clamped to 0..1. Normally the
+        /// result moves from base to layer. With additive enabled, add the weighted
+        /// layer to the base. Both source actions keep their own time.
+        /// Run this continuous action with an owner. Stop it to release its fields.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let idle = model({turn: 0.1});
+        ///     let glance = model({turn: -0.7});
+        ///     let pose = model({turn: 0.0, amount: 0.0});
+        ///     let actor = stack(rotation: bind(pose.turn));
+        ///     stage.replace(actor);
+        ///     blend_pose(pose, idle, glance, bind(pose.amount)).run(owner: actor);
+        ///     motion(pose, {amount: 1}, duration: 0.25).run(owner: actor);
+        /// }
+        /// ```
+        "reel::blend_pose";
+        /// Follow numeric inputs with a damped spring after keyframes and pose
+        /// blending. Each named destination starts at its current value at rest.
+        /// Supply constants or bind properties. Frequency is in Hz (0.01..60).
+        /// Damping is a ratio (0.01..1), where 1 gives critical damping.
+        /// Allow room for overshoot. Avoid feedback loops between drivers.
+        /// This continuous action sleeps at rest. Use stop or remove its owner.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let pose = model({turn: 0.0, fringe: 0.0});
+        ///     let actor = stack(x: bind(pose.turn)) {
+        ///         image("fringe.png", x: bind(pose.fringe));
+        ///     };
+        ///     stage.replace(actor);
+        ///     spring(pose, {fringe: bind(pose.turn)}, frequency: 3, damping: 0.6)
+        ///         .run(owner: actor);
+        ///     motion(pose, {turn: 6}, duration: 0.2).run(owner: actor);
+        /// }
+        /// ```
+        "reel::spring";
         /// Describe a wait of nonnegative seconds. Compose it with `sequence` or
         /// `parallel`, then start it with `run`.
         "reel::delay";
@@ -274,7 +336,8 @@ const ACTIVITY: i64 = super::host_tag::HostTag::Activity as i64;
 // Immutable description and stage-node schemas.
 const TARGET: u32 = 1;
 const DURATION: u32 = 2;
-const EASING: u32 = 3;
+// A tween easing, a packed clip, or a driver's immutable input tuple.
+const PARAMETERS: u32 = 3;
 const GOALS: u32 = 4;
 
 #[derive(Clone, Copy)]
@@ -410,7 +473,8 @@ enum Round {
     CheckHosts,
     Reconcile(Option<Scan>, Option<ReadingId>),
     Events,
-    Sample(Option<Scan>),
+    Sample(Option<EventKey>),
+    SampleDone,
 }
 
 struct Cleanup {
@@ -447,7 +511,8 @@ pub(super) struct Launch<Describe> {
     pub skip: Option<(Value, ReadingId)>,
 }
 
-type EventKey = (u64, u64, u32);
+// Deadline, evaluation phase, launch serial, occurrence index.
+type EventKey = (u64, u8, u64, u32);
 #[derive(Default)]
 pub(super) struct Activities {
     logical: resources::Restoring,
@@ -459,13 +524,15 @@ pub(super) struct Activities {
     // Every indexed leaf is also traced through the active root's graph.
     events: BTreeMap<EventKey, Value>,
     sampling: usize,
+    drivers: usize,
+    springs_moving: bool,
     clock_events: usize,
     deadline_cache: std::cell::Cell<Option<(u64, Option<f64>)>>,
     native: Option<NativeWork>,
     cleanup: Option<Cleanup>,
     control: Option<Control>,
     round: Option<Round>,
-    reconciled_hosts: Option<(u64, u64, Option<ReadingId>)>,
+    reconciled_hosts: Option<(u64, u64, u64, Option<ReadingId>)>,
     clock_round: bool,
     time: f64,
     observed_time: f64,

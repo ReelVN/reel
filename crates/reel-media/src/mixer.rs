@@ -897,6 +897,14 @@ impl Playback {
     pub fn position_seconds(&self) -> f64 {
         self.handle.position()
     }
+    /// Sample this transport's latest peak before bus mixing. Held, paused,
+    /// suspended and stopped playbacks report silence immediately.
+    pub fn level(&self) -> f32 {
+        if self.paused || self.output_suspended || !self.started.load(Ordering::Acquire) {
+            return 0.;
+        }
+        self.handle.level()
+    }
     /// Seek the existing transport through a coalesced command slot.
     pub fn seek(&mut self, position: Duration) -> Duration {
         if self.is_stopped() {

@@ -367,15 +367,43 @@ impl Binder<'_> {
         if let Some(intrinsic) = descriptor.as_ref().and_then(|d| d.intrinsic) {
             self.out.facts[n.0 as usize].intrinsic = Some(intrinsic);
             if intrinsic == Intrinsic::Bind {
-                let value = arguments
-                    .and_then(|args| self.children(args).first().copied())
-                    .and_then(|a| self.children(a).first().copied());
+                let args = arguments
+                    .map(|args| self.children(args))
+                    .unwrap_or_default();
+                let value = args
+                    .first()
+                    .and_then(|&arg| match self.out.hir.node(arg).form {
+                        Form::Argument { name: None, value } => Some(value),
+                        _ => None,
+                    });
+                for &arg in args.iter().skip(1) {
+                    if !matches!(
+                        self.out.hir.node(arg).form,
+                        Form::Argument { name: Some(_), .. }
+                    ) {
+                        self.error(
+                            D::InvalidCall,
+                            self.span(arg),
+                            "bind expects named arguments after the property, such as scale: 2",
+                        );
+                    }
+                }
                 if let Some(value) = value {
                     if let Form::Member { .. } | Form::Index { .. } = self.out.hir.node(value).form
                     {
                         // An ordinary table alias can be adopted by a model later.
                         // Observable identity is therefore checked at execution time.
                         self.check(value, RuntimeChecks::PROPERTY);
+                        if args.len() > 1
+                            && !self.compatible(self.ty(value), INT)
+                            && !self.compatible(self.ty(value), FLOAT)
+                        {
+                            self.error(
+                                D::TypeMismatch,
+                                self.span(value),
+                                "bind with scale or offset requires a numeric property",
+                            );
+                        }
                     } else {
                         self.error(
                             D::TypeMismatch,
@@ -387,7 +415,7 @@ impl Binder<'_> {
                     self.error(
                         D::InvalidCall,
                         self.span(n),
-                        "bind requires a property location",
+                        "bind requires a positional property location",
                     );
                 }
             }

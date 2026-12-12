@@ -445,6 +445,18 @@ impl AudioActivityService {
         self.wake.wake();
         Ok(id)
     }
+    /// Sample the latest per-playback peak without querying decoders or moving the cursor.
+    /// Missing and terminal activities report silence.
+    pub fn level(&self, id: MediaId) -> f32 {
+        if self.failed.is_some() {
+            return 0.;
+        }
+        self.entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.id == id && entry.terminal.is_none())
+            .map_or(0., |entry| entry.playback.level())
+    }
     pub fn snapshot(&self, id: MediaId) -> Option<AudioActivitySnapshot<'_>> {
         let e = self.entries.iter().flatten().find(|e| e.id == id)?;
         // Read Stopped before its final cursor: the callback publishes that cursor

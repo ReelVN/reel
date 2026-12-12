@@ -6,6 +6,10 @@ pub(super) enum Address {
     /// Index in the saved owner's stable State schema, mapped to its current field.
     State(u32),
     Native(String),
+    // Preserve the original wire tags for ordinary references. Older readers
+    // must reject a mapped edge instead of restoring an unscaled value.
+    MappedState(u32, f64, f64),
+    MappedNative(String, f64, f64),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Property {
@@ -15,7 +19,7 @@ pub(super) struct Property {
 impl Property {
     pub fn bytes(&self) -> usize {
         match &self.address {
-            Address::Native(name) => name.capacity(),
+            Address::Native(name) | Address::MappedNative(name, ..) => name.capacity(),
             _ => 0,
         }
     }

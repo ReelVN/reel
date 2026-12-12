@@ -326,7 +326,10 @@ impl CaptureState {
             return Ok((
                 owner,
                 Property {
-                    address: Address::State(index),
+                    address: match heap.property_mapping(reference)? {
+                        Some((scale, offset)) => Address::MappedState(index, scale, offset),
+                        None => Address::State(index),
+                    },
                     writable,
                 },
             ));
@@ -335,7 +338,10 @@ impl CaptureState {
             return Ok((
                 source.host,
                 Property {
-                    address: Address::Native(name.into()),
+                    address: match heap.property_mapping(reference)? {
+                        Some((scale, offset)) => Address::MappedNative(name.into(), scale, offset),
+                        None => Address::Native(name.into()),
+                    },
                     writable,
                 },
             ));
@@ -617,11 +623,11 @@ impl RestoreState {
         };
         let source = heap.sequence_get(values, source_id)?;
         let address = match &property.address {
-            Address::Native(name) => aside_vm::PropertyId {
+            Address::Native(name) | Address::MappedNative(name, ..) => aside_vm::PropertyId {
                 host: source,
                 field: context.references.property_index(heap, source, name)?,
             },
-            Address::State(old) => {
+            Address::State(old) | Address::MappedState(old, ..) => {
                 let schema = *self
                     .document
                     .metadata
@@ -707,6 +713,18 @@ impl RestoreState {
         }
         if let Some(reference) = self.document.metadata.references.get(&id) {
             if reference.kind == "aside.property" {
+                use super::bindings::Address;
+                let property = &self.document.metadata.properties[&id];
+                if let Address::MappedState(_, scale, offset)
+                | Address::MappedNative(_, scale, offset) = property.address
+                {
+                    if property.writable {
+                        return Err(TypedDataError::Contract(
+                            "numeric binding must be read-only",
+                        ));
+                    }
+                    return Ok(Some(heap.alloc_numeric_property_ref_shell(scale, offset)?));
+                }
                 return Ok(Some(heap.alloc_property_ref_shell()?));
             }
             return Ok(Some(context.references.allocate(heap, id, reference)?));

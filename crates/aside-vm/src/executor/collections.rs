@@ -360,6 +360,12 @@ pub(super) enum TableAction {
         present: Reg,
         dest: Reg,
     },
+    NumericPropertyRef {
+        dest: Reg,
+        object: Reg,
+        scale: Reg,
+        offset: Reg,
+    },
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct TableWork {
@@ -537,7 +543,8 @@ impl Vm {
             | TableAction::Set(_)
             | TableAction::SetHost { .. }
             | TableAction::HasOwn(_)
-            | TableAction::PropertyRef { .. } => info.structure_version,
+            | TableAction::PropertyRef { .. }
+            | TableAction::NumericPropertyRef { .. } => info.structure_version,
             TableAction::Build { .. } | TableAction::Spread(_) | TableAction::Remove(_) => {
                 info.content_version
             }
@@ -685,6 +692,11 @@ impl Vm {
             || fallback
         {
             Values::allocation_bytes(4)
+        } else if store
+            && work.matched
+            && matches!(work.action, TableAction::NumericPropertyRef { .. })
+        {
+            Values::allocation_bytes(6)
         } else if store && !matches!(work.action, TableAction::SetHost { .. }) && !work.matched {
             Values::growth_bytes(u64::from(len) * 2, 2) + self.heap.model_append_bytes(table)?
         } else {
@@ -1020,24 +1032,19 @@ impl Vm {
                 s.phase = ScriptPhase::TableSpread(spread);
                 return Ok(());
             }
-            TableAction::PropertyRef {
-                dest,
-                object,
-                writable,
-            } => {
+            TableAction::PropertyRef { dest, object, .. }
+            | TableAction::NumericPropertyRef { dest, object, .. } => {
                 if !work.matched {
                     return self.collection_fault(s, FaultKind::MissingKey);
                 }
                 let host = self.value(s.regs, object.0)?;
-                match self.heap.alloc_property_ref(
-                    crate::PropertyId {
-                        host,
-                        field: self.heap.model_field(host, work.entry)?,
-                    },
-                    writable,
-                ) {
+                let property = crate::PropertyId {
+                    host,
+                    field: self.heap.model_field(host, work.entry)?,
+                };
+                match self.create_property_ref(s, property, work.action) {
                     Ok(reference) => self.put(s.regs, dest.0, reference)?,
-                    Err(error) => return self.collection_fault(s, heap_fault(error)),
+                    Err(error) => return self.collection_fault(s, error),
                 }
             }
             TableAction::HasOwn(dest) => {

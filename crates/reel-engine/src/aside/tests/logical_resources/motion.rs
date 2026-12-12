@@ -2,6 +2,101 @@
 use super::*;
 
 #[test]
+fn restored_springs_wake_and_keep_their_launch_order_across_independent_handles() {
+    let source = r#"
+        use std::resume::{state, root};
+        class Scene {
+            let mut sprite: ImageNode | null = null;
+            let mut controllers: array = [];
+        }
+        state(Scene, "chain");
+        root(main, "game");
+        fn main(s: Scene = model(Scene())) { s }
+        fn opening() {
+            let s = main();
+            let node = image("sprite.png");
+            s.sprite = node;
+            stage.replace(node);
+            let parent = spring(node, {x: 10}, frequency: 1).run(owner: node);
+            let child = spring(node, {y: bind(node.x)}, frequency: 1).run(owner: node);
+            s.controllers = [child, parent];
+            persistent.write("capture",s);
+        }
+    "#;
+    let (original, mut old, _, value) = pending_resource_write(source, true);
+    advance_clock(&mut old, &original, 0.125, 1);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, true);
+    let (root, loaded) = restore_document(&mut current, document);
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    assert!(current.activities_need_time());
+    assert!(current.activities_poll_after().is_some());
+    advance_clock(&mut old, &original, 0.25, 1);
+    advance_clock(&mut current, &session, 0.125, 1);
+    old.sync_stage(&original).unwrap();
+    current.sync_stage(&session).unwrap();
+    let expected = &old.stage().node(old.stage().root().unwrap()).unwrap().props;
+    let actual = &current.stage().node(id).unwrap().props;
+    assert!(expected.y > 0.);
+    assert_eq!((actual.x, actual.y), (expected.x, expected.y));
+    current.vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
+fn restored_clip_preserves_mixed_pose_and_spring_momentum() {
+    let source = r#"
+        use std::resume::{state, root};
+        class Scene {
+            let pose: table = {turn: 0.0, fringe: 0.0, mix: 0.5};
+            let mut sprite: ImageNode | null = null;
+            let mut moving: Activity | null = null;
+        }
+        state(Scene, "cast");
+        root(main, "game");
+        fn main(s: Scene = model(Scene())) { s }
+        fn opening() {
+            let s = main();
+            let base = model({turn: 0.2});
+            let layer = model({turn: 0.0});
+            let pose = s.pose;
+            let node = image("sprite.png", x: bind(pose.turn), y: bind(pose.fringe));
+            s.sprite = node;
+            stage.replace(node);
+            s.moving = parallel(
+                spring(pose, {fringe: bind(pose.turn, scale: -2)}, frequency: 1.5, damping: 0.4),
+                blend_pose(pose, base, layer, bind(pose.mix)),
+                repeat(keyframes(layer, [
+                    (0, {turn: 0.0}), (0.25, {turn: 0.9}), (1, {turn: 0.0}, "sine_out")
+                ]))
+            ).run(owner: node);
+            persistent.write("capture",s);
+        }
+    "#;
+    for encoded in [false, true] {
+        let (original, mut old, _, value) = pending_resource_write(source, encoded);
+        advance_clock(&mut old, &original, 0.125, 1);
+        let document = capture_document(&mut old, value);
+        let (session, mut current, _, _) = pending_resource_write(source, encoded);
+        let (root, loaded) = restore_document(&mut current, document);
+        let sprite = field(&current, loaded, "sprite");
+        let id = mount(&mut current, &session, sprite);
+        while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+        for dt in [0.0625, 0.25, 0.875, 1.125] {
+            advance_clock(&mut old, &original, 0.125 + dt, 1);
+            old.sync_stage(&original).unwrap();
+            advance_clock(&mut current, &session, dt, 1);
+            current.sync_stage(&session).unwrap();
+            let expected = &old.stage().node(old.stage().root().unwrap()).unwrap().props;
+            let actual = &current.stage().node(id).unwrap().props;
+            assert_eq!((actual.x, actual.y), (expected.x, expected.y));
+        }
+        current.vm.heap_mut().release_root(root).unwrap();
+    }
+}
+
+#[test]
 fn model_motion_restores_bound_fields_after_removing_an_earlier_slot() {
     let source = r#"
         use std::resume::{state, root};

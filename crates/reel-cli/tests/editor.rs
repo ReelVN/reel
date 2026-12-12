@@ -983,6 +983,7 @@ fn main() {
     playing.seek(1);
     let cue = playing.at(2);
     let seconds = playing.position();
+    let peak: float = playing.level();
     await cue;
 }"#;
         open(&mut server, uri, source);
@@ -1005,6 +1006,7 @@ fn main() {
             ("seek(1)", "seek"),
             ("at(2)", "at"),
             ("position();", "position"),
+            ("level();", "level"),
         ] {
             let target = definition(&mut server, &mut id, uri, source, needle);
             let (_, text) = document(&mut server, &mut id, &target);

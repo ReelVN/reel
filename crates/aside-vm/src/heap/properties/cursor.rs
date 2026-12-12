@@ -67,6 +67,7 @@ enum State {
 }
 const FIELDS: u32 = 7;
 const INPUT_FIELDS: u32 = 4;
+const INPUT_ACCESS: u32 = 2;
 const INPUT_VERSION: u32 = 3;
 const HOST: u32 = 0;
 // A field occupies the low 32 bits; private flags share its integer slot.
@@ -226,17 +227,26 @@ impl Heap {
         plan: Value,
         property: PropertyId,
         value: Value,
-        rebound: bool,
+        proposal: Proposal,
         writable: bool,
     ) -> Result<bool, HeapError> {
         let previous = self.cursor_leaf(plan, property)?;
         let entries = self.cursor_entries(plan)?;
-        if let Some(previous) = previous
-            && self.cursor_property(plan, previous)?.same(property)
+        let existing = match previous {
+            Some(index) if self.cursor_property(plan, index)?.same(property) => Some(index),
+            _ => None,
+        };
+        if let Some(index) = existing
+            && self.cursor_flags(entries, index)? & REBOUND != 0
         {
+            return Ok(true);
+        }
+        let value = proposal.resolve(self, property, value)?;
+        let rebound = proposal.rebound();
+        if let Some(previous) = existing {
             let old = self.cursor_value(plan, previous)?;
             let flags = self.cursor_flags(entries, previous)?;
-            if !old.same_bits(value) && flags & REBOUND == 0 {
+            if !old.same_bits(value) {
                 return Err(HeapError::PropertyConflict);
             }
             if rebound {
@@ -454,25 +464,26 @@ impl Heap {
                                 SourceWalkProgress::Resolved {
                                     work: used,
                                     source,
-                                    writable,
+                                    access,
                                 } => {
                                     work = work - ITEM_WORK + used;
-                                    Some((source, writable))
+                                    Some((source, access))
                                 }
                             };
-                        if let Some((source, writable)) = resolved {
-                            if !self.is_property_ref(input)
-                                && !writable
-                                && self.cursor_state(plan, State::Publication)?.as_bool()
-                                    != Some(true)
-                            {
-                                return Err(HeapError::ReadOnly);
+                        if let Some((source, access)) = resolved {
+                            if !self.is_property_ref(input) && access.as_bool() != Some(true) {
+                                let publication =
+                                    self.cursor_state(plan, State::Publication)?.as_bool()
+                                        == Some(true);
+                                if !publication || access.as_bool().is_none() {
+                                    return Err(HeapError::ReadOnly);
+                                }
                             }
                             let resolved = self.cursor_state(plan, State::Inputs)?;
                             for value in [
                                 source.host,
                                 Value::int(i64::from(source.field)),
-                                Value::bool(writable),
+                                access,
                                 Value::NULL,
                             ] {
                                 self.array_push(resolved, value)?;
@@ -496,7 +507,7 @@ impl Heap {
                                 plan,
                                 source,
                                 value,
-                                false,
+                                Proposal::Input { rebound: false },
                                 self.property_access(source)?,
                             )? {
                                 return Ok(None);
@@ -515,27 +526,47 @@ impl Heap {
                         let resolved = self.cursor_state(plan, State::Inputs)?;
                         let offset = cursor * INPUT_FIELDS;
                         let source = self.cursor_source(resolved, offset)?;
-                        let value = self.cursor_property_read(plan, source)?;
-                        let writable =
-                            self.sequence_get(resolved, offset + 2)?.as_bool() == Some(true);
+                        let access = self.sequence_get(resolved, offset + INPUT_ACCESS)?;
+                        let mut value = if access.as_bool().is_some() {
+                            Value::NULL
+                        } else {
+                            self.sequence_get(access, 0)?
+                        };
+                        if value.same_bits(Value::NULL) {
+                            value = self.cursor_property_read(plan, source)?;
+                            if self.is_property_ref(input) {
+                                let version = self
+                                    .info(self.property_fields(source.host)?)?
+                                    .content_version;
+                                self.set_field(
+                                    resolved,
+                                    offset + INPUT_VERSION,
+                                    Value::int(version as i64),
+                                )?;
+                            }
+                        }
+                        if access.as_bool().is_none() {
+                            let mappings = access;
+                            let reference =
+                                self.array_pop(mappings)?.ok_or(HeapError::TypeMismatch)?;
+                            value = self.map_property_value(reference, value)?;
+                            if self.sequence_len(mappings)? > 1 {
+                                self.set_field(mappings, 0, value)?;
+                                return Ok(None);
+                            }
+                        }
                         if !self.cursor_push(
                             plan,
                             target,
                             value,
-                            self.is_property_ref(input),
-                            writable,
+                            Proposal::Input {
+                                rebound: self.is_property_ref(input),
+                            },
+                            access.as_bool() == Some(true),
                         )? {
                             return Ok(None);
                         }
                         if self.is_property_ref(input) {
-                            let version = self
-                                .info(self.property_fields(source.host)?)?
-                                .content_version;
-                            self.set_field(
-                                resolved,
-                                offset + INPUT_VERSION,
-                                Value::int(version as i64),
-                            )?;
                             let graphs = self.cursor_state(plan, State::Graphs)?;
                             if self.object(self.key(source.host)?)?.derived {
                                 let graph = self.begin_property_cycle(target, source)?;
@@ -582,14 +613,17 @@ impl Heap {
                             return Ok(None);
                         }
                         let weak = self.sequence_get(list, subscriber)?;
-                        let field =
-                            self.sequence_get(list, subscriber + 1)?
-                                .as_int()
-                                .ok_or(HeapError::TypeMismatch)? as u32;
+                        let field = self
+                            .sequence_get(list, subscriber + 1)?
+                            .as_int()
+                            .ok_or(HeapError::TypeMismatch)?;
                         if let Some(host) = self.upgrade_weakref(weak)?
                             && self.property_fields(host).is_ok()
                         {
-                            let property = PropertyId { host, field };
+                            let property = PropertyId {
+                                host,
+                                field: field as u32,
+                            };
                             let permission = self.property_ref(self.property_binding(property)?)?.1;
                             let writable = self.cursor_flags(self.cursor_entries(plan)?, cursor)?
                                 & WRITABLE
@@ -600,7 +634,7 @@ impl Heap {
                                 plan,
                                 property,
                                 self.cursor_value(plan, cursor)?,
-                                false,
+                                Proposal::Subscriber { field },
                                 writable,
                             )? {
                                 return Ok(None);

@@ -15,11 +15,25 @@ pub(in crate::aside) enum Kind {
     Repeat,
     Delay,
     Clock,
+    Keyframes,
+    Blend,
+    Spring,
 }
 
 impl Kind {
     pub(super) fn is_leaf(self) -> bool {
-        matches!(self, Self::Tween | Self::Delay | Self::Clock)
+        self.has_tracks() || matches!(self, Self::Delay | Self::Clock)
+    }
+
+    pub(super) fn has_tracks(self) -> bool {
+        matches!(
+            self,
+            Self::Tween | Self::Keyframes | Self::Blend | Self::Spring
+        )
+    }
+
+    pub(super) fn is_driver(self) -> bool {
+        matches!(self, Self::Blend | Self::Spring)
     }
 }
 
@@ -31,6 +45,9 @@ pub(super) fn kind(heap: &Heap, action: Value) -> Result<Kind, AdapterError> {
         3 => Kind::Repeat,
         4 => Kind::Delay,
         5 => Kind::Clock,
+        6 => Kind::Keyframes,
+        7 => Kind::Blend,
+        8 => Kind::Spring,
         _ => unreachable!("private action schema"),
     })
 }
@@ -348,16 +365,34 @@ fn tween_description(
     easing: Value,
     goals: Value,
 ) -> Result<Value, AdapterError> {
+    tracked_description(
+        heap,
+        Kind::Tween,
+        target,
+        Value::float(duration),
+        easing,
+        goals,
+    )
+}
+
+fn tracked_description(
+    heap: &mut Heap,
+    kind: Kind,
+    target: Value,
+    duration: Value,
+    parameters: Value,
+    goals: Value,
+) -> Result<Value, AdapterError> {
     let fields = heap.alloc_table()?;
     Ok(heap.alloc_host(
         fields,
         &[
             Value::int(ACTION),
             target,
-            Value::float(duration),
-            easing,
+            duration,
+            parameters,
             goals,
-            Value::int(Kind::Tween as i64),
+            Value::int(kind as i64),
             Value::NULL,
         ],
         Some(&READONLY),

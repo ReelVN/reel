@@ -98,9 +98,9 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
     draw.transform = Affine::translate((0., -30.));
     draw.warp.rows = 6;
     draw.warp.offsets = vec![[0.; 2]; 21].into();
-    let clipped = |draw: &FrameMesh| {
+    let project = |draw: &FrameMesh, allocation: Allocation| {
         Mesh::warped_image(
-            allocation(),
+            allocation,
             draw,
             Affine::IDENTITY,
             [100, 20],
@@ -108,18 +108,49 @@ fn warped_image_moves_shared_vertices_without_moving_cropped_atlas_uvs() {
             sampling,
             at,
         )
-        .unwrap()
     };
-    let mesh = clipped(&draw);
+    // The storage limit fits the retained five lines but not the original seven.
+    let clipped_bytes = (15 * size_of::<Vertex>() + 48 * size_of::<u32>()) as u64;
+    let constrained = Budgets::new(super::super::GpuLimits {
+        transient_bytes: clipped_bytes,
+        ..limits
+    });
+    let tight = Allocation::new(&shared, &constrained, clipped_bytes, 1 << 20);
+    let mesh = project(&draw, tight).unwrap();
+    assert_eq!(constrained.transient.usage().bytes, clipped_bytes);
     assert_eq!(mesh.vertices.len(), 15);
     assert_eq!(mesh.indices.len(), 48);
     assert_eq!(mesh.vertices[6].uv, [12. / 128., 32. / 64.]);
     assert_eq!(mesh.vertices[6].position[1], 0.);
+    let clipped = |draw: &FrameMesh| project(draw, allocation()).unwrap();
+    let mut reflected = draw.clone();
+    reflected.transform = Affine::new([1., 0., 0., -1., 0., 50.]);
+    let flipped = clipped(&reflected);
+    assert_eq!(flipped.indices, mesh.indices);
+    for (actual, original) in flipped.vertices.iter().zip(&mesh.vertices) {
+        assert_eq!(actual.uv, original.uv);
+        assert_eq!(actual.position[1], -original.position[1]);
+    }
+    drop(flipped);
     drop(mesh);
+    assert_eq!(constrained.transient.usage().bytes, 0);
+    // Shear moves only the right end of the second line into the one-pixel
+    // guard. Both vertices of the first band must survive in that column.
+    let mut sheared = draw.clone();
+    sheared.transform = Affine::new([1., 0.25, 0., 1., 0., -50.]);
+    assert_eq!(clipped(&sheared).vertices.len(), 21);
     std::sync::Arc::make_mut(&mut draw.warp.offsets)[19][1] = 1.;
     assert_eq!(clipped(&draw).vertices.len(), 18);
     draw.transform = Affine::translate((0., 50.));
-    assert!(clipped(&draw).indices.is_empty());
+    let hidden = project(&draw, Allocation::new(&shared, &local, 0, 0)).unwrap();
+    assert!(hidden.indices.is_empty());
+    assert_eq!(hidden.vertices.capacity(), 0);
+    // A discarded row may still have an invalid source transform.
+    draw.brush_transform = Affine::scale_non_uniform(1., f64::from(f32::MAX) * 64. / 58.);
+    assert!(matches!(
+        project(&draw, allocation()),
+        Err(GpuError::Unsupported { .. })
+    ));
     assert_eq!(shared.transient.usage().bytes, 0);
     assert_eq!(local.transient.usage().bytes, 0);
 }

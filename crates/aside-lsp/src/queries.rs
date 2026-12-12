@@ -125,7 +125,7 @@ struct Signature {
     name: String,
     result: String,
     parameters: Vec<(String, String)>,
-    accepts_named_arguments: bool,
+    positional_prefix: usize,
     literal_parameters: Vec<(usize, Vec<String>)>,
     markdown: Option<String>,
     parameter_documentation: std::collections::BTreeMap<String, std::sync::Arc<str>>,
@@ -207,7 +207,7 @@ fn host_signature(symbol: &ExternalSymbol, host: &HostIndex) -> Option<Signature
         .collect();
     Some(Signature {
         prefix: "fn",
-        accepts_named_arguments: symbol.intrinsic != Some(Intrinsic::Bind),
+        positional_prefix: usize::from(symbol.intrinsic == Some(Intrinsic::Bind)),
         literal_parameters: literal_parameters(signature.parameters.iter().map(|parameter| {
             let mut values = hint_literals(&parameter.ty);
             if let Some(choices) =
@@ -292,7 +292,7 @@ fn value_signature(
         let result = type_label(module, *result);
         return Some(Signature {
             prefix: "fn",
-            accepts_named_arguments: false,
+            positional_prefix: parameters.len(),
             literal_parameters,
             parameter_documentation: Default::default(),
             label: format!(
@@ -380,7 +380,7 @@ fn function_signature(
         .collect();
     Signature {
         prefix,
-        accepts_named_arguments: true,
+        positional_prefix: 0,
         literal_parameters: literal_parameters(
             function
                 .parameters
@@ -587,7 +587,7 @@ fn external_signature(
             })
             .unwrap_or(Signature {
                 prefix: "fn",
-                accepts_named_arguments: true,
+                positional_prefix: 0,
                 literal_parameters: Vec::new(),
                 parameter_documentation: Default::default(),
                 label: String::new(),

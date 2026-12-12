@@ -197,7 +197,10 @@ impl Build {
         let current = heap.alloc_array(&slots)?;
         heap.array_push(graph, current)?;
         let action_kind = kind(heap, current)?;
-        if action_kind == action::Kind::Tween {
+        if action_kind.has_tracks() {
+            if action_kind.is_driver() {
+                action::motion::driver::check_inputs(heap, action, action_kind)?;
+            }
             let target = payload(heap, action, TARGET)?;
             stage.motion_target(heap, target)?;
             heap.track_host_writes(target)?;
@@ -250,7 +253,8 @@ impl Build {
             let a = node(heap, self.activity, i64::from(left))?;
             let b = node(heap, self.activity, i64::from(conflict.right))?;
             if left == conflict.right {
-                if matches!(kind(heap, a)?, action::Kind::Parallel | action::Kind::Tween) {
+                let writer = kind(heap, a)?;
+                if writer == action::Kind::Parallel || writer.has_tracks() {
                     return Err(AdapterError::Input(
                         "parallel branches write the same property",
                     ));

@@ -68,6 +68,69 @@ fn prepare(
 }
 
 #[test]
+fn numeric_bindings_map_each_edge_before_atomic_publication() {
+    for path in 0..3 {
+        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+        let source = super::tests::host(&mut heap, 2);
+        let first = super::tests::host(&mut heap, 0);
+        let second = super::tests::host(&mut heap, 0);
+        let mirror = heap
+            .alloc_numeric_property_ref(source, Value::int(-2), Value::int(4))
+            .unwrap();
+        let shift = heap
+            .alloc_numeric_property_ref(first, Value::float(0.5), Value::int(1))
+            .unwrap();
+        let writes = [(second, shift), (first, mirror), (source, Value::int(3))];
+        let update = [(source, Value::int(5))];
+        for writes in [&writes as &dyn PropertyWrites, &update] {
+            match path {
+                0 => heap.write_host_properties(writes, false).unwrap(),
+                1 => assert!(matches!(
+                    heap.try_write_host_properties(writes, false, u64::MAX)
+                        .unwrap(),
+                    PropertyBatchProgress::Committed { .. }
+                )),
+                _ => {
+                    let plan = heap.begin_property_batch(false).unwrap();
+                    let (required, _) = prepare(&mut heap, plan, writes).unwrap();
+                    heap.commit_property_batch(plan, writes, required).unwrap();
+                }
+            }
+            let x = heap.host_property(source).unwrap().as_int().unwrap() as f64;
+            assert_eq!(
+                heap.host_property(first).unwrap().as_float(),
+                Some(4. - 2. * x)
+            );
+            assert_eq!(heap.host_property(second).unwrap().as_float(), Some(3. - x));
+        }
+        assert_eq!(
+            heap.write_host_property(second, Value::int(7), true),
+            Err(HeapError::ReadOnly)
+        );
+        assert_eq!(
+            heap.publish_host_property(second, Value::int(7)),
+            Err(HeapError::ReadOnly)
+        );
+        assert_eq!(
+            heap.publish_host_properties(&[(second, Value::int(7))]),
+            Err(HeapError::ReadOnly)
+        );
+        assert!(
+            heap.write_host_property(source, Value::float(f64::MAX), true)
+                .is_err()
+        );
+        assert_eq!(heap.host_property(source).unwrap().as_int(), Some(5));
+        let before = heap.stats();
+        for value in 0..120 {
+            heap.write_host_property(source, Value::int(value), false)
+                .unwrap();
+        }
+        assert_eq!(heap.stats().chunk_allocations, before.chunk_allocations);
+        assert_eq!(heap.host_property(second).unwrap().as_float(), Some(-116.));
+    }
+}
+
+#[test]
 fn publication_slices_readonly_fanout_and_commits_connected_values_together() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = service(&mut heap);
@@ -173,9 +236,23 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
     };
     let slots = crate::FrameSlots::new(&mut heap, limits).unwrap();
     let source = service(&mut heap);
+    let follower = super::tests::host(&mut heap, 0);
+    let mapped = heap
+        .alloc_numeric_property_ref(
+            PropertyId {
+                host: source,
+                field: 1,
+            },
+            Value::int(-2),
+            Value::int(1),
+        )
+        .unwrap();
+    heap.bind_host_property(follower, mapped).unwrap();
     let update = writes(source, 12, 10);
     let plan = heap.begin_host_publication().unwrap();
-    let roots = heap.alloc_array(&[source, plan.value()]).unwrap();
+    let roots = heap
+        .alloc_array(&[source, plan.value(), follower.host])
+        .unwrap();
     heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();
     for _ in 0..9 {
         let allowance = heap
@@ -231,6 +308,15 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
         graph::validate(&restored, &map, record).unwrap();
     }
     let source = map.value(source).unwrap();
+    let mapped = map.value(mapped).unwrap();
+    let follower = PropertyId {
+        host: map.value(follower.host).unwrap(),
+        field: 0,
+    };
+    assert_eq!(
+        restored.property_argument(mapped).unwrap().as_float(),
+        Some(1.)
+    );
     let plan = PropertyBatch::from_value(map.value(plan.value()).unwrap());
     let update = writes(source, 12, 10);
     assert_eq!(values(&restored, source), [0, 0]);
@@ -239,4 +325,9 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
         .commit_property_batch(plan, &update, required)
         .unwrap();
     assert_eq!(values(&restored, source), [12, 10]);
+    assert_eq!(
+        restored.host_property(follower).unwrap().as_float(),
+        Some(-19.)
+    );
+    assert!(!restored.property_source(follower).unwrap().1);
 }

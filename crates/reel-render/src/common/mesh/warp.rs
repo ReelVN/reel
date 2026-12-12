@@ -34,16 +34,13 @@ impl Mesh {
         debug_assert!(warp.is_valid());
         let columns = usize::from(warp.columns);
         let stride = columns + 1;
-        mesh.allocation
-            .grow(&mut mesh.vertices, warp.offsets.len())?;
-
         let transform = outer * draw.transform;
         let source_uv = texture_uv * draw.brush_transform;
         let alpha = draw.composite.alpha * sampler.alpha;
         let color = draw.brush.image.color.map(|channel| channel * alpha);
         mesh.bounded_color = BoundedColor::new(color);
         let source_window = sampling.window();
-        for (source, displaced) in draw.vertices() {
+        let project = |(source, displaced)| {
             let position = project_position(displaced, transform, size);
             let uv = project_uv(source, source_uv);
             if position.iter().chain(&uv).any(|n| !n.is_finite()) {
@@ -52,27 +49,28 @@ impl Mesh {
                     record: "transformed geometry outside float32 range",
                 });
             }
-            mesh.vertices.push(Vertex {
+            Ok(Vertex {
                 position,
                 uv,
                 color,
                 source_window,
-            });
-        }
+            })
+        };
 
-        // Tall portraits often extend well beyond the viewport. Test the
-        // displaced positions, retaining both endpoints of any crossing band.
+        // Size scratch for the visible rows only. Even a discarded vertex
+        // must pass the same position and UV range checks as visible ones.
         let limit = 1. + 2. / size[1] as f32;
-        let lines = mesh.vertices.chunks_exact(stride);
-        let top = outside_bands(lines.clone(), limit);
+        let top = outside_bands(draw.vertices().map(project), stride, limit)?;
         if top == usize::from(warp.rows) {
-            mesh.vertices.clear();
             return Ok(mesh);
         }
-        let bottom = outside_bands(lines.rev(), limit);
+        let bottom = outside_bands(draw.vertices().rev().map(project), stride, limit)?;
         let rows = usize::from(warp.rows) - top - bottom;
-        mesh.vertices.truncate((top + rows + 1) * stride);
-        mesh.vertices.drain(..top * stride);
+        let count = (rows + 1) * stride;
+        mesh.allocation.grow(&mut mesh.vertices, count)?;
+        for point in draw.vertices().skip(top * stride).take(count) {
+            mesh.vertices.push(project(point)?);
+        }
         mesh.allocation
             .grow(&mut mesh.indices, columns * rows * 6)?;
 
@@ -91,12 +89,22 @@ impl Mesh {
 
 /// Two adjacent rows entirely beyond the same vertical edge cannot cover
 /// a pixel. Stop at the first crossing, even on folded or inverted grids.
-fn outside_bands<'a>(mut lines: impl Iterator<Item = &'a [Vertex]>, limit: f32) -> usize {
-    let first = lines.next().expect("validated image grid");
-    let side = first[0].position[1].signum();
-    let outside = |line: &[Vertex]| line.iter().all(|v| side * v.position[1] > limit);
-    if !outside(first) {
-        return 0;
+fn outside_bands(
+    mut vertices: impl Iterator<Item = Result<Vertex, GpuError>>,
+    stride: usize,
+    limit: f32,
+) -> Result<usize, GpuError> {
+    let y = vertices.next().expect("validated image grid")?.position[1];
+    if y.abs() <= limit {
+        return Ok(0);
     }
-    lines.take_while(|line| outside(line)).count()
+    let side = y.signum();
+    let mut outside = 1;
+    for vertex in vertices {
+        if side * vertex?.position[1] <= limit {
+            break;
+        }
+        outside += 1;
+    }
+    Ok((outside / stride).saturating_sub(1))
 }

@@ -1,5 +1,6 @@
 use super::{
-    AdapterError, Heap, Live, Media, MediaId, Slot, Value, ValueTag, duration, is_media, volume,
+    AdapterError, Heap, Media, MediaId, Slot, Value, ValueTag, active_audio, duration, is_media,
+    volume,
 };
 use aside_vm::{HeapError, ObjectKind, RootToken};
 use std::time::Duration;
@@ -11,26 +12,6 @@ pub(super) struct Duck {
     target: MediaId,
     gain: f64,
     release: Duration,
-}
-
-fn active_audio(
-    live: &[Live],
-    heap: &Heap,
-    value: Value,
-) -> Result<Option<(MediaId, RootToken)>, AdapterError> {
-    if !is_media(heap, value) {
-        return Err(HeapError::TypeMismatch.into());
-    }
-    let id = heap
-        .host_payload(value, Slot::Id as u32)?
-        .as_int()
-        .map(|id| MediaId(id as u64));
-    Ok(id
-        .and_then(|id| {
-            live.iter()
-                .find(|entry| entry.id == id && entry.result.is_none() && entry.video.is_none())
-        })
-        .map(|entry| (entry.id, entry.root)))
 }
 
 pub(super) fn validate_link(heap: &Heap, voice: Value, link: Value) -> Result<(), AdapterError> {

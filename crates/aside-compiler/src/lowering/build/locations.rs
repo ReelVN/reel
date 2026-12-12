@@ -146,15 +146,9 @@ impl FunctionBuilder<'_, '_> {
         children: Option<h::NodeId>,
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        let argument = arguments.and_then(|a| {
-            let mut args = self.l.m.hir().children(a);
-            let first = args.next()?;
-            if args.next().is_some() {
-                None
-            } else {
-                Some(first)
-            }
-        });
+        let hir = self.l.m.hir();
+        let mut args = arguments.into_iter().flat_map(|a| hir.children(a));
+        let argument = args.next();
         let value = match argument.map(|a| self.l.m.hir().node(a).form) {
             Some(Form::Argument { name: None, value }) if children.is_none() => value,
             _ => {
@@ -180,12 +174,65 @@ impl FunctionBuilder<'_, '_> {
                     .error(ErrorKind::Unsupported, "bind requires a property location"));
             }
         };
-        let descriptor = self.descriptor(bc::Descriptor::Property {
-            key,
-            writable: true,
+        let mut scale = None;
+        let mut offset = None;
+        for argument in args {
+            let Form::Argument {
+                name: Some(name),
+                value,
+            } = hir.node(argument).form
+            else {
+                return Err(self
+                    .l
+                    .b
+                    .error(ErrorKind::Unsupported, "expected named bind coefficient"));
+            };
+            let Some(input) = self.value(value, depth + 1)? else {
+                return Ok(None);
+            };
+            match hir.name(name.name.expect("argument name")) {
+                "scale" => scale = Some(input),
+                "offset" => offset = Some(input),
+                _ => {
+                    return Err(self
+                        .l
+                        .b
+                        .error(ErrorKind::Unsupported, "unknown bind coefficient"));
+                }
+            }
+        }
+        let coefficients = if scale.is_none() && offset.is_none() {
+            None
+        } else {
+            let scale = match scale {
+                Some(reg) => reg,
+                None => self.constant(bc::Const::Int(1), node)?,
+            };
+            let offset = match offset {
+                Some(reg) => reg,
+                None => self.constant(bc::Const::Int(0), node)?,
+            };
+            Some((scale, offset))
+        };
+        let descriptor_id = self.descriptor(match coefficients {
+            Some((scale, offset)) => bc::Descriptor::NumericProperty { key, scale, offset },
+            None => bc::Descriptor::Property {
+                key,
+                writable: true,
+            },
         })?;
         let out = self.temp()?;
-        self.op(bc::Opcode::PropertyRef, out.0, object.0, descriptor.0, node)?;
+        self.op(
+            bc::Opcode::PropertyRef,
+            out.0,
+            object.0,
+            descriptor_id.0,
+            node,
+        )?;
+        if let Some((scale, offset)) = coefficients {
+            self.release(scale)?;
+            self.release(offset)?;
+        }
         self.release(object)?;
         self.release(key)?;
         Ok(Some(out))

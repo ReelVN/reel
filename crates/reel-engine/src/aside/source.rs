@@ -380,7 +380,7 @@ fn compiler_intrinsic(
         export: Some(name.into()),
     });
     symbol.intrinsic = Some(intrinsic);
-    Declaration {
+    let mut declaration = Declaration {
         symbol,
         documentation: documentation.into(),
         parameter_defaults: BTreeMap::new(),
@@ -388,7 +388,32 @@ fn compiler_intrinsic(
         property_parameters: Vec::new(),
         parameter_documentation: BTreeMap::new(),
         property_groups: Vec::new(),
+    };
+    if intrinsic == aside_compiler::semantic::Intrinsic::Bind {
+        let signature = declaration.symbol.signature.as_mut().unwrap();
+        for (name, doc) in [
+            (
+                "scale",
+                "Multiply the source by this number. Defaults to 1.",
+            ),
+            ("offset", "Add this number after scaling. Defaults to 0."),
+        ] {
+            signature.parameters.push(ExternalParameter {
+                name: name.into(),
+                ty: aside_host::source::number(),
+                mutable: false,
+                default: true,
+                rest: false,
+            });
+            declaration
+                .parameter_defaults
+                .insert(name.into(), aside_host::source::ParameterDefault::Omitted);
+            declaration
+                .parameter_documentation
+                .insert(name.into(), doc.into());
+        }
     }
+    declaration
 }
 
 /// The author CLI and runtime share this resolver and trusted native registry.
@@ -511,7 +536,7 @@ fn build_api() -> Api {
             Intrinsic::Bind,
             "property",
             aside_host::source::named("Binding"),
-            "Create a Binding that refers to an observable property. Pass one positional field or indexed property, such as `bind(model.volume)`. A binding to a writable property lets a control write back to that property.",
+            "Create a Binding to an observable field or indexed property. A control can write through `bind(model.volume)` if the property is writable. Supply either named coefficient to get a read-only float, for example `bind(pose.sway, scale: -2, offset: 12)`. This computes `source * scale + offset` without a script callback. Coefficients are captured once and default to 1 and 0.",
         ),
         compiler_intrinsic(
             "value_of",

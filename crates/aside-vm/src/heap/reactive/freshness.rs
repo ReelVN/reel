@@ -217,7 +217,7 @@ impl Heap {
         let mut cursor = 0;
         while cursor < self.property_work.len() {
             *work += 1;
-            let mut current = self.property_work[cursor];
+            let (mut current, _) = self.property_work[cursor];
             cursor += 1;
             if current.field != u32::MAX {
                 current = self.property_source(current)?.0;

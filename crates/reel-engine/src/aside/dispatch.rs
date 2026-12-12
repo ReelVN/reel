@@ -437,16 +437,22 @@ impl SessionVm {
                 }
                 let value = match symbol {
                     "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
-                    "reel::motion" | "reel::keyframes" => {
-                        let (description, cost) = activity::action::motion::build(
+                    "reel::motion" | "reel::keyframes" | "reel::blend_pose" | "reel::spring" => {
+                        work =
+                            activity::action::motion::required_work(self.vm.heap(), symbol, &args)?;
+                        if budget.with_minimum(work) < work {
+                            return Ok(NativeDispatch::BudgetYield {
+                                work: 0,
+                                required_work: work,
+                            });
+                        }
+                        activity::action::motion::build(
                             self.vm.heap_mut(),
                             &self.stage,
                             &args,
-                            symbol == "reel::keyframes",
+                            symbol,
                             self.read_limit,
-                        )?;
-                        work = cost;
-                        description
+                        )?
                     }
                     "reel::tween" => activity::action::tween(
                         self.vm.heap_mut(),
