@@ -58,7 +58,7 @@ impl Files {
             message: format!("asset not found: {}", source.key.0),
         })?;
         Ok(ReadFile {
-            file: ReadHandle::Memory(std::io::Cursor::new(&resource.bytes)),
+            file: ReadHandle::Memory(&resource.bytes),
             offset: 0,
             length: resource.bytes.len() as u64,
             version: *resource

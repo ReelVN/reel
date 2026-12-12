@@ -171,7 +171,9 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         });
     if let Some(text) = &manifest.text {
         let path = root.join(text);
-        package = bind_text_archive(package, &mut File::open(&path)?)?;
+        let mut file = File::open(&path)?;
+        let index = ArchiveIndex::read(&mut file)?;
+        package = bind_text_archive(package, &index, &mut file)?;
     } else if package.program().package().text_pool.is_some() {
         return Err(io::Error::other("ASB requires a text package"));
     }
@@ -189,12 +191,12 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
 /// native file or a downloaded RTP. Catalog payloads remain in the archive.
 pub fn bind_text_archive(
     mut package: reel_package::CodePackage,
+    index: &ArchiveIndex,
     file: &mut (impl Read + Seek),
 ) -> io::Result<reel_package::CodePackage> {
     let manifest = package
         .distribution()
         .ok_or_else(|| io::Error::other("ASB has no embedded distribution"))?;
-    let index = ArchiveIndex::read(file)?;
     if index.kind() != ArchiveKind::Text {
         return Err(io::Error::other("text package has resource kind"));
     }

@@ -21,27 +21,8 @@ struct Workspace {
     source: Option<usize>,
     _ticket: BudgetTicket,
 }
-enum Volume {
-    File(File),
-    #[cfg(any(target_arch = "wasm32", test))]
-    Memory(Vec<u8>),
-}
-struct Mount {
-    name: PathBuf,
-    volume: Volume,
-    expected: Option<archive::ArchiveKind>,
-}
-impl Volume {
-    fn reader(&mut self) -> ReadHandle<'_> {
-        match self {
-            Self::File(file) => ReadHandle::File(file),
-            #[cfg(any(target_arch = "wasm32", test))]
-            Self::Memory(bytes) => ReadHandle::Memory(std::io::Cursor::new(bytes)),
-        }
-    }
-}
 pub(super) struct Files {
-    files: Vec<Volume>,
+    files: Vec<File>,
     indexes: Arc<MountedIndexes>,
     overlay: Option<directory::Files>,
     workspace: Option<Box<Workspace>>,
@@ -84,47 +65,10 @@ fn reserve_mount<T>(mounts: &mut Vec<T>, storage: &mut BudgetTicket) -> Result<(
 impl Files {
     #[cfg(test)]
     pub(super) fn seek_calls(&self) -> usize {
-        self.files
-            .iter()
-            .map(|file| match file {
-                Volume::File(file) => file.seek_calls(),
-                Volume::Memory(_) => 0,
-            })
-            .sum()
+        self.files.iter().map(File::seek_calls).sum()
     }
     pub(super) fn open(
         paths: impl IntoIterator<Item = PathBuf>,
-        overlay: Option<directory::Files>,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-    ) -> Result<Self, IoError> {
-        let inputs = paths.into_iter().map(|path| {
-            let file = File::open(&path).map_err(io_error)?;
-            Ok(Mount {
-                name: path,
-                volume: Volume::File(file),
-                expected: None,
-            })
-        });
-        Self::mount(inputs, overlay, temporary, metadata)
-    }
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn from_bytes(
-        volumes: Vec<(archive::ArchiveKind, Vec<u8>)>,
-        temporary: &BudgetPool,
-        metadata: &BudgetPool,
-    ) -> Result<Self, IoError> {
-        let inputs = volumes.into_iter().enumerate().map(|(i, (kind, bytes))| {
-            Ok(Mount {
-                name: PathBuf::from(format!("archive {}", i + 1)),
-                volume: Volume::Memory(bytes),
-                expected: Some(kind),
-            })
-        });
-        Self::mount(inputs, None, temporary, metadata)
-    }
-    fn mount(
-        inputs: impl Iterator<Item = Result<Mount, IoError>>,
         overlay: Option<directory::Files>,
         temporary: &BudgetPool,
         metadata: &BudgetPool,
@@ -137,14 +81,14 @@ impl Files {
         }
         let mut files = Vec::new();
         let mut volumes = Vec::new();
-        for input in inputs {
-            let mut mount = input?;
+        for path in paths {
             reserve_mount(&mut files, &mut storage)?;
             reserve_mount(&mut volumes, &mut storage)?;
+            let mut file = File::open(&path).map_err(io_error)?;
             let mut ticket = metadata
                 .reserve(0)
                 .map_err(|e| failure(format!("archive index metadata: {}", e.message)))?;
-            let index = ArchiveIndex::read_with_admission(&mut mount.volume.reader(), |bytes| {
+            let index = ArchiveIndex::read_with_admission(&mut file, |bytes| {
                 ticket.resize(bytes).map_err(|error| {
                     std::io::Error::other(format!(
                         "archive index metadata requires {bytes} bytes: {}",
@@ -152,14 +96,8 @@ impl Files {
                     ))
                 })
             })
-            .map_err(|error| failure(format!("{}: {error}", mount.name.display())))?;
-            if mount.expected.is_some_and(|kind| kind != index.kind()) {
-                return Err(failure(format!(
-                    "{}: unexpected archive kind",
-                    mount.name.display()
-                )));
-            }
-            files.push(mount.volume);
+            .map_err(|error| failure(format!("{}: {error}", path.display())))?;
+            files.push(file);
             volumes.push(VolumeIndex {
                 index,
                 _metadata: ticket,
@@ -233,7 +171,7 @@ impl Files {
             }
         };
         Ok(ReadFile {
-            file: self.files[location.archive].reader(),
+            file: ReadHandle::File(&mut self.files[location.archive]),
             offset: descriptor.offset,
             length: descriptor.length,
             version: ContentVersion(descriptor.version),

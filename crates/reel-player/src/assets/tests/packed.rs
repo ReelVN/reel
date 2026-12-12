@@ -627,52 +627,6 @@ fn verify_preemption(path: PathBuf, large_key: &str, media_key: &str) {
 }
 
 #[test]
-fn downloaded_volumes_preserve_kinds_compressed_ranges_and_lookup_order() {
-    use reel_package::archive::BLOCK_BYTES;
-    let fixture = Fixture::new();
-    let data: Vec<u8> = (0..2 * BLOCK_BYTES).map(|n| (n / 47) as u8).collect();
-    let catalog = fixture.pack("game.rtp", ArchiveKind::Text, &[("en.ftl", b"translation")]);
-    let first = fixture.pack("one.rpk", ArchiveKind::Resources, &[("key", b"old")]);
-    let last = fixture.pack("two.rpk", ArchiveKind::Resources, &[("key", &data)]);
-    let requests = Requests::new();
-    let (sender, receiver) = mpsc::channel();
-    let wake = WakeSignal::new(move || {
-        let _ = sender.send(());
-    });
-    let mount = |volumes| {
-        PackIo::from_bytes(
-            volumes,
-            &requests.temporary,
-            &requests.metadata,
-            LIMITS,
-            wake.clone(),
-        )
-    };
-    let catalog = std::fs::read(catalog).unwrap();
-    assert!(mount(vec![(ArchiveKind::Resources, catalog.clone())]).is_err());
-    let mut io = mount(vec![
-        (ArchiveKind::Text, catalog),
-        (ArchiveKind::Resources, std::fs::read(first).unwrap()),
-        (ArchiveKind::Resources, std::fs::read(last).unwrap()),
-    ])
-    .unwrap();
-    io.read(requests.read("en.ftl", 0, 11, None, Priority::Normal))
-        .unwrap();
-    assert_eq!(
-        bytes(&events(&mut io, &wake, &receiver, 1)[0]),
-        b"translation"
-    );
-    let offset = BLOCK_BYTES - 11;
-    io.read(requests.read("key", offset as u64, 500, None, Priority::Normal))
-        .unwrap();
-    assert_eq!(
-        bytes(&events(&mut io, &wake, &receiver, 1)[0]),
-        &data[offset..offset + 500]
-    );
-    requests.settled();
-}
-
-#[test]
 fn compressed_ranges_share_one_workspace_and_release_it_with_the_worker() {
     use reel_package::archive::{BLOCK_BYTES, SCRATCH_BYTES};
     let fixture = Fixture::new();

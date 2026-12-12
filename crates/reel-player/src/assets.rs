@@ -247,30 +247,14 @@ struct Service {
 #[derive(Clone)]
 pub struct Assets(Rc<RefCell<Service>>);
 impl Assets {
-    /// Mount downloaded archives in manifest order. The host bounds the entire
-    /// download separately from the per-request input and index budgets.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub fn packaged_bytes(
-        options: AssetOptions,
-        volumes: Vec<(reel_package::archive::ArchiveKind, Vec<u8>)>,
-    ) -> Result<Self, IoError> {
-        let limits = options.queue_limits();
-        Self::with_image_executor(options, |wake, temporary, metadata| {
-            Ok(Box::new(PackIo::from_bytes(
-                volumes, temporary, metadata, limits, wake,
-            )?))
-        })
-    }
-
     /// Mount browser-supplied resource bytes under their ordinary logical paths.
     #[cfg(target_arch = "wasm32")]
     pub fn memory(
         options: AssetOptions,
         files: BTreeMap<String, Arc<[u8]>>,
     ) -> Result<Self, IoError> {
-        let limits = options.queue_limits();
         let input_bytes = options.input_bytes;
-        Self::with_image_executor(options, |wake, _, _| {
+        Self::with_image_executor(options, |limits, wake, _, _| {
             Ok(Box::new(io::MemoryIo::new(
                 files,
                 input_bytes,
@@ -283,9 +267,8 @@ impl Assets {
     /// Open fixed loose resources for this run. File identities use source paths;
     /// preparation reads only requested data. Restart after changing assets.
     pub fn directory(options: AssetOptions) -> Self {
-        let limits = options.queue_limits();
         let root = options.root.clone();
-        Self::with_image_executor(options, |wake, _temporary, _metadata| {
+        Self::with_image_executor(options, |limits, wake, _temporary, _metadata| {
             Ok::<_, std::convert::Infallible>(Box::new(DirectoryIo::new(root, limits, wake)))
         })
         .unwrap()
@@ -299,9 +282,8 @@ impl Assets {
         target: String,
         files: BTreeMap<String, PathBuf>,
     ) -> Result<Self, IoError> {
-        let limits = options.queue_limits();
         let root = options.root.clone();
-        Self::with_image_executor(options, |wake, _, _| {
+        Self::with_image_executor(options, |limits, wake, _, _| {
             Ok(Box::new(DirectoryIo::with_prepared(
                 root, target, files, limits, wake,
             )?))
@@ -314,8 +296,7 @@ impl Assets {
         files: BTreeMap<String, PathBuf>,
         packages: Option<Vec<PathBuf>>,
     ) -> Result<Self, IoError> {
-        let limits = options.queue_limits();
-        Self::with_image_executor(options, |wake, temporary, metadata| {
+        Self::with_image_executor(options, |limits, wake, temporary, metadata| {
             let io: Box<dyn AssetIo> = match packages {
                 Some(paths) => Box::new(PackIo::selected(
                     paths, files, temporary, metadata, limits, wake,
@@ -340,21 +321,27 @@ impl Assets {
         overlay: Option<PathBuf>,
         target: String,
     ) -> Result<Self, IoError> {
-        let limits = options.queue_limits();
-        Self::with_image_executor(options, |wake, temporary, metadata| {
+        Self::with_image_executor(options, |limits, wake, temporary, metadata| {
             Ok(Box::new(PackIo::open(
                 paths, overlay, target, temporary, metadata, limits, wake,
             )?))
         })
     }
-    fn with_image_executor<E>(
+    /// Attach a platform asset reader to the built-in image decoder. The reader
+    /// receives the queue limits, wake signal, temporary and metadata budgets.
+    pub fn with_image_executor<E>(
         options: AssetOptions,
-        open_io: impl FnOnce(WakeSignal, &BudgetPool, &BudgetPool) -> Result<Box<dyn AssetIo>, E>,
+        open_io: impl FnOnce(
+            QueueLimits,
+            WakeSignal,
+            &BudgetPool,
+            &BudgetPool,
+        ) -> Result<Box<dyn AssetIo>, E>,
     ) -> Result<Self, E> {
         let limits = options.queue_limits();
         let threads = decode::available_image_threads();
         Self::try_with_adapters(options, Some(threads), |wake, temporary, metadata| {
-            let io = open_io(wake.clone(), temporary, metadata)?;
+            let io = open_io(limits, wake.clone(), temporary, metadata)?;
             Ok((
                 io,
                 Box::new(ImageExecutor::with_threads(limits, wake, threads)),

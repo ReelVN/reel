@@ -1,7 +1,11 @@
-//! Admission of a downloaded release. Only the verified ASB chooses sidecars.
-use crate::preview::js_error;
+//! Admit the linked ASB and its startup data. Resource payloads stay on the server.
+use crate::{preview::js_error, remote::Resources};
+use js_sys::{Function, Map};
 use reel_engine::aside::source::{CompiledStory, types};
-use reel_package::{CodePackage, archive::ArchiveKind, distribution::WEB_PACKAGE_BYTES};
+use reel_package::{
+    CodePackage,
+    distribution::{WEB_BOOT_FILE_BYTES, WEB_MANIFEST_BYTES},
+};
 use reel_player::{
     assets::Assets,
     distribution::{bind_text_archive, story_from_package},
@@ -10,27 +14,32 @@ use reel_player::{
 use std::io::Cursor;
 use wasm_bindgen::prelude::*;
 
-/// A verified ASB and its pending sidecars. Transferred to the player at launch.
+/// A verified ASB and the browser services that supply its assets.
 #[wasm_bindgen]
 pub struct WebGame {
     package: CodePackage,
-    volumes: Vec<(ArchiveKind, Vec<u8>)>,
-    remaining: usize,
+    resources: Option<Resources>,
 }
 
 #[wasm_bindgen]
 impl WebGame {
-    /// Combined encoded game size allowed before any downloads are admitted.
-    #[wasm_bindgen(js_name = byteLimit)]
-    pub fn byte_limit() -> usize {
-        WEB_PACKAGE_BYTES
+    /// Maximum size in bytes for each code or text download at startup.
+    #[wasm_bindgen(js_name = bootFileLimit)]
+    pub fn boot_file_limit() -> usize {
+        WEB_BOOT_FILE_BYTES
+    }
+
+    /// Maximum size in bytes for the encoded Web resource index.
+    #[wasm_bindgen(js_name = manifestLimit)]
+    pub fn manifest_limit() -> usize {
+        WEB_MANIFEST_BYTES
     }
 
     /// Verify the linked program before following any package references.
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8]) -> Result<WebGame, JsValue> {
         let limits = reel_package::Limits {
-            max_file_bytes: WEB_PACKAGE_BYTES,
+            max_file_bytes: WEB_BOOT_FILE_BYTES,
             ..Default::default()
         };
         let package = reel_package::decode(bytes, types(), limits).map_err(js_error)?;
@@ -44,12 +53,11 @@ impl WebGame {
         }
         Ok(Self {
             package,
-            volumes: Vec::new(),
-            remaining: WEB_PACKAGE_BYTES - bytes.len(),
+            resources: None,
         })
     }
 
-    /// Return the text archive followed by each resource volume in lookup order.
+    /// Return the required text archive followed by the allowed resource volumes.
     #[wasm_bindgen(js_name = archiveNames)]
     pub fn archive_names(&self) -> Vec<String> {
         let manifest = self.package.distribution().unwrap();
@@ -61,22 +69,32 @@ impl WebGame {
             .collect()
     }
 
-    /// Transfer one archive to the player in the order returned by archiveNames.
-    #[wasm_bindgen(js_name = addArchive)]
-    pub fn add_archive(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
-        let kind = if self.volumes.is_empty() {
-            ArchiveKind::Text
-        } else if self.volumes.len() <= self.package.distribution().unwrap().resources.len() {
-            ArchiveKind::Resources
-        } else {
-            return Err(js_error("Unexpected extra game archive"));
-        };
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len())
-            .ok_or_else(|| js_error("Game download exceeds 256 MiB"))?;
-        self.volumes.push((kind, bytes));
+    /// Validate the downloaded RTP and Web index, then retain the page's range loader.
+    #[wasm_bindgen(js_name = setResources)]
+    pub fn set_resources(
+        &mut self,
+        text_rtp: Vec<u8>,
+        manifest_json: &str,
+        load_range: Function,
+    ) -> Result<(), JsValue> {
+        let distribution = self.package.distribution().unwrap();
+        let resources =
+            Resources::new(text_rtp, manifest_json, &distribution.resources, load_range)
+                .map_err(js_error)?;
+        self.resources = Some(resources);
         Ok(())
+    }
+
+    /// Map logical media keys to validated relative paths for browser playback.
+    #[wasm_bindgen(js_name = mediaFiles)]
+    pub fn media_files(&self) -> Map {
+        let files = Map::new();
+        if let Some(resources) = &self.resources {
+            for (key, path) in resources.media_files() {
+                files.set(&key.into(), &path.into());
+            }
+        }
+        files
     }
 }
 
@@ -85,15 +103,15 @@ impl WebGame {
         self,
         options: &mut PlayerOptions,
     ) -> Result<(CompiledStory, Assets), Box<dyn std::error::Error>> {
-        let manifest = self.package.distribution().unwrap();
-        if self.volumes.len() != manifest.resources.len() + 1 {
-            return Err("Missing game archive".into());
-        }
-        options.catalogs = manifest.catalogs.clone().into();
-        let package = bind_text_archive(self.package, &mut Cursor::new(&self.volumes[0].1))?;
+        let resources = self.resources.ok_or("Missing Web game resources")?;
+        options.catalogs = self.package.distribution().unwrap().catalogs.clone().into();
+        let package = bind_text_archive(
+            self.package,
+            &resources.index,
+            &mut Cursor::new(&resources.text),
+        )?;
         let compiled = story_from_package(package)?;
-        let assets = Assets::packaged_bytes(options.assets.clone(), self.volumes)
-            .map_err(|error| error.message)?;
+        let assets = resources.mount(options.assets.clone())?;
         Ok((compiled, assets))
     }
 }
