@@ -61,6 +61,7 @@ fn accepts(schema: &Schema, shape: Shape) -> bool {
         "reel::types::TextNode" => shape == Shape::Text,
         "reel::types::TextInputNode" => matches!(shape, Shape::TextInput | Shape::TextArea),
         "reel::types::ImageNode" => shape == Shape::Image,
+        "reel::types::LayeredImageNode" => shape == Shape::LayeredImage,
         "reel::types::VideoNode" => shape == Shape::Video,
         "reel::types::ParticlesNode" => shape == Shape::Particles,
         "reel::types::ButtonNode" => shape == Shape::Button,

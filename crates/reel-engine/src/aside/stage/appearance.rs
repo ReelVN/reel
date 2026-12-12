@@ -1,7 +1,7 @@
 //! Image, text and button fields share constructor and source-type declarations.
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
-    Properties,
+    Properties, PropertySchema,
     source::{named, nullable, number},
 };
 
@@ -131,6 +131,24 @@ pub(in crate::aside) enum ImageField {
     #[aside(name="corners",ty=Any,doc_type=corners(),default=null)]
     Corners,
 }
+
+// Layered images expose just the color portion of the ordinary image schema.
+impl ImageField {
+    pub(in crate::aside) const COLORS: std::ops::Range<usize> =
+        Self::Saturation.index()..Self::ColorOffset.index() + 1;
+    pub(in crate::aside) const COLOR_COUNT: usize = Self::COLORS.end - Self::COLORS.start;
+    pub(in crate::aside) const COLOR_PROPERTIES: &'static [aside_host::Property] = Self::PROPERTIES
+        .split_at(Self::COLORS.start)
+        .1
+        .split_at(Self::COLOR_COUNT)
+        .0;
+    pub(in crate::aside) const COLOR_NAMES: &'static [&'static str] = Self::NAMES
+        .split_at(Self::COLORS.start)
+        .1
+        .split_at(Self::COLOR_COUNT)
+        .0;
+}
+
 #[derive(Properties)]
 #[expect(
     dead_code,

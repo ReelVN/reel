@@ -82,10 +82,7 @@ impl StageBinding {
             }
             let mut projected_image = None;
             let (mut kind, offset) = match &node.kind {
-                _ if binding.shape == shape::Shape::PageStack => (
-                    NodeKind::Stack,
-                    super::super::pages::PageField::PROPERTIES.len(),
-                ),
+                NodeKind::Stack => (NodeKind::Stack, binding.shape.prefix()),
                 _ if binding.shape == shape::Shape::TabBar => (
                     super::super::pages::tab_kind(heap, fields, read_limit)?,
                     super::super::pages::TabField::PROPERTIES.len(),

@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- `layered_image` 构造器和返回的 `LayeredImageNode` 支持统一设置饱和度、亮度和颜色偏移（`saturation`、`brightness`、`color_offset`）。每个图层继承未单独指定的属性。构造器的原生 ABI 已更新，使用新运行时前请重新构建游戏 ASB。ASB 文件格式仍为版本 1。
+
 ## 0.4.15 — 2026-12-12
 
 - 用 `reel export --release -t web` 生成静态网页游戏，用 `reel serve` 在本机试玩。WebGPU 播放器支持分卷、翻译、触控和浏览器存档。

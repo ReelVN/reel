@@ -47,6 +47,7 @@ pub(in crate::aside) enum Shape {
     ProgressBar,
     Tooltip,
     CameraPlane,
+    LayeredImage,
 }
 
 impl Shape {
@@ -66,6 +67,7 @@ impl Shape {
             "reel::radio" => Self::Radio,
             "reel::input" => Self::Input,
             "reel::image" => Self::Image,
+            "reel::layered_image" => Self::LayeredImage,
             "reel::video" => Self::Video,
             "reel::particles" => Self::Particles,
             "reel::camera" => Self::Camera,
@@ -89,6 +91,7 @@ impl Shape {
             Self::Text => appearance::TextField::PROPERTIES.len(),
             Self::Button => appearance::ButtonField::PROPERTIES.len(),
             Self::Image | Self::Video => registry::IMAGE_PREFIX.len(),
+            Self::LayeredImage => appearance::ImageField::COLOR_COUNT,
             Self::TextInput | Self::TextArea => text_input::TextInputField::PROPERTIES.len(),
             Self::Slider => controls::SliderField::PROPERTIES.len(),
             Self::ProgressBar => controls::ProgressField::PROPERTIES.len(),
@@ -205,6 +208,13 @@ impl Shape {
             Self::Row | Self::Column => flow::flow_kind(heap, fields, self == Self::Row)?,
             Self::Grid => flow::grid_kind(heap, fields)?,
             Self::Stack | Self::PageStack => NodeKind::Stack,
+            Self::LayeredImage => {
+                // Validate the container even when it has no visible slots.
+                for (index, field) in appearance::ImageField::COLORS.enumerate() {
+                    validate_image_property(heap, field as u32, get(index as u32)?)?;
+                }
+                NodeKind::Stack
+            }
             Self::TabBar => super::super::pages::tab_kind(heap, fields, limit)?,
             Self::Cursor => NodeKind::Cursor,
             Self::VirtualList => unreachable!("virtual list projects its VM-owned state"),
@@ -247,6 +257,14 @@ impl Shape {
                     Ok(())
                 } else {
                     validate_image_property(h, i, v)
+                }
+            }),
+            Self::LayeredImage => descriptor!("reel.layered_image", |h, _, i, v| {
+                let count = appearance::ImageField::COLOR_COUNT as u32;
+                if i < count {
+                    validate_image_property(h, appearance::ImageField::COLORS.start as u32 + i, v)
+                } else {
+                    validate_layout_property(h, i - count, v)
                 }
             }),
             Self::Video => descriptor!("reel.video", |h, _, i, v| {

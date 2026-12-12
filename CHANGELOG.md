@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Set `saturation`, `brightness` and `color_offset` on a `layered_image` or its `LayeredImageNode`. Each layer inherits the settings it omits. Rebuild game ASB files for this runtime because the constructor's native ABI changed. The ASB format remains at version 1.
+
 ## 0.4.15 — 2026-12-12
 
 - Export a static game site with `reel export --release -t web` and preview it locally with `reel serve`. The WebGPU player supports split archives, translations, touch input and browser saves.

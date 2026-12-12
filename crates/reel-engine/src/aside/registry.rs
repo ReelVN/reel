@@ -387,12 +387,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         rest: None,
         symbol: "reel::view".into(),
         abi_version: 2,
-        parameters: view_parameters.clone(),
+        parameters: view_parameters,
         result: BuiltinType::Any,
         effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
         required_capabilities: vec!["reel.stage".into()],
     });
-    view_parameters[0].name = "layers".into();
     contracts.push(NativeContract {
         standard_derived_commit: false,
         read_only_leaf: None,
@@ -428,17 +427,6 @@ pub(super) fn contracts() -> Vec<NativeContract> {
         }],
         result: BuiltinType::Bool,
         effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::layered_image".into(),
-        abi_version: 3,
-        parameters: view_parameters,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
         required_capabilities: vec!["reel.stage".into()],
     });
     contracts.push(NativeContract {

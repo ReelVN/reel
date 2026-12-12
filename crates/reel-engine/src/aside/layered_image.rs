@@ -10,6 +10,23 @@ aside_host::native_documentation! {
         /// Reusing a slot updates its existing node. A null slot hides its previous node
         /// while retaining that node and its source; shortening the array retires its tail.
         /// Observable descriptor fields participate in dependency tracking.
+        /// Each slot inherits saturation, brightness and color_offset from the container
+        /// before blending. A descriptor overrides only the fields it specifies.
+        /// Replacing the descriptor without an override reconnects that field.
+        /// Update the container by assigning its properties or calling `with`.
+        ///
+        /// ```aside
+        /// fn main() {
+        ///     let portrait = layered_image([
+        ///         {source: "body.png"},
+        ///         {source: "face.png", brightness: 1.1},
+        ///     ], saturation: 0);
+        ///     portrait.saturation = 1;
+        ///     portrait.brightness = [0.8, 0.9, 1];
+        ///     portrait.color_offset = 0.05;
+        ///     stage.replace(portrait);
+        /// }
+        /// ```
         "reel::layered_image";
     }
 }
@@ -17,7 +34,7 @@ use aside_host::PropertySchema;
 use aside_vm::bytecode::Const;
 use aside_vm::executor::{Continuation, FaultRetention};
 use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};
-use stage::NodeProperty;
+use stage::{NodeProperty, appearance::ImageField};
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -77,12 +94,26 @@ impl Work {
     }
 }
 
-fn defaults(heap: &mut Heap) -> Result<Value, HeapError> {
+fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
     let values = heap.alloc_array(&[])?;
-    for property in stage::appearance::ImageField::PROPERTIES
+    for (index, property) in ImageField::PROPERTIES
         .iter()
         .chain(NodeProperty::PROPERTIES)
+        .enumerate()
     {
+        // Share a single reference per adjustment. Color writes update the image
+        // slots directly without re-evaluating descriptors or reconciling children.
+        if ImageField::COLORS.contains(&index) {
+            let reference = heap.alloc_property_ref(
+                PropertyId {
+                    host: container,
+                    field: (index - ImageField::COLORS.start) as u32,
+                },
+                false,
+            )?;
+            heap.array_push(values, reference)?;
+            continue;
+        }
         let value = match (property.default)() {
             Const::Null => Value::NULL,
             Const::Bool(v) => Value::bool(v),
@@ -94,6 +125,30 @@ fn defaults(heap: &mut Heap) -> Result<Value, HeapError> {
         heap.array_push(values, value)?;
     }
     Ok(values)
+}
+
+fn update_slot_field(heap: &mut Heap, property: PropertyId, value: Value) -> Result<(), HeapError> {
+    if ImageField::COLORS.contains(&(property.field as usize)) {
+        let binding = heap.property_binding(property)?;
+        // Authored bindings are resolved by description(). Only an inherited
+        // color reaches this point as a reference.
+        if heap.is_property_ref(value) {
+            if !binding.same_bits(value) {
+                heap.bind_host_property(property, value)?;
+            }
+            return Ok(());
+        }
+        // Equal numbers can have different ownership. Detach even when an
+        // explicit adjustment matches the current inherited value.
+        if binding.tag() != ValueTag::Null {
+            let reference = heap.alloc_property_ref(property, true)?;
+            heap.unbind_property(reference)?;
+        }
+    }
+    if !heap.host_property(property)?.same_bits(value) {
+        heap.write_host_property(property, value, true)?;
+    }
+    Ok(())
 }
 
 fn observed(heap: &mut Heap, value: Value) -> Result<Value, HeapError> {
@@ -234,19 +289,22 @@ impl SessionVm {
                 }
                 (output, state)
             } else {
+                // The public constructor appends color after the original layout
+                // parameters. The stage stores node-specific properties first.
                 let mut layout = args[1..].to_vec();
+                layout.rotate_right(ImageField::COLOR_COUNT);
                 layout.push(Value::NULL);
                 let origin = self.stage_origin(ticket);
                 let node = self.stage.dispatch(
                     &mut self.vm,
                     self.root_owner,
-                    "reel::stack",
+                    "reel::layered_image",
                     &layout,
                     self.read_limit,
                     origin,
                 )?;
                 let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
-                let defaults = defaults(self.vm.heap_mut())?;
+                let defaults = defaults(self.vm.heap_mut(), node)?;
                 let slots = self.vm.heap_mut().alloc_array(&[])?;
                 let descriptions = self.vm.heap_mut().alloc_array(&[])?;
                 let state =
@@ -278,7 +336,7 @@ impl SessionVm {
                     faults: FaultRetention::Preserve,
                 },
             )?;
-            return Ok(NodeProperty::PROPERTIES.len() as u32);
+            return Ok((NodeProperty::PROPERTIES.len() + ImageField::COLOR_COUNT) as u32);
         }
 
         let mut work = Work::load(self.vm.host_continuation(ticket)?);
@@ -417,11 +475,7 @@ impl SessionVm {
                     constructor.push(value);
                 } else {
                     let property = PropertyId { host: node, field };
-                    if !self.vm.heap().host_property(property)?.same_bits(value) {
-                        self.vm
-                            .heap_mut()
-                            .write_host_property(property, value, true)?;
-                    }
+                    update_slot_field(self.vm.heap_mut(), property, value)?;
                 }
             }
             if creating {

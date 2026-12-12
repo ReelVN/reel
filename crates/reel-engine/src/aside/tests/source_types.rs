@@ -108,6 +108,8 @@ fn tab_factories_publish_callable_types_and_check_unannotated_content() {
 fn registered_host_types_reject_missing_members_during_compilation() {
     for code in [
         "fn main(){let label=text(\"Hello\");label.font_szie=24;}",
+        "fn main(){let other=stack();other.saturation=0;}",
+        "fn main(){let portrait=layered_image([]);portrait.saturaton=0;}",
         "use reel::types::TextNode; fn edit(label:TextNode|null){label?.missing();}",
     ] {
         let error = source::compile_module(code, "main", "src/main.aside", 1)
@@ -249,7 +251,7 @@ fn registered_source_types_share_defaults_members_and_definition_locations() {
             .as_ref()
             .unwrap()
             .result,
-        TypeHint::Named("reel::types::Node".into())
+        TypeHint::Named("reel::types::LayeredImageNode".into())
     );
     let append = api.member("reel::types::Speech", "append").unwrap().symbol;
     assert_eq!(

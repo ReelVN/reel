@@ -232,23 +232,19 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             NamedType::new(type_name, &api.native(&symbol).documentation, members).extends(&base),
         );
     }
-    for (symbol, result) in [
-        ("reel::list", node.clone()),
-        ("reel::view", node.clone()),
-        ("reel::layered_image", node.clone()),
-    ] {
+    for symbol in ["reel::list", "reel::view"] {
         let hints = NodeProperty::PROPERTIES
             .iter()
             .map(|property| (property.name, bindable(property.source_type())))
             .collect::<Vec<_>>();
-        api.refine(symbol, result, &hints);
+        api.refine(symbol, node.clone(), &hints);
         api.native_mut(symbol)
             .property_group("Node properties", &schema::<NodeProperty>());
     }
     api.refine("reel::stage::replace", TypeHint::Null, &[("root", node)]);
     api.refine(
         "reel::layered_image",
-        named("reel::types::Node"),
+        named("reel::types::LayeredImageNode"),
         &[("layers", bindable(TypeHint::Array))],
     );
 }
