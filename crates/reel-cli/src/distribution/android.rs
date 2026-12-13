@@ -1,5 +1,5 @@
 //! Assemble an unsigned NativeActivity APK around an ordinary release export.
-use super::ANDROID_APK;
+use super::{ANDROID_APK, MAIN_PACKAGE, read_manifest, volume_name};
 use serde::Deserialize;
 use std::{
     env,
@@ -11,6 +11,37 @@ use std::{
 };
 
 const LIBRARY: &str = "libreel_android.so";
+// Reel's direct-install budget leaves space below 2 GiB for ZIP metadata,
+// alignment and signing. Google Play applies separate download-size rules.
+const APK_PAYLOAD_BYTES: u64 = 2_000_000_000;
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Delivery {
+    #[default]
+    Auto,
+    Apk,
+    External,
+}
+
+impl Delivery {
+    fn external(self, base: u64, volumes: u64) -> io::Result<bool> {
+        if base > APK_PAYLOAD_BYTES {
+            return Err(invalid(
+                "Android runtime, ASB and RTP exceed Reel's 2 GB APK payload budget",
+            ));
+        }
+        let fits = volumes <= APK_PAYLOAD_BYTES - base;
+        match self {
+            Self::Auto => Ok(!fits),
+            Self::External => Ok(true),
+            Self::Apk if fits => Ok(false),
+            Self::Apk => Err(invalid(
+                "game exceeds Reel's 2 GB APK payload budget. Set [android].delivery to \"external\" or \"auto\"",
+            )),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,10 +50,12 @@ pub(super) struct Config {
     title: String,
     version: Option<String>,
     version_code: Option<NonZeroU32>,
+    #[serde(default)]
+    delivery: Delivery,
 }
 
 impl Config {
-    fn manifest(&self) -> io::Result<String> {
+    fn manifest(&self, external: bool) -> io::Result<String> {
         let id = &self.id;
         let valid = id.contains('.')
             && id.split('.').all(|part| {
@@ -42,21 +75,34 @@ impl Config {
                 "[android].version_code must fit a positive 32-bit signed integer",
             ));
         }
+        let launcher = r#"<intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>"#;
+        let (player, player_filter, picker) = if external {
+            let activity = format!(
+                r#"<activity android:name="org.reelvn.DataActivity" android:exported="true">
+            {launcher}
+        </activity>"#
+            );
+            ("org.reelvn.DataActivity$Player", "", activity)
+        } else {
+            ("android.app.NativeActivity", launcher, String::new())
+        };
+        let exported = !external;
         Ok(format!(
             r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{id}" android:versionCode="{code}" android:versionName="{version}">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
-    <application android:label="{title}" android:hasCode="false" android:extractNativeLibs="false"
+    <application android:label="{title}" android:hasCode="{external}" android:extractNativeLibs="false"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <activity android:name="android.app.NativeActivity" android:exported="true"
+        <activity android:name="{player}" android:exported="{exported}"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|smallestScreenSize|screenLayout|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="reel_android" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            {player_filter}
         </activity>
+        {picker}
     </application>
 </manifest>
 "#
@@ -87,30 +133,32 @@ pub(super) fn package(
     data: &Path,
     output: &Path,
 ) -> io::Result<u64> {
-    let manifest = config.manifest()?;
     let work = tempfile::Builder::new()
         .prefix(".reel-apk-")
         .tempdir_in(output)?;
     let root = work.path();
-    fs::write(root.join("AndroidManifest.xml"), manifest)?;
     let libraries = stage_libraries(runtime, root)?;
+    let resources = read_manifest(&data.join(MAIN_PACKAGE))?.resources;
+    let external = stage_assets(config.delivery, data, root, output, &libraries, &resources)?;
+    fs::write(
+        root.join("AndroidManifest.xml"),
+        config.manifest(external.is_some())?,
+    )?;
     let (tools, platform) = sdk()?;
+    if external.is_some() {
+        compile_picker(root, &tools, &platform)?;
+    }
     run(Command::new(tools.join("aapt2"))
         .current_dir(root)
         .args(["link", "--manifest", "AndroidManifest.xml", "-I"])
-        .arg(platform)
+        .arg(&platform)
         .args(["-o", "unaligned.apk"]))?;
-    stage_assets(data, root)?;
 
     // AAPT can compress native libraries and uses backslashes for nested assets
     // on Windows. Store both trees with ZIP paths so zipalign can map the .so.
-    let jar = env::var_os("JAVA_HOME").map_or_else(
-        || PathBuf::from("jar"),
-        |home| PathBuf::from(home).join("bin/jar"),
-    );
     // Explicit library names avoid a separate lib/ directory entry that
     // Android's package inspector reports as an additional ABI.
-    run(Command::new(jar)
+    run(Command::new(jdk("jar"))
         .current_dir(root)
         .args([
             "--update",
@@ -119,7 +167,8 @@ pub(super) fn package(
             "--no-compress",
             "assets",
         ])
-        .args(libraries))?;
+        .args(libraries)
+        .args(external.map(|_| "classes.dex")))?;
     run(Command::new(tools.join("zipalign"))
         .current_dir(root)
         .args(["-P", "16", "4", "unaligned.apk", ANDROID_APK]))?;
@@ -127,26 +176,124 @@ pub(super) fn package(
     let bytes = fs::metadata(&apk)?.len();
     fs::rename(apk, output.join(ANDROID_APK))?;
     work.close()?;
-    Ok(bytes)
+    Ok(bytes + external.unwrap_or_default())
 }
 
-fn stage_assets(data: &Path, root: &Path) -> io::Result<()> {
+// All directories are in the same export transaction. Moving volumes avoids
+// hashing or copying their contents a second time for external delivery.
+fn stage_assets(
+    delivery: Delivery,
+    data: &Path,
+    root: &Path,
+    output: &Path,
+    libraries: &[String],
+    resources: &[String],
+) -> io::Result<Option<u64>> {
+    let mut base = 0;
+    for library in libraries {
+        base += fs::metadata(root.join(library))?.len();
+    }
+    for name in ["game.asb", "game.rtp"] {
+        base += fs::metadata(data.join(name))?.len();
+    }
+    let mut volumes = String::new();
+    let mut bytes = 0;
+    for name in resources {
+        let size = fs::metadata(data.join(name))?.len();
+        bytes += size;
+        volumes.push_str(&format!("{name} {size}\n"));
+    }
     let assets = root.join("assets/reel");
-    fs::create_dir_all(&assets)?;
-    let mut paths = fs::read_dir(data)?
-        .map(|entry| entry.map(|file| file.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    paths.sort();
-    let id = super::package_revision(&paths)?;
-    for source in paths {
-        // Both directories are in the export staging area. Filesystems without
-        // hard links can still build an APK with a temporary copy.
-        let target = assets.join(source.file_name().unwrap());
-        if fs::hard_link(&source, &target).is_err() {
-            fs::copy(source, target)?;
+    fs::create_dir(root.join("assets"))?;
+    if !delivery.external(base, bytes)? {
+        fs::rename(data, assets)?;
+        return Ok(None);
+    }
+    fs::create_dir(&assets)?;
+    for name in ["game.asb", "game.rtp"] {
+        fs::rename(data.join(name), assets.join(name))?;
+    }
+    fs::write(root.join("assets/reel.volumes"), volumes)?;
+    fs::rename(data, output.join("data"))?;
+    Ok(Some(bytes))
+}
+
+fn jdk(tool: &str) -> PathBuf {
+    env::var_os("JAVA_HOME").map_or_else(
+        || PathBuf::from(tool),
+        |home| PathBuf::from(home).join("bin").join(tool),
+    )
+}
+
+fn compile_picker(root: &Path, tools: &Path, platform: &Path) -> io::Result<()> {
+    fs::write(
+        root.join("DataActivity.java"),
+        include_str!("android/DataActivity.java"),
+    )?;
+    run(Command::new(jdk("javac"))
+        .current_dir(root)
+        .args(["-encoding", "UTF-8", "--release", "8", "-classpath"])
+        .arg(platform)
+        .args(["-d", "classes", "DataActivity.java"]))?;
+    run(Command::new(jdk("jar")).current_dir(root).args([
+        "--create",
+        "--file",
+        "picker.jar",
+        "-C",
+        "classes",
+        ".",
+    ]))?;
+    run(Command::new(jdk("java"))
+        .current_dir(root)
+        .arg("-cp")
+        .arg(tools.join("lib/d8.jar"))
+        .args([
+            "com.android.tools.r8.D8",
+            "--release",
+            "--min-api",
+            "28",
+            "--lib",
+        ])
+        .arg(platform)
+        .args(["--output", ".", "picker.jar"]))
+}
+
+pub(super) fn validate_output(output: &Path) -> io::Result<()> {
+    // The default output is replaced automatically. Never remove a signing
+    // key, signed APK, user document or symlink placed beside the export.
+    let unexpected = || {
+        io::Error::other(
+            "Android output must contain only game-unsigned.apk and optional data/ resource volumes. Keep signed builds and keys elsewhere",
+        )
+    };
+    let mut apk = false;
+    for entry in fs::read_dir(output)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if entry.file_name() == ANDROID_APK && kind.is_file() {
+            apk = true;
+        } else if entry.file_name() == "data" && kind.is_dir() {
+            let mut names = std::collections::BTreeSet::new();
+            for volume in fs::read_dir(entry.path())? {
+                let volume = volume?;
+                if !volume.file_type()?.is_file() {
+                    return Err(unexpected());
+                }
+                names.insert(volume.file_name());
+            }
+            if names.is_empty()
+                || !(1..=names.len()).all(|n| names.contains(std::ffi::OsStr::new(&volume_name(n))))
+            {
+                return Err(unexpected());
+            }
+        } else {
+            return Err(unexpected());
         }
     }
-    fs::write(root.join("assets/reel.id"), id)
+    if !apk {
+        return Err(unexpected());
+    }
+    Ok(())
 }
 
 fn stage_libraries(runtime: &Path, root: &Path) -> io::Result<Vec<String>> {
@@ -281,7 +428,7 @@ fn run(command: &mut Command) -> io::Result<()> {
     let output = command.output();
     let name = command.get_program().to_string_lossy();
     let output = output.map_err(|error| {
-        let hint = if name.ends_with("jar") {
+        let hint = if name.ends_with("jar") || name.ends_with("javac") || name.ends_with("java") {
             ". Set JAVA_HOME or add a JDK's bin directory to PATH"
         } else {
             ""
@@ -289,7 +436,11 @@ fn run(command: &mut Command) -> io::Result<()> {
         io::Error::new(error.kind(), format!("could not run {name}: {error}{hint}"))
     })?;
     if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
+        let message = String::from_utf8_lossy(if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        });
         return Err(io::Error::other(format!(
             "{name} exited with {}: {}",
             output.status,
@@ -314,29 +465,75 @@ mod tests {
 title = '?Time & "Rain" <雪>'"#,
         )
         .unwrap();
-        let xml = config.manifest().unwrap();
+        let xml = config.manifest(false).unwrap();
         assert!(xml.contains(r#"android:label="\?Time &amp; &quot;Rain&quot; &lt;雪>""#));
         assert!(xml.contains(r#"android:versionCode="1" android:versionName="1.0""#));
+        assert!(xml.contains(r#"android:hasCode="false""#));
+        let picker = config.manifest(true).unwrap();
+        assert!(
+            picker.contains(
+                r#"android:name="org.reelvn.DataActivity$Player" android:exported="false""#
+            )
+        );
+        assert!(
+            picker.contains(r#"android:name="org.reelvn.DataActivity" android:exported="true""#)
+        );
         for id in ["game", "game..id", "game.3d", "game.un-safe", "game.id\""] {
             config.id = id.into();
-            assert!(config.manifest().is_err(), "{id}");
+            assert!(config.manifest(false).is_err(), "{id}");
         }
     }
 
     #[test]
-    fn installation_identity_changes_when_only_a_resource_volume_changes() {
-        let data = tempfile::tempdir().unwrap();
-        let volume = data.path().join("resources-002.rpk");
-        fs::write(data.path().join("game.asb"), b"story").unwrap();
-        let fingerprint = |contents| {
-            fs::write(&volume, contents).unwrap();
-            let staging = tempfile::tempdir().unwrap();
-            stage_assets(data.path(), staging.path()).unwrap();
-            fs::read_to_string(staging.path().join("assets/reel.id")).unwrap()
-        };
-        let id = fingerprint(b"before");
-        assert_eq!(id.len(), 64);
-        assert_eq!(id, fingerprint(b"before"));
-        assert_ne!(id, fingerprint(b"edited"));
+    fn delivery_budget_includes_the_runtime_and_all_volumes() {
+        let base = 40_000_000;
+        let room = APK_PAYLOAD_BYTES - base;
+        assert!(!Delivery::Auto.external(base, room).unwrap());
+        assert!(Delivery::Auto.external(base, room + 1).unwrap());
+        assert!(Delivery::Apk.external(base, room + 1).is_err());
+        assert!(
+            Delivery::External
+                .external(APK_PAYLOAD_BYTES + 1, 0)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn external_data_contains_only_resource_volumes_and_is_safe_to_replace() {
+        for external in [false, true] {
+            let work = tempfile::tempdir().unwrap();
+            let root = work.path();
+            let data = root.join("work");
+            let output = root.join("release");
+            fs::create_dir(&data).unwrap();
+            fs::create_dir(&output).unwrap();
+            for name in ["game.asb", "game.rtp", "resources.rpk", "resources-002.rpk"] {
+                fs::write(data.join(name), b"bytes").unwrap();
+            }
+            let delivery = if external {
+                Delivery::External
+            } else {
+                Delivery::Auto
+            };
+            let names = [volume_name(1), volume_name(2)];
+            let payload = stage_assets(delivery, &data, root, &output, &[], &names).unwrap();
+            let assets = root.join("assets/reel");
+            assert!(assets.join("game.asb").is_file() && assets.join("game.rtp").is_file());
+            assert_eq!(payload, external.then_some(10));
+            for name in ["resources.rpk", "resources-002.rpk"] {
+                assert_eq!(assets.join(name).exists(), !external);
+                assert_eq!(output.join("data").join(name).is_file(), external);
+            }
+            fs::write(output.join(ANDROID_APK), b"apk").unwrap();
+            validate_output(&output).unwrap();
+            if external {
+                let volumes = fs::read_to_string(root.join("assets/reel.volumes")).unwrap();
+                assert_eq!(volumes, "resources.rpk 5\nresources-002.rpk 5\n");
+                fs::write(output.join("data/key.jks"), b"private").unwrap();
+            } else {
+                fs::write(output.join("signed.apk"), b"signed").unwrap();
+            }
+            assert!(validate_output(&output).is_err());
+        }
     }
 }

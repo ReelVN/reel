@@ -154,8 +154,17 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .canonicalize()?;
+    load_from(root, path, project_resources, |path| File::open(path))
+}
+
+pub(crate) fn load_from(
+    root: PathBuf,
+    path: &Path,
+    project_resources: Option<&Path>,
+    mut open: impl FnMut(&Path) -> io::Result<File>,
+) -> io::Result<LoadedDistribution> {
     let mut package = reel_package::decode_reader(
-        &mut File::open(path)?,
+        &mut open(path)?,
         reel_engine::aside::source::types(),
         Default::default(),
     )?;
@@ -171,7 +180,7 @@ pub fn load(path: &Path, project_resources: Option<&Path>) -> io::Result<LoadedD
         });
     if let Some(text) = &manifest.text {
         let path = root.join(text);
-        let mut file = File::open(&path)?;
+        let mut file = open(&path)?;
         let index = ArchiveIndex::read(&mut file)?;
         package = bind_text_archive(package, &index, &mut file)?;
     } else if package.program().package().text_pool.is_some() {

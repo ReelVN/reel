@@ -4,6 +4,8 @@
 mod host;
 use super::{native, winit::TouchInput};
 use crate::{
+    assets::{Assets, PackIo},
+    distribution,
     hal::{Host, PlatformHost},
     player::{Player, PlayerOptions},
 };
@@ -15,7 +17,12 @@ use reel_render::{
     gpu::{DeviceGeneration, Gpu, GpuError, GpuLimits, SurfaceFailure, WgpuBackend},
 };
 use reel_ui::core::TextEvent;
-use std::{io, sync::mpsc, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
 use winit::{
     dpi::PhysicalPosition,
     event::{DeviceId, Force, Touch, TouchPhase},
@@ -26,19 +33,54 @@ use winit::{
 };
 
 type Error = Box<dyn std::error::Error>;
-type LoadResult = io::Result<(CompiledStory, PlayerOptions)>;
 
-/// Load the package on a worker while servicing blocking NativeActivity callbacks.
+/// A bounded APK entry or a seekable local document owned by the player.
+pub use crate::assets::file::File as GameFile;
+
+/// Decoded game and still-open archives ready for the Android event thread.
+pub struct LoadedGame {
+    story: CompiledStory,
+    options: PlayerOptions,
+    archives: Vec<(PathBuf, GameFile)>,
+}
+
+/// Load a release from package-relative files. Archive ownership transfers to
+/// the asset worker when the activity acquires a window.
+pub fn load_game(
+    saves: PathBuf,
+    mut source: impl FnMut(&str) -> io::Result<GameFile>,
+) -> io::Result<LoadedGame> {
+    let mut open = |path: &Path| source(path.to_str().ok_or(io::ErrorKind::InvalidInput)?);
+    let loaded = distribution::load_from(PathBuf::new(), Path::new("game.asb"), None, &mut open)?;
+    let mut archives = Vec::with_capacity(loaded.packages.len());
+    for path in loaded.packages {
+        let file = open(&path)?;
+        archives.push((path, file));
+    }
+    let story = distribution::story_from_package(loaded.package).map_err(io::Error::other)?;
+    let options = PlayerOptions {
+        catalogs: loaded.catalogs.into(),
+        save_directory: Some(saves),
+        ..Default::default()
+    };
+    Ok(LoadedGame {
+        story,
+        options,
+        archives,
+    })
+}
+
+/// Load the package on a worker while servicing NativeActivity callbacks.
 /// The game and GPU stay on the activity thread for their entire lifetime.
 pub fn run(
     app: AndroidApp,
-    load: impl FnOnce() -> io::Result<(CompiledStory, PlayerOptions)> + Send + 'static,
+    load: impl FnOnce() -> io::Result<LoadedGame> + Send + 'static,
 ) -> Result<(), Error> {
     let mut host = AndroidHost::new(&app);
     let (sender, ready) = mpsc::sync_channel(1);
     let wake = host.wake.clone();
     std::thread::Builder::new()
-        .name("reel-install".into())
+        .name("reel-load".into())
         .spawn(move || {
             let result = load();
             if sender.send(result).is_ok() {
@@ -161,7 +203,7 @@ impl Activity {
         &mut self,
         app: &AndroidApp,
         host: &mut AndroidHost,
-        ready: &mpsc::Receiver<LoadResult>,
+        ready: &mpsc::Receiver<io::Result<LoadedGame>>,
     ) -> Result<Option<Duration>, Error> {
         if !self.resumed {
             return Ok(None);
@@ -174,14 +216,14 @@ impl Activity {
             if let Some(game) = &mut self.game {
                 game.resume(host, Window(window))?;
             } else {
-                let (story, options) = match ready.try_recv() {
+                let loaded = match ready.try_recv() {
                     Ok(result) => result?,
                     Err(mpsc::TryRecvError::Empty) => return Ok(None),
                     Err(mpsc::TryRecvError::Disconnected) => {
                         return Err("game loader stopped".into());
                     }
                 };
-                self.game = Some(RunningGame::start(story, options, host, Window(window))?);
+                self.game = Some(RunningGame::start(loaded, host, Window(window))?);
             }
             if let Some(game) = &mut self.game {
                 game.player
@@ -226,13 +268,21 @@ struct RunningGame {
 }
 
 impl RunningGame {
-    fn start(
-        story: CompiledStory,
-        mut options: PlayerOptions,
-        host: &mut AndroidHost,
-        window: Window,
-    ) -> Result<Self, Error> {
-        let driver = native::prepare_story(story, &mut options)?;
+    fn start(loaded: LoadedGame, host: &mut AndroidHost, window: Window) -> Result<Self, Error> {
+        let LoadedGame {
+            story,
+            options,
+            archives,
+        } = loaded;
+        let assets = Assets::with_image_executor(
+            options.assets.clone(),
+            |limits, wake, temporary, metadata| {
+                Ok(Box::new(PackIo::from_files(
+                    archives, temporary, metadata, limits, wake,
+                )?))
+            },
+        );
+        let driver = native::prepare_story(story, &options, assets)?;
         let session = native::story_session(driver, &options, host.wake.clone())?;
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window)?;

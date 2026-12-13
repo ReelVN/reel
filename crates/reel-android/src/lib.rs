@@ -1,7 +1,7 @@
 //! Android NativeActivity entry for a packaged Reel game.
 
 #[cfg(any(target_os = "android", test))]
-mod install;
+mod cache;
 
 #[cfg(target_os = "android")]
 mod activity;

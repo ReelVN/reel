@@ -1,5 +1,10 @@
 use super::worker::{Step, Worker, check_completion};
+#[cfg(any(target_os = "android", all(test, any(unix, windows))))]
+pub(crate) mod android_file;
+#[cfg(target_os = "android")]
+pub(crate) use android_file as file;
 mod directory;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod file;
 #[cfg(target_arch = "wasm32")]
 mod memory;
@@ -168,6 +173,18 @@ impl DirectoryIo {
     }
 }
 impl PackIo {
+    #[cfg(target_os = "android")]
+    pub(crate) fn from_files(
+        files: Vec<(PathBuf, File)>,
+        temporary: &BudgetPool,
+        metadata: &BudgetPool,
+        limits: QueueLimits,
+        wake: WakeSignal,
+    ) -> Result<Self, IoError> {
+        let volumes = pack::Files::mount(files.into_iter().map(Ok), None, temporary, metadata)?;
+        Ok(Self(FileIo::new(Files::Pack(volumes), limits, wake)))
+    }
+
     #[cfg(test)]
     pub(super) fn observed(
         paths: impl IntoIterator<Item = PathBuf>,

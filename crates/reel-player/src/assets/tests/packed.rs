@@ -160,6 +160,56 @@ fn wait_for_pool_release(pool: &BudgetPool) {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
+fn apk_entries_seek_independently_on_shared_descriptors() {
+    use crate::assets::io::android_file::File as GameFile;
+    use reel_package::archive::{ArchiveIndex, ReadScratch};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let fixture = Fixture::new();
+    let pack = fixture.pack(
+        "resources.rpk",
+        ArchiveKind::Resources,
+        &[("map", b"0123456789")],
+    );
+    let mut document = GameFile::open(&pack).unwrap();
+    let size = document.metadata().unwrap().len();
+    let mut apk = b"before".to_vec();
+    document.read_to_end(&mut apk).unwrap();
+    apk.extend_from_slice(b"after");
+    let path = fixture.0.join("game.apk");
+    std::fs::write(&path, apk).unwrap();
+
+    let fd = File::open(path).unwrap();
+    let mut resources = GameFile::region(fd.try_clone().unwrap(), 6, size).unwrap();
+    let mut neighbor = GameFile::region(fd, 0, 6).unwrap();
+    let index = ArchiveIndex::read(&mut resources).unwrap();
+    let mut data = [0; 12];
+    assert_eq!(neighbor.read(&mut data).unwrap(), 6);
+    assert_eq!(&data[..6], b"before");
+    assert_eq!(neighbor.read(&mut data).unwrap(), 0);
+    index
+        .get("map")
+        .unwrap()
+        .read_range(
+            &mut resources,
+            7,
+            &mut data[..3],
+            &mut ReadScratch::new(),
+            || false,
+        )
+        .unwrap();
+    assert_eq!(&data[..3], b"789");
+    assert_eq!(neighbor.seek(SeekFrom::End(-2)).unwrap(), 4);
+    assert_eq!(neighbor.seek(SeekFrom::Current(-1)).unwrap(), 3);
+    assert!(neighbor.seek(SeekFrom::Current(-4)).is_err());
+    assert!(neighbor.seek(SeekFrom::End(1)).is_err());
+    assert!(neighbor.seek(SeekFrom::Start(u64::MAX)).is_err());
+    assert_eq!(neighbor.read(&mut data).unwrap(), 3);
+    assert_eq!(&data[..3], b"ore");
+}
+
+#[test]
 fn malformed_paths_complete_with_a_storage_error() {
     let requests = Requests::new();
     let (send, receive) = mpsc::channel();

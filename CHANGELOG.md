@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Android reads game files directly from the APK or a folder selected on first launch. Large exports automatically separate resource volumes. Set `[android].delivery` to `"apk"` or `"external"` to choose a layout. Updating an existing installation reclaims extracted game files and preserves saves.
 - Fix startup on Android GPUs with smaller uniform buffers and surfaces that inherit the window's alpha mode.
 - Fix a stall on the opening line when the window gains focus while fonts are loading.
 - Shrink the Android release player by removing local symbols and packing relocations.

@@ -41,7 +41,8 @@ pub fn run_story(story: CompiledStory, mut options: PlayerOptions) -> Result<(),
     if std::env::var_os("REEL_PERFORMANCE_CONFIG").is_some() {
         return Err("REEL_PERFORMANCE_CONFIG requires reel-player/performance".into());
     }
-    let mode = match super::native::prepare_story(story, &mut options) {
+    let assets = options.open_assets();
+    let mode = match super::native::prepare_story(story, &options, assets) {
         Ok(driver) => Mode::Story(Box::new((driver, options))),
         Err(error) => {
             #[cfg(feature = "performance")]

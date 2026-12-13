@@ -73,6 +73,19 @@ impl Files {
         temporary: &BudgetPool,
         metadata: &BudgetPool,
     ) -> Result<Self, IoError> {
+        let volumes = paths.into_iter().map(|path| {
+            let file = File::open(&path).map_err(io_error)?;
+            Ok((path, file))
+        });
+        Self::mount(volumes, overlay, temporary, metadata)
+    }
+
+    pub(super) fn mount(
+        archives: impl IntoIterator<Item = Result<(PathBuf, File), IoError>>,
+        overlay: Option<directory::Files>,
+        temporary: &BudgetPool,
+        metadata: &BudgetPool,
+    ) -> Result<Self, IoError> {
         let mut storage = metadata
             .reserve((size_of::<MountedIndexes>() + 2 * size_of::<usize>()) as u64)
             .map_err(|e| failure(format!("archive mount metadata: {}", e.message)))?;
@@ -81,10 +94,10 @@ impl Files {
         }
         let mut files = Vec::new();
         let mut volumes = Vec::new();
-        for path in paths {
+        for archive in archives {
+            let (path, mut file) = archive?;
             reserve_mount(&mut files, &mut storage)?;
             reserve_mount(&mut volumes, &mut storage)?;
-            let mut file = File::open(&path).map_err(io_error)?;
             let mut ticket = metadata
                 .reserve(0)
                 .map_err(|e| failure(format!("archive index metadata: {}", e.message)))?;

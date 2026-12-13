@@ -194,13 +194,21 @@ pub struct ExportOptions {
     pub runtime: Option<Runtime>,
 }
 
+fn volume_name(number: usize) -> String {
+    if number == 1 {
+        "resources.rpk".to_owned()
+    } else {
+        format!("resources-{number:03}.rpk")
+    }
+}
+
 fn resource_volumes(
     files: &BTreeMap<String, PathBuf>,
     staging: &Path,
     target: u64,
     web: bool,
 ) -> io::Result<(Vec<String>, u64)> {
-    let mut names = vec!["resources.rpk".to_owned()];
+    let mut names = vec![volume_name(1)];
     let mut writer = ArchiveWriter::new_lz4hc(
         File::create(staging.join(&names[0]))?,
         ArchiveKind::Resources,
@@ -220,7 +228,7 @@ fn resource_volumes(
         let mut file = File::open(path)?;
         if !writer.is_empty() && writer.encoded_len_after(name, file.metadata()?.len())? > target {
             writer.finish()?.sync_all()?;
-            let volume = format!("resources-{:03}.rpk", names.len() + 1);
+            let volume = volume_name(names.len() + 1);
             writer = ArchiveWriter::new_lz4hc(
                 File::create(staging.join(&volume))?,
                 ArchiveKind::Resources,
@@ -335,18 +343,7 @@ fn package_revision(paths: &[PathBuf]) -> io::Result<String> {
 
 fn validate_previous_export(output: &Path, manifest: &Path) -> io::Result<()> {
     if manifest == Path::new(ANDROID_APK) {
-        // Never replace a folder containing signing keys or a signed build.
-        let mut entries = fs::read_dir(output)?;
-        if let Some(entry) = entries.next().transpose()?
-            && entry.file_name() == ANDROID_APK
-            && entry.file_type()?.is_file()
-            && entries.next().is_none()
-        {
-            return Ok(());
-        }
-        return Err(io::Error::other(
-            "Android output must contain only game-unsigned.apk. Keep signed builds and keys in a separate directory",
-        ));
+        return android::validate_output(output);
     }
     read_manifest(&output.join(manifest)).map(|_| ())
 }

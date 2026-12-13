@@ -19,12 +19,11 @@ type Error = Box<dyn std::error::Error>;
 
 pub(super) fn prepare_story(
     story: CompiledStory,
-    options: &mut PlayerOptions,
+    options: &PlayerOptions,
+    assets: Result<crate::assets::Assets, reel_core::io::IoError>,
 ) -> Result<AsideSessionUi, Error> {
     let session = Session::new(SessionId(1), Epoch(1))?;
-    let assets = options
-        .open_assets()
-        .map_err(|error| format!("cannot open story resources: {error:?}"))?;
+    let assets = assets.map_err(|error| format!("cannot open story resources: {error:?}"))?;
     let mut driver =
         AsideSessionUi::from_compiled(session, story, &options.locale, VmLimits::default())?
             .with_asset_context(assets, options.catalogs.clone());

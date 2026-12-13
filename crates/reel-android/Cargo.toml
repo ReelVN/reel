@@ -9,6 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.22.4"
 reel-player = { path = "../reel-player", features = ["window"] }
 winit = { version = "=0.30.13", features = ["android-native-activity"] }
 

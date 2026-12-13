@@ -48,9 +48,10 @@ id = "org.example.lasttrain"
 title = "The Last Train"
 version = "1.0"
 version_code = 1
+delivery = "auto"
 ```
 
-运行 `reel export --release -t android`，得到 `dist/android/release/game-unsigned.apk`。工具包自带 ARM64 播放器，安装前需自行签名。详见 [Android 构建与签名](crates/reel-android/README.md)和 [Web 部署](crates/reel-web/README.md)。
+运行 `reel export --release -t android`，得到 `dist/android/release/game-unsigned.apk`。工具包自带 ARM64 播放器，安装前需自行签名。如果导出目录里还有 `data/` 文件夹，请随 APK 一起分发。玩家首次启动时选择该文件夹。两种打包方式都直接读取游戏文件。详见 [Android 构建与签名](crates/reel-android/README.md)和 [Web 部署](crates/reel-web/README.md)。
 
 ## 从源码构建
 

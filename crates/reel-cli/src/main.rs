@@ -447,6 +447,15 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                                 output_label(&output)
                             )?;
                         }
+                        if options.runtime.is_some()
+                            && options.resource_target.as_str() == "android"
+                            && output.join("data").is_dir()
+                        {
+                            writeln!(
+                                io::stdout().lock(),
+                                "Distribute the signed APK with the data folder. Select that folder on first launch."
+                            )?;
+                        }
                     }
                     Ok(0)
                 }

@@ -51,7 +51,7 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 | `reel-cli` | Project creation, checking, preview, builds, exports, and the Reel language service entry point |
 | `reel-editor` | Reel API declarations and source checks shared by desktop and browser language services |
 | `reel-web` | Compiled games, source previews and the browser language service |
-| `reel-android` | Android NativeActivity entry point, app-private package installation, and player startup |
+| `reel-android` | Android NativeActivity entry point, APK and document access, and player startup |
 | `reel-dev` | Repository checks, performance capture workflows, and report analysis |
 
 - **Dependency isolation**: Aside depends only on Rust foundational crates; window and GPU types stay in platform adapters. `reel-ui` emits portable frames with owned data and resource leases, and production crates enforce `unsafe_code = "forbid"`. Source runs and compiled ASB packages share the same host registration and admission checks.
@@ -59,7 +59,7 @@ Reel expresses visuals, dialogue, UI, stage direction, and embedded 2D games in 
 - **Web preview**: `reel-web` compiles `src/main.aside` for the `web` target, running generated WGSL shaders and page-supplied assets on the shared stage/render pipeline while a Web Worker runs `aside-lsp` + `reel-editor`.
 - **Web releases** — The WebGPU player starts with the ASB and RTP (each at most 256 MiB) and `game.web.json` (version 1, at most 32 MiB). The manifest maps logical paths to byte ranges and BLAKE3 content hashes. Total game size has no loader cap. Ordinary entries are stored raw in RPK volumes. Demand reads and automatic prefetch share cancellable range requests and a bounded, best-effort browser cache. Both static hosting and `reel serve` must support byte ranges without transforming the stored bytes.
 - **Browser media and saves** — Browser media elements stream content-addressed files from `media/` and feed Web Audio under browser activation rules. The player keeps media on the common stage and releases pending loads and media on close. The project save key isolates saves within an origin, independently of resource cache entries. Storage errors reach the script.
-- **Android releases** — Each NativeActivity owns its Android event loop and drives the shared player and WGPU renderer. Destroying the activity ends its loop so a new activity can start in the same process. The platform adapter owns native handles, touches and surface suspension. Packaged game files are copied into private storage before startup. Updating them preserves the separate save directory. Reel enters the native player through the Android activity ABI.
+- **Android releases** — Each NativeActivity owns its Android event loop and drives the shared player and WGPU renderer. Destroying the activity ends its loop so a new activity can start in the same process. The platform adapter owns native handles, touches and surface suspension. The signed APK supplies the program and text. Resource volumes come from the same APK or a user-selected data folder with read access. The player reads each file in place through its own seekable descriptor, bounded to the asset's byte range. Saves remain in app-private storage across updates. Reel enters the native player through the Android activity ABI.
 - **Borrowed crates**: Maintained in single workspace crates with preserved licenses and provenance (UI from Masonry, text from Parley, audio mixing from Kira, syntax trees from Rowan); general-purpose algorithms use pinned crates (`taffy`, `harfrust`, `icu`, `symphonia`, `lyon`, `wgpu`).
 
 ## 3. Execution, waits, and scheduling
@@ -185,7 +185,7 @@ Project commands search the starting directory and its ancestors for `src/main.a
 | `reel export --release -t vita --data-only` | Game data goes to `dist/vita/release/`. This skips the player and VPK. |
 | `reel export --release -t web` | A static site in `dist/web/release/` with the compiled game, JavaScript and WebAssembly. Serve over HTTPS or localhost. |
 | `reel serve [DIRECTORY]` | Preview an exported website on the loopback address only. Defaults to `dist/web/release/`. |
-| `reel export --release -t android` | An unsigned APK in `dist/android/release/` with the native player and compiled game. Sign it before installation. |
+| `reel export --release -t android` | An unsigned APK in `dist/android/release/` and, for external delivery, a sibling `data/` directory of RPK volumes. Sign the APK before installation. |
 
 Desktop releases use `[desktop]` in `distribution.toml` for application identity, icon, and title. Exporting for a different desktop OS requires `--runtime PATH` or `--data-only`. Vita VPKs require `title_id`, `title`, and `version` in `[vita]`. On the device, the player reads data from `ux0:/data/reel/games/<TITLE_ID>/`. See the [Reel package format](../crates/reel-package/FORMAT.md) for file layouts.
 

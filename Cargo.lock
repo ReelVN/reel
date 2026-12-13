@@ -3368,6 +3368,7 @@ dependencies = [
 name = "reel-android"
 version = "0.4.16"
 dependencies = [
+ "jni",
  "reel-player",
  "tempfile",
  "winit",
