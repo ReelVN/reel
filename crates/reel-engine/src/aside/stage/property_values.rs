@@ -1,5 +1,6 @@
 //! Author property decoding and validation.
 use super::*;
+use crate::aside::effects;
 use reel_ui::{
     frame::BlendMode,
     peniko::{Compose, Mix},
@@ -680,59 +681,19 @@ pub(in crate::aside) fn validate_mask_progress(_: &Heap, value: Value) -> Result
     validation(mask_progress(value))
 }
 pub(in crate::aside) fn validate_mask(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    if value.tag() == ValueTag::Null {
+    if value.tag() == ValueTag::Null || effects::mask_effect(heap, value)? {
         return Ok(());
     }
-    if super::super::effects::is_effect(heap, value) {
-        return super::super::effects::validate_mask(heap, value);
-    }
+    validate_fixed_mask(heap, value)
+}
+
+fn validate_fixed_mask(heap: &Heap, value: Value) -> Result<(), HeapError> {
     let info = heap.info(value)?;
     if info.kind == ObjectKind::String && info.len != 0 {
         Ok(())
     } else {
         super::super::masks::validate(heap, value)
     }
-}
-pub(in crate::aside) fn mask_changed(
-    heap: &Heap,
-    stamp: Option<(HeapHandle, u64)>,
-) -> Result<bool, HeapError> {
-    let Some((handle, _)) = stamp else {
-        return Ok(false);
-    };
-    if super::super::effects::is_effect(heap, heap.import_handle(handle)?) {
-        super::super::effects::changed(heap, stamp)
-    } else {
-        Ok(false)
-    }
-}
-pub(in crate::aside) fn mask_handle(
-    heap: &Heap,
-    fields: Value,
-    offset: usize,
-    selected: Value,
-) -> Result<Option<(HeapHandle, u64)>, HeapError> {
-    let value = overrides::get(heap, fields, offset, selected, NodeProperty::Mask.index())?;
-    if value.tag() == ValueTag::Null {
-        Ok(None)
-    } else {
-        if super::super::effects::is_effect(heap, value) {
-            super::super::effects::stamp(heap, value)
-        } else {
-            heap.handle(value).map(|handle| Some((handle, 0)))
-        }
-    }
-}
-pub(in crate::aside) fn effect_stamp(
-    heap: &Heap,
-    fields: Value,
-    offset: usize,
-    selected: Value,
-) -> Result<Option<(HeapHandle, u64)>, HeapError> {
-    super::super::effects::stamp(
-        heap,
-        overrides::get(heap, fields, offset, selected, NodeProperty::Effect.index())?,
-    )
 }
 pub(in crate::aside) fn font_weight(value: Value) -> Result<f64, AdapterError> {
     let weight = number(value)?;
@@ -946,14 +907,36 @@ pub(in crate::aside) fn stretch(
 pub(in crate::aside) fn validate_stretch(heap: &Heap, value: Value) -> Result<(), HeapError> {
     stretch(heap, value).map(|_| ())
 }
-pub(super) struct PreviousProperties<'a> {
-    pub mask_source: Option<(HeapHandle, u64)>,
-    pub effect_source: Option<(HeapHandle, u64)>,
-    pub props: &'a NodeProps,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaskSource {
+    Fixed(HeapHandle),
+    Effect(effects::InstanceKey),
+}
+
+/// Dependencies observed while decoding the node's effective properties.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PropertyState {
+    mask: Option<MaskSource>,
+    effect: Option<effects::InstanceKey>,
+    pub interaction_listening: bool,
+}
+
+impl PropertyState {
+    pub(super) fn effects(self) -> [Option<effects::InstanceKey>; 2] {
+        let mask = match self.mask {
+            Some(MaskSource::Effect(key)) => Some(key),
+            _ => None,
+        };
+        [self.effect, mask]
+    }
+
+    pub(super) fn effect_handles(self) -> [Option<HeapHandle>; 2] {
+        self.effects().map(|key| key.map(|(handle, _)| handle))
+    }
 }
 
 pub(super) struct PropertyContext<'a> {
-    pub previous: Option<PreviousProperties<'a>>,
+    pub previous: Option<(&'a NodeProps, PropertyState)>,
     pub appearance_origin: Option<Arc<str>>,
     pub effects: &'a crate::aside::source::EffectProducts,
     pub effect_projection: &'a mut crate::aside::effects::ProjectionCache,
@@ -966,7 +949,7 @@ pub(super) fn read_props(
     selected: Value,
     read_limit: usize,
     context: PropertyContext<'_>,
-) -> Result<NodeProps, AdapterError> {
+) -> Result<(NodeProps, PropertyState), AdapterError> {
     let PropertyContext {
         previous,
         appearance_origin,
@@ -986,49 +969,57 @@ pub(super) fn read_props(
         })
     };
     let background = get(NodeProperty::Background)?;
-    validate_callback(heap, get(NodeProperty::OnInteraction)?)?;
-    let mask = get(NodeProperty::Mask)?;
-    validate_mask(heap, mask)?;
-    let mask_effect = if super::super::effects::is_effect(heap, mask) {
-        let instance = effect_projection.project(heap, mask, effects)?;
-        if instance.as_ref().is_some_and(|effect| {
-            effect.program().nodes()[effect.program().output().0 as usize].ty
-                != reel_ui::stage::effect::EffectType::Float
-        }) {
+    let callback = get(NodeProperty::OnInteraction)?;
+    validate_callback(heap, callback)?;
+    let interaction_listening = callback.tag() != ValueTag::Null || appearance.listens;
+
+    let raw_mask = get(NodeProperty::Mask)?;
+    let mut mask = None;
+    let mut mask_effect = None;
+    let mask_source = if raw_mask.tag() == ValueTag::Null {
+        None
+    } else if let Some((props, state)) = previous
+        && let Some(MaskSource::Fixed(handle)) = state.mask
+        && handle == heap.handle(raw_mask)?
+    {
+        mask = props.mask.clone();
+        state.mask
+    } else if effects::mask_effect(heap, raw_mask)? {
+        let key = effects::stamp(heap, raw_mask)?;
+        let instance = effect_projection.project(heap, key, effects)?;
+        let program = instance.program();
+        if program.nodes()[program.output().0 as usize].ty
+            != reel_ui::stage::effect::EffectType::Float
+        {
             return Err(AdapterError::Input("mask requires a scalar effect"));
         }
-        instance
+        mask_effect = Some(instance);
+        Some(MaskSource::Effect(key))
     } else {
-        None
+        validate_fixed_mask(heap, raw_mask)?;
+        mask = Some(super::super::masks::project(heap, raw_mask, read_limit)?);
+        Some(MaskSource::Fixed(heap.handle(raw_mask)?))
     };
-    let mask = if mask.tag() == ValueTag::Null || mask_effect.is_some() {
+
+    let raw_effect = get(NodeProperty::Effect)?;
+    let effect_source = if raw_effect.tag() == ValueTag::Null {
         None
-    } else if let Some(PreviousProperties {
-        mask_source: Some(handle),
-        props,
-        ..
-    }) = &previous
-        && handle.0 == heap.handle(mask)?
-    {
-        props.mask.clone()
     } else {
-        Some(super::super::masks::project(heap, mask, read_limit)?)
+        effects::validate(heap, raw_effect)?;
+        Some(effects::stamp(heap, raw_effect)?)
     };
-    let effect = get(NodeProperty::Effect)?;
-    let effect_stamp = super::super::effects::stamp(heap, effect)?;
-    let effect = if let Some(PreviousProperties {
-        effect_source,
-        props,
-        ..
-    }) = &previous
-        && *effect_source == effect_stamp
-    {
-        props.effect.clone()
-    } else {
-        effect_projection.project(heap, effect, effects)?
+    let effect = match (effect_source, previous) {
+        (None, _) => None,
+        (Some(_), Some((props, state))) if state.effect == effect_source => props.effect.clone(),
+        (Some(key), _) => Some(effect_projection.project(heap, key, effects)?),
+    };
+    let state = PropertyState {
+        mask: mask_source,
+        effect: effect_source,
+        interaction_listening,
     };
     let default_font;
-    let font = if let Some(PreviousProperties { props, .. }) = &previous {
+    let font = if let Some((props, _)) = previous {
         &props.font
     } else {
         default_font = NodeProps::default().font;
@@ -1073,9 +1064,7 @@ pub(super) fn read_props(
         reveal_fades: super::text_fades::project(
             heap,
             get(NodeProperty::RevealFades)?,
-            previous
-                .as_ref()
-                .map(|previous| &previous.props.reveal_fades),
+            previous.map(|(props, _)| &props.reveal_fades),
         )?,
         gap: nonnegative(get(NodeProperty::Gap)?)?,
         padding: nonnegative(get(NodeProperty::Padding)?)?,
@@ -1135,7 +1124,7 @@ pub(super) fn read_props(
     if props.mask_effect.is_none()
         && let Some(mask) = &props.mask
     {
-        let unchanged = previous.and_then(|PreviousProperties { props: prior, .. }| {
+        let unchanged = previous.and_then(|(prior, _)| {
             prior
                 .mask
                 .as_ref()
@@ -1146,7 +1135,7 @@ pub(super) fn read_props(
         // A construction that did not match a prepared template stays dynamic;
         // animation changes never repeat the negative structural lookup.
         if unchanged.is_some() && prior.is_none() {
-            return Ok(props);
+            return Ok((props, state));
         }
         props.mask_effect = effect_projection.project_mask(
             heap,
@@ -1161,5 +1150,5 @@ pub(super) fn read_props(
             prior,
         )?;
     }
-    Ok(props)
+    Ok((props, state))
 }

@@ -167,8 +167,8 @@ fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
     let code = r#"fn opening() {
         let state = model({sat: 0.5, face: {source: "face.png"}});
         let body = {source: "still.png"};
-        let portrait: LayeredImageNode = layered_image([body, bind(state.face)], 0, 23, 17,
-            saturation: bind(state.sat), brightness: (1, 0.5, 1), color_offset: 0.1);
+        let portrait: LayeredImageNode = layered_image([body, bind(state.face)],
+            bind(state.sat), (1, 0.5, 1), 0.1, 0, 23, 17);
         if portrait.x != 23 || portrait.y != 17 { throw "positional arguments shifted"; }
         stage.replace(portrait);
         narrator("inherited");

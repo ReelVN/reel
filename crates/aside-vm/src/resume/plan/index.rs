@@ -20,7 +20,7 @@ pub(super) struct ResumeIndex {
 fn depth(len: usize) -> u64 {
     u64::from(usize::BITS - len.leading_zeros()) + 1
 }
-fn reserve<T>(v: &mut Vec<T>, count: usize, b: &mut Budget) -> Result<(), ResumeError> {
+fn reserve<T>(v: &mut Vec<T>, count: usize, b: &mut Verification) -> Result<(), ResumeError> {
     let bytes = count
         .checked_mul(size_of::<T>())
         .ok_or_else(|| ResumeError::new("resume index size"))?;
@@ -36,7 +36,7 @@ impl ResumeIndex {
     pub fn new(
         table: &ResumeTable,
         point_targets: &[FunctionId],
-        b: &mut Budget,
+        b: &mut Verification,
     ) -> Result<Self, ResumeError> {
         b.bytes(size_of::<Self>() + 2 * size_of::<usize>())?;
         let mut functions = Vec::new();

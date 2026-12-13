@@ -324,7 +324,7 @@ impl SessionVm {
     }
     fn dispatch_list_work(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         if ticket.input == NativeInput::Entry {
-            let args = self.vm.host_arguments(ticket)?.to_vec();
+            let source = self.vm.host_arguments(ticket)?[0];
             let (output, state) = if let Some(output) = self.vm.reactive_output(ticket)? {
                 let state = self.vm.heap().derived_state(output)?;
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
@@ -337,19 +337,20 @@ impl SessionVm {
                 (output, state)
             } else {
                 let justify = text::alloc_string(self.vm.heap_mut(), "start", self.read_limit)?;
-                let mut layout = vec![Value::bool(false), justify, Value::NULL];
-                layout.extend_from_slice(&args[4..]);
-                layout.push(Value::NULL);
+                let properties = &self.vm.host_arguments(ticket)?[4..];
+                let mut layout = Vec::with_capacity(3 + properties.len());
+                layout.extend([Value::bool(false), justify, Value::NULL]);
+                layout.extend_from_slice(properties);
                 let origin = self.stage_origin(ticket);
                 let node = self.stage.dispatch(
-                    &mut self.vm,
+                    self.vm.heap_mut(),
                     self.root_owner,
                     "reel::column",
                     &layout,
                     self.read_limit,
                     origin,
                 )?;
-                let output = self.vm.heap_mut().alloc_derived(args[0])?;
+                let output = self.vm.heap_mut().alloc_derived(source)?;
                 let entries = self.vm.heap_mut().alloc_array(&[])?;
                 let state = self.vm.heap_mut().alloc_array(&[node, entries])?;
                 self.vm.heap_mut().set_derived_state(output, state)?;
@@ -367,7 +368,7 @@ impl SessionVm {
                 version: 0,
             };
             self.vm
-                .call_reactive(ticket, output, args[0], false, &work.values())?;
+                .call_reactive(ticket, output, source, false, &work.values())?;
         } else {
             let mut work = Work::load(self.vm.host_continuation(ticket)?);
             if ticket.input == NativeInput::CallbackFault {

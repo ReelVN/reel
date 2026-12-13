@@ -74,6 +74,33 @@ fn explicit_and_scoped_prefetch_priorities_and_fast_forward_suppression() {
 }
 
 #[test]
+fn repeating_tracks_keep_their_phase_without_extra_frame_requests() {
+    let code = r#"fn opening() {
+        game.configure(frame_rate: 60);
+        let actor = stack();
+        stage.replace(actor);
+        repeat(sequence(
+            tween(actor, x: 5, duration: 0.005),
+            tween(actor, x: 0, duration: 0.005)
+        )).run();
+        repeat(keyframes(actor, [(0, {y: 0}), (0.008, {y: 8})])).run();
+        narrator("waiting");
+    }"#;
+    let (mut session, mut vm) = models::prepared(code, true);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(
+        vm.activities_poll_after(),
+        Some(std::time::Duration::from_nanos(16_666_667))
+    );
+    assert_eq!(vm.activities_deadline_after(), None);
+    advance_clock(&mut vm, &session, 0.017, 1);
+    vm.sync_stage(&session).unwrap();
+    let actor = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    assert!((actor.props.x - 3.).abs() < 1e-6, "x = {}", actor.props.x);
+    assert!((actor.props.y - 1.).abs() < 1e-6, "y = {}", actor.props.y);
+}
+
+#[test]
 fn initially_paused_activity_samples_current_state_on_first_activation() {
     let source = r#"fn opening() {
         let node=stack(x:0); stage.replace(node);

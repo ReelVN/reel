@@ -145,8 +145,7 @@ pub(super) fn len(heap: &Heap, value: Value) -> Result<usize, AdapterError> {
 }
 pub(super) fn create(heap: &mut Heap, source: Value, chunk: usize) -> Result<Value, AdapterError> {
     let parsed = decode(text::read_string(heap, source, chunk)?, true)?;
-    let plain = text::alloc_string(heap, &parsed, chunk)?;
-    assemble(heap, source, plain)
+    assemble_parsed(heap, source, &parsed, chunk)
 }
 
 pub(super) fn concat(
@@ -158,7 +157,7 @@ pub(super) fn concat(
     for value in values {
         let (value, styled) = source(heap, value)?;
         let text = text::read_string(heap, value, chunk)?;
-        let part = if styled {
+        let part = if styled || !text.contains('[') {
             text
         } else {
             text.replace('[', "[[")
@@ -168,9 +167,24 @@ pub(super) fn concat(
             .map_err(|_| AdapterError::Allocation)?;
         markup.push_str(&part);
     }
-    let parsed = decode(markup, true)?;
-    let source = text::alloc_string(heap, parsed.markup().expect("parsed rich markup"), chunk)?;
-    let plain = text::alloc_string(heap, &parsed, chunk)?;
+    alloc(heap, &decode(markup, true)?, chunk)
+}
+
+fn assemble_parsed(
+    heap: &mut Heap,
+    source: Value,
+    parsed: &Text,
+    chunk: usize,
+) -> Result<Value, AdapterError> {
+    // Markup tags and escaped brackets always shorten the displayed string.
+    let plain = if parsed
+        .markup()
+        .is_some_and(|markup| markup.len() == parsed.len())
+    {
+        source
+    } else {
+        text::alloc_string(heap, parsed, chunk)?
+    };
     assemble(heap, source, plain)
 }
 
@@ -266,8 +280,7 @@ pub(in crate::aside) fn finish_resource(
 pub(super) fn alloc(heap: &mut Heap, value: &Text, chunk: usize) -> Result<Value, AdapterError> {
     if let Some(markup) = value.markup() {
         let source = text::alloc_string(heap, markup, chunk)?;
-        let plain = text::alloc_string(heap, value, chunk)?;
-        assemble(heap, source, plain)
+        assemble_parsed(heap, source, value, chunk)
     } else {
         text::alloc_string(heap, value, chunk)
     }

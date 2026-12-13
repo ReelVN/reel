@@ -287,6 +287,7 @@ pub struct Pipelines {
     pub source_over: wgpu::RenderPipeline,
     effect_resample: [OnceLock<wgpu::RenderPipeline>; 2],
     pub alpha_mask: wgpu::RenderPipeline,
+    transition: wgpu::RenderPipeline,
     composite_blend: OnceLock<wgpu::RenderPipeline>,
     extended_blend: OnceLock<wgpu::RenderPipeline>,
     pub paint_layout: wgpu::BindGroupLayout,
@@ -570,7 +571,8 @@ impl Pipelines {
                 let composite = composite_pipeline(&composite_shader, "fragment", over);
                 let source_over = composite_pipeline(resample_shader, "source_over", over);
                 let alpha_mask = composite_pipeline(resample_shader, "alpha_mask", over);
-                (composite, source_over, alpha_mask)
+                let transition = composite_pipeline(&composite_shader, "transition", None);
+                (composite, source_over, alpha_mask, transition)
             })
         };
         let compile_specialized = || {
@@ -638,7 +640,7 @@ impl Pipelines {
         );
         let [paint, coverage] = paint?;
         let (direct, bounded, bounded_opaque, opaque) = specialized?;
-        let (composite, source_over, alpha_mask) = composite?;
+        let (composite, source_over, alpha_mask, transition) = composite?;
         Ok(Self {
             instances: Default::default(),
             paint_shader,
@@ -667,6 +669,7 @@ impl Pipelines {
             source_over,
             effect_resample: Default::default(),
             alpha_mask,
+            transition,
             composite_blend: Default::default(),
             extended_blend: Default::default(),
             paint_layout,
@@ -810,7 +813,9 @@ impl Pipelines {
             Ok(&self.source_over)
         } else if mode == 1 && params.invert == 0. && params.blend == 0 {
             Ok(&self.alpha_mask)
-        } else if params.blend == 0 && !params.operation.replaces() {
+        } else if params.operation.replaces() {
+            Ok(&self.transition)
+        } else if params.blend == 0 {
             Ok(&self.composite)
         } else if params.blend > 4 {
             self.optional_composite(

@@ -124,10 +124,11 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
             .entries
             .iter()
             .all(|pending| {
-                !pending
+                pending
                     .flight
-                    .done
-                    .load(std::sync::atomic::Ordering::Acquire)
+                    .pending_fence
+                    .as_ref()
+                    .is_some_and(|signal| !signal.load(std::sync::atomic::Ordering::Acquire))
             })
     );
     let prepared = subject.prepare(&transitioning).unwrap();
@@ -539,15 +540,8 @@ fn long_text_single_channel_atlas_submits_and_reuses_coverage() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    let (shaders, variants) = if pipelines.bounded.is_some() {
-        (4, 27)
-    } else {
-        (2, 17)
-    };
-    assert_eq!(
-        renderer.pipelines.creations.snapshot(),
-        [3, shaders, variants, variants, 8]
-    );
+    assert_eq!(renderer.pipelines.optional_composite_count(), 0);
+    super::pipelines::counts(&renderer, 1);
     let resident = renderer.usage().resources;
     assert!(resident > 0 && resident <= 2 * 512 * 512);
     assert_eq!(resident % (512 * 512), 0);

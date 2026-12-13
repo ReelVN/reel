@@ -43,7 +43,7 @@ impl Heap {
         let tag = value.tag();
         Ok(match ty {
             Any => {
-                self.root_value_check(value)?;
+                self.validate_value(value)?;
                 true
             }
             Null => tag == ValueTag::Null,
@@ -75,20 +75,29 @@ impl Heap {
             }
         })
     }
-    fn root_value_check(&self, value: Value) -> Result<(), HeapError> {
-        if value.tag() == ValueTag::Object {
-            self.read_object(value)?;
-        }
-        Ok(())
+    /// Allocate an initialized mutable cell with no script type constraint.
+    pub fn alloc_cell(&mut self, value: Value) -> Result<Value, HeapError> {
+        self.validate_value(value)?;
+        self.allocate_cell(CellContract::untyped_mutable(), Some(value))
     }
+
+    /// Allocate a script cell that must be initialized before its first read.
     pub fn alloc_language_cell(&mut self, contract: CellContract) -> Result<Value, HeapError> {
+        self.allocate_cell(contract, None)
+    }
+
+    fn allocate_cell(
+        &mut self,
+        contract: CellContract,
+        value: Option<Value>,
+    ) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
+        if let Some(value) = value {
+            self.shade(value);
+        }
         Ok(self.allocate(
             ObjectKind::Cell,
-            Payload::Cell(CellState {
-                value: None,
-                contract,
-            }),
+            Payload::Cell(CellState { value, contract }),
             None,
             0,
         ))

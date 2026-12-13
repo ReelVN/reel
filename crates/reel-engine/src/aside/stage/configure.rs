@@ -1,6 +1,6 @@
 //! Writable node schemas generate one typed configuration method per node kind.
 pub(in crate::aside) mod runtime;
-use super::{registry, source};
+use super::{registry, shape::Shape, source};
 use aside_host::{
     NativeContract, NativeParameter, PropertyDocumentation,
     source::{Api, Member, named},
@@ -34,27 +34,22 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
     static SCHEMAS: OnceLock<Vec<Schema>> = OnceLock::new();
     SCHEMAS.get_or_init(|| {
         let mut seen = BTreeSet::new();
-        std::iter::once(("node", "reel::types::Node"))
-            .chain(registry::node_constructors())
-            .filter_map(|(constructor, type_name)| {
+        let constructors = registry::NODE_CONSTRUCTORS
+            .iter()
+            .map(|node| (node.name, node.type_name, Some(node.shape)));
+        std::iter::once(("node", "reel::types::Node", None))
+            .chain(constructors)
+            .filter_map(|(constructor, type_name, shape)| {
                 if !seen.insert(type_name) {
                     return None;
                 }
-                let constructor_symbol = format!("reel::{constructor}");
-                let prefix = registry::node_prefix(&constructor_symbol).len();
-                let mut properties: Vec<_> = source::properties(&constructor_symbol)
+                let prefix = shape.map_or(0, Shape::prefix);
+                let fields = source::properties(shape)
                     .into_iter()
                     .enumerate()
-                    .collect();
-                if matches!(constructor, "image" | "video") {
-                    // Preserve existing positional field order, as in the constructor.
-                    properties[super::appearance::ImageField::Warp.index()..].rotate_left(2);
-                }
-                let fields = properties
-                    .into_iter()
                     .filter(|(_, doc)| {
                         doc.property.writable
-                            && !(constructor == "video" && doc.property.name == "source")
+                            && !(shape == Some(Shape::Video) && doc.property.name == "source")
                     })
                     .enumerate()
                     .map(|(parameter, (index, documentation))| Field {
@@ -101,7 +96,7 @@ pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
                 read_only_leaf: None,
                 symbol: schema.symbol.clone(),
                 abi_version: match schema.type_name {
-                    "reel::types::ImageNode" | "reel::types::VideoNode" => 2,
+                    "reel::types::ImageNode" | "reel::types::VideoNode" => 3,
                     _ => 1,
                 },
                 parameters,

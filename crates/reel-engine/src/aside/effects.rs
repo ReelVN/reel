@@ -255,17 +255,22 @@ fn validate_texture(heap: &Heap, input: Value) -> Result<(), HeapError> {
         Err(HeapError::TypeMismatch)
     }
 }
-pub(super) fn is_effect(heap: &Heap, input: Value) -> bool {
-    input.tag() != ValueTag::Null && validate(heap, input).is_ok()
+fn has_effect_tag(heap: &Heap, input: Value) -> Result<bool, HeapError> {
+    Ok(heap.info(input)?.kind == ObjectKind::Host
+        && heap.host_payload(input, 0)?.as_int() == Some(TAG))
 }
-pub(super) fn validate_mask(heap: &Heap, input: Value) -> Result<(), HeapError> {
-    validate(heap, input)?;
+
+/// Classify a non-null mask, rejecting effects with non-scalar output.
+pub(super) fn mask_effect(heap: &Heap, input: Value) -> Result<bool, HeapError> {
+    if !has_effect_tag(heap, input)? {
+        return Ok(false);
+    }
     if heap
         .host_payload(input, heap.host_payload_len(input)? - 1)?
         .as_int()
         == Some(1)
     {
-        Ok(())
+        Ok(true)
     } else {
         Err(HeapError::TypeMismatch)
     }
@@ -421,10 +426,7 @@ pub(super) fn create(
 }
 
 pub(super) fn validate(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    if value.tag() == ValueTag::Null
-        || (heap.info(value)?.kind == ObjectKind::Host
-            && heap.host_payload(value, 0)?.as_int() == Some(TAG))
-    {
+    if value.tag() == ValueTag::Null || has_effect_tag(heap, value)? {
         Ok(())
     } else {
         Err(HeapError::TypeMismatch)
@@ -432,31 +434,16 @@ pub(super) fn validate(heap: &Heap, value: Value) -> Result<(), HeapError> {
 }
 
 /// A weak identity and parameter revision allow unchanged nodes to skip projection.
-pub(super) fn stamp(
-    heap: &Heap,
-    value: Value,
-) -> Result<Option<(aside_vm::HeapHandle, u64)>, HeapError> {
-    if value.tag() == ValueTag::Null {
-        return Ok(None);
-    }
-    validate(heap, value)?;
-    Ok(Some((
+pub(super) fn stamp(heap: &Heap, value: Value) -> Result<InstanceKey, HeapError> {
+    Ok((
         heap.handle(value)?,
         heap.info(heap.host_fields(value)?)?.content_version,
-    )))
+    ))
 }
 
-pub(super) fn changed(
-    heap: &Heap,
-    stamp: Option<(aside_vm::HeapHandle, u64)>,
-) -> Result<bool, HeapError> {
-    stamp
-        .map(|(handle, version)| {
-            let fields = heap.host_fields(heap.import_handle(handle)?)?;
-            Ok(heap.info(fields)?.content_version != version)
-        })
-        .transpose()
-        .map(|changed| changed.unwrap_or(false))
+pub(super) fn changed(heap: &Heap, (handle, version): InstanceKey) -> Result<bool, HeapError> {
+    let fields = heap.host_fields(heap.import_handle(handle)?)?;
+    Ok(heap.info(fields)?.content_version != version)
 }
 
 struct AdmittedDefinition {
@@ -478,7 +465,7 @@ struct CachedInstance {
     instance: Weak<EffectInstance>,
     _values: Arc<ParameterValues>,
 }
-type InstanceKey = (HeapHandle, u64);
+pub(super) type InstanceKey = (HeapHandle, u64);
 
 /// Heap-local weak identities; immutable allocations carry their own sendable
 /// admission owner when UI snapshots outlive the VM that prepared them.
@@ -567,19 +554,17 @@ impl ProjectionCache {
     pub fn project(
         &mut self,
         heap: &Heap,
-        host: Value,
+        key: InstanceKey,
         products: &source::EffectProducts,
-    ) -> Result<Option<Arc<EffectInstance>>, AdapterError> {
-        let Some(key) = stamp(heap, host)? else {
-            return Ok(None);
-        };
+    ) -> Result<Arc<EffectInstance>, AdapterError> {
         if let Some(instance) = self
             .instances
             .get(&key)
             .and_then(|entry| entry.instance.upgrade())
         {
-            return Ok(Some(instance));
+            return Ok(instance);
         }
+        let host = heap.import_handle(key.0)?;
         let function = FunctionId(heap.host_payload(host, 1)?.as_int().unwrap() as u32);
         let definition = products
             .get(function)
@@ -645,7 +630,7 @@ impl ProjectionCache {
                 _values: values,
             },
         );
-        Ok(Some(instance))
+        Ok(instance)
     }
     /// Bind a proven constructor graph through the same immutable definition and
     /// parameter owner as explicit effects. Animation keeps the selected definition.

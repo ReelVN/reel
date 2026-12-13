@@ -60,6 +60,7 @@ struct VerifiedData {
     identity: [u8; 32],
     package: RuntimePackage,
     stats: PackageStats,
+    constant_slots: program::ConstantSlots,
     canonical_encoded_size: bool,
     limits: Limits,
     /// Sorted (signature, parameter) pairs; only Cell parameters are retained.
@@ -102,6 +103,7 @@ struct InstructionUses {
     writes_linked_globals: bool,
 }
 struct DerivedLayouts {
+    constant_slots: program::ConstantSlots,
     native_parameters: Vec<(u32, u32)>,
     native_functions: Vec<Option<FunctionId>>,
     script_parameters: Vec<(u32, u32)>,
@@ -626,6 +628,7 @@ fn publish(
             identity,
             package,
             stats,
+            constant_slots: layouts.constant_slots,
             canonical_encoded_size,
             limits,
             native_parameter_cells: layouts.native_parameters,
@@ -1124,68 +1127,71 @@ fn module_bindings(
             .ok_or_else(|| Error::new(ErrorKind::Limit, "module binding count"))?;
     }
     offsets.push(count);
-    let mut values = b.vec::<Option<GlobalBinding>>(count as usize)?;
-    values.resize(count as usize, None);
-    let mut edges = b.vec::<Option<u32>>(count as usize)?;
-    edges.resize(count as usize, None);
+    enum Slot {
+        Ready(GlobalBinding),
+        Import(u32),
+        Resolving,
+    }
+    let mut slots = b.vec(count as usize)?;
     let mut root_offset = 0u32;
-    for (index, module) in p.modules.iter().enumerate() {
-        for (global, definition) in module.globals.iter().enumerate() {
-            b.work(1)?;
-            values[offsets[index] as usize + global] = Some(GlobalBinding {
+    for module in &p.modules {
+        for global in &module.globals {
+            slots.push(Slot::Ready(GlobalBinding {
                 offset: root_offset,
-                ty: definition.ty,
-                mutable: definition.mutable,
+                ty: global.ty,
+                mutable: global.mutable,
                 imported: false,
-            });
-            root_offset = root_offset
-                .checked_add(1)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "module global count"))?;
+            }));
+            root_offset += 1;
         }
-        for (import, definition) in module.imports.iter().enumerate() {
-            let target = &p.modules[definition.module.index()];
+        for import in &module.imports {
+            let target = get(&p.modules, import.module.0, "import module")?;
             b.work(target.exports.len() as u64 + 1)?;
             let export = target
                 .exports
                 .iter()
-                .find(|e| e.name == definition.export)
-                .expect("validated import export");
-            let source = offsets[index] as usize + module.globals.len() + import;
-            edges[source] = Some(offsets[definition.module.index()] + export.global.0);
+                .find(|e| e.name == import.export)
+                .ok_or_else(|| Error::new(ErrorKind::Index, "import missing export"))?;
+            slots.push(Slot::Import(
+                offsets[import.module.index()] + export.global.0,
+            ));
         }
     }
-    let mut visiting = b.vec::<bool>(count as usize)?;
-    visiting.resize(count as usize, false);
-    let mut path = b.vec::<u32>(count as usize)?;
+    let mut path = b.vec((count - root_offset) as usize)?;
     for source in 0..count {
         let mut at = source;
-        while values[at as usize].is_none() {
-            b.work(1)?;
-            check(
-                !visiting[at as usize],
-                ErrorKind::Index,
-                "import binding cycle has no declaration",
-            )?;
-            visiting[at as usize] = true;
-            path.push(at);
-            at = edges[at as usize].expect("unresolved binding is an import");
-        }
-        let target = values[at as usize].unwrap();
+        let target = loop {
+            match slots[at as usize] {
+                Slot::Ready(binding) => break binding,
+                Slot::Import(next) => {
+                    b.work(1)?;
+                    slots[at as usize] = Slot::Resolving;
+                    path.push(at);
+                    at = next;
+                }
+                Slot::Resolving => {
+                    return Err(Error::new(
+                        ErrorKind::Index,
+                        "import binding cycle has no declaration",
+                    ));
+                }
+            }
+        };
         while let Some(at) = path.pop() {
             b.work(1)?;
-            visiting[at as usize] = false;
-            values[at as usize] = Some(GlobalBinding {
+            slots[at as usize] = Slot::Ready(GlobalBinding {
                 imported: true,
                 ..target
             });
         }
     }
-    let mut resolved = b.vec(count as usize)?;
-    resolved.extend(values.iter().map(|value| value.unwrap()));
-    b.release(values);
-    b.release(edges);
-    b.release(visiting);
     b.release(path);
+    let mut resolved = b.vec(count as usize)?;
+    resolved.extend(slots.iter().map(|slot| match slot {
+        Slot::Ready(binding) => *binding,
+        _ => unreachable!("all import paths resolved"),
+    }));
+    b.release(slots);
     Ok(ModuleBindings {
         offsets,
         values: resolved,

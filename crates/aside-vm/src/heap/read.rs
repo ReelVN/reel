@@ -5,7 +5,7 @@ use super::*;
 /// mutation, collection and object-slot reuse until the view's final use.
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectRead<'a> {
-    object: &'a Object,
+    pub(super) object: &'a Object,
 }
 
 impl Heap {

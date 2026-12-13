@@ -12,7 +12,7 @@ impl bc::VerifiedProgram {
         host_types: &[crate::HostTypeSupport],
         limits: ResumeLimits,
     ) -> Result<VerifiedResumeTable, ResumeError> {
-        let mut b = Budget::new(limits);
+        let mut b = Verification::new(limits);
         if table.version != 1 {
             return Err(ResumeError::new("unsupported resume table version"));
         }
@@ -212,7 +212,7 @@ pub fn static_call_target(
         pc,
         None,
         host_types,
-        &mut Budget::new(ResumeLimits::default()),
+        &mut Verification::new(ResumeLimits::default()),
     )
 }
 
@@ -223,7 +223,7 @@ pub(super) fn instruction_target(
     pc: Pc,
     block_entry: Option<usize>,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     if instruction.opcode == bc::Opcode::Await as u16 {
         return super::targets::await_target(
@@ -257,6 +257,6 @@ pub fn static_global_function(
         module,
         global,
         &[],
-        &mut Budget::new(ResumeLimits::default()),
+        &mut Verification::new(ResumeLimits::default()),
     )
 }

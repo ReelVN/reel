@@ -37,13 +37,19 @@ impl Activities {
         if !self.needs_time() {
             return None;
         }
-        let (&key, _) = self.events.first_key_value()?;
-        let deadline = self.deadline_after(f64::from_bits(key.0));
-        Some(if self.sampling == 0 && !self.springs_moving {
-            deadline
-        } else {
-            deadline.min(sampling)
-        })
+        let sample = (self.sampling != 0 || self.springs_moving).then_some(sampling);
+        // The queue is in time order. Loop boundaries crossed before the
+        // sample run in Round::Events, without requesting extra frames.
+        for key in self.events.keys() {
+            let after = self.deadline_after(key.time());
+            if sample.is_some_and(|interval| interval <= after) {
+                break;
+            }
+            if key.needs_wake() {
+                return Some(after);
+            }
+        }
+        sample
     }
 
     /// Finite endpoints and clocks with a pending next() consumer keep their
@@ -57,18 +63,16 @@ impl Activities {
         }
         let heap = vm.heap();
         let deadline = self.events.iter().find_map(|(key, &leaf)| {
-            let kind = kind(heap, leaf).expect("indexed activity leaf");
-            if kind.is_driver() {
+            if !key.needs_wake() {
                 return None;
             }
-            let clock = kind == Kind::Clock;
-            let required = !clock || {
-                let activity = get(heap, leaf, Slot::Activity).expect("indexed activity owner");
+            let required = key.timing != Timing::Clock || {
+                let activity = get(heap, leaf, Slot::Activity).expect("indexed clock owner");
                 self.waits.iter().any(|&(wait, owner, tick)| {
                     tick.is_some() && owner.same_bits(activity) && vm.wait_is_pending(wait)
                 })
             };
-            required.then(|| f64::from_bits(key.0))
+            required.then(|| key.time())
         });
         self.deadline_cache.set(Some((revision, deadline)));
         deadline.map(|deadline| self.deadline_after(deadline))
@@ -159,38 +163,55 @@ impl Activities {
         Ok((leaf, job, time))
     }
 
-    fn event_key(heap: &Heap, leaf: Value, deadline: f64) -> Result<EventKey, AdapterError> {
+    fn event_key(
+        heap: &Heap,
+        leaf: Value,
+        kind: Kind,
+        deadline: f64,
+    ) -> Result<EventKey, AdapterError> {
         let activity = get(heap, leaf, Slot::Activity)?;
-        let phase = match kind(heap, leaf)? {
-            Kind::Blend => 1,
-            Kind::Spring => 2,
-            _ => 0,
+        let (phase, timing) = match kind {
+            Kind::Blend => (1, Timing::Driver),
+            Kind::Spring => (2, Timing::Driver),
+            Kind::Clock => (0, Timing::Clock),
+            Kind::Tween | Kind::Keyframes
+                if heap.sequence_len(get(heap, leaf, Slot::Tracks)?)? != 0 =>
+            {
+                let action = root_get(heap, activity, RootSlot::Description)?;
+                if action::duration(heap, action)?.is_infinite() {
+                    (0, Timing::Loop)
+                } else {
+                    (0, Timing::Animation)
+                }
+            }
+            _ => (0, Timing::Timer),
         };
-        Ok((
-            deadline.to_bits(),
+        Ok(EventKey {
+            deadline: deadline.to_bits(),
             phase,
-            root_get(heap, activity, RootSlot::Serial)?
+            serial: root_get(heap, activity, RootSlot::Serial)?
                 .as_int()
                 .unwrap() as u64,
-            int(heap, leaf, Slot::Index)? as u32,
-        ))
+            index: int(heap, leaf, Slot::Index)? as u32,
+            timing,
+        })
     }
 
     fn remove_event(&mut self, heap: &mut Heap, leaf: Value) -> Result<(), AdapterError> {
         if let Some(deadline) = get(heap, leaf, Slot::Event)?.as_float() {
+            let key = Self::event_key(heap, leaf, kind(heap, leaf)?, deadline)?;
             self.deadline_cache.set(None);
-            self.events.remove(&Self::event_key(heap, leaf, deadline)?);
-            if Self::needs_sampling(heap, leaf)? {
-                self.sampling -= 1;
-            }
-            if kind(heap, leaf)?.is_driver() {
-                self.drivers -= 1;
-                if self.drivers == 0 {
-                    self.springs_moving = false;
+            self.events.remove(&key);
+            match key.timing {
+                Timing::Animation | Timing::Loop => self.sampling -= 1,
+                Timing::Clock => self.clock_events -= 1,
+                Timing::Driver => {
+                    self.drivers -= 1;
+                    if self.drivers == 0 {
+                        self.springs_moving = false;
+                    }
                 }
-            }
-            if kind(heap, leaf)? == Kind::Clock {
-                self.clock_events -= 1;
+                Timing::Timer => {}
             }
             set(heap, leaf, Slot::Event, Value::NULL)?;
         }
@@ -200,7 +221,8 @@ impl Activities {
     pub(super) fn schedule(&mut self, heap: &mut Heap, leaf: Value) -> Result<(), AdapterError> {
         let start = get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
         let action = get(heap, leaf, Slot::Action)?;
-        let clock = kind(heap, leaf)? == Kind::Clock;
+        let kind = action::kind(heap, action)?;
+        let clock = kind == Kind::Clock;
         let duration = if clock {
             let activity = get(heap, leaf, Slot::Activity)?;
             let ticks = heap
@@ -224,33 +246,28 @@ impl Activities {
         // Current Root may resume a restored leaf before adoption rebases it.
         // Replace its previous deadline and counter contribution together.
         self.remove_event(heap, leaf)?;
+        let key = Self::event_key(heap, leaf, kind, deadline)?;
         self.deadline_cache.set(None);
-        self.events
-            .insert(Self::event_key(heap, leaf, deadline)?, leaf);
-        if Self::needs_sampling(heap, leaf)? {
-            self.sampling += 1;
+        self.events.insert(key, leaf);
+        match key.timing {
+            Timing::Animation | Timing::Loop => self.sampling += 1,
+            Timing::Clock => self.clock_events += 1,
+            Timing::Driver => {
+                self.drivers += 1;
+                // An adopted spring needs a sample to recover its saved velocity.
+                self.springs_moving = true;
+            }
+            Timing::Timer => {}
         }
-        if kind(heap, leaf)?.is_driver() {
-            self.drivers += 1;
-            // Adoption can schedule a moving spring without starting a round.
-            // Request one sample to recover its saved velocity and settle it.
-            self.springs_moving = true;
-        }
-        self.clock_events += usize::from(clock);
         set(heap, leaf, Slot::Event, Value::float(deadline))
     }
 
-    fn needs_sampling(heap: &Heap, leaf: Value) -> Result<bool, AdapterError> {
-        Ok(matches!(kind(heap, leaf)?, Kind::Tween | Kind::Keyframes)
-            && heap.sequence_len(get(heap, leaf, Slot::Tracks)?)? != 0)
-    }
-
     fn sample(heap: &mut Heap, leaf: Value, time: f64, end: bool) -> Result<(), AdapterError> {
-        let kind = kind(heap, leaf)?;
+        let action = get(heap, leaf, Slot::Action)?;
+        let kind = action::kind(heap, action)?;
         if !matches!(kind, Kind::Tween | Kind::Keyframes) {
             return Ok(());
         }
-        let action = get(heap, leaf, Slot::Action)?;
         let duration = action::duration(heap, action)?;
         let start_time = get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
         let parameters = payload(heap, action, PARAMETERS)?;
@@ -943,11 +960,11 @@ impl Activities {
                         f64::INFINITY
                     };
                     if let Some((&key, &leaf)) = self.events.first_key_value()
-                        && f64::from_bits(key.0) <= self.target_time.min(job_time)
+                        && key.time() <= self.target_time.min(job_time)
                     {
                         // All leaves ending at this instant release their claims
                         // before any following sequence segment can take over.
-                        self.leaf_done(heap, leaf, f64::from_bits(key.0))?;
+                        self.leaf_done(heap, leaf, key.time())?;
                     } else if present(head) {
                         let (current, job, time) = self.pop_job(heap)?;
                         let activity = get(heap, current, Slot::Activity)?;
@@ -989,9 +1006,9 @@ impl Activities {
                         continue;
                     };
                     self.round = Some(Round::Sample(Some(key)));
-                    let kind = kind(heap, current)?;
-                    let result = if kind.is_driver() {
-                        let earlier_driver = after.is_some_and(|key| key.1 != 0);
+                    let result = if key.timing == Timing::Driver {
+                        let kind = kind(heap, current)?;
+                        let earlier_driver = after.is_some_and(|key| key.timing == Timing::Driver);
                         action::motion::driver::sample(
                             heap,
                             current,

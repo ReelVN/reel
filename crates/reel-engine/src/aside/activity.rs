@@ -511,8 +511,36 @@ pub(super) struct Launch<Describe> {
     pub skip: Option<(Value, ReadingId)>,
 }
 
-// Deadline, evaluation phase, launch serial, occurrence index.
-type EventKey = (u64, u8, u64, u32);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Timing {
+    Timer,
+    Clock,
+    Animation,
+    Loop,
+    Driver,
+}
+
+// The launch serial and occurrence index uniquely identify a leaf at a
+// given time and phase. Its wake policy does not change evaluation order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct EventKey {
+    deadline: u64,
+    phase: u8,
+    serial: u64,
+    index: u32,
+    timing: Timing,
+}
+
+impl EventKey {
+    fn time(self) -> f64 {
+        f64::from_bits(self.deadline)
+    }
+
+    fn needs_wake(self) -> bool {
+        !matches!(self.timing, Timing::Loop | Timing::Driver)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Activities {
     logical: resources::Restoring,

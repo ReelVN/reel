@@ -4,6 +4,13 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Continuous visual loops follow the configured frame rate without requesting extra frames when they switch segments.
+- A script waiting for the next clock tick keeps its wake time even when the previous frame is still being drawn.
+- Rebuild ASB files with the matching engine. For positional calls, `image`, `video` and their `with` methods now take `warp` and `warp_weight` before layout. `layered_image` takes layers, color settings, then layout. `tween` takes `from` last. Named calls need no edits.
+- Virtual lists wait for shared portrait poses to update even when many properties change in one frame.
+- Completed dialogue pages retain the correct read status after appending unread text.
+- Preparing a dialogue or choice no longer stops fast-forward if the submission fails.
+- Returning to a repacked image or another view of the same atlas now reuses its uploaded texture while it remains cached. Repeated expression changes no longer upload duplicate copies of that page.
 - Layered images now apply the scale and offset of bound layer properties. Logical saves reconnect bound model and State fields even when the destination appears before its source.
 - Updating an image now rejects a combination of `warp` with corners, nine-slicing or repetition before it changes the image. Switch modes in one `.with()` call.
 - Give each particle its own fade-in, hold and fade-out with the optional `opacity_curve` on `emit`. Rebuild projects using `emit` with the matching CLI and player.

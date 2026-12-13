@@ -15,38 +15,48 @@ const MAPPED: u8 = 0;
 const PENDING: u8 = 1;
 const FAILED: u8 = 2;
 
-#[cfg(test)]
-fn upload_bytes<T>(
-    layout: Option<&crate::common::draw_batch::Layout>,
-    batch: &crate::common::draw_batch::Batch<T>,
-) -> u64 {
-    let Some(layout) = layout.filter(|layout| layout.compatible(batch)) else {
-        return batch.capacity().bytes();
-    };
-    let width = if batch.capacity().index_format == crate::common::indices::Format::U16 {
-        2
-    } else {
-        4
-    };
-    if layout.score(batch) == 0 {
-        return batch.capacity().bytes();
+struct Staging {
+    buffer: wgpu::Buffer,
+    mapping: Arc<AtomicU8>,
+}
+
+impl Staging {
+    // Include the Arc's two atomic counts and aligned state allocation.
+    const STATE_BYTES: u64 = (2 * size_of::<usize>() + size_of::<AtomicU8>())
+        .next_multiple_of(align_of::<usize>()) as u64;
+
+    fn new(gpu: &Gpu, size: u64, label: &str) -> Self {
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: true,
+        });
+        Self {
+            buffer,
+            mapping: Arc::new(AtomicU8::new(MAPPED)),
+        }
     }
-    layout
-        .ranges(batch)
-        .map(|range| {
-            (range.vertices.len() * size_of::<mesh::Vertex>()
-                + (range.indices.end * width).div_ceil(4) * 4
-                - range.indices.start * width / 4 * 4) as u64
-        })
-        .sum()
+
+    // WGPU schedules this only when this exact encoder is submitted. Dropping
+    // an unsubmitted Prepared drops both its copy commands and these owners.
+    fn remap(&self, encoder: &mut wgpu::CommandEncoder) {
+        let state = self.mapping.clone();
+        state.store(PENDING, Ordering::Release);
+        encoder.map_buffer_on_submit(&self.buffer, wgpu::MapMode::Write, .., move |result| {
+            state.store(
+                if result.is_ok() { MAPPED } else { FAILED },
+                Ordering::Release,
+            );
+        });
+    }
 }
 
 pub(super) struct Buffers {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub instances: Option<Box<wgpu::Buffer>>,
-    staging: Option<wgpu::Buffer>,
-    mapping: Option<Arc<AtomicU8>>,
+    staging: Option<Staging>,
     pub layout: Option<crate::common::draw_batch::Layout>,
 }
 pub(super) struct UploadPolicy {
@@ -72,16 +82,42 @@ type GlyphGeometry = crate::common::recording_cache::Cache<
 #[derive(Default)]
 pub(super) struct Cache {
     pool: Mutex<Pool<Buffers>>,
-    pub shapes: Mutex<
-        crate::common::recording_cache::Cache<
-            crate::common::recording_cache::ShapeDependency,
-            Arc<crate::common::recording_cache::Mesh>,
-        >,
-    >,
+    pub shapes: Mutex<crate::common::recording_cache::Shapes>,
     pub glyphs: Mutex<GlyphGeometry>,
     #[cfg(test)]
     pub uploaded_bytes: std::sync::atomic::AtomicU64,
 }
+fn reserve_storage(
+    pool: &mut Pool<Buffers>,
+    budgets: &Budgets,
+    local: &Budgets,
+    bytes: u64,
+    limit: u64,
+) -> Result<(BudgetTicket, BudgetTicket), GpuError> {
+    let local_ticket = local
+        .transient
+        .reserve(bytes)
+        .map_err(|_| GpuError::Budget {
+            domain: "geometry",
+            category: Some(BudgetCategory::Temporary),
+            requested: bytes,
+            available: limit.saturating_sub(local.transient.usage().bytes),
+        })?;
+    if bytes > limit.saturating_sub(budgets.transient.usage().bytes) {
+        pool.clear();
+    }
+    let ticket = budgets
+        .transient
+        .reserve(bytes)
+        .map_err(|_| GpuError::Pressure {
+            domain: "geometry",
+            category: Some(BudgetCategory::Temporary),
+            requested: bytes,
+            available: limit.saturating_sub(budgets.transient.usage().bytes),
+        })?;
+    Ok((ticket, local_ticket))
+}
+
 impl Cache {
     pub fn upload_batch<T>(
         &self,
@@ -93,38 +129,10 @@ impl Cache {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(Storage, BudgetTicket, Option<BudgetTicket>), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryUpload);
-        let mut reused = self.take(batch, local, policy.reuse);
+        let (mut storage, local_ticket) = self.acquire(gpu, budgets, local, batch, policy)?;
+        let _uploaded = storage.storage.upload(encoder, storage.capacity, batch)?;
         #[cfg(test)]
-        self.uploaded_bytes.fetch_add(
-            upload_bytes(
-                reused
-                    .as_ref()
-                    .and_then(|(storage, _)| storage.storage.layout.as_ref()),
-                batch,
-            ),
-            Ordering::Relaxed,
-        );
-        let partial = if let Some((storage, _)) = &reused {
-            storage
-                .storage
-                .upload_segments(encoder, storage.capacity, batch)?
-                .is_some()
-        } else {
-            false
-        };
-        let (mut storage, local_ticket) = if partial {
-            reused.take().unwrap()
-        } else {
-            let (storage, ticket) = if let Some(storage) = reused.take() {
-                storage
-            } else {
-                self.acquire(gpu, budgets, local, batch.full_view(), policy)?
-            };
-            storage
-                .storage
-                .upload(encoder, storage.capacity, batch.full_view())?;
-            (storage, ticket)
-        };
+        self.uploaded_bytes.fetch_add(_uploaded, Ordering::Relaxed);
         let metadata = if storage.storage.has_staging() {
             crate::common::draw_batch::Layout::record(
                 &mut storage.storage.layout,
@@ -136,34 +144,6 @@ impl Cache {
             None
         };
         Ok((storage, local_ticket, metadata))
-    }
-    pub fn take<T>(
-        &self,
-        batch: &crate::common::draw_batch::Batch<T>,
-        local: &Budgets,
-        reuse: bool,
-    ) -> Option<(Storage, BudgetTicket)> {
-        if !reuse {
-            return None;
-        }
-        let storage = self.pool.lock().unwrap().take_eligible(
-            batch.capacity(),
-            |storage| storage.instances.is_none(),
-            |storage| {
-                storage
-                    .layout
-                    .as_ref()
-                    .map_or(0, |layout| layout.score(batch))
-            },
-        )?;
-        let bytes = storage.ticket.bytes()
-            + storage
-                .storage
-                .layout
-                .as_ref()
-                .map_or(0, |layout| layout.bytes());
-        let ticket = local.transient.reserve(bytes).ok()?;
-        Some((storage, ticket))
     }
     pub fn bytes(&self) -> u64 {
         let pool = self.pool.lock().unwrap();
@@ -191,42 +171,49 @@ impl Cache {
             }
         }
     }
-    pub fn acquire(
+    fn acquire<T>(
         &self,
         gpu: &Gpu,
         budgets: &Budgets,
         local: &Budgets,
-        view: crate::common::draw_batch::View<'_>,
+        batch: &crate::common::draw_batch::Batch<T>,
         policy: &UploadPolicy,
     ) -> Result<(Storage, BudgetTicket), GpuError> {
-        let requested = view.capacity();
+        let requested = batch.capacity();
         let mut pool = self.pool.lock().unwrap();
-        if policy.reuse
-            && let Some(storage) =
-                pool.take_eligible(requested, |storage| storage.instances.is_none(), |_| 0)
-            && let Ok(ticket) = local.transient.reserve(
-                storage.ticket.bytes()
+        if policy.reuse {
+            // Prefer the most unchanged geometry. If the best match exceeds
+            // this frame's budget, try the smallest fitting slot once.
+            for prefer_layout in [true, false] {
+                let Some(storage) = pool.take_eligible(
+                    requested,
+                    |storage| storage.instances.is_none(),
+                    |storage| match &storage.layout {
+                        Some(layout) if prefer_layout => layout.score(batch),
+                        _ => 0,
+                    },
+                ) else {
+                    break;
+                };
+                let bytes = storage.ticket.bytes()
                     + storage
                         .storage
                         .layout
                         .as_ref()
-                        .map_or(0, |layout| layout.bytes()),
-            )
-        {
-            return Ok((storage, ticket));
+                        .map_or(0, |layout| layout.bytes());
+                if let Ok(ticket) = local.transient.reserve(bytes) {
+                    return Ok((storage, ticket));
+                }
+            }
         }
         let limit = gpu.limits.transient_bytes;
         // A mesh which only fits the original immutable upload must remain
         // admissible; its one-off buffers simply do not enter the reusable pool.
-        // Include the Arc's atomic owner counts and aligned state allocation.
-        let state_bytes = (2 * size_of::<usize>() + size_of::<AtomicU8>())
-            .div_ceil(align_of::<usize>())
-            * align_of::<usize>();
         let metadata = size_of::<Allocation<Buffers>>() as u64;
         let staging_size =
             |capacity: Capacity| capacity.bytes().next_multiple_of(wgpu::MAP_ALIGNMENT);
         let reusable_bytes = |capacity: Capacity| {
-            capacity.bytes() + staging_size(capacity) + metadata + state_bytes as u64
+            capacity.bytes() + staging_size(capacity) + metadata + Staging::STATE_BYTES
         };
         let local_available = local.transient.available_bytes();
         let reusable = policy.reuse && reusable_bytes(requested) <= local_available;
@@ -250,27 +237,8 @@ impl Cache {
         } else {
             capacity.bytes() + metadata
         };
-        let local_ticket = local
-            .transient
-            .reserve(bytes)
-            .map_err(|_| GpuError::Budget {
-                domain: "geometry",
-                category: Some(BudgetCategory::Temporary),
-                requested: bytes,
-                available: limit.saturating_sub(local.transient.usage().bytes),
-            })?;
-        if bytes > limit.saturating_sub(budgets.transient.usage().bytes) {
-            pool.clear();
-        }
-        let ticket = budgets
-            .transient
-            .reserve(bytes)
-            .map_err(|_| GpuError::Pressure {
-                domain: "geometry",
-                category: Some(BudgetCategory::Temporary),
-                requested: bytes,
-                available: limit.saturating_sub(budgets.transient.usage().bytes),
-            })?;
+        let (ticket, local_ticket) = reserve_storage(&mut pool, budgets, local, bytes, limit)?;
+        drop(pool);
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
         let create = |label, size, usage, mapped_at_creation| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -294,14 +262,14 @@ impl Cache {
                     wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                     false,
                 ),
-                Some(create(
-                    "reel geometry upload",
+                Some(Staging::new(
+                    gpu,
                     staging_size(capacity),
-                    wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
-                    true,
+                    "reel geometry upload",
                 )),
             )
         } else {
+            let view = batch.full_view();
             reel_core::profile::geometry_upload(requested.vertices);
             reel_core::profile::geometry_upload(requested.indices);
             let vertices = create(
@@ -359,7 +327,6 @@ impl Cache {
                     indices,
                     instances: None,
                     staging,
-                    mapping: reusable.then(|| Arc::new(AtomicU8::new(MAPPED))),
                     layout: None,
                 },
             }),
@@ -370,195 +337,109 @@ impl Cache {
 #[path = "geometry_instances.rs"]
 mod instances;
 impl Buffers {
-    /// Return None when the ordered extents changed and require a full upload.
-    /// Four-byte index copies include their unchanged neighbour in mapped storage.
-    pub fn upload_segments<T>(
+    pub fn has_staging(&self) -> bool {
+        self.staging.is_some()
+    }
+
+    pub fn ready(&self) -> Result<bool, GpuError> {
+        let Some(staging) = &self.staging else {
+            return Ok(true);
+        };
+        match staging.mapping.load(Ordering::Acquire) {
+            MAPPED => Ok(true),
+            FAILED => Err(GpuError::Device("geometry upload remapping failed".into())),
+            _ => Ok(false),
+        }
+    }
+
+    fn upload<T>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         capacity: Capacity,
         batch: &crate::common::draw_batch::Batch<T>,
-    ) -> Result<Option<bool>, GpuError> {
-        let Some(layout) = self
-            .layout
-            .as_ref()
-            .filter(|layout| layout.compatible(batch))
-        else {
-            return Ok(None);
-        };
-        if layout.score(batch) == 0 {
-            return Ok(None);
-        }
-        if batch
-            .segments
-            .iter()
-            .enumerate()
-            .all(|(index, segment)| layout.matches(index, segment.key))
-        {
-            return Ok(Some(false));
-        }
+    ) -> Result<u64, GpuError> {
         let Some(staging) = &self.staging else {
-            return Ok(None);
+            // Immutable buffers were populated at creation.
+            return Ok(batch.capacity().bytes());
         };
-        let width = if capacity.index_format == crate::common::indices::Format::U16 {
-            2
-        } else {
-            4
+        let mut ranges = batch.upload_ranges(self.layout.as_ref()).peekable();
+        if ranges.peek().is_none() {
+            return Ok(0);
+        }
+        let width = match capacity.index_format {
+            crate::common::indices::Format::U16 => 2,
+            crate::common::indices::Format::U32 => 4,
         };
         {
             let mut mapping = staging
+                .buffer
                 .slice(..)
                 .get_mapped_range_mut()
                 .map_err(|error| GpuError::Device(error.to_string()))?;
-            let mut vertex = 0;
-            let mut index = 0;
-            for (part, segment) in batch.segments.iter().enumerate() {
-                if !layout.matches(part, segment.key) {
-                    let view = batch.view(crate::common::draw_batch::UploadRange {
-                        segments: part..part + 1,
-                        vertices: vertex..vertex + segment.key.vertices,
-                        indices: index..index + segment.key.indices,
-                    });
-                    view.vertices(|offset, bytes| {
-                        let start = vertex * size_of::<mesh::Vertex>() + offset;
-                        mapping
-                            .slice(start..start + bytes.len())
-                            .copy_from_slice(bytes);
-                    });
-                    view.indices(|offset, bytes| {
-                        let start = capacity.vertices as usize + index * width + offset;
-                        mapping
-                            .slice(start..start + bytes.len())
-                            .copy_from_slice(bytes);
-                    });
-                } else if width == 2 {
-                    // Re-emit the retained half-word included by an aligned
-                    // neighbour copy; MAP_WRITE needs no preserved CPU contents.
-                    let first = index % 2 != 0
-                        && part > 0
-                        && !layout.matches(part - 1, batch.segments[part - 1].key);
-                    let last = (index + segment.key.indices) % 2 != 0
-                        && part + 1 < batch.segments.len()
-                        && !layout.matches(part + 1, batch.segments[part + 1].key);
-                    for (element, include) in
-                        [(0, first), (segment.key.indices.saturating_sub(1), last)]
-                    {
-                        if include {
-                            let value = (vertex as u32 + segment.mesh.indices[element]) as u16;
-                            let offset = capacity.vertices as usize + (index + element) * 2;
-                            mapping
-                                .slice(offset..offset + 2)
-                                .copy_from_slice(&value.to_le_bytes());
-                        }
-                    }
+            for range in ranges.clone() {
+                let view = batch.view(range.clone());
+                let base = range.vertices.start * size_of::<mesh::Vertex>();
+                view.vertices(|offset, bytes| {
+                    let start = base + offset;
+                    mapping
+                        .slice(start..start + bytes.len())
+                        .copy_from_slice(bytes);
+                });
+                let base = capacity.vertices as usize + range.indices.start * width;
+                view.indices(|offset, bytes| {
+                    let start = base + offset;
+                    mapping
+                        .slice(start..start + bytes.len())
+                        .copy_from_slice(bytes);
+                });
+                // Four-byte copies of U16 indices can include one half-word
+                // from each neighbour. MAP_WRITE need not preserve old bytes.
+                if width == 2 && range.indices.start % 2 != 0 {
+                    let left = &batch.segments[range.segments.start - 1];
+                    let vertex = range.vertices.start - left.key.vertices;
+                    let index = vertex as u32 + left.mesh.indices.last().unwrap();
+                    mapping
+                        .slice(base - 2..base)
+                        .copy_from_slice(&(index as u16).to_le_bytes());
                 }
-                vertex += segment.key.vertices;
-                index += segment.key.indices;
-            }
-            if width == 2 && index % 2 != 0 {
-                let offset = capacity.vertices as usize + index * 2;
-                mapping.slice(offset..offset + 2).copy_from_slice(&[0; 2]);
+                if width == 2 && range.indices.end % 2 != 0 {
+                    let index = batch
+                        .segments
+                        .get(range.segments.end)
+                        .map_or(0, |right| range.vertices.end as u32 + right.mesh.indices[0]);
+                    let end = capacity.vertices as usize + range.indices.end * width;
+                    mapping
+                        .slice(end..end + 2)
+                        .copy_from_slice(&(index as u16).to_le_bytes());
+                }
             }
         }
-        staging.unmap();
-        for range in layout.ranges(batch) {
+        staging.buffer.unmap();
+        let mut uploaded = 0;
+        for range in ranges {
             let offset = (range.vertices.start * size_of::<mesh::Vertex>()) as u64;
             let vertex_bytes = (range.vertices.len() * size_of::<mesh::Vertex>()) as u64;
-            encoder.copy_buffer_to_buffer(staging, offset, &self.vertices, offset, vertex_bytes);
+            encoder.copy_buffer_to_buffer(
+                &staging.buffer,
+                offset,
+                &self.vertices,
+                offset,
+                vertex_bytes,
+            );
             reel_core::profile::geometry_upload(vertex_bytes);
             let start = (range.indices.start * width) as u64 / 4 * 4;
-            let end = ((range.indices.end * width) as u64).div_ceil(4) * 4;
+            let end = ((range.indices.end * width) as u64).next_multiple_of(4);
             encoder.copy_buffer_to_buffer(
-                staging,
+                &staging.buffer,
                 capacity.vertices + start,
                 &self.indices,
                 start,
                 end - start,
             );
             reel_core::profile::geometry_upload(end - start);
+            uploaded += vertex_bytes + (end - start);
         }
-        self.remap(encoder, staging);
-        Ok(Some(true))
-    }
-    fn remap(&self, encoder: &mut wgpu::CommandEncoder, staging: &wgpu::Buffer) {
-        let state = self
-            .mapping
-            .as_ref()
-            .expect("staging owns mapping state")
-            .clone();
-        state.store(PENDING, Ordering::Release);
-        encoder.map_buffer_on_submit(staging, wgpu::MapMode::Write, .., move |result| {
-            state.store(
-                if result.is_ok() { MAPPED } else { FAILED },
-                Ordering::Release,
-            );
-        });
-    }
-    pub fn has_staging(&self) -> bool {
-        self.staging.is_some()
-    }
-    pub fn ready(&self) -> Result<bool, GpuError> {
-        let Some(mapping) = &self.mapping else {
-            return Ok(true);
-        };
-        match mapping.load(Ordering::Acquire) {
-            MAPPED => Ok(true),
-            FAILED => Err(GpuError::Device("geometry upload remapping failed".into())),
-            _ => Ok(false),
-        }
-    }
-    pub fn upload(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        capacity: Capacity,
-        view: crate::common::draw_batch::View<'_>,
-    ) -> Result<(), GpuError> {
-        let Some(staging) = &self.staging else {
-            return Ok(());
-        };
-        let requested = view.capacity();
-        {
-            let mut mapping = staging
-                .slice(..)
-                .get_mapped_range_mut()
-                .map_err(|error| GpuError::Device(error.to_string()))?;
-            view.vertices(|offset, bytes| {
-                mapping
-                    .slice(offset..offset + bytes.len())
-                    .copy_from_slice(bytes)
-            });
-            let offset = capacity.vertices as usize;
-            view.indices(|start, bytes| {
-                mapping
-                    .slice(offset + start..offset + start + bytes.len())
-                    .copy_from_slice(bytes)
-            });
-            // An odd U16 count leaves one unused element in the aligned copy.
-            // Explicitly initialize it after a reusable mapping.
-            if requested.index_format == crate::common::indices::Format::U16 {
-                // Rewriting the final zero is only necessary when it is padding;
-                // the view supplies the exact byte extent below.
-                let end = view.index_bytes();
-                if end < requested.indices as usize {
-                    mapping
-                        .slice(offset + end..offset + requested.indices as usize)
-                        .copy_from_slice(&[0; 2]);
-                }
-            }
-        }
-        staging.unmap();
-        encoder.copy_buffer_to_buffer(staging, 0, &self.vertices, 0, requested.vertices);
-        reel_core::profile::geometry_upload(requested.vertices);
-        encoder.copy_buffer_to_buffer(
-            staging,
-            capacity.vertices,
-            &self.indices,
-            0,
-            requested.indices,
-        );
-        reel_core::profile::geometry_upload(requested.indices);
-        // WGPU schedules this only when this exact encoder is submitted. Dropping
-        // an unsubmitted Prepared drops both its copy commands and these owners.
-        self.remap(encoder, staging);
-        Ok(())
+        staging.remap(encoder);
+        Ok(uploaded)
     }
 }

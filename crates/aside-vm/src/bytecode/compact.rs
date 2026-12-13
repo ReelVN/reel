@@ -281,12 +281,16 @@ impl CompactCode {
         mut get: impl FnMut(usize) -> u32,
         mut check: impl FnMut(&Instruction) -> Result<(), Error>,
     ) -> Result<usize, Error> {
-        Self::try_scan_words_checked(words, |pc| Ok(get(pc)), |instruction, _| check(instruction))
+        Self::try_scan_words_checked(
+            words,
+            |pc| Ok(get(pc)),
+            |_, instruction, _| check(instruction),
+        )
     }
     pub(crate) fn try_scan_words_checked(
         words: usize,
         mut get: impl FnMut(usize) -> Result<u32, Error>,
-        mut check: impl FnMut(&Instruction, &InstructionSpec) -> Result<(), Error>,
+        mut check: impl FnMut(usize, &Instruction, &InstructionSpec) -> Result<(), Error>,
     ) -> Result<usize, Error> {
         let mut pc = 0;
         let mut count = 0;
@@ -307,7 +311,7 @@ impl CompactCode {
                     return Err(Error::new(ErrorKind::Encoding, "unused compact operand"));
                 }
             }
-            check(&i, spec)?;
+            check(pc, &i, spec)?;
             pc = next;
             count += 1;
         }

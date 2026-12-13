@@ -12,19 +12,33 @@ pub(crate) fn boundaries(text: &str, previous: &[usize]) -> Result<Vec<usize>, S
     // Only the former terminal grapheme can absorb newly appended code points.
     // The cursor still sees the full body for Unicode pre-context (RI, ZWJ, Indic).
     let keep = previous.len().saturating_sub(1);
-    let mut output = reserved_vec(keep.max(16))?;
-    output.extend_from_slice(&previous[..keep]);
-    if output.is_empty() {
+    let prefix = &previous[..keep];
+    let start = prefix.last().copied().unwrap_or(0);
+    let tail = &text[start..];
+    // ASCII has one boundary per byte except for CRLF. Include the old
+    // terminal grapheme so a CR and LF in separate fragments still join.
+    let simple = tail.is_ascii() && !tail.contains('\r');
+    let estimate = if simple {
+        tail.len()
+    } else {
+        // Bound speculative space for long combining sequences.
+        tail[..tail.floor_char_boundary(1024)].chars().count()
+    };
+    let mut output = reserved_vec(keep.max(1) + estimate)?;
+    if prefix.is_empty() {
         output.push(0);
+    } else {
+        output.extend_from_slice(prefix);
     }
-    let start = *output.last().unwrap();
+    if simple {
+        output.extend(start + 1..=text.len());
+        return Ok(output);
+    }
     let mut cursor = unicode_segmentation::GraphemeCursor::new(start, text.len(), true);
     while let Some(end) = cursor.next_boundary(text, 0).expect("complete UTF-8 body") {
-        if output.len() == output.capacity() {
-            output
-                .try_reserve(1)
-                .map_err(|_| SessionError::AllocationFailed)?;
-        }
+        output
+            .try_reserve(1)
+            .map_err(|_| SessionError::AllocationFailed)?;
         output.push(end);
     }
     Ok(output)
@@ -40,11 +54,8 @@ impl Session {
         page_locale: &str,
         reveal_skippable: bool,
     ) -> Result<InteractionId, SessionError> {
-        let id = self.prepare_say(owner, lines, page_locale, reveal_skippable)?;
-        self.reading_data
-            .history
-            .enforce_limits(self.history_limits);
-        Ok(id)
+        let prepared = self.prepare_say(owner, lines, page_locale, reveal_skippable)?;
+        Ok(prepared.commit(self))
     }
 
     pub(crate) fn clear_dialogue_advance_request(&mut self) {
@@ -62,11 +73,8 @@ impl Session {
         locale: &str,
         reveal_skippable: bool,
     ) -> Result<InteractionId, SessionError> {
-        let id = self.prepare_open_say(owner, lines, locale, reveal_skippable)?;
-        self.reading_data
-            .history
-            .enforce_limits(self.history_limits);
-        Ok(id)
+        let prepared = self.prepare_open_say(owner, lines, locale, reveal_skippable)?;
+        Ok(prepared.commit(self))
     }
 
     pub(crate) fn prepare_open_say(
@@ -75,19 +83,19 @@ impl Session {
         lines: &[DialogueLineInput<'_>],
         locale: &str,
         reveal_skippable: bool,
-    ) -> Result<InteractionId, SessionError> {
+    ) -> Result<PreparedInteraction, SessionError> {
         let mut pending = reserved_vec(lines.len())?;
         for line in lines {
             pending.push(copy_text(line.content_id)?);
         }
-        let id = self.prepare_say(owner, lines, locale, reveal_skippable)?;
-        let Some(Interaction::Dialogue(dialogue)) = &mut self.reading_data.active else {
+        let mut prepared = self.prepare_say(owner, lines, locale, reveal_skippable)?;
+        let Interaction::Dialogue(dialogue) = &mut prepared.interaction else {
             unreachable!()
         };
         dialogue.open = true;
         dialogue.awaiting_advance = false;
         dialogue.pending_read_ids = pending;
-        Ok(id)
+        Ok(prepared)
     }
 
     pub(crate) fn open_dialogue(
@@ -222,6 +230,7 @@ mod tests {
     #[test]
     fn incremental_boundaries_match_full_unicode_segmentation_at_every_append() {
         for text in [
+            "ASCII\r\nline\n\0",
             "中文对白\r\n下一行",
             "e\u{301}\u{308} 👩🏽‍🚀👨‍👩‍👧‍👦",
             "🇦🇧🇨🇩🇪🇫🇬",

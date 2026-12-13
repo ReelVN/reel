@@ -99,6 +99,57 @@ fn validation_and_growth_failure_publish_no_partial_prefix() {
         heap.array_write(target, 0, &[Value::NULL]),
         Err(HeapError::WrongKind)
     );
+    assert_eq!(heap.array_move(target, 0, 1), Err(HeapError::WrongKind));
+}
+
+#[test]
+fn bounded_moves_keep_edges_alive_across_a_partial_collection() {
+    for (from, to) in [(2, 152), (152, 2)] {
+        let mut heap = heap(7);
+        let target = heap.alloc_array(&[]).unwrap();
+        let mut expected = Vec::new();
+        for index in 0..160 {
+            let child = heap.alloc_array(&[Value::int(index)]).unwrap();
+            expected.push(heap.handle(child).unwrap());
+            heap.array_push(target, child).unwrap();
+        }
+        let version = heap.info(target).unwrap().content_version;
+        assert_eq!(
+            heap.array_move(target, from, 160),
+            Err(HeapError::OutOfBounds)
+        );
+        assert_eq!(heap.array_move(target, from, from).unwrap(), from);
+        assert_eq!(heap.info(target).unwrap().content_version, version);
+
+        heap.add_root(RootOwner(1), RootKind::Work, target).unwrap();
+        heap.begin_collection().unwrap();
+        let key = heap.key(target).unwrap();
+        let step = GcBudget {
+            units: 1,
+            ..Default::default()
+        };
+        while heap.objects.get(key).unwrap().scan < 33 {
+            heap.gc_step(step).unwrap();
+        }
+        assert_eq!(heap.phase(), GcPhase::Mark);
+        let used = heap.budget_usage().charged_bytes();
+        let mut position = from;
+        while position != to {
+            let next = heap.array_move(target, position, to).unwrap();
+            assert_eq!(position.abs_diff(next), position.abs_diff(to).min(7));
+            position = next;
+        }
+        assert_eq!(heap.budget_usage().charged_bytes(), used);
+        while heap.phase() != GcPhase::Idle {
+            heap.gc_step(step).unwrap();
+        }
+        let moved = expected.remove(from as usize);
+        expected.insert(to as usize, moved);
+        for (index, handle) in expected.into_iter().enumerate() {
+            let actual = heap.sequence_get(target, index as u32).unwrap();
+            assert!(heap.import_handle(handle).unwrap().same_bits(actual));
+        }
+    }
 }
 #[test]
 fn copied_and_repeated_objects_are_shaded_after_the_destination_is_scanned() {

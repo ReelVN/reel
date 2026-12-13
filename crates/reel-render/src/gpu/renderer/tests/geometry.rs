@@ -62,7 +62,7 @@ fn stable_clipped_fills_reuse_material_bindings() {
 fn recording_geometry_borrows_stable_data_and_bounds_changing_candidates() {
     use crate::common::{
         mesh,
-        recording_cache::{Cache, Scope, ShapeDependency},
+        recording_cache::{Scope, ShapeDependency, Shapes},
     };
     let pool = pool();
     let mut widget = RecordWidget::new(workload(1, 0, Color::WHITE));
@@ -85,7 +85,7 @@ fn recording_geometry_borrows_stable_data_and_bounds_changing_candidates() {
     let limits = crate::gpu::GpuLimits::default();
     let shared = Budgets::new(limits);
     let local = Budgets::new(limits);
-    let mut cache = Cache::default();
+    let mut cache = Shapes::default();
     let dependency = |x| ShapeDependency {
         transform: Affine::translate((x, 0.)),
         size: [400, 300],
@@ -94,7 +94,7 @@ fn recording_geometry_borrows_stable_data_and_bounds_changing_candidates() {
         sampling: Default::default(),
     };
     let allocation = || mesh::Allocation::new(&shared, &local, limits.transient_bytes, 1 << 26);
-    let generate = |cache: &mut Cache<_, _>, x, enabled| {
+    let generate = |cache: &mut Shapes, x, enabled| {
         cache
             .shape(
                 frame.drawing(),
@@ -132,11 +132,7 @@ fn recording_geometry_borrows_stable_data_and_bounds_changing_candidates() {
     }
     eprintln!("moving_frames=240 cached_mesh_copies=0 candidate_bytes={candidate_bytes}");
     drop(bridge);
-    assert!(
-        cache
-            .get(frame.drawing(), command.origin, &dependency(241.))
-            .is_none()
-    );
+    assert!(generate(&mut cache, 241., false).identity.is_none());
     assert_eq!(cache.bytes(), 0);
     assert_eq!(shared.transient.usage().bytes, 0);
     assert_eq!(local.transient.usage().bytes, 0);

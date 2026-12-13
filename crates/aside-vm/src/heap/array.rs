@@ -171,7 +171,9 @@ impl Heap {
         input: &[Value],
     ) -> Result<usize, HeapError> {
         let input = &input[..input.len().min(self.limits.max_mutation_values as usize)];
-        self.input_values(input)?;
+        for &value in input {
+            self.validate_value(value)?;
+        }
         self.write_private_array(
             array,
             ArrayWrite::Copy {
@@ -194,12 +196,7 @@ impl Heap {
         self.write_private_array(array, ArrayWrite::AppendRepeated { value, count })
     }
 
-    fn write_private_array(
-        &mut self,
-        array: Value,
-        write: ArrayWrite<'_>,
-    ) -> Result<usize, HeapError> {
-        let key = self.key(array)?;
+    fn private_array(&self, key: HeapKey) -> Result<(&Values, u32), HeapError> {
         let object = self.object(key)?;
         if object.kind != ObjectKind::Array
             || object.model
@@ -213,6 +210,61 @@ impl Heap {
         let Payload::Values(values) = &object.payload else {
             unreachable!()
         };
+        Ok((values, object.scan))
+    }
+
+    /// Move an existing item toward its final index in a private array. Each
+    /// call shifts at most max_mutation_values neighbors and returns the
+    /// item's new index. Resume there if the destination is farther away.
+    /// Both indices must exist. The operation preserves capacity and length.
+    pub fn array_move(&mut self, array: Value, from: u32, to: u32) -> Result<u32, HeapError> {
+        let key = self.key(array)?;
+        let (values, scan) = self.private_array(key)?;
+        if from >= values.len || to >= values.len {
+            return Err(HeapError::OutOfBounds);
+        }
+        if from == to {
+            return Ok(from);
+        }
+
+        let limit = self.limits.max_mutation_values;
+        let end = to.clamp(from.saturating_sub(limit), from.saturating_add(limit));
+        let item = values.get(from).unwrap();
+        // No new edges enter the array. Only one previously unscanned edge
+        // can move behind the incremental collector's cursor in a rotation.
+        if from < scan && scan <= end {
+            self.shade(values.get(scan).unwrap());
+        } else if end < scan && scan <= from {
+            self.shade(item);
+        }
+
+        let object = self.objects.get_mut(key).unwrap();
+        let Payload::Values(values) = &mut object.payload else {
+            unreachable!()
+        };
+        if from < end {
+            for index in from..end {
+                values.set(index, values.get(index + 1).unwrap());
+            }
+        } else {
+            for index in (end..from).rev() {
+                values.set(index + 1, values.get(index).unwrap());
+            }
+        }
+        values.set(end, item);
+        object.content_version = object.content_version.wrapping_add(1);
+        object.structure_version = object.structure_version.wrapping_add(1);
+        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        Ok(end)
+    }
+
+    fn write_private_array(
+        &mut self,
+        array: Value,
+        write: ArrayWrite<'_>,
+    ) -> Result<usize, HeapError> {
+        let key = self.key(array)?;
+        let (values, _) = self.private_array(key)?;
         let old = values.len;
         let (start, count, roots) = match &write {
             ArrayWrite::Copy { start, values } => (*start, values.len(), *values),

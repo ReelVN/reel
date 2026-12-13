@@ -29,6 +29,7 @@ impl Activities {
             let wait = ticket.wait_id();
             vm.respond(ticket, HostResponse::Pending(wait))?;
             self.waits.push((wait, clock, Some(ticks)));
+            self.deadline_cache.set(None);
             self.waits_dirty = true;
         }
         Ok(())

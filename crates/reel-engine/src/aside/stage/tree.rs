@@ -44,18 +44,7 @@ impl StageBinding {
         let children = heap.host_payload(receiver, 1)?;
         self.scene
             .add_with::<AdapterError>(parent_id, child_id, index, || {
-                if index == child_count {
-                    heap.array_push(children, child)?;
-                } else {
-                    let next = heap.alloc_array(&[])?;
-                    for i in 0..heap.sequence_len(children)? {
-                        if i as usize == index {
-                            heap.array_push(next, child)?;
-                        }
-                        heap.array_push(next, heap.sequence_get(children, i)?)?;
-                    }
-                    heap.set_host_payload(receiver, 1, next)?;
-                }
+                insert_edge(heap, children, index as u32, child)?;
                 Ok(())
             })?;
         heap.set_host_payload(child, 2, receiver)?;
@@ -92,20 +81,14 @@ pub(in crate::aside) fn move_child(
             "child index is outside the existing children",
         ));
     }
-    let previous = node.children.iter().position(|&value| value == id).unwrap();
-    if previous == index {
-        return Ok(child);
-    }
-    let mut children = node.children.clone();
-    children.remove(previous);
-    children.insert(index, id);
-    let references = heap.alloc_array(&[])?;
-    for &id in &children {
-        heap.array_push(references, context.host.value(heap, id)?)?;
-    }
-    let retired = context.host.scene.reconcile_children(parent, children)?;
-    debug_assert!(retired.is_empty());
-    heap.set_host_payload(receiver, 1, references)?;
+    context
+        .host
+        .scene
+        .reparent_with::<AdapterError>(id, parent, Some(index), |_, from, to| {
+            let edges = heap.host_payload(receiver, 1)?;
+            move_edge(heap, edges, from as u32, to as u32)?;
+            Ok(())
+        })?;
     Ok(child)
 }
 
@@ -137,12 +120,7 @@ impl StageBinding {
                 .rev()
                 .find(|&i| heap.sequence_get(edges, i).unwrap().same_bits(receiver))
                 .expect("mounted child has a traced parent edge");
-            // The parent edge array is private stage storage. Compact it in
-            // place so retirement does not allocate a replacement child tree.
-            for i in index..len - 1 {
-                heap.set_field(edges, i, heap.sequence_get(edges, i + 1)?)?;
-            }
-            heap.array_pop(edges)?;
+            remove_edge(heap, edges, index)?;
         }
         let was_root = self.scene.root() == Some(id);
         let retired = self.scene.remove(id)?;
@@ -151,6 +129,38 @@ impl StageBinding {
         }
         self.retire(heap, retired)
     }
+}
+
+// Stage child edges are private traced arrays. A long move can span several
+// bounded VM writes without allocating a replacement array.
+pub(super) fn move_edge(
+    heap: &mut Heap,
+    edges: Value,
+    mut from: u32,
+    to: u32,
+) -> Result<(), HeapError> {
+    while from != to {
+        from = heap.array_move(edges, from, to)?;
+    }
+    Ok(())
+}
+
+pub(super) fn insert_edge(
+    heap: &mut Heap,
+    edges: Value,
+    index: u32,
+    child: Value,
+) -> Result<(), HeapError> {
+    let end = heap.sequence_len(edges)?;
+    heap.array_push(edges, child)?;
+    move_edge(heap, edges, end, index)
+}
+
+pub(super) fn remove_edge(heap: &mut Heap, edges: Value, index: u32) -> Result<(), HeapError> {
+    let end = heap.sequence_len(edges)? - 1;
+    move_edge(heap, edges, index, end)?;
+    heap.array_pop(edges)?;
+    Ok(())
 }
 
 /// Retire all children while preserving this container and its properties.

@@ -356,7 +356,7 @@ pub enum NodeKind {
         adjustment: crate::frame::ImageColorAdjustment,
         slice_center: bool,
         /// Author constructor location, retained through later source changes.
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     },
     /// Author input scope with ordinary children. Keyboard callbacks or
     /// keyboard/gamepad bindings make the scope focusable and eligible as the
@@ -615,6 +615,31 @@ impl NodeProps {
     }
 }
 
+impl NodeKind {
+    fn is_container(&self) -> bool {
+        matches!(
+            self,
+            Self::Camera(_)
+                | Self::CameraPlane { .. }
+                | Self::Popup(_)
+                | Self::Row(_)
+                | Self::Column(_)
+                | Self::Grid(_)
+                | Self::VirtualList(_)
+                | Self::Scroll { .. }
+                | Self::Stack
+                | Self::Cursor
+                | Self::Button { .. }
+                | Self::Slider { .. }
+                | Self::ProgressBar { .. }
+                | Self::ScrollBar(_)
+                | Self::Toggle { .. }
+                | Self::Radio { .. }
+                | Self::Input { .. }
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageNode {
     pub id: NodeId,
@@ -837,13 +862,16 @@ impl Stage {
     /// This does not detach, adopt, or retire anything.
     pub fn composition_roots(&self, candidates: &[NodeId]) -> Result<Vec<NodeId>, StageError> {
         let mut supplied = BTreeSet::new();
+        let mut all_detached = true;
         for &id in candidates {
-            if !self.nodes.contains_key(&id) {
-                return Err(StageError::RetiredNode);
-            }
+            let node = self.nodes.get(&id).ok_or(StageError::RetiredNode)?;
             if !supplied.insert(id) {
                 return Err(StageError::DuplicateChild);
             }
+            all_detached &= node.parent.is_none() && self.root != Some(id);
+        }
+        if all_detached {
+            return Ok(candidates.to_vec());
         }
         let mut roots = Vec::new();
         let mut resolved = BTreeMap::new();
@@ -934,6 +962,17 @@ impl Stage {
         Ok(())
     }
 
+    fn check_cycle(&self, parent: NodeId, child: NodeId) -> Result<(), StageError> {
+        let mut ancestor = Some(parent);
+        while let Some(id) = ancestor {
+            if id == child {
+                return Err(StageError::Cycle);
+            }
+            ancestor = self.nodes[&id].parent;
+        }
+        Ok(())
+    }
+
     /// Insert one detached component, keeping every existing node identity.
     pub fn add(&mut self, parent: NodeId, child: NodeId, index: usize) -> Result<(), StageError> {
         self.add_with(parent, child, index, || Ok(()))
@@ -949,26 +988,7 @@ impl Stage {
         prepare: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         let container = self.nodes.get(&parent).ok_or(StageError::RetiredNode)?;
-        if !matches!(
-            container.kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::VirtualList(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::ScrollBar(_)
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
+        if !container.kind.is_container() {
             return Err(StageError::NotContainer.into());
         }
         if index > container.children.len() {
@@ -978,13 +998,7 @@ impl Stage {
         if node.parent.is_some() || self.root == Some(child) {
             return Err(StageError::AlreadyParented.into());
         }
-        let mut ancestor = Some(parent);
-        while let Some(id) = ancestor {
-            if id == child {
-                return Err(StageError::Cycle.into());
-            }
-            ancestor = self.nodes[&id].parent;
-        }
+        self.check_cycle(parent, child)?;
         prepare()?;
         self.nodes
             .get_mut(&parent)
@@ -998,14 +1012,15 @@ impl Stage {
         Ok(())
     }
 
-    /// Transfer an attached subtree without retiring any node. Preparation runs
-    /// after validation and before either parent publishes its new child order.
+    /// Transfer an attached subtree without retiring any node. After validation,
+    /// pass the old parent, original index and final index to the host so it can
+    /// update its ownership edges before the stage publishes the new order.
     pub fn reparent_with<E: From<StageError>>(
         &mut self,
         child: NodeId,
         parent: NodeId,
         index: Option<usize>,
-        prepare: impl FnOnce(NodeId, Option<&[NodeId]>, &[NodeId]) -> Result<(), E>,
+        prepare: impl FnOnce(NodeId, usize, usize) -> Result<(), E>,
     ) -> Result<(), E> {
         let previous = self
             .nodes
@@ -1014,36 +1029,13 @@ impl Stage {
             .parent
             .ok_or(StageError::NotParented)?;
         let destination = self.nodes.get(&parent).ok_or(StageError::RetiredNode)?;
-        if !matches!(
-            destination.kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::VirtualList(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::ScrollBar(_)
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
+        if !destination.kind.is_container() {
             return Err(StageError::NotContainer.into());
         }
-        let mut ancestor = Some(parent);
-        while let Some(id) = ancestor {
-            if id == child {
-                return Err(StageError::Cycle.into());
-            }
-            ancestor = self.nodes[&id].parent;
-        }
         let same_parent = previous == parent;
+        if !same_parent {
+            self.check_cycle(parent, child)?;
+        }
         let remaining = destination.children.len() - usize::from(same_parent);
         let index = index.unwrap_or(remaining);
         if index > remaining {
@@ -1057,23 +1049,28 @@ impl Stage {
         if same_parent && position == index {
             return Ok(());
         }
-        let mut children = destination.children.clone();
-        let previous_children = if same_parent {
-            children.remove(position);
-            None
+        prepare(previous, position, index)?;
+        if same_parent {
+            let children = &mut self.nodes.get_mut(&parent).unwrap().children;
+            if position < index {
+                children[position..=index].rotate_left(1);
+            } else {
+                children[index..=position].rotate_right(1);
+            }
         } else {
-            let mut retained = self.nodes[&previous].children.clone();
-            retained.remove(position);
-            Some(retained)
-        };
-        children.insert(index, child);
-        prepare(previous, previous_children.as_deref(), &children)?;
-        if let Some(retained) = previous_children {
-            self.nodes.get_mut(&previous).unwrap().children = retained;
+            self.nodes
+                .get_mut(&previous)
+                .unwrap()
+                .children
+                .remove(position);
+            self.nodes
+                .get_mut(&parent)
+                .unwrap()
+                .children
+                .insert(index, child);
+            self.nodes.get_mut(&child).unwrap().parent = Some(parent);
             self.changed(previous, true);
         }
-        self.nodes.get_mut(&parent).unwrap().children = children;
-        self.nodes.get_mut(&child).unwrap().parent = Some(parent);
         self.changed(parent, true);
         self.nodes.get_mut(&child).unwrap().revision.properties = self.revision;
         Ok(())
@@ -1081,28 +1078,22 @@ impl Stage {
 
     /// Validate a complete child order, accepting retained children and detached roots.
     pub fn validate_children(&self, parent: NodeId, children: &[NodeId]) -> Result<(), StageError> {
+        self.changed_children(parent, children).map(drop)
+    }
+
+    // A published order already owns each child exactly once. For a new order
+    // the uniqueness check also gives us the set needed to retire old children.
+    fn changed_children(
+        &self,
+        parent: NodeId,
+        children: &[NodeId],
+    ) -> Result<Option<BTreeSet<NodeId>>, StageError> {
         let container = self.nodes.get(&parent).ok_or(StageError::RetiredNode)?;
-        if !matches!(
-            container.kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::VirtualList(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::ScrollBar(_)
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
+        if !container.kind.is_container() {
             return Err(StageError::NotContainer);
+        }
+        if container.children == children {
+            return Ok(None);
         }
         let mut ancestors = BTreeSet::new();
         let mut current = Some(parent);
@@ -1123,7 +1114,7 @@ impl Stage {
                 return Err(StageError::DuplicateChild);
             }
         }
-        Ok(())
+        Ok(Some(seen))
     }
 
     /// Reorder/adopt children atomically; only absent subtrees are retired.
@@ -1132,11 +1123,9 @@ impl Stage {
         parent: NodeId,
         children: Vec<NodeId>,
     ) -> Result<Vec<NodeId>, StageError> {
-        self.validate_children(parent, &children)?;
-        if self.nodes[&parent].children == children {
+        let Some(retained) = self.changed_children(parent, &children)? else {
             return Ok(Vec::new());
-        }
-        let retained: BTreeSet<_> = children.iter().copied().collect();
+        };
         self.adopt_roots(&retained);
         for &child in &children {
             let node = self.nodes.get_mut(&child).unwrap();
@@ -1145,13 +1134,10 @@ impl Stage {
                 node.revision.properties = self.revision.wrapping_add(1);
             }
         }
-        let old = std::mem::replace(&mut self.nodes.get_mut(&parent).unwrap().children, children);
-        let mut retired = Vec::new();
-        for child in old {
-            if !retained.contains(&child) {
-                retired.extend(self.remove_tree(child));
-            }
-        }
+        let mut removed =
+            std::mem::replace(&mut self.nodes.get_mut(&parent).unwrap().children, children);
+        removed.retain(|child| !retained.contains(child));
+        let retired = self.remove_trees(removed);
         self.changed(parent, true);
         Ok(retired)
     }
@@ -1165,47 +1151,27 @@ impl Stage {
             self.changed(parent, true);
         } else if self.root == Some(node) {
             self.root = None;
+        } else {
+            self.remove_detached_root(node);
         }
         if parent.is_none() {
             self.revision = self.revision.wrapping_add(1);
             self.topology_revision = self.topology_revision.wrapping_add(1);
         }
-        Ok(self.remove_tree(node))
+        Ok(self.remove_trees(vec![node]))
     }
 
     /// Keep the container, retiring only the children it currently owns.
     pub fn clear_children(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StageError> {
         let node = self.nodes.get_mut(&parent).ok_or(StageError::RetiredNode)?;
-        if !matches!(
-            node.kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::VirtualList(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::ScrollBar(_)
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
+        if !node.kind.is_container() {
             return Err(StageError::NotContainer);
         }
         if node.children.is_empty() {
             return Ok(Vec::new());
         }
         let children = std::mem::take(&mut node.children);
-        let mut retired = Vec::new();
-        for child in children {
-            retired.extend(self.remove_tree(child));
-        }
+        let retired = self.remove_trees(children);
         self.changed(parent, true);
         Ok(retired)
     }
@@ -1244,18 +1210,20 @@ impl Stage {
         {
             return Err(StageError::AlreadyParented);
         }
-        Ok(self.remove_tree(root))
-    }
-    fn remove_tree(&mut self, root: NodeId) -> Vec<NodeId> {
         self.remove_detached_root(root);
-        let mut pending = vec![root];
-        let mut retired = Vec::new();
+        Ok(self.remove_trees(vec![root]))
+    }
+
+    fn remove_trees(&mut self, mut pending: Vec<NodeId>) -> Vec<NodeId> {
+        // Pop roots in authored order, then keep the existing depth-first
+        // retirement order inside each subtree. Reuse the old child vector.
+        pending.reverse();
+        let mut retired = Vec::with_capacity(pending.len());
         while let Some(id) = pending.pop() {
-            if let Some(node) = self.nodes.remove(&id) {
-                self.popup_count -= usize::from(matches!(node.kind, NodeKind::Popup(_)));
-                pending.extend(node.node.children);
-                retired.push(id);
-            }
+            let node = self.nodes.remove(&id).expect("owned stage subtree").node;
+            self.popup_count -= usize::from(matches!(node.kind, NodeKind::Popup(_)));
+            pending.extend(node.children);
+            retired.push(id);
         }
         retired
     }
@@ -1264,7 +1232,7 @@ impl Stage {
             Some(root) => {
                 self.revision = self.revision.wrapping_add(1);
                 self.topology_revision = self.topology_revision.wrapping_add(1);
-                self.remove_tree(root)
+                self.remove_trees(vec![root])
             }
             None => Vec::new(),
         }

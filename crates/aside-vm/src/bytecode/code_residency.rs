@@ -115,6 +115,98 @@ fn bytes(length: usize) -> Result<Vec<u8>, Error> {
     Ok(value)
 }
 
+/// Sequential reader for the wire shape pass. Functions partition the same
+/// word stream, so a page stays available across function boundaries.
+pub(super) struct CodeScan {
+    words: u32,
+    packed: Vec<u8>,
+    blocks: Vec<CodeBlock>,
+    boundaries: Vec<u32>,
+    page: Vec<u8>,
+    loaded: Option<usize>,
+    inflater: Inflater,
+}
+
+impl CodeScan {
+    pub(super) fn new(words: u32, packed: Vec<u8>, blocks: Vec<CodeBlock>) -> Result<Self, Error> {
+        let mut offset = 0;
+        for block in &blocks {
+            if block.offset as usize != offset || block.len as usize > packed.len() - offset {
+                return Err(encoding("execution code page extent"));
+            }
+            offset += block.len as usize;
+        }
+        if offset != packed.len() {
+            return Err(encoding("execution code compressed extent"));
+        }
+        let mut boundaries = Vec::new();
+        let len = (words as usize).div_ceil(32);
+        boundaries
+            .try_reserve_exact(len)
+            .map_err(|_| allocation())?;
+        boundaries.resize(len, 0);
+        Ok(Self {
+            words,
+            packed,
+            blocks,
+            boundaries,
+            page: bytes(if words == 0 { 0 } else { PAGE_BYTES })?,
+            loaded: None,
+            inflater: Inflater::default(),
+        })
+    }
+
+    pub(super) fn function(
+        &mut self,
+        start: u32,
+        end: u32,
+        mut check: impl FnMut(&super::Instruction, &super::InstructionSpec) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        if end > self.words {
+            return Err(Error::new(ErrorKind::Index, "execution function range"));
+        }
+        let start = start as usize;
+        super::CompactCode::try_scan_words_checked(
+            end as usize - start,
+            |pc| {
+                let word = start + pc;
+                let index = word / PAGE_WORDS;
+                if self.loaded != Some(index) {
+                    let block = self.blocks[index];
+                    let offset = block.offset as usize;
+                    let packed = &self.packed[offset..offset + block.len as usize];
+                    let len = (self.words as usize - index * PAGE_WORDS).min(PAGE_WORDS) * 4;
+                    if !self.inflater.decode_exact(packed, &mut self.page[..len]) {
+                        return Err(encoding("invalid compressed execution code"));
+                    }
+                    self.loaded = Some(index);
+                }
+                Ok(u32::from_le_bytes(
+                    self.page.as_chunks::<4>().0[word % PAGE_WORDS],
+                ))
+            },
+            |pc, instruction, spec| {
+                let word = start + pc;
+                self.boundaries[word / 32] |= 1 << (word % 32);
+                check(instruction, spec)
+            },
+        )
+    }
+
+    pub(super) fn finish(self, scanned: u32) -> Result<Arc<CodeStore>, Error> {
+        if scanned != self.words {
+            return Err(encoding("unreferenced execution words"));
+        }
+        CodeStore::indexed(
+            self.words,
+            self.packed,
+            self.blocks,
+            self.boundaries,
+            self.inflater,
+        )
+    }
+}
+
 impl CodeStore {
     pub(crate) fn planned_capacity_bytes(
         words: u32,
@@ -148,54 +240,13 @@ impl CodeStore {
     pub(crate) fn construction_scratch_bytes() -> usize {
         PAGE_BYTES
     }
-    /// Admits independently compressed pages, retaining the same cold bytes as
-    /// the wire representation. Validation uses one page-sized scratch buffer.
-    pub(crate) fn from_blocks(
+    fn indexed(
         words: u32,
         packed: Vec<u8>,
         blocks: Vec<CodeBlock>,
+        boundaries: Vec<u32>,
+        inflater: Inflater,
     ) -> Result<Arc<Self>, Error> {
-        if blocks.len() != (words as usize).div_ceil(PAGE_WORDS) {
-            return Err(encoding("execution code page count"));
-        }
-        let mut boundaries = Vec::new();
-        boundaries
-            .try_reserve_exact((words as usize).div_ceil(32))
-            .map_err(|_| allocation())?;
-        boundaries.resize((words as usize).div_ceil(32), 0u32);
-        let mut scratch = bytes(if words == 0 { 0 } else { PAGE_BYTES })?;
-        let mut inflater = Inflater::default();
-        let mut offset = 0usize;
-        let mut next = 0usize;
-        for (page, block) in blocks.iter().enumerate() {
-            if block.offset as usize != offset {
-                return Err(encoding("execution code page offset"));
-            }
-            offset = offset
-                .checked_add(block.len as usize)
-                .ok_or_else(|| encoding("execution code page extent"))?;
-            let source = packed
-                .get(block.offset as usize..offset)
-                .ok_or_else(|| encoding("execution code compressed extent"))?;
-            let start = page * PAGE_WORDS;
-            let page_len = (words as usize - start).min(PAGE_WORDS);
-            let end = start + page_len;
-            let size = page_len * 4;
-            if !inflater.decode_exact(source, &mut scratch[..size]) {
-                return Err(encoding("invalid compressed execution code"));
-            }
-            let page_words = scratch[..size].as_chunks::<4>().0;
-            while next < end {
-                boundaries[next / 32] |= 1 << (next % 32);
-                let head = u32::from_le_bytes(page_words[next - start]);
-                next = next
-                    .checked_add(1 + ((head >> 8) & 3) as usize)
-                    .ok_or_else(|| encoding("execution word extent"))?;
-            }
-        }
-        if offset != packed.len() || next != words as usize {
-            return Err(encoding("execution code word extent"));
-        }
         let mut pages = Vec::new();
         pages
             .try_reserve_exact(HOT_PAGES.min(blocks.len()))
@@ -476,6 +527,8 @@ impl ExactSizeIterator for CodeWords {}
 #[derive(Default)]
 pub(crate) struct CodeStoreBuilder {
     pending: Vec<u8>,
+    boundaries: Vec<u32>,
+    next_head: usize,
     packed: Vec<u8>,
     blocks: Vec<CodeBlock>,
     words: u32,
@@ -510,6 +563,24 @@ impl CodeStoreBuilder {
         if self.pending.is_empty() {
             return Ok(());
         }
+        // Index the uncompressed words while they are still available. A tail
+        // may cross the page boundary and push the next head into the next page.
+        let words = self.pending.as_chunks::<4>().0;
+        let end = self.words as usize;
+        let start = end - words.len();
+        let len = end.div_ceil(32);
+        self.boundaries
+            .try_reserve_exact(len - self.boundaries.len())
+            .map_err(|_| allocation())?;
+        self.boundaries.resize(len, 0);
+        while self.next_head < end {
+            self.boundaries[self.next_head / 32] |= 1 << (self.next_head % 32);
+            let head = u32::from_le_bytes(words[self.next_head - start]);
+            self.next_head = self
+                .next_head
+                .checked_add(1 + ((head >> 8) & 3) as usize)
+                .ok_or_else(|| encoding("execution word extent"))?;
+        }
         let packed = miniz_oxide::deflate::compress_to_vec_zlib(&self.pending, 6);
         let offset = u32::try_from(self.packed.len())
             .map_err(|_| Error::new(ErrorKind::Limit, "compressed code offset"))?;
@@ -529,6 +600,7 @@ impl CodeStoreBuilder {
     }
     pub(crate) fn capacity_bytes(&self) -> usize {
         self.pending.capacity()
+            + self.boundaries.capacity() * size_of::<u32>()
             + self.packed.capacity()
             + self.blocks.capacity() * size_of::<CodeBlock>()
             + size_of::<Self>()
@@ -540,7 +612,16 @@ impl CodeStoreBuilder {
     }
     pub(crate) fn finish(mut self) -> Result<Arc<CodeStore>, Error> {
         self.flush()?;
-        CodeStore::from_blocks(self.words, self.packed, self.blocks)
+        if self.next_head != self.words as usize {
+            return Err(encoding("execution code word extent"));
+        }
+        CodeStore::indexed(
+            self.words,
+            self.packed,
+            self.blocks,
+            self.boundaries,
+            Inflater::default(),
+        )
     }
 }
 
@@ -636,6 +717,16 @@ mod tests {
         let mut builder = CodeStoreBuilder::new();
         builder.append(owned.words()).unwrap();
         let store = builder.finish().unwrap();
+        let mut scan =
+            CodeScan::new(store.words, store.packed.to_vec(), store.blocks.to_vec()).unwrap();
+        let start = pcs[PAGE_WORDS - 1];
+        assert_eq!(
+            scan.function(0, start, |_, _| Ok(())).unwrap(),
+            PAGE_WORDS - 1
+        );
+        assert_eq!(scan.function(start, store.words, |_, _| Ok(())).unwrap(), 2);
+        let scanned = scan.finish(store.words).unwrap();
+        assert_eq!(scanned.boundaries, store.boundaries);
         let shared =
             CompactCode::from_store(store, 0, owned.end_pc() as u32, raw.len() as u32).unwrap();
         let pc = pcs[PAGE_WORDS - 1] as usize;
@@ -657,7 +748,9 @@ mod tests {
         let blocks = code.blocks.to_vec();
         packed[3] ^= 0x80;
         assert_eq!(
-            CodeStore::from_blocks(code.words, packed, blocks)
+            CodeScan::new(code.words, packed, blocks)
+                .unwrap()
+                .function(0, code.words, |_, _| Ok(()))
                 .unwrap_err()
                 .kind,
             ErrorKind::Encoding
@@ -667,7 +760,9 @@ mod tests {
         let mut blocks = code.blocks.to_vec();
         blocks[0].len += 1;
         assert_eq!(
-            CodeStore::from_blocks(code.words, packed, blocks)
+            CodeScan::new(code.words, packed, blocks)
+                .unwrap()
+                .function(0, code.words, |_, _| Ok(()))
                 .unwrap_err()
                 .kind,
             ErrorKind::Encoding

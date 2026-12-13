@@ -117,7 +117,19 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
             (4., [0., 0.]),
         ] {
             advance_clock(&mut vm, &session, time, 1);
+            if time == 1.5 {
+                // Evict the pose write from the bounded change history. The full
+                // readiness check still has to notice the unsampled pose.
+                let heap = vm.vm.heap_mut();
+                let scratch = heap.alloc_array(&[Value::NULL]).unwrap();
+                heap.watch_object(scratch).unwrap();
+                for i in 0..1024 {
+                    heap.set_field(scratch, 0, Value::int(i)).unwrap();
+                }
+                assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+            }
             vm.sync_stage(&session).unwrap();
+            assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
             let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
             assert_eq!(group.children.len(), 2);
             for (&id, weight) in group.children.iter().zip([1., -1.]) {
@@ -147,6 +159,7 @@ fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
             let group = stack {
                 image("actor.png", warp: grid);
                 image("hair.png", warp: grid);
+                image("ribbon.png", warp: grid);
             };
             stage.replace(group);
             await motion(pose, {lean: 1}, duration: 1).run(owner: group);
@@ -160,7 +173,7 @@ fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
     vm.sync_stage(&session).unwrap();
     let pool = vm.stage.projection_pool.clone();
     let one_grid = reel_ui::frame::WarpOffsets::bytes(4);
-    assert_eq!(pool.usage().bytes, 2 * one_grid);
+    assert_eq!(pool.usage().bytes, 3 * one_grid);
     let grids = |vm: &SessionVm| {
         let stage = vm.stage();
         let root = stage.node(stage.root().unwrap()).unwrap();
@@ -178,25 +191,25 @@ fn image_warp_budget_rejects_partial_pose_and_releases_retained_grids() {
             .collect::<Vec<_>>()
     };
     let retained = grids(&vm);
-    // One replacement fits, but the second must fail before either is published.
-    let pressure = pool.reserve(pool.available_bytes() - one_grid).unwrap();
+    // Fail after preparing both the inline update and one buffered update.
+    let pressure = pool.reserve(pool.available_bytes() - 2 * one_grid).unwrap();
     advance_clock(&mut vm, &session, 0.5, 1);
     assert!(matches!(
         vm.sync_stage(&session),
         Err(AdapterError::Allocation)
     ));
-    assert_eq!(pool.available_bytes(), one_grid);
+    assert_eq!(pool.available_bytes(), 2 * one_grid);
     for (current, old) in grids(&vm).iter().zip(&retained) {
         assert_eq!(current.as_ptr(), old.as_ptr());
     }
     drop(pressure);
     vm.sync_stage(&session).unwrap();
-    assert_eq!(pool.usage().bytes, 4 * one_grid);
+    assert_eq!(pool.usage().bytes, 6 * one_grid);
     for current in grids(&vm) {
         assert_eq!(current[3], [0.5, 0.]);
     }
     drop(vm);
-    assert_eq!(pool.usage().bytes, 2 * one_grid);
+    assert_eq!(pool.usage().bytes, 3 * one_grid);
     drop(retained);
     assert_eq!(pool.usage().bytes, 0);
 }

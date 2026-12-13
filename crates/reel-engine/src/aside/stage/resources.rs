@@ -2,11 +2,10 @@
 use super::*;
 use crate::aside::data::{LogicalReference, LogicalReferences, TypedDataError};
 use crate::reading::ReadingId;
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 mod connections;
 mod curve;
 mod random;
-mod schema;
 pub(super) use connections::Restoring;
 
 /// A candidate stage adapter. The typed graph owns every allocated native value;
@@ -96,16 +95,11 @@ pub(in crate::aside) fn logical_owner(
         "logical resource owner must be a Node, the current Root scope or null",
     ))
 }
-fn shape(kind: &str) -> Result<shape::Shape, TypedDataError> {
-    schema::shape(kind).ok_or(TypedDataError::Contract(
-        "unsupported logical scene resource kind",
-    ))
-}
-fn names(shape: shape::Shape) -> impl Iterator<Item = &'static str> {
-    schema::properties(shape)
+fn saved_kind(shape: shape::Shape) -> Option<&'static str> {
+    registry::NODE_CONSTRUCTORS
         .iter()
-        .map(|p| p.name)
-        .chain(NodeProperty::PROPERTIES.iter().map(|p| p.name))
+        .find(|node| node.shape == shape)?
+        .saved_kind
 }
 impl LogicalReferences for SceneCapture<'_> {
     fn property_name(
@@ -152,7 +146,7 @@ impl LogicalReferences for SceneCapture<'_> {
             return self.activities.resource_header(heap, value);
         };
         let shape = stage.handles[&id].shape;
-        let Some(kind) = schema::kind(shape) else {
+        let Some(kind) = saved_kind(shape) else {
             return Some(Err(TypedDataError::Contract(
                 "this scene node requires the current view factory",
             )));
@@ -162,7 +156,7 @@ impl LogicalReferences for SceneCapture<'_> {
                 payload: Vec::new(),
                 kind: kind.into(),
                 version: 1,
-                fields: (shape.prefix() + NodeProperty::PROPERTIES.len() + 1) as u32 + bindings,
+                fields: (shape.field_count() + 1) as u32 + bindings,
             }),
         )
     }
@@ -171,7 +165,7 @@ impl LogicalReferences for SceneCapture<'_> {
         heap: &Heap,
         value: Value,
         index: u32,
-    ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
+    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
         let stage = self.stage;
         if stage.id(heap, value).is_err() {
             if super::super::dialogue::character_resource_header(heap, value).is_some() {
@@ -208,18 +202,19 @@ impl LogicalReferences for SceneCapture<'_> {
         }
         let id = stage.id(heap, value)?;
         let shape = stage.handles[&id].shape;
-        if index as usize == shape.prefix() + NodeProperty::PROPERTIES.len() {
+        if index as usize == shape.field_count() {
             return Ok(("children".into(), heap.host_payload(value, 1)?));
         }
-        if index as usize > shape.prefix() + NodeProperty::PROPERTIES.len() {
+        if index as usize > shape.field_count() {
             return connections::capture_binding(
                 heap,
                 value,
                 shape,
-                index - (shape.prefix() + NodeProperty::PROPERTIES.len() + 1) as u32,
+                index - (shape.field_count() + 1) as u32,
             );
         }
-        let name = names(shape)
+        let name = shape
+            .names()
             .nth(index as usize)
             .ok_or(TypedDataError::Contract("invalid scene resource field"))?;
         let property = PropertyId {
@@ -294,7 +289,7 @@ impl LogicalReferences for SceneRestore<'_> {
         _: &Heap,
         _: Value,
         _: u32,
-    ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
+    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
         Err(TypedDataError::Contract(
             "restore adapter cannot capture resources",
         ))
@@ -343,9 +338,15 @@ impl LogicalReferences for SceneRestore<'_> {
                 reference,
             );
         }
+        let constructor = registry::NODE_CONSTRUCTORS
+            .iter()
+            .find(|node| node.saved_kind == Some(reference.kind.as_str()))
+            .ok_or(TypedDataError::Contract(
+                "unsupported logical scene resource kind",
+            ))?;
         self.stage
             .borrow_mut()
-            .resource_shell(heap, shape(&reference.kind)?)
+            .resource_shell(heap, constructor)
             .map_err(|error| TypedDataError::Field {
                 path: reference.kind.clone(),
                 reason: error.to_string(),
@@ -397,20 +398,24 @@ impl LogicalReferences for SceneRestore<'_> {
             return Ok(());
         }
         if let Some(name) = name.strip_prefix("binding.") {
-            let field_index = names(stage.handles[&id].shape)
+            let field_index = stage.handles[&id]
+                .shape
+                .names()
                 .position(|n| n == name)
                 .ok_or(TypedDataError::Contract("unknown bound scene property"))?
                 as u32;
             return connections::connect_binding(heap, value, field_index, field);
         }
-        let index = names(stage.handles[&id].shape)
+        let index = stage.handles[&id]
+            .shape
+            .names()
             .position(|n| n == name)
             .ok_or(TypedDataError::Contract("unknown scene resource property"))?;
         let fields = heap.host_fields(value)?;
         let key = heap.table_entry(fields, index as u32)?.0;
         heap.table_store(fields, index as u32, key, field)
             .map_err(|error| TypedDataError::Field {
-                path: format!("{}.{name}", schema::kind(stage.handles[&id].shape).unwrap()),
+                path: format!("{}.{name}", saved_kind(stage.handles[&id].shape).unwrap()),
                 reason: error.to_string(),
             })?;
         Ok(())
@@ -478,7 +483,7 @@ impl LogicalReferences for SceneRestore<'_> {
             };
             controls::project_group(heap, value, &mut kind)?;
             text_input::project(heap, value, &mut kind)?;
-            let props = read_props(
+            let (props, properties) = read_props(
                 heap,
                 fields,
                 shape.prefix(),
@@ -495,7 +500,7 @@ impl LogicalReferences for SceneRestore<'_> {
             interaction::publish(
                 heap,
                 value,
-                (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32,
+                shape.field_count() as u32,
                 reel_ui::stage::InteractionState {
                     disabled: !props.enabled,
                     ..Default::default()
@@ -503,10 +508,7 @@ impl LogicalReferences for SceneRestore<'_> {
             )?;
             let binding = stage.handles.get_mut(&id).unwrap();
             binding.input = input;
-            binding.interaction_listening =
-                interaction::listening(heap, fields, binding.interaction_offset, Value::NULL)?;
-            binding.mask_source = mask_handle(heap, fields, shape.prefix(), Value::NULL)?;
-            binding.effect_source = effect_stamp(heap, fields, shape.prefix(), Value::NULL)?;
+            binding.properties = properties;
             binding.radio_option = (shape == shape::Shape::Radio)
                 .then(|| {
                     heap.table_entry(fields, controls::RadioField::Option.index() as u32)
@@ -573,7 +575,9 @@ impl StageBinding {
         let Ok(id) = self.id(heap, property.host) else {
             return Ok(None);
         };
-        Ok(names(self.handles[&id].shape)
+        Ok(self.handles[&id]
+            .shape
+            .names()
             .nth(property.field as usize)
             .map(Cow::Borrowed))
     }
@@ -598,7 +602,9 @@ impl StageBinding {
             return Err(AdapterError::Input("unknown model field"));
         }
         let id = self.id(heap, value)?;
-        names(self.handles[&id].shape)
+        self.handles[&id]
+            .shape
+            .names()
             .position(|p| p == name)
             .map(|p| p as u32)
             .ok_or(AdapterError::Input("unknown public scene property"))
@@ -677,22 +683,21 @@ impl StageBinding {
     fn resource_shell(
         &mut self,
         heap: &mut Heap,
-        shape: shape::Shape,
+        constructor: &registry::NodeConstructor,
     ) -> Result<Value, AdapterError> {
-        let mut values = schema::properties(shape)
+        let shape = constructor.shape;
+        let mut values = shape
+            .fields()
+            .properties
             .iter()
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
-        let fields = heap.alloc_table()?;
-        for (index, (name, value)) in names(shape).zip(values).enumerate() {
-            let key = self.property_key(heap, name)?;
-            heap.table_store(fields, index as u32, key, value)?;
-        }
+        let fields = self.node_fields(heap, shape, &values)?.table;
         let children = heap.alloc_array(&[])?;
-        let type_name = registry::node_type(schema::symbol(shape)).unwrap();
-        let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
-        let offset = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
+        let (id, value) =
+            self.allocate_node_shell(heap, fields, children, shape, constructor.type_name)?;
+        let offset = shape.field_count() as u32;
         self.initialize_node_properties(heap, value, fields, shape, offset, true)?;
         self.scene.create(
             NodeKind::Stack,
@@ -705,7 +710,7 @@ impl StageBinding {
                 shape,
                 handle: heap.handle(value)?,
                 interaction_offset: offset,
-                interaction_listening: false,
+                properties: Default::default(),
                 fields_version: heap.info(fields)?.content_version,
                 projection_dirty: true,
                 overrides: None,
@@ -715,8 +720,6 @@ impl StageBinding {
                 image_skin: None,
                 warp_source: None,
                 text_listening: false,
-                mask_source: None,
-                effect_source: None,
                 radio_option: None,
             },
         );

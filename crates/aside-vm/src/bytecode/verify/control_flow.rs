@@ -118,7 +118,6 @@ pub(super) fn validate_instruction(
     b: &mut Budget,
 ) -> Result<(), Error> {
     let pc = range.start;
-    b.work(1)?;
     let spec = instruction_spec(i.opcode)
         .ok_or_else(|| Error::new(ErrorKind::Opcode, "unknown opcode"))?;
     check(
@@ -126,6 +125,8 @@ pub(super) fn validate_instruction(
         ErrorKind::Flags,
         "undeclared instruction flags",
     )?;
+    // Charge the instruction, operand slots and direct register accesses once.
+    let mut work = 1 + spec.operands.len() as u64;
     for (kind, value) in spec.operands.iter().zip(i.operands) {
         use OperandKind::*;
         match kind {
@@ -134,7 +135,10 @@ pub(super) fn validate_instruction(
                 ErrorKind::Encoding,
                 "unused operand must be zero",
             )?,
-            ReadReg | WriteReg | ReadWriteReg => reg(f, Reg(value))?,
+            ReadReg | WriteReg | ReadWriteReg => {
+                reg(f, Reg(value))?;
+                work += 1;
+            }
             Const => {
                 let constant = get(&p.constants, value, "instruction constant")?;
                 if spec.opcode == Opcode::EqNumber {
@@ -151,6 +155,7 @@ pub(super) fn validate_instruction(
             Type => ty(p, TypeId(value))?,
             Binding | BindingRead | BindingWrite | BindingInit => {
                 get(&f.bindings, value, "instruction binding")?;
+                work += 1;
             }
             Capture => {
                 get(&f.captures, value, "instruction capture")?;
@@ -163,18 +168,21 @@ pub(super) fn validate_instruction(
             Region => {
                 get(&f.regions, value, "instruction region")?;
             }
-            Descriptor(kind) => check(
-                f.descriptors
+            Descriptor(kind) => {
+                let descriptor = f
+                    .descriptors
                     .get(value as usize)
-                    .ok_or_else(|| Error::new(ErrorKind::Index, "instruction descriptor"))?
-                    .kind()
-                    == *kind,
-                ErrorKind::Index,
-                "descriptor kind mismatch",
-            )?,
+                    .ok_or_else(|| Error::new(ErrorKind::Index, "instruction descriptor"))?;
+                check(
+                    descriptor.kind() == *kind,
+                    ErrorKind::Index,
+                    "descriptor kind mismatch",
+                )?;
+                descriptor.charge_registers(f, |units| b.work(units))?;
+            }
         }
     }
-    spec.visit_registers_budgeted(f, i, |units| b.work(units), |_, _| {})?;
+    b.work(work)?;
     let region_count = f.regions.len();
     if spec.may_throw && region_count != 0 {
         b.work(region_count as u64)?;
@@ -191,71 +199,69 @@ pub(super) fn validate_instruction(
             )?;
         }
     }
-    if spec.opcode == Opcode::CellNew {
-        let binding = &f.bindings[i.operands[0] as usize];
-        check(
-            matches!(binding.storage, BindingStorage::Cell(_))
-                && binding.initialization == BindingInitialization::Explicit,
-            ErrorKind::Capture,
-            "CellNew requires an explicit cell binding contract",
-        )?;
-    }
-    let in_finally = if region_count == 0 {
-        false
-    } else {
+    let in_finally = |b: &mut Budget| -> Result<bool, Error> {
         b.work(region_count as u64)?;
-        f.regions
+        Ok(f.regions
             .iter()
-            .any(|r| r.finally.is_some_and(|range| range.contains(Pc(pc as u32))))
+            .any(|r| r.finally.is_some_and(|range| range.contains(Pc(pc as u32)))))
     };
-    let restricted =
-        f.context != Context::Ordinary || in_finally || f.kind == FunctionKind::Generator;
-    if spec.opcode == Opcode::Await {
-        check(
-            !restricted && p.signatures[f.signature.index()].effects.0 & Effects::WAIT != 0,
+    match spec.opcode {
+        Opcode::CellNew => {
+            let binding = &f.bindings[i.operands[0] as usize];
+            check(
+                matches!(binding.storage, BindingStorage::Cell(_))
+                    && binding.initialization == BindingInitialization::Explicit,
+                ErrorKind::Capture,
+                "CellNew requires an explicit cell binding contract",
+            )?;
+        }
+        Opcode::Await => check(
+            f.context == Context::Ordinary
+                && f.kind != FunctionKind::Generator
+                && p.signatures[f.signature.index()].effects.0 & Effects::WAIT != 0
+                && !in_finally(b)?,
             ErrorKind::ControlFlow,
             "Await in restricted context/effect",
-        )?;
-    }
-    if spec.opcode == Opcode::Yield {
-        check(
+        )?,
+        Opcode::Yield => check(
             f.kind == FunctionKind::Generator
                 && matches!(f.context, Context::Ordinary | Context::NoWait)
-                && !in_finally,
+                && !in_finally(b)?,
             ErrorKind::ControlFlow,
             "Yield outside generator or in restricted context",
-        )?;
-    }
-    if spec.opcode == Opcode::ThreadSuspend {
-        check(
-            f.kind == FunctionKind::Plain && !restricted,
+        )?,
+        Opcode::ThreadSuspend => check(
+            f.kind == FunctionKind::Plain && f.context == Context::Ordinary && !in_finally(b)?,
             ErrorKind::ControlFlow,
             "ThreadSuspend in restricted context",
-        )?;
-    }
-    if spec.opcode == Opcode::Return {
-        check(!in_finally, ErrorKind::ControlFlow, "Return from finally")?;
-    }
-    if spec.opcode == Opcode::Rethrow {
-        b.work(f.regions.len() as u64)?;
-        check(
-            f.regions.iter().any(|r| {
-                r.catch
-                    .as_ref()
-                    .is_some_and(|c| c.range.contains(Pc(pc as u32)))
-            }),
+        )?,
+        Opcode::Return => check(
+            !in_finally(b)?,
             ErrorKind::ControlFlow,
-            "Rethrow outside catch",
-        )?;
-    }
-    if spec.opcode == Opcode::EndFinally {
-        let r = &f.regions[i.operands[0] as usize];
-        check(
-            r.finally
-                .is_some_and(|cleanup| cleanup.end.index() == range.end),
-            ErrorKind::Region,
-            "EndFinally outside matching cleanup terminator",
-        )?;
+            "Return from finally",
+        )?,
+        Opcode::Rethrow => {
+            b.work(region_count as u64)?;
+            check(
+                f.regions.iter().any(|r| {
+                    r.catch
+                        .as_ref()
+                        .is_some_and(|c| c.range.contains(Pc(pc as u32)))
+                }),
+                ErrorKind::ControlFlow,
+                "Rethrow outside catch",
+            )?;
+        }
+        Opcode::EndFinally => {
+            let r = &f.regions[i.operands[0] as usize];
+            check(
+                r.finally
+                    .is_some_and(|cleanup| cleanup.end.index() == range.end),
+                ErrorKind::Region,
+                "EndFinally outside matching cleanup terminator",
+            )?;
+        }
+        _ => {}
     }
     match spec.flow {
         Flow::Next => {

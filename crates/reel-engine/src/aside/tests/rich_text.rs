@@ -315,6 +315,10 @@ fn projected_rich_text_keeps_the_same_immutable_graph_through_gc() {
         let (_session, mut vm) = models::prepared("fn opening() {}", encoded);
         for chunk in [1, 3, 64] {
             let heap = vm.vm.heap_mut();
+            let unstyled = Text::parse("星").unwrap();
+            let shared = super::super::rich_text::alloc(heap, &unstyled, chunk).unwrap();
+            let plain = heap.host_payload(shared, 2).unwrap();
+            assert!(plain.same_bits(heap.host_payload(shared, 1).unwrap()));
             let source = text::alloc_string(heap, markup, chunk).unwrap();
             let created = super::super::rich_text::create(heap, source, chunk).unwrap();
             let projected = super::super::rich_text::alloc(heap, &parsed, chunk).unwrap();

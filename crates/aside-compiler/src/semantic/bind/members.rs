@@ -2,16 +2,51 @@
 use super::*;
 
 impl Binder<'_> {
+    // Reuse the same descriptor across call sites so the signature cache can
+    // share the checked parameters as well. Optional chaining stays per use.
+    fn bind_typed_member(
+        &mut self,
+        node: NodeId,
+        object: TypeId,
+        name: NameId,
+        lookup: impl FnOnce(&mut Self) -> Option<ExternalMember>,
+    ) -> Option<TypeId> {
+        let key = (object, name);
+        let contract = if let Some(contract) = self.member_contracts.get(&key) {
+            contract
+        } else {
+            let member = lookup(self)?;
+            let contract = MemberContract {
+                read: self.hint(&member.symbol.ty),
+                write: member.write_type.as_ref().map(|ty| self.hint(ty)),
+                descriptor: ExternalDescriptor::metadata(member.symbol),
+            };
+            self.member_contracts.entry(key).or_insert(contract)
+        };
+        self.member_write_types.insert(node, contract.write);
+        self.external_nodes
+            .insert(node, contract.descriptor.clone());
+        Some(contract.read)
+    }
+
+    fn unknown_member(&mut self, token: HirToken) {
+        let name = self.out.hir.text(token.span);
+        self.error(
+            D::UnknownMember,
+            token.span,
+            format!("unknown member `{name}` on this type"),
+        );
+    }
+
     pub(super) fn member(&mut self, n: NodeId, children: &[NodeId], object: TypeId) -> TypeId {
-        let key = self
-            .name(n)
-            .map(|t| self.out.hir.name(t.name.unwrap()).to_owned());
-        if let (Some(&base), Some(key)) = (children.first(), key) {
+        if let (Some(&base), Some(token)) = (children.first(), self.name(n)) {
+            let ident = token.name.expect("interned member identifier");
+            let key = self.out.hir.name(ident);
             let record = crate::hir::record_fields(&self.out.types, object);
             if let Some(field) = record.and_then(|fields| {
                 fields
                     .iter()
-                    .find(|(name, _)| self.out.hir.name(*name) == key)
+                    .find(|(name, _)| *name == ident)
                     .map(|&(_, ty)| ty)
             }) {
                 let (ty, optional) = field_contract(&self.out.types, field);
@@ -32,26 +67,27 @@ impl Binder<'_> {
                 // dynamic shape cannot promise this fallback's call contract.
                 && (group.receiver != TypeHint::Table || record.is_some())
             {
-                let Some(member) = group
-                    .members
-                    .iter()
-                    .find(|member| member.symbol.name == key)
-                else {
-                    self.unknown_member(n, &key);
+                let Some(ty) = self.bind_typed_member(n, object, ident, |binder| {
+                    let key = binder.out.hir.name(ident);
+                    let member = group
+                        .members
+                        .iter()
+                        .find(|member| member.symbol.name == key)?;
+                    Some(ExternalMember {
+                        symbol: member.symbol.clone(),
+                        write_type: None,
+                    })
+                }) else {
+                    self.unknown_member(token);
                     return ANY;
                 };
-                let symbol = member.symbol.clone();
-                let ty = self.hint(&symbol.ty);
-                self.member_write_types.insert(n, None);
-                self.external_nodes
-                    .insert(n, ExternalDescriptor::metadata(symbol));
                 if matches!(self.out.types[object.0 as usize], Type::Union(_)) {
                     self.check(n, RuntimeChecks::TYPE);
                 }
                 return ty;
             }
             if record.is_some() {
-                self.unknown_member(n, &key);
+                self.unknown_member(token);
                 return ANY;
             }
             if let Some(class) = self
@@ -86,22 +122,20 @@ impl Binder<'_> {
                     return ty;
                 }
                 if members.bases.is_empty() {
-                    self.unknown_member(n, &key);
+                    self.unknown_member(token);
                 }
                 self.check(n, RuntimeChecks::TYPE);
                 return ANY;
             }
             let named = self.nullable_named_type(object);
             if let Some(name) = named
-                && let Some(member) = self
-                    .resolver
-                    .resolve_type_member(self.out.hir.name(name), &key)
+                && let Some(ty) = self.bind_typed_member(n, object, ident, |binder| {
+                    let hir = &binder.out.hir;
+                    binder
+                        .resolver
+                        .resolve_type_member(hir.name(name), hir.name(ident))
+                })
             {
-                let ty = self.hint(&member.symbol.ty);
-                let write = member.write_type.as_ref().map(|ty| self.hint(ty));
-                self.member_write_types.insert(n, write);
-                self.external_nodes
-                    .insert(n, ExternalDescriptor::metadata(member.symbol));
                 if matches!(self.out.types[object.0 as usize], Type::Union(_)) {
                     self.check(n, RuntimeChecks::TYPE);
                     if matches!(
@@ -116,7 +150,7 @@ impl Binder<'_> {
             if let Some(name) = named
                 && self.resolver.has_closed_members(self.out.hir.name(name))
             {
-                self.unknown_member(n, &key);
+                self.unknown_member(token);
                 return ANY;
             }
             if let Some(namespace) = self
@@ -129,7 +163,7 @@ impl Binder<'_> {
                     .split("::")
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                path.push(key.clone());
+                path.push(self.out.hir.name(ident).to_owned());
                 let request = ImportRequest {
                     from: self.options.module.clone(),
                     path,
@@ -165,12 +199,9 @@ impl Binder<'_> {
                     Err(error) => self.error(D::ModuleResolution, self.span(n), error.to_string()),
                 }
             }
-            if let Type::Class(class) | Type::Instance(class) =
-                self.out.types[object.0 as usize].clone()
-            {
+            if let Type::Class(class) | Type::Instance(class) = self.out.types[object.0 as usize] {
                 let instance = matches!(self.out.types[object.0 as usize], Type::Instance(_));
-                let name = self.intern_name(&key);
-                if let Some(d) = self.find_class_member(class, name, !instance) {
+                if let Some(d) = self.find_class_member(class, ident, !instance) {
                     if self.kind(d) == HirKind::Function
                         && let Some(f) = self.fn_nodes.get(&d).copied()
                     {
@@ -185,20 +216,12 @@ impl Binder<'_> {
                     return self.ty(d);
                 }
                 if self.class_has_closed_members(class) {
-                    self.unknown_member(n, &key);
+                    self.unknown_member(token);
                 }
             }
         }
         self.check(n, RuntimeChecks::TYPE);
         ANY
-    }
-    pub(super) fn unknown_member(&mut self, node: NodeId, name: &str) {
-        let range = self.name(node).map_or(self.span(node), |token| token.span);
-        self.error(
-            D::UnknownMember,
-            range,
-            format!("unknown member `{name}` on this type"),
-        );
     }
     pub(super) fn class_has_closed_members(&self, mut class: NodeId) -> bool {
         for _ in 0..self.options.limits.max_depth.max(1) {

@@ -887,13 +887,7 @@ impl Heap {
         if !script || versions.same_bits(Value::NULL) {
             return Ok(0);
         }
-        let fields = if self.is_model_table(property.host)? {
-            self.table_len(property.host)?
-        } else if self.is_model_cell(property.host)? {
-            1
-        } else {
-            self.table_len(self.property_fields(property.host)?)?
-        };
+        let fields = self.host_write_count(property.host)?;
         Ok(u64::from(fields.saturating_sub(self.sequence_len(versions)?)) * 4)
     }
     fn prepare_prepared_batch(

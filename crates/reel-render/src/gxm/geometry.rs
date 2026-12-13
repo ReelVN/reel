@@ -33,15 +33,12 @@ impl Buffers {
         let Some(layout) = self
             .layout
             .as_ref()
-            .filter(|layout| layout.compatible(batch))
+            .filter(|layout| layout.score(batch) != 0)
         else {
             return Ok(false);
         };
-        if layout.score(batch) == 0 {
-            return Ok(false);
-        }
         let narrow = capacity.index_format == crate::common::indices::Format::U16;
-        for range in layout.ranges(batch) {
+        for range in batch.upload_ranges(Some(layout)) {
             let packed = batch.view(range.clone()).pack(|bytes| {
                 crate::common::renderer::reserve(
                     &budgets.transient,
@@ -79,10 +76,7 @@ pub(super) struct Cache {
     pool: Pool<Buffers, super::ownership::NativeTicket>,
     pub cpu_disabled: bool,
     pub optional_used: bool,
-    pub shapes: crate::common::recording_cache::Cache<
-        crate::common::recording_cache::ShapeDependency,
-        std::sync::Arc<crate::common::recording_cache::Mesh>,
-    >,
+    pub shapes: crate::common::recording_cache::Shapes,
     pub glyphs: GlyphGeometry,
 }
 impl Cache {

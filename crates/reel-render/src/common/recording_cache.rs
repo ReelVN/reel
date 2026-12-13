@@ -3,7 +3,11 @@ use super::{GpuError, mesh, renderer::Budgets};
 use hashbrown::HashTable;
 use reel_core::budget::{BudgetTicket, collections::reserve_table};
 use reel_ui::frame::{CommandOrigin, FrameDrawing, LocalId, RecordingSource};
-use reel_ui::kurbo::Affine;
+use reel_ui::{
+    imaging::record::Geometry,
+    kurbo::{Affine, RoundedRect, Stroke},
+    peniko::Fill,
+};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::{
     Arc,
@@ -446,30 +450,121 @@ pub(crate) struct Scope<'a> {
     pub limit: u64,
     pub enabled: bool,
 }
-impl Cache<ShapeDependency, Arc<Mesh>> {
+// Moving controls keep the same local outline even when the projected mesh
+// changes every frame. Only repeated rounded fills merit a local copy.
+struct RoundedFill {
+    rect: RoundedRect,
+    rule: Fill,
+    template: Option<Triangles>,
+    used: bool,
+}
+
+struct Triangles {
+    positions: Box<[[f32; 2]]>,
+    indices: Box<[u32]>,
+    ticket: BudgetTicket,
+}
+
+impl Triangles {
+    fn copy(mesh: &mesh::Mesh, scope: &Scope<'_>) -> Option<Self> {
+        let bytes =
+            mesh.vertices.len() * size_of::<[f32; 2]>() + mesh.indices.len() * size_of::<u32>();
+        let ticket = admit(scope.budgets, scope.limit, bytes as u64)?;
+        Some(Self {
+            positions: mesh.vertices.iter().map(|v| v.position).collect(),
+            indices: mesh.indices.as_slice().into(),
+            ticket,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Shapes {
+    projected: Cache<ShapeDependency, Arc<Mesh>>,
+    rounded: smallvec::SmallVec<[RoundedFill; 4]>,
+}
+
+impl Shapes {
+    pub fn begin_replay(&mut self) {
+        self.projected.begin_replay();
+        // Discard outlines that did not appear in the preceding replay.
+        self.rounded.retain(|fill| std::mem::take(&mut fill.used));
+    }
+
+    pub fn clear(&mut self) {
+        self.projected.clear();
+        self.rounded.clear();
+    }
+
+    pub fn bytes(&self) -> u64 {
+        let local: u64 = self
+            .rounded
+            .iter()
+            .filter_map(|fill| fill.template.as_ref())
+            .map(|template| template.ticket.bytes())
+            .sum();
+        self.projected.bytes() + local
+    }
+
+    fn rounded_fill(&mut self, rect: RoundedRect, rule: Fill) -> Option<&mut RoundedFill> {
+        if let Some(index) = self
+            .rounded
+            .iter()
+            .position(|fill| fill.rect == rect && fill.rule == rule)
+        {
+            let fill = &mut self.rounded[index];
+            fill.used = true;
+            return Some(fill);
+        }
+        if self.rounded.len() < self.rounded.inline_size() {
+            self.rounded.push(RoundedFill {
+                rect,
+                rule,
+                template: None,
+                used: true,
+            });
+        }
+        None
+    }
+
     pub fn shape(
         &mut self,
         frame: &FrameDrawing,
         origin: CommandOrigin,
-        geometry: (
-            &reel_ui::imaging::record::Geometry,
-            reel_ui::peniko::Fill,
-            Option<&reel_ui::kurbo::Stroke>,
-        ),
+        geometry: (&Geometry, Fill, Option<&Stroke>),
         dependency: ShapeDependency,
         allocation: mesh::Allocation,
         scope: Scope<'_>,
     ) -> Result<Reference, GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::GeometryPrepare);
-        if let Some(cached) = self.get(frame, origin, &dependency)
+        if let Some(cached) = self.projected.get(frame, origin, &dependency)
             && let Ok(mesh) = cached.value().borrow(allocation.fresh())
         {
             return Ok(mesh);
         }
-        let admit =
-            scope.enabled && self.observe(frame, origin, &dependency, scope.budgets, scope.limit);
+        let cache_projection = scope.enabled
+            && self
+                .projected
+                .observe(frame, origin, &dependency, scope.budgets, scope.limit);
         let (shape, fill, stroke) = geometry;
-        let mut mesh = mesh::tessellate(shape, fill, stroke, origin.at, allocation)?;
+        let repeated = match (shape, stroke) {
+            (Geometry::RoundedRect(rect), None)
+                if scope.enabled && frame.recording(origin).is_some() =>
+            {
+                self.rounded_fill(*rect, fill)
+            }
+            _ => None,
+        };
+        let template = repeated.as_ref().and_then(|fill| fill.template.as_ref());
+        let mut mesh = if let Some(template) = template {
+            mesh::Mesh::from_fill(&template.positions, &template.indices, allocation)?
+        } else {
+            let mesh = mesh::tessellate(shape, fill, stroke, origin.at, allocation)?;
+            if !cache_projection && let Some(slot) = repeated {
+                slot.template = Triangles::copy(&mesh, &scope);
+            }
+            mesh
+        };
         mesh.set_image_sampling(dependency.sampling);
         mesh::transform(
             &mut mesh,
@@ -479,11 +574,9 @@ impl Cache<ShapeDependency, Arc<Mesh>> {
             dependency.color,
             origin.at,
         )?;
-        if admit
-            && frame.recording(origin).is_some()
-            && let Some(cached) = Mesh::copy(&mut mesh, scope.budgets, scope.limit)
+        if cache_projection && let Some(cached) = Mesh::copy(&mut mesh, scope.budgets, scope.limit)
         {
-            self.insert(
+            self.projected.insert(
                 frame,
                 origin,
                 dependency,

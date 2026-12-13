@@ -96,7 +96,7 @@ impl<'de> serde::Deserialize<'de> for Text {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct RichText {
     markup: Arc<str>,
     spans: Vec<TextSpan>,
@@ -204,8 +204,13 @@ impl Text {
     pub fn storage_bytes(&self) -> usize {
         self.plain.len()
             + self.rich.as_ref().map_or(0, |r| {
+                let markup_bytes = if Arc::ptr_eq(&r.markup, &self.plain) {
+                    0
+                } else {
+                    r.markup.len()
+                };
                 std::mem::size_of::<RichText>()
-                    + r.markup.len()
+                    + markup_bytes
                     + r.spans.capacity() * std::mem::size_of::<TextSpan>()
                     + r.ruby.capacity() * std::mem::size_of::<Ruby>()
                     + r.links.capacity() * std::mem::size_of::<TextLink>()
@@ -232,6 +237,17 @@ impl Text {
     /// Family names must be nonempty; layout resolves them through the host's fonts.
     pub fn parse(markup: impl Into<Arc<str>>) -> Result<Self, MarkupError> {
         let markup = markup.into();
+        if !markup.contains('[') {
+            // Retain the authored rich-text identity for saves and future
+            // composition, but share the unchanged bytes with the display.
+            return Ok(Self {
+                plain: markup.clone(),
+                rich: Some(Arc::new(RichText {
+                    markup,
+                    ..Default::default()
+                })),
+            });
+        }
         let mut plain = String::with_capacity(markup.len());
         let mut spans: Vec<TextSpan> = Vec::new();
         let mut ruby = Vec::new();
@@ -512,6 +528,9 @@ mod tests {
 
     #[test]
     fn nested_markup_keeps_utf8_ranges_styles_and_plain_identity() {
+        let plain = Text::parse("空").unwrap();
+        assert!(Arc::ptr_eq(plain.plain(), plain.markup().unwrap()));
+        assert_eq!(plain.storage_bytes(), size_of::<RichText>() + "空".len());
         let t = Text::parse("[[b] [b]粗[color=#12ab34cc]色[/color]粗[/b] [link=star][ruby=ほし]星[/ruby][/link][em]空[/em]").unwrap();
         assert_eq!(&*t, "[b] 粗色粗 星空");
         let color = t.find('色').unwrap();

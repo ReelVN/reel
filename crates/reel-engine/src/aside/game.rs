@@ -16,6 +16,8 @@ aside_host::native_documentation! {
         /// `"uncapped"` samples continuous animation whenever the player can produce a frame.
         /// It controls tweens, particles and transitions; explicit clock intervals,
         /// text reveal speed and window vsync retain their own settings.
+        /// Indefinite animation loops advance through segment boundaries at this
+        /// cadence. Finite actions and explicit delays still wake at their deadlines.
         /// `history_limit` sets the maximum recent lines retained by each reading,
         /// default 200. Zero disables retained history. `history_bytes` sets its
         /// positive logical storage allowance, default 1048576 bytes (1 MiB).
@@ -206,14 +208,10 @@ impl SessionVm {
         }
         if next != *self.game {
             if next.fonts != self.game.fonts {
-                let p = self.vm.program().package();
-                next.source = ticket.location.source.map(|span| {
-                    let source = &p.sources[span.file.index()];
-                    let before = &source.text[..span.start as usize];
-                    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
-                    let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
-                    format!("{}:{line}:{column}", p.symbols[source.path.index()])
-                });
+                next.source = ticket
+                    .location
+                    .source
+                    .map(|span| self.source_location(span));
             }
             self.game = Arc::new(next);
         }

@@ -174,9 +174,13 @@ fn panel(title, children = []) {
 - `Continue` — 保存原生续体，并以 `NativeInput::Continue` 恢复执行。
 - `Error` / `ForwardFault` — 抛出或转发故障。
 
+宿主持有效票据访问堆时，可以直接借用调用帧中已受根保护的参数。绑定后的参数包含默认值。显式传入的参数保留 `null`，省略默认值和已绑定的接收者。宿主在响应或恢复执行前结束借用。
+
 可信纯原生函数可注册为直接在 VM 切片内运行的只读叶计算；无参标准派生表达式可在同批预算下同步提交。
 
 ## 15. 宿主 ABI、属性与标准库
+
+原生函数的参数顺序属于宿主 ABI。调整顺序时，宿主更新对应函数的 ABI 版本，作者用配套的宿主重新编译脚本。具名参数按当前声明绑定。
 
 宿主通过注册原生函数、可观察属性、名义类型与 `Awaitable` 契约接入；Rust 宏（`#[native]`、`#[aside(rest)]`、`#[aside(context)]`、`#[derive(Properties)]`）、`bind_native`/`bind_callable` 与 `HostPropertyValidator` 详见 [宿主 SDK](aside-host.md)。
 

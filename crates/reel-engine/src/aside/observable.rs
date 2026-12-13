@@ -18,12 +18,12 @@ aside_host::native_documentation! {
     }
 }
 use aside_vm::{Heap, HeapError, HeapHandle, PropertyId, Value};
-use std::collections::BTreeMap;
+use hashbrown::HashMap;
 
 /// Static field names are shared by live records, without keeping retired
 /// records or their schemas alive. Restore starts a fresh weak cache.
 #[derive(Default)]
-pub(super) struct SchemaKeys(BTreeMap<&'static str, HeapHandle>);
+pub(super) struct SchemaKeys(HashMap<&'static str, HeapHandle>);
 
 impl SchemaKeys {
     pub fn key(&mut self, heap: &mut Heap, name: &'static str) -> Result<Value, HeapError> {

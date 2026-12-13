@@ -130,13 +130,13 @@ pub(super) fn kind(h: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
 impl StageBinding {
     pub(super) fn create_scrollbar(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         owner: RootOwner,
         args: &[Value],
         limit: usize,
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
-        let viewport = self.id(vm.heap(), args[0])?;
+        let viewport = self.id(heap, args[0])?;
         if !matches!(
             self.scene.node(viewport).map(|n| &n.kind),
             Some(NodeKind::Scroll { .. })
@@ -146,47 +146,45 @@ impl StageBinding {
             ));
         }
         let root = self.create(
-            vm,
-            ("reel::scrollbar", "reel::types::ScrollBarNode"),
+            heap,
+            (shape::Shape::ScrollBar, "reel::types::ScrollBarNode"),
             args,
             limit,
             origin,
         )?;
         let built = (|| {
             for (index, name, color) in [(0, "track", "#30343b"), (1, "thumb", "#a0a8b4")] {
-                let wrapper = self.scrollbar_part(vm, owner, root, None, limit)?;
-                let content = self.scrollbar_part(vm, owner, wrapper, Some(color), limit)?;
-                let key = self.property_key(vm.heap_mut(), name)?;
-                let fields = vm.heap().host_fields(root)?;
-                vm.heap_mut()
-                    .table_store(fields, parts_offset() + index, key, content)?;
+                let wrapper = self.scrollbar_part(heap, owner, root, None, limit)?;
+                let content = self.scrollbar_part(heap, owner, wrapper, Some(color), limit)?;
+                let key = self.property_key(heap, name)?;
+                let fields = heap.host_fields(root)?;
+                heap.table_store(fields, parts_offset() + index, key, content)?;
             }
-            let id = self.id(vm.heap(), root)?;
-            self.sync_tree(vm.heap_mut(), id, limit)?;
+            let id = self.id(heap, root)?;
+            self.sync_tree(heap, id, limit)?;
             Ok(root)
         })();
         if built.is_err() {
-            self.discard_unmounted(vm.heap_mut(), root)?;
+            self.discard_unmounted(heap, root)?;
         }
         built
     }
     fn scrollbar_part(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         owner: RootOwner,
         parent: Value,
         color: Option<&str>,
         limit: usize,
     ) -> Result<Value, AdapterError> {
-        let mut args = defaults::layout(vm.heap_mut())?;
-        args[NodeProperty::Stretch.index()] = vm.heap_mut().alloc_string("both")?;
+        let mut args = defaults::layout(heap)?;
+        args[NodeProperty::Stretch.index()] = heap.alloc_string("both")?;
         if let Some(color) = color {
-            args[NodeProperty::Background.index()] = vm.heap_mut().alloc_string(color)?;
+            args[NodeProperty::Background.index()] = heap.alloc_string(color)?;
         }
-        args.push(Value::NULL);
-        let node = self.dispatch(vm, owner, "reel::stack", &args, limit, None)?;
-        if let Err(error) = self.add_node(vm.heap_mut(), parent, node, None) {
-            self.discard_unmounted(vm.heap_mut(), node)?;
+        let node = self.dispatch(heap, owner, "reel::stack", &args, limit, None)?;
+        if let Err(error) = self.add_node(heap, parent, node, None) {
+            self.discard_unmounted(heap, node)?;
             return Err(error);
         }
         Ok(node)

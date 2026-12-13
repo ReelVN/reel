@@ -17,7 +17,7 @@ pub(super) fn binding_count(
     shape: shape::Shape,
 ) -> Result<u32, TypedDataError> {
     let mut count = 0;
-    for (field, _) in names(shape).enumerate() {
+    for (field, _) in shape.names().enumerate() {
         if heap
             .property_binding(PropertyId {
                 host: value,
@@ -37,7 +37,7 @@ pub(super) fn capture_binding(
     shape: shape::Shape,
     mut index: u32,
 ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
-    for (field, name) in names(shape).enumerate() {
+    for (field, name) in shape.names().enumerate() {
         let binding = heap.property_binding(PropertyId {
             host: value,
             field: field as u32,
@@ -90,10 +90,12 @@ pub(super) fn finish_step(
     let value = heap.import_handle(handle)?;
     let id = stage.id(heap, value)?;
     let shape = stage.handles[&id].shape;
-    let count = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
+    let count = shape.field_count() as u32;
     if stage.restoring_resources.field < count {
         let field = stage.restoring_resources.field;
-        let writable = schema::properties(shape)
+        let writable = shape
+            .fields()
+            .properties
             .get(field as usize)
             .is_none_or(|property| property.writable);
         if writable && !(shape == shape::Shape::Video && field == 0) {
@@ -102,8 +104,8 @@ pub(super) fn finish_step(
                 .map_err(|error| TypedDataError::Field {
                     path: format!(
                         "{}.{}",
-                        schema::kind(shape).unwrap(),
-                        names(shape).nth(field as usize).unwrap()
+                        saved_kind(shape).unwrap(),
+                        shape.names().nth(field as usize).unwrap()
                     ),
                     reason: error.to_string(),
                 })?;

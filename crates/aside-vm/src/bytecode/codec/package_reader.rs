@@ -13,8 +13,8 @@ fn get_package(r: &mut Reader<'_>) -> Result<(RuntimePackage, usize), Error> {
         functions: {
             get_code_store(r)?;
             let functions = r.expected(r.counts[6])?;
-            if r.function_word != r.code_store.as_ref().expect("code store").words_len() {
-                return Err(r.error(ErrorKind::Encoding, "unreferenced execution words"));
+            if let Some(scan) = r.code_scan.take() {
+                r.code_store = Some(scan.finish(r.function_word)?);
             }
             functions
         },

@@ -32,33 +32,6 @@ fn source_key(p: &bc::RuntimePackage, ty: TypeId) -> Result<TypeKey, ResumeError
         _ => Err(ResumeError::new("State class nominal type is not named")),
     }
 }
-fn owned_global(
-    program: &bc::VerifiedProgram,
-    module: ModuleId,
-    global: GlobalId,
-    b: &mut Budget,
-) -> Result<(ModuleId, GlobalId), ResumeError> {
-    let binding = program
-        .global_binding(module, global)
-        .map_err(|e| ResumeError::new(e.to_string()))?;
-    if !binding.imported {
-        return Ok((module, global));
-    }
-    for (index, m) in program.package().modules.iter().enumerate() {
-        b.work(1)?;
-        if m.globals.is_empty() {
-            continue;
-        }
-        let start = program
-            .global_binding(ModuleId(index as u32), GlobalId(0))
-            .map_err(|e| ResumeError::new(e.to_string()))?
-            .offset;
-        if binding.offset >= start && binding.offset - start < m.globals.len() as u32 {
-            return Ok((ModuleId(index as u32), GlobalId(binding.offset - start)));
-        }
-    }
-    Err(ResumeError::new("State base has no owned module binding"))
-}
 fn desc<'a>(p: &'a bc::RuntimePackage, class: &ClassLocator) -> &'a bc::ClassDesc {
     let bc::Descriptor::Class(desc) =
         &p.functions[class.function.index()].descriptors[class.descriptor.index()]
@@ -72,7 +45,7 @@ fn check_named_types(
     scripted: &BTreeSet<(&str, &str)>,
     identities: &Identities,
     native_admission: bool,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     b.work(1)?;
     match ty {
@@ -116,7 +89,7 @@ pub(super) fn normalize(
     program: &bc::VerifiedProgram,
     table: &ResumeTable,
     host_types: Option<&[crate::HostTypeSupport]>,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<StateContracts, ResumeError> {
     let p = program.package();
     if table.states.is_empty() && table.root.is_none() {
@@ -264,7 +237,6 @@ pub(super) fn normalize(
         let mut target = Some((state.class.module, state.class.global));
         while let Some((module, global)) = target {
             b.work(1)?;
-            let (module, global) = owned_global(program, module, global, b)?;
             let offset = program
                 .global_binding(module, global)
                 .map_err(|e| ResumeError::new(e.to_string()))?
@@ -274,7 +246,11 @@ pub(super) fn normalize(
             }
             let current = match definitions.entry(offset) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(definition(program, module, global, b)?),
+                Entry::Vacant(entry) => {
+                    let (module, global) =
+                        super::targets::owned_global(program, module, global, b)?;
+                    entry.insert(definition(program, module, global, b)?)
+                }
             };
             target = current.base;
             lineage.push(offset);
@@ -436,7 +412,7 @@ impl VerifiedResumeTable {
             &self.program,
             self.table(),
             Some(host_types),
-            &mut Budget::new(limits),
+            &mut Verification::new(limits),
         )
     }
 }

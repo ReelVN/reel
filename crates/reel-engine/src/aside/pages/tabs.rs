@@ -169,10 +169,9 @@ impl SessionVm {
         let mut props = layout(self.vm.heap_mut())?;
         props[stage::NodeProperty::Decorated.index()] = Value::bool(decorated);
         args.extend(props);
-        args.push(Value::NULL);
         let origin = self.stage_origin(t);
         let option = self.stage.dispatch(
-            &mut self.vm,
+            self.vm.heap_mut(),
             self.root_owner,
             "reel::radio",
             &args,

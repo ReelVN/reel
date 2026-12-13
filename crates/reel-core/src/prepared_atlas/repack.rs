@@ -23,6 +23,9 @@ pub struct RepackedImage {
 }
 
 impl RepackedImage {
+    const HEADER_LEN: usize = 12;
+    const PIECE_LEN: usize = 24;
+
     /// Maximum number of quads submitted for one image.
     pub const MAX_PIECES: usize = 12;
 
@@ -71,6 +74,10 @@ impl RepackedImage {
         Ok(())
     }
 
+    pub(super) fn encoded_len(&self) -> usize {
+        Self::HEADER_LEN + self.pieces.len() * Self::PIECE_LEN
+    }
+
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
         for value in self
             .content_size
@@ -88,9 +95,9 @@ impl RepackedImage {
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
         let (header, pieces) = bytes
-            .split_at_checked(12)
+            .split_at_checked(Self::HEADER_LEN)
             .ok_or("invalid repacked image header")?;
-        let (pieces, tail) = pieces.as_chunks::<24>();
+        let (pieces, tail) = pieces.as_chunks::<{ Self::PIECE_LEN }>();
         if !tail.is_empty() || pieces.len() > Self::MAX_PIECES {
             return Err("invalid repacked image payload length");
         }

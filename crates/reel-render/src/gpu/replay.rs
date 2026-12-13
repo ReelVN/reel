@@ -1300,6 +1300,7 @@ impl Context<'_> {
                 self.quality,
                 &definition.program,
                 definition.parameters,
+                super::mask::Pass::group(blend),
                 &self.budgets.resources,
             )?;
             self.transient(

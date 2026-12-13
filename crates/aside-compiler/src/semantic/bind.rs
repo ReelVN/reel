@@ -207,6 +207,13 @@ struct CheckedSignature {
     rest: Option<usize>,
     required: Vec<usize>,
 }
+
+struct MemberContract {
+    descriptor: ExternalDescriptor,
+    read: TypeId,
+    write: Option<TypeId>,
+}
+
 #[derive(Clone)]
 struct ExternalDescriptor {
     symbol: Arc<ExternalSymbol>,
@@ -261,6 +268,7 @@ struct Binder<'a> {
     capture_users: Vec<Vec<(FunctionId, usize)>>,
     external: HashMap<SymbolId, ExternalDescriptor>,
     external_nodes: HashMap<NodeId, ExternalDescriptor>,
+    member_contracts: HashMap<(TypeId, NameId), MemberContract>,
     member_write_types: HashMap<NodeId, Option<TypeId>>,
     calls: Vec<CallSite>,
     analyzed_functions: HashSet<FunctionId>,
@@ -457,6 +465,7 @@ pub(super) fn bind_module(
         capture_users: Vec::new(),
         external: HashMap::new(),
         external_nodes: HashMap::new(),
+        member_contracts: HashMap::new(),
         member_write_types: HashMap::new(),
         calls: Vec::new(),
         analyzed_functions: HashSet::new(),

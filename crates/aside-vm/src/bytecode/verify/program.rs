@@ -1,6 +1,42 @@
 //! Package metadata and capability validation.
 use super::*;
 
+// A byte literal is cheap to rematerialize. A shared tuple may have a deep
+// graph of children, so it must always have its own weak slot while live.
+const BYTE_SLOTS: usize = 4096;
+#[derive(Debug, Default)]
+pub(super) struct ConstantSlots {
+    byte_slots: usize,
+    tuple_count: u32,
+    blocks: Vec<TupleBlock>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TupleBlock {
+    first: u32,
+    bits: u32,
+}
+
+impl ConstId {
+    pub(crate) fn byte_slot(self) -> usize {
+        self.index() % BYTE_SLOTS
+    }
+}
+
+impl VerifiedProgram {
+    pub(crate) fn constant_cache_len(&self) -> usize {
+        let slots = &self.0.constant_slots;
+        slots.byte_slots + slots.tuple_count as usize
+    }
+
+    pub(crate) fn tuple_slot(&self, id: ConstId) -> usize {
+        let slots = &self.0.constant_slots;
+        let block = slots.blocks[id.index() / 32];
+        let earlier = block.bits & ((1 << (id.index() % 32)) - 1);
+        slots.byte_slots + (block.first + earlier.count_ones()) as usize
+    }
+}
+
 pub(crate) fn validate(
     p: &BytecodePackage<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
     limits: Limits,
@@ -65,7 +101,11 @@ pub(super) fn validate_program(
     )?;
     b.work(encoded as u64)?;
     validate_symbols(p, &mut b)?;
+    let mut slots = ConstantSlots::default();
     for (i, c) in p.constants.iter().enumerate() {
+        if matches!(c, Const::Utf8(_) | Const::Text { .. } | Const::Bytes(_)) {
+            slots.byte_slots = slots.byte_slots.max(ConstId(i as u32).byte_slot() + 1);
+        }
         if let Const::Text { offset, len } = c {
             let pool = p.text_pool.ok_or_else(|| {
                 Error::new(
@@ -82,6 +122,20 @@ pub(super) fn validate_program(
             )?;
         }
         if let Const::Tuple(ids) = c {
+            // A block stores the number of earlier tuples and one bit per ID.
+            // Packages without tuples retain no index.
+            if slots.blocks.is_empty() {
+                slots.blocks = b.vec(p.constants.len().div_ceil(32))?;
+            }
+            slots.blocks.resize(
+                i / 32 + 1,
+                TupleBlock {
+                    first: slots.tuple_count,
+                    bits: 0,
+                },
+            );
+            slots.blocks[i / 32].bits |= 1 << (i % 32);
+            slots.tuple_count += 1;
             for id in ids {
                 b.work(1)?;
                 check(
@@ -323,17 +377,11 @@ pub(super) fn validate_program(
         for import in &m.imports {
             symbol(p, import.name)?;
             symbol(p, import.export)?;
-            let from = get(&p.modules, import.module.0, "import module")?;
-            b.work((from.exports.len() + m.globals.len()) as u64)?;
+            b.work(m.globals.len() as u64)?;
             check(
                 import.content_version == p.content_version,
                 ErrorKind::Version,
                 "fixed import content version",
-            )?;
-            check(
-                from.exports.iter().any(|e| e.name == import.export),
-                ErrorKind::Index,
-                "import missing export",
             )?;
             check(
                 !m.globals.iter().any(|g| g.name == import.name),
@@ -432,6 +480,7 @@ pub(super) fn validate_program(
     let compact_derived = compact_derived::build(p, &mut b)?;
     let scalar_entries = scalar_entry::build(p, &mut b)?;
     let derived_capacity_bytes = compact_derived.capacity() * size_of::<u32>()
+        + slots.blocks.capacity() * size_of::<TupleBlock>()
         + scalar_entries.capacity_bytes()
         + native_calls.capacity_bytes()
         + native_parameter_cells.capacity() * std::mem::size_of::<(u32, u32)>()
@@ -459,6 +508,7 @@ pub(super) fn validate_program(
             }),
         },
         DerivedLayouts {
+            constant_slots: slots,
             native_parameters: native_parameter_cells,
             native_functions,
             script_parameters: script_parameter_cells,

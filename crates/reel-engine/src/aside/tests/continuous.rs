@@ -29,7 +29,10 @@ fn clock_next_shares_ticks_without_per_tick_heap_objects() {
         );
         models::drive(&mut vm, &mut session, false);
         activities::advance_clock(&mut vm, &session, 0.02, 64);
+        assert_eq!(vm.activities_deadline_after(), None);
         models::drive(&mut vm, &mut session, false);
+        // Both tasks subscribed again without rescheduling the clock.
+        assert_eq!(vm.activities_deadline_after(), vm.activities_poll_after());
         let before = vm.vm.heap().stats();
         for i in 3..=100 {
             activities::advance_clock(&mut vm, &session, i as f64 * 0.01 + 0.00001, 64);

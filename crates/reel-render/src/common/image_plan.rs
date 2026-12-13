@@ -21,6 +21,9 @@ pub(crate) struct Alias<'a> {
 }
 pub(crate) struct Mask<'a> {
     pub(crate) definition: &'a FrameImageMask,
+    /// Transitions replace the destination. Groups use their declared blend.
+    #[cfg(feature = "wgpu")]
+    pub(crate) group_blend: Option<reel_ui::frame::BlendMode>,
     pub(crate) at: RecordLocation,
 }
 
@@ -94,6 +97,8 @@ pub(crate) fn collect<'a>(
                     &mut plan.masks,
                     Mask {
                         definition: mask,
+                        #[cfg(feature = "wgpu")]
+                        group_blend: None,
                         at,
                     },
                     &mut reserve,
@@ -167,6 +172,8 @@ pub(crate) fn collect<'a>(
                                 &mut plan.masks,
                                 Mask {
                                     definition: mask,
+                                    #[cfg(feature = "wgpu")]
+                                    group_blend: Some(group.composite.blend),
                                     at,
                                 },
                                 &mut reserve,

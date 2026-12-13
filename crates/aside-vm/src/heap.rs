@@ -395,7 +395,7 @@ pub struct Heap {
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
     host_write_revision: u64,
-    property_proposal: Option<Value>,
+    validating_properties: bool,
     pub(crate) limits: HeapLimits,
     reserved: u64,
     payload_bytes: u64,
@@ -500,7 +500,7 @@ impl Heap {
             changes: Default::default(),
             host_retirement_revision: 0,
             host_write_revision: 0,
-            property_proposal: None,
+            validating_properties: false,
             limits,
             reserved: estimate,
             payload_bytes: 0,
@@ -601,7 +601,7 @@ impl Heap {
         }
         Ok(obj)
     }
-    fn validate_value(&self, value: Value) -> Result<(), HeapError> {
+    pub(crate) fn validate_value(&self, value: Value) -> Result<(), HeapError> {
         if value.object_parts().is_some() {
             self.object(self.key(value)?)?;
         }
@@ -648,18 +648,6 @@ impl Heap {
         if self.gc.phase == GcPhase::Mark && obj.mark_for_scan(self.gc.cycle) {
             assert!(self.gray.len() < self.limits.max_objects as usize);
             self.gray.push_back(key);
-        }
-        Ok(())
-    }
-    fn input_values(&self, values: &[Value]) -> Result<(), HeapError> {
-        if values.len() as u64 > self.limits.max_mutation_values as u64 {
-            return Err(HeapError::OperationLimit {
-                requested: values.len() as u64,
-                limit: self.limits.max_mutation_values as u64,
-            });
-        }
-        for &v in values {
-            self.validate_value(v)?;
         }
         Ok(())
     }
@@ -742,35 +730,38 @@ impl Heap {
         }
         Value::object(self.id, key.data().as_ffi())
     }
-    fn allocate_values(&mut self, kind: ObjectKind, input: &[Value]) -> Result<Value, HeapError> {
-        self.input_values(input)?;
-        self.ensure_object_slot()?;
-        if kind == ObjectKind::Cell {
-            self.shade(input[0]);
-            return Ok(self.allocate(
-                kind,
-                Payload::Cell(crate::cell::CellState {
-                    value: Some(input[0]),
-                    contract: crate::CellContract::untyped_mutable(),
-                }),
-                None,
-                0,
-            ));
+    fn allocate_values<const N: usize>(
+        &mut self,
+        kind: ObjectKind,
+        parts: [&[Value]; N],
+    ) -> Result<Value, HeapError> {
+        let count = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+        let limit = u64::from(self.limits.max_mutation_values);
+        if count > limit {
+            return Err(HeapError::OperationLimit {
+                requested: count,
+                limit,
+            });
         }
-        let bytes = Values::allocation_bytes(input.len() as u64);
+        for &value in parts.into_iter().flatten() {
+            self.validate_value(value)?;
+        }
+        self.ensure_object_slot()?;
+        let bytes = Values::allocation_bytes(count);
         self.ensure_bytes(bytes)?;
+        if self.gc.phase == GcPhase::Mark {
+            for &value in parts.into_iter().flatten() {
+                self.shade(value);
+            }
+        }
         let mut values = Values::default();
-        for &v in input {
-            self.shade(v);
-            values.push(v);
+        for part in parts {
+            values.extend_from_slice(part);
         }
         Ok(self.allocate(kind, Payload::Values(values), None, bytes))
     }
-    pub fn alloc_cell(&mut self, value: Value) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Cell, &[value])
-    }
     pub fn alloc_array(&mut self, values: &[Value]) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Array, values)
+        self.allocate_values(ObjectKind::Array, [values])
     }
     /// Freeze a private, unpublished array builder without copying its edges.
     pub fn seal_tuple(&mut self, builder: Value) -> Result<(), HeapError> {
@@ -783,14 +774,14 @@ impl Heap {
         Ok(())
     }
     pub fn alloc_tuple(&mut self, values: &[Value]) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Tuple, values)
+        self.allocate_values(ObjectKind::Tuple, [values])
     }
     /// Storage schema only: fields are strong edges, without language/native execution.
     pub fn alloc_record(&mut self, kind: ObjectKind, fields: &[Value]) -> Result<Value, HeapError> {
         if !kind.record() {
             return Err(HeapError::WrongKind);
         }
-        self.allocate_values(kind, fields)
+        self.allocate_values(kind, [fields])
     }
     /// A stable host identity with script-visible properties and private strong edges.
     pub fn alloc_host(
@@ -835,15 +826,13 @@ impl Heap {
         validator: Option<&'static HostPropertyValidator>,
     ) -> Result<Value, HeapError> {
         self.table_len(fields)?;
-        let mut values = Vec::with_capacity(payload.len() + 4);
-        values.extend([
+        let header = [
             fields,
             Value::int(i64::from(composable)),
             Value::NULL,
             Value::NULL,
-        ]);
-        values.extend_from_slice(payload);
-        let host = self.allocate_values(ObjectKind::Host, &values)?;
+        ];
+        let host = self.allocate_values(ObjectKind::Host, [&header, payload])?;
         let key = self.key(host)?;
         self.objects.get_mut(key).unwrap().host_validator = validator;
         Ok(host)
@@ -896,8 +885,9 @@ impl Heap {
         index: u32,
         value: Value,
     ) -> Result<(), HeapError> {
-        self.host_fields(host)?;
-        if index >= self.host_payload_len(host)? {
+        let object = self.read_object(host)?;
+        object.host_fields()?;
+        if index >= object.host_payload_len()? {
             return Err(HeapError::OutOfBounds);
         }
         // Private continuation/scheduling state is a traced edge, not an
@@ -920,8 +910,9 @@ impl Heap {
         index: u32,
         value: Value,
     ) -> Result<(), HeapError> {
-        self.property_fields(host)?;
-        if self.is_model_cell(host)? {
+        let receiver = self.read_object(host)?;
+        receiver.property_fields(host)?;
+        if receiver.kind() == ObjectKind::Cell {
             if index != 0 {
                 return Err(HeapError::OutOfBounds);
             }
@@ -937,7 +928,7 @@ impl Heap {
                 Err(HeapError::TypeMismatch)
             };
         }
-        if let Some(validate) = self.object(self.key(host)?)?.host_validator {
+        if let Some(validate) = receiver.object.host_validator {
             validate.validate(&PropertyRead::current(self), host, index, value)?;
         }
         Ok(())
@@ -993,22 +984,25 @@ impl Heap {
         self.binding_revision
     }
 
+    fn host_write_count(&self, host: Value) -> Result<u32, HeapError> {
+        let receiver = self.read_object(host)?;
+        let fields = receiver.property_fields(host)?;
+        match receiver.kind() {
+            ObjectKind::Cell => Ok(1),
+            ObjectKind::Table => Ok(receiver.len()),
+            _ => self.table_len(fields),
+        }
+    }
+
     /// Opt into per-field script write tracking. Storage is a traced, budgeted
     /// array; a host's own table_store updates do not count as script writes.
     pub fn track_host_writes(&mut self, host: Value) -> Result<(), HeapError> {
-        let fields = self.property_fields(host)?;
+        let count = self.host_write_count(host)?;
         let mut versions = self.property_versions(host)?;
         if versions.same_bits(Value::NULL) {
             versions = self.alloc_array(&[])?;
             self.set_property_versions(host, versions)?;
         }
-        let count = if self.is_model_table(host)? {
-            self.table_len(host)?
-        } else if self.is_model_cell(host)? {
-            1
-        } else {
-            self.table_len(fields)?
-        };
         while self.sequence_len(versions)? < count {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 4);

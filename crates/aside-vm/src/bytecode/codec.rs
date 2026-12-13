@@ -1,6 +1,6 @@
 //! Explicit little-endian wire codec. The first pass materializes no payloads.
 mod package_reader;
-use super::code_residency::{CodeBlock, CodeStore, CodeStoreBuilder, CodeWindow, PAGE_WORDS};
+use super::code_residency::{CodeBlock, CodeScan, CodeStore, CodeStoreBuilder, PAGE_WORDS};
 use super::*;
 pub use package_reader::decode;
 pub(super) use package_reader::decode_with_source_extent;
@@ -126,6 +126,7 @@ struct Reader<'a> {
     code: u32,
     regions: u32,
     global_bound: u32,
+    code_scan: Option<CodeScan>,
     code_store: Option<Arc<CodeStore>>,
     function_word: u32,
     descriptor_interner: DescriptorInterner,
@@ -149,6 +150,7 @@ impl<'a> Reader<'a> {
             code: 0,
             regions: 0,
             global_bound: 0,
+            code_scan: None,
             code_store: None,
             function_word: 0,
             descriptor_interner: DescriptorInterner::default(),
@@ -717,31 +719,25 @@ impl Wire for CompactCode {
         let start = u32::get(r)?;
         let words = u32::get(r)?;
         let count = r.code;
-        let store = r
-            .code_store
-            .as_ref()
-            .expect("execution store precedes functions")
-            .clone();
         if start != r.function_word {
             return Err(r.error(ErrorKind::Encoding, "noncontiguous function code"));
         }
         r.function_word = start
             .checked_add(words)
             .ok_or_else(|| r.error(ErrorKind::Limit, "function code range"))?;
-        let code = CompactCode::from_store(store.clone(), start, words, count)?;
         r.code = words;
-        if !r.materialize {
-            let mut window = CodeWindow::default();
-            let actual = CompactCode::try_scan_words_checked(
-                words as usize,
-                |pc| store.word(start as usize + pc, &mut window),
-                |i, spec| check_instruction_indices(i, spec, r),
-            )?;
+        if let Some(mut scan) = r.code_scan.take() {
+            let actual = scan.function(start, r.function_word, |i, spec| {
+                check_instruction_indices(i, spec, r)
+            })?;
             if actual != count as usize {
                 return Err(r.error(ErrorKind::Encoding, "instruction count mismatch"));
             }
+            r.code_scan = Some(scan);
+            return Ok(CompactCode::default());
         }
-        Ok(code)
+        let store = r.code_store.as_ref().expect("scanned execution store");
+        CompactCode::from_store(store.clone(), start, words, count)
     }
 }
 fn check_instruction_indices(
@@ -950,16 +946,14 @@ fn get_code_store(r: &mut Reader<'_>) -> Result<(), Error> {
         return Err(r.error(ErrorKind::Encoding, "execution page count"));
     }
     let mut directory = Vec::new();
-    if r.code_store.is_none() {
+    if r.materialize {
+        r.take(blocks * CodeBlock::MIN)?;
+    } else {
         directory
             .try_reserve_exact(blocks)
             .map_err(|_| r.error(ErrorKind::Allocation, "execution page directory"))?;
-    }
-    for _ in 0..blocks {
-        let offset = u32::get(r)?;
-        let len = u32::get(r)?;
-        if r.code_store.is_none() {
-            directory.push(CodeBlock { offset, len });
+        for _ in 0..blocks {
+            directory.push(CodeBlock::get(r)?);
         }
     }
     let packed = u32::get(r)? as usize;
@@ -983,15 +977,13 @@ fn get_code_store(r: &mut Reader<'_>) -> Result<(), Error> {
     if r.work > r.limits.max_work {
         return Err(r.error(ErrorKind::Limit, "execution scan work"));
     }
-    let input = r.input;
-    let start = r.pos;
-    r.take(packed)?;
-    if r.code_store.is_none() {
+    let bytes = r.take(packed)?;
+    if !r.materialize {
         let mut data = Vec::new();
         data.try_reserve_exact(packed)
             .map_err(|_| r.error(ErrorKind::Allocation, "compressed execution words"))?;
-        data.extend_from_slice(&input[start..start + packed]);
-        r.code_store = Some(CodeStore::from_blocks(words, data, directory)?);
+        data.extend_from_slice(bytes);
+        r.code_scan = Some(CodeScan::new(words, data, directory)?);
     }
     Ok(())
 }

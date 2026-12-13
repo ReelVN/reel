@@ -116,8 +116,9 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         },
                     )
                     .unwrap();
-                assert_eq!(pipelines.optional_composite_count(), 1);
-                assert_eq!(counts.snapshot()[3], cold_creations + 1);
+                // A transition must use the pipeline prepared with this quality tier.
+                assert_eq!(pipelines.optional_composite_count(), 0);
+                assert_eq!(counts.snapshot()[3], cold_creations);
                 let row = (storage[0] * 4).div_ceil(256) * 256;
                 let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("numeric overwrite result"),

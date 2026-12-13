@@ -1,5 +1,5 @@
 //! Stable Aside host nodes projected into Reel's one shared stage model.
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -194,7 +194,6 @@ use super::{AdapterError, registry, text};
 use aside_host::PropertySchema;
 use aside_host::{CallContext, NativeBinding};
 use aside_vm::bytecode::Effects;
-use aside_vm::executor::Vm;
 
 /// One host schema feeds construction, writes and animation; NodeProps remains in reel-ui.
 #[derive(aside_host::Properties)]
@@ -436,6 +435,11 @@ pub(super) enum NodeProperty {
     FeedbackPaused,
 }
 
+struct NodeFields {
+    table: Value,
+    bindings: smallvec::SmallVec<[u32; 4]>,
+}
+
 pub(super) struct StageBinding {
     #[cfg(test)]
     pub(super) sync_count: u64,
@@ -463,13 +467,15 @@ pub(super) struct StageBinding {
     // Schema names are immutable and shared by live nodes. Weak handles let
     // unused schemas disappear with their last node and require no save roots.
     property_keys: super::observable::SchemaKeys,
+    field_entries: Vec<(Value, Value)>,
+    field_charge: aside_vm::HeapReservation,
     pub(super) editing_limits: reel_ui::widgets::TextInputEditingLimits,
 }
 struct NodeBinding {
     shape: shape::Shape,
     handle: HeapHandle,
     interaction_offset: u32,
-    interaction_listening: bool,
+    properties: property_values::PropertyState,
     fields_version: u64,
     projection_dirty: bool,
     overrides: Option<Box<overrides::Cache>>,
@@ -478,11 +484,31 @@ struct NodeBinding {
     text_source: Option<HeapHandle>,
     image_skin: Option<HeapHandle>,
     warp_source: Option<Box<warp::Stamp>>,
-    mask_source: Option<(HeapHandle, u64)>,
-    effect_source: Option<(HeapHandle, u64)>,
     text_listening: bool,
     /// Weak identity stamp only: never dereferenced or treated as a GC root.
     radio_option: Option<Value>,
+}
+
+impl NodeBinding {
+    fn properties_changed(
+        &self,
+        heap: &Heap,
+        host: Value,
+        version: u64,
+    ) -> Result<bool, HeapError> {
+        if self.projection_dirty || version != self.fields_version {
+            return Ok(true);
+        }
+        for effect in self.properties.effects().into_iter().flatten() {
+            if super::effects::changed(heap, effect)? {
+                return Ok(true);
+            }
+        }
+        match &self.overrides {
+            Some(cache) => cache.changed(heap, host),
+            None => Ok(false),
+        }
+    }
 }
 
 mod projection;
@@ -557,12 +583,50 @@ impl StageBinding {
             page_stacks: Default::default(),
             root: None,
             property_keys: Default::default(),
+            field_entries: Vec::new(),
+            field_charge: heap.budget_usage().reserve(0)?,
             editing_limits: Default::default(),
         })
     }
 
     fn property_key(&mut self, heap: &mut Heap, name: &'static str) -> Result<Value, HeapError> {
         self.property_keys.key(heap, name)
+    }
+    fn node_fields(
+        &mut self,
+        heap: &mut Heap,
+        shape: shape::Shape,
+        args: &[Value],
+    ) -> Result<NodeFields, AdapterError> {
+        let count = args.len().min(shape.field_count());
+        if self.field_entries.capacity() < count {
+            let bytes = size_of::<(Value, Value)>();
+            let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
+            let mut entries = Vec::new();
+            entries
+                .try_reserve_exact(count)
+                .map_err(|_| AdapterError::Allocation)?;
+            charge.resize((entries.capacity() * bytes) as u64)?;
+            self.field_entries = entries;
+            self.field_charge = charge;
+        }
+        self.field_entries.clear();
+        // The call frame keeps references alive until the new host can subscribe.
+        let mut bindings = smallvec::SmallVec::new();
+        for (field, (name, &argument)) in shape.names().zip(args).enumerate() {
+            let value = if let Some(resolved) = heap.resolve_binding(argument)? {
+                bindings.push(field as u32);
+                resolved
+            } else {
+                argument
+            };
+            let key = self.property_key(heap, name)?;
+            self.field_entries.push((key, value));
+        }
+        Ok(NodeFields {
+            table: heap.alloc_ordered_table(&self.field_entries)?,
+            bindings,
+        })
     }
     pub(super) fn set_effect_products(
         &mut self,
@@ -673,17 +737,10 @@ impl StageBinding {
         fn visit(stage: &StageBinding, heap: &Heap, id: NodeId) -> Result<bool, AdapterError> {
             let binding = &stage.handles[&id];
             let value = heap.import_handle(binding.handle)?;
-            if heap.info(heap.host_fields(value)?)?.content_version != binding.fields_version
-                || binding.projection_dirty
-                || binding.image_skin.is_some()
-                || super::effects::changed(heap, binding.effect_source)?
-                || mask_changed(heap, binding.mask_source)?
-                || binding
-                    .overrides
-                    .as_ref()
-                    .map(|c| c.changed(heap, value))
-                    .transpose()?
-                    .unwrap_or(false)
+            let version = heap.info(heap.host_fields(value)?)?.content_version;
+            if binding.image_skin.is_some()
+                || binding.properties_changed(heap, value, version)?
+                || warp::pose_changed(heap, binding.warp_source.as_deref())?
             {
                 return Ok(false);
             }
@@ -706,14 +763,13 @@ impl StageBinding {
 
     pub fn dispatch(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         owner: RootOwner,
         symbol: &str,
         args: &[Value],
         read_limit: usize,
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
-        let heap = vm.heap_mut();
         if symbol == "reel::stage::replace" {
             let node = args[0];
             let id = self.id(heap, node)?;
@@ -734,77 +790,45 @@ impl StageBinding {
         }
 
         if symbol == "reel::scrollbar" {
-            return self.create_scrollbar(vm, owner, args, read_limit, origin);
+            return self.create_scrollbar(heap, owner, args, read_limit, origin);
         }
 
-        self.create(
-            vm,
-            (
-                symbol,
-                registry::node_type(symbol).expect("node constructor type"),
-            ),
-            args,
-            read_limit,
-            origin,
-        )
+        let node = registry::node_constructor(symbol).expect("registered stage constructor");
+        self.create(heap, (node.shape, node.type_name), args, read_limit, origin)
     }
 
     pub(super) fn create(
         &mut self,
-        vm: &mut Vm,
-        (symbol, type_name): (&str, &str),
-        args: &[Value],
+        heap: &mut Heap,
+        (shape, type_name): (shape::Shape, &str),
+        raw_args: &[Value],
         read_limit: usize,
-        origin: Option<String>,
+        appearance_origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
-        let heap = vm.heap_mut();
-        let raw_args = args;
-        // Resolve values before creating the node. Keep the original references
-        // for binding, and copy the arguments only when resolution changes one.
-        let mut resolved = Cow::Borrowed(raw_args);
-        for (index, &argument) in raw_args.iter().enumerate() {
-            let value = heap.property_argument(argument)?;
-            if !value.same_bits(argument) {
-                resolved.to_mut()[index] = value;
-            }
-        }
-        let args = resolved.as_ref();
-        let prefix = registry::node_prefix(symbol);
-        let field_count = prefix.len() + NodeProperty::PROPERTIES.len();
-        let fields = {
-            let count = args.len().min(field_count);
-            let bytes = size_of::<(Value, Value)>();
-            let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
-            let mut entries = Vec::new();
-            entries
-                .try_reserve_exact(count)
-                .map_err(|_| AdapterError::Allocation)?;
-            charge.resize((entries.capacity() * bytes) as u64)?;
-            let names = prefix.iter().copied().chain(
-                NodeProperty::PROPERTIES
-                    .iter()
-                    .map(|property| property.name),
-            );
-            for (name, &argument) in names.zip(args) {
-                entries.push((self.property_key(heap, name)?, argument));
-            }
-            heap.alloc_ordered_table(&entries)?
-        };
-        let shape = shape::Shape::from_symbol(symbol);
-        let appearance_origin = origin.as_deref().map(Arc::from);
+        let field_count = shape.field_count();
+        let NodeFields {
+            table: fields,
+            bindings,
+        } = self.node_fields(heap, shape, raw_args)?;
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
             ((kind, None), Some(declaration))
         } else {
             (
-                shape.project(heap, fields, origin, read_limit, &self.projection_pool)?,
+                shape.project(
+                    heap,
+                    fields,
+                    appearance_origin.clone(),
+                    read_limit,
+                    &self.projection_pool,
+                )?,
                 None,
             )
         };
-        let mut props = read_props(
+        let (mut props, properties) = read_props(
             heap,
             fields,
-            prefix.len(),
+            shape.prefix(),
             Value::NULL,
             read_limit,
             property_values::PropertyContext {
@@ -817,13 +841,11 @@ impl StageBinding {
         let image_skin = image_skin::binding(heap, shape, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
-        let mask_source = mask_handle(heap, fields, prefix.len(), Value::NULL)?;
-        let effect_source = effect_stamp(heap, fields, prefix.len(), Value::NULL)?;
         let mut children = Vec::new();
         let references = heap.alloc_array(&[])?;
         let slider_art = if let NodeKind::Slider { art, .. } = &kind {
             for field in [controls::SliderField::Track, controls::SliderField::Thumb] {
-                let part = args[field.index()];
+                let part = self.field_entries[field.index()].1;
                 if part.tag() != ValueTag::Null {
                     children.push(self.id(heap, part)?);
                 }
@@ -837,48 +859,38 @@ impl StageBinding {
         } else {
             None
         };
-        if matches!(
-            kind,
-            NodeKind::Camera(_)
-                | NodeKind::CameraPlane { .. }
-                | NodeKind::Row(_)
-                | NodeKind::Column(_)
-                | NodeKind::Grid(_)
-                | NodeKind::Scroll { .. }
-                | NodeKind::Popup(_)
-                | NodeKind::Stack
-                | NodeKind::Cursor
-                | NodeKind::Button { .. }
-                | NodeKind::Slider { .. }
-                | NodeKind::ProgressBar { .. }
-                | NodeKind::Toggle { .. }
-                | NodeKind::Radio { .. }
-                | NodeKind::Input { .. }
-        ) {
-            let input = args[args.len() - 1];
-            if input.tag() != ValueTag::Null {
-                for index in 0..heap.sequence_len(input)? {
-                    let child = heap.sequence_get(input, index)?;
-                    children.push(self.id(heap, child)?);
-                }
-            }
-            if !children.is_empty() {
-                children = self.scene.composition_roots(&children)?;
-            }
-            if let Some(art) = slider_art
-                && [art.track, art.thumb]
-                    .into_iter()
-                    .flatten()
-                    .any(|part| !children.contains(&part))
-            {
-                return Err(AdapterError::Input(
-                    "slider art must be a direct child of the slider",
-                ));
-            }
-            for &child in &children {
-                heap.array_push(references, self.value(heap, child)?)?;
+        // Constructors put the optional children argument after all fields.
+        // Internal constructors can omit it when they build their own children.
+        let input = match raw_args.get(field_count) {
+            Some(&argument) => heap.property_argument(argument)?,
+            None => Value::NULL,
+        };
+        if input.tag() != ValueTag::Null {
+            let count = heap.sequence_len(input)?;
+            children.reserve(count as usize);
+            for index in 0..count {
+                children.push(self.id(heap, heap.sequence_get(input, index)?)?);
             }
         }
+        if !children.is_empty() {
+            children = self.scene.composition_roots(&children)?;
+        }
+        if let Some(art) = slider_art
+            && [art.track, art.thumb]
+                .into_iter()
+                .flatten()
+                .any(|part| !children.contains(&part))
+        {
+            return Err(AdapterError::Input(
+                "slider art must be a direct child of the slider",
+            ));
+        }
+        for &child in &children {
+            heap.array_push(references, self.value(heap, child)?)?;
+        }
+        let first = self.field_entries[0].1;
+        let text_listening =
+            shape == shape::Shape::Text && self.field_entries[1].1.tag() != ValueTag::Null;
         let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
         self.initialize_node_properties(
             heap,
@@ -889,16 +901,8 @@ impl StageBinding {
             props.enabled,
         )?;
 
-        for (field, &argument) in raw_args.iter().take(field_count).enumerate() {
-            if heap.is_property_ref(argument) {
-                heap.bind_host_property(
-                    PropertyId {
-                        host: value,
-                        field: field as u32,
-                    },
-                    argument,
-                )?;
-            }
+        for field in bindings {
+            heap.bind_host_property(PropertyId { host: value, field }, raw_args[field as usize])?;
         }
         let input = if let Some(declaration) = input_declaration {
             Some(input::initialize(heap, value, fields, declaration)?)
@@ -923,12 +927,7 @@ impl StageBinding {
                 shape,
                 handle: heap.handle(value)?,
                 interaction_offset: field_count as u32,
-                interaction_listening: interaction::listening(
-                    heap,
-                    fields,
-                    field_count as u32,
-                    Value::NULL,
-                )?,
+                properties,
                 fields_version: heap.info(fields)?.content_version,
                 projection_dirty: false,
                 overrides: None,
@@ -936,23 +935,21 @@ impl StageBinding {
                 text_history: None,
                 text_source: if image_skin.is_none()
                     && matches!(
-                        symbol,
-                        "reel::text"
-                            | "reel::text_input"
-                            | "reel::text_area"
-                            | "reel::image"
-                            | "reel::video"
+                        shape,
+                        shape::Shape::Text
+                            | shape::Shape::TextInput
+                            | shape::Shape::TextArea
+                            | shape::Shape::Image
+                            | shape::Shape::Video
                     ) {
-                    Some(heap.handle(args[0])?)
+                    Some(heap.handle(first)?)
                 } else {
                     None
                 },
                 image_skin,
                 warp_source,
-                text_listening: symbol == "reel::text" && args[1].tag() != ValueTag::Null,
-                mask_source,
-                effect_source,
-                radio_option: (symbol == "reel::radio").then_some(args[0]),
+                text_listening,
+                radio_option: (shape == shape::Shape::Radio).then_some(first),
             },
         );
         Ok(value)
@@ -1207,7 +1204,7 @@ impl StageBinding {
         let mut pending: Vec<_> = self.scene.root().into_iter().collect();
         while let Some(id) = pending.pop() {
             let node = self.scene.node(id).unwrap();
-            if self.handles[&id].interaction_listening
+            if self.handles[&id].properties.interaction_listening
                 || match &node.kind {
                     NodeKind::Text(_) => self.handles[&id].text_listening,
                     NodeKind::Slider { .. }
@@ -1275,15 +1272,15 @@ pub(super) use tree::{add, clear, move_child, remove};
 pub(super) mod property_values;
 mod text_fades;
 pub(super) use property_values::{
-    boolean, button_kind, color, effect_stamp, mask_changed, mask_handle, mask_offset, nonnegative,
-    number, positive, read_alpha_layout, read_corner_colors, read_fit, read_image_adjustment,
-    read_image_repeat, read_sampling, read_slice, read_source, read_source_rect, read_text,
-    validate_background, validate_blend, validate_byte_index, validate_callback, validate_color,
-    validate_dimension, validate_effect_resolution_scale, validate_font_weight,
-    validate_image_property, validate_invert, validate_layout_property, validate_mask,
-    validate_mask_offset, validate_mask_progress, validate_nonnegative, validate_number,
-    validate_opacity, validate_optional_number, validate_reveal, validate_stretch,
-    validate_text_align, validate_text_fit, validate_text_props, validate_text_spacing,
-    validate_writing_mode, validation, writing_mode,
+    boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_alpha_layout,
+    read_corner_colors, read_fit, read_image_adjustment, read_image_repeat, read_sampling,
+    read_slice, read_source, read_source_rect, read_text, validate_background, validate_blend,
+    validate_byte_index, validate_callback, validate_color, validate_dimension,
+    validate_effect_resolution_scale, validate_font_weight, validate_image_property,
+    validate_invert, validate_layout_property, validate_mask, validate_mask_offset,
+    validate_mask_progress, validate_nonnegative, validate_number, validate_opacity,
+    validate_optional_number, validate_reveal, validate_stretch, validate_text_align,
+    validate_text_fit, validate_text_props, validate_text_spacing, validate_writing_mode,
+    validation, writing_mode,
 };
 use property_values::{read_props, validate_label};

@@ -571,6 +571,7 @@ fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
 #[test]
 fn staged_history_can_be_discarded_without_spending_identity() {
     let mut s = session();
+    s.set_skip_reading(true, false, false);
     let owner = s.root_owner();
     let line = DialogueLineInput {
         history: Default::default(),
@@ -579,15 +580,27 @@ fn staged_history_can_be_discarded_without_spending_identity() {
         content_id: "source:1",
         text: ("hello").into(),
     };
-    let staged =
-        publication::Publication::stage(&mut s, |s| s.begin_say(owner, &[line], "en", true))
-            .unwrap();
+    let staged = s.prepare_say(owner, &[line], "en", true).unwrap();
     let id = staged.id();
     assert!(s.view().interaction.is_none());
     assert!(s.view().history.is_empty());
     assert_eq!(s.storage_usage().retained_history_text_bytes, 0);
-    drop(staged); // same rollback path as failed VM Pending acceptance
-    assert_eq!(s.begin_say(owner, &[line], "en", true).unwrap(), id);
+    drop(staged);
+    assert!(s.reading().skipping());
+    assert_eq!(s.begin_open_say(owner, &[line], "en", true).unwrap(), id);
+    assert!(!s.reading().skipping());
+
+    s.set_skip_reading(true, true, false);
+    let options = [ChoiceInput {
+        key: "go",
+        label: "Go",
+    }];
+    let choice = s.prepare_choice(owner, &options).unwrap();
+    assert_eq!(s.open_dialogue(id).unwrap().text(), "hello");
+    assert!(s.reading().skipping());
+    choice.commit(&mut s);
+    assert!(!s.reading().skipping());
+    assert!(s.open_dialogue(id).is_err());
 }
 
 #[test]
@@ -597,8 +610,9 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         panic!("native ticket")
     };
     let owner = s.root_owner();
-    let staged = publication::Publication::stage(&mut s, |s| {
-        s.begin_say(
+    s.set_skip_reading(true, false, false);
+    let staged = s
+        .prepare_say(
             owner,
             &[DialogueLineInput {
                 history: Default::default(),
@@ -610,8 +624,7 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
             "en",
             true,
         )
-    })
-    .unwrap();
+        .unwrap();
     let key = vm.vm.heap_mut().alloc_string("key").unwrap();
     let root = vm
         .vm
@@ -637,6 +650,7 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         .is_err()
     );
     assert!(vm.pending.is_none());
+    assert!(s.reading().skipping());
     assert!(s.view().interaction.is_none());
     assert!(s.view().history.is_empty());
     assert_eq!(s.next_interaction, Some(1));

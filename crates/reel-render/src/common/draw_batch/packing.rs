@@ -1,6 +1,8 @@
 //! Pack retained segments directly into the consumer's upload storage.
 use super::Segment;
-use crate::common::{geometry::Capacity, indices::Format, mesh::Vertex};
+use crate::common::indices::Format;
+#[cfg(any(feature = "gxm", test))]
+use crate::common::{geometry::Capacity, mesh::Vertex};
 
 pub(crate) struct View<'a> {
     segments: &'a [Segment],
@@ -17,6 +19,7 @@ impl<'a> View<'a> {
         }
     }
 
+    #[cfg(any(feature = "gxm", test))]
     pub fn capacity(&self) -> Capacity {
         let vertices = self.segments.iter().map(|s| s.key.vertices).sum::<usize>();
         let indices = self.segments.iter().map(|s| s.key.indices).sum::<usize>();
@@ -32,10 +35,6 @@ impl<'a> View<'a> {
             Format::U16 => 2,
             Format::U32 => 4,
         }
-    }
-    #[cfg(feature = "wgpu")]
-    pub fn index_bytes(&self) -> usize {
-        self.segments.iter().map(|s| s.key.indices).sum::<usize>() * self.width()
     }
 
     #[cfg(any(feature = "wgpu", test))]

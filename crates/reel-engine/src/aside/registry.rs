@@ -6,9 +6,7 @@ use aside_vm::bytecode::{self as bc, BuiltinType, Effects};
 pub(super) const IMAGE_PREFIX: &[&str] = super::stage::appearance::ImageField::NAMES;
 
 mod nodes;
-pub(super) use nodes::{
-    is_node_constructor, node_constructors, node_prefix, node_properties, node_type,
-};
+pub(super) use nodes::{NODE_CONSTRUCTORS, NodeConstructor, is_node_constructor, node_constructor};
 
 pub(super) fn contracts() -> Vec<NativeContract> {
     let mut contracts: Vec<_> = [
@@ -910,12 +908,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 .map(|p| parameter(p.name, Some(bc::Const::Null))),
         );
     }
-    // Preserve the pre-warp positional argument for the start values.
-    let from_index = tween
-        .iter()
-        .position(|field| field.name == "warp_weight")
-        .expect("image animation fields are registered");
-    tween.insert(from_index, parameter("from", Some(bc::Const::Null)));
+    tween.push(parameter("from", Some(bc::Const::Null)));
     for (name, parameters, waits) in [
         ("tween", tween, false),
         (
@@ -1176,7 +1169,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             rest: None,
             symbol: format!("reel::{name}"),
             abi_version: match name {
-                "tween" => 3,
+                "tween" => 4,
                 "stage::transition" => 2,
                 _ => 1,
             },

@@ -1,7 +1,6 @@
 //! Instance streams use the ordinary bounded pool and completion/remap lifecycle.
 use super::*;
 use crate::common::quad_instances::{Batch, INDICES, Template};
-use reel_core::budget::BudgetCategory;
 use wgpu::util::DeviceExt;
 
 impl Cache {
@@ -32,43 +31,19 @@ impl Cache {
                 .fetch_add(requested.vertices, Ordering::Relaxed);
             return Ok((storage, ticket));
         }
-        let stage_bytes = requested.vertices.div_ceil(wgpu::MAP_ALIGNMENT) * wgpu::MAP_ALIGNMENT;
-        let state_bytes = (2 * size_of::<usize>() + size_of::<AtomicU8>())
-            .div_ceil(align_of::<usize>())
-            * align_of::<usize>();
+        let stage_bytes = requested.vertices.next_multiple_of(wgpu::MAP_ALIGNMENT);
         let metadata = (size_of::<Allocation<Buffers>>() + size_of::<wgpu::Buffer>()) as u64;
         let limit = gpu.limits.transient_bytes;
-        let reusable = policy.reuse
-            && requested.bytes() + metadata + stage_bytes + state_bytes as u64
-                <= limit.saturating_sub(local.transient.usage().bytes);
-        let bytes = requested.bytes()
-            + metadata
-            + if reusable {
-                stage_bytes + state_bytes as u64
-            } else {
-                0
-            };
-        let local_ticket = local
-            .transient
-            .reserve(bytes)
-            .map_err(|_| GpuError::Budget {
-                domain: "geometry",
-                category: Some(BudgetCategory::Temporary),
-                requested: bytes,
-                available: limit.saturating_sub(local.transient.usage().bytes),
-            })?;
-        if bytes > limit.saturating_sub(budgets.transient.usage().bytes) {
-            pool.clear();
-        }
-        let ticket = budgets
-            .transient
-            .reserve(bytes)
-            .map_err(|_| GpuError::Pressure {
-                domain: "geometry",
-                category: Some(BudgetCategory::Temporary),
-                requested: bytes,
-                available: limit.saturating_sub(budgets.transient.usage().bytes),
-            })?;
+        let immutable_bytes = requested.bytes() + metadata;
+        let reusable_bytes = immutable_bytes + stage_bytes + Staging::STATE_BYTES;
+        let reusable = policy.reuse && reusable_bytes <= local.transient.available_bytes();
+        let bytes = if reusable {
+            reusable_bytes
+        } else {
+            immutable_bytes
+        };
+        let (ticket, local_ticket) = reserve_storage(&mut pool, budgets, local, bytes, limit)?;
+        drop(pool);
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::BufferCreate);
         let create = |label, contents, usage| {
             gpu.device
@@ -99,14 +74,7 @@ impl Cache {
             bytemuck::cast_slice(&INDICES),
             wgpu::BufferUsages::INDEX,
         );
-        let staging = reusable.then(|| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("reel instance upload"),
-                size: stage_bytes,
-                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: true,
-            })
-        });
+        let staging = reusable.then(|| Staging::new(gpu, stage_bytes, "reel instance upload"));
         gpu.check()?;
         reel_core::profile::geometry_upload(requested.bytes());
         #[cfg(test)]
@@ -132,7 +100,6 @@ impl Cache {
                     indices,
                     instances: Some(instances),
                     staging,
-                    mapping: reusable.then(|| Arc::new(AtomicU8::new(MAPPED))),
                     layout: None,
                 },
             }),
@@ -154,6 +121,7 @@ impl Buffers {
         let instance_bytes = size_of_val(batch.instances.as_slice()) as u64;
         {
             let mut mapped = staging
+                .buffer
                 .slice(..)
                 .get_mapped_range_mut()
                 .map_err(|e| GpuError::Device(e.to_string()))?;
@@ -164,16 +132,16 @@ impl Buffers {
                 .slice(template_bytes as usize..(template_bytes + instance_bytes) as usize)
                 .copy_from_slice(bytemuck::cast_slice(&batch.instances));
         }
-        staging.unmap();
-        encoder.copy_buffer_to_buffer(staging, 0, &self.vertices, 0, template_bytes);
+        staging.buffer.unmap();
+        encoder.copy_buffer_to_buffer(&staging.buffer, 0, &self.vertices, 0, template_bytes);
         encoder.copy_buffer_to_buffer(
-            staging,
+            &staging.buffer,
             template_bytes,
             self.instances.as_deref().unwrap(),
             0,
             instance_bytes,
         );
-        self.remap(encoder, staging);
+        staging.remap(encoder);
         reel_core::profile::geometry_upload(template_bytes + instance_bytes);
         Ok(())
     }

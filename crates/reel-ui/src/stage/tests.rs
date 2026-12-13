@@ -137,7 +137,7 @@ fn restored_nodes_rebuild_sorted_component_roots_through_normal_adoption() {
 }
 
 #[test]
-fn reparent_preserves_descendants_and_prepares_only_direct_child_lists() {
+fn reparent_prepares_indices_without_traversing_descendants() {
     for descendant_count in [0, 4096] {
         let mut stage = Stage::default();
         let descendants: Vec<_> = (0..descendant_count)
@@ -151,9 +151,9 @@ fn reparent_preserves_descendants_and_prepares_only_direct_child_lists() {
         let started = std::time::Instant::now();
         for destination in [last, first].into_iter().cycle().take(2000) {
             stage
-                .reparent_with(child, destination, None, |_, previous, next| {
-                    assert_eq!(previous.unwrap().len(), 0);
-                    assert_eq!(next, [child]);
+                .reparent_with(child, destination, None, |previous, from, to| {
+                    assert_eq!(previous, if destination == first { last } else { first });
+                    assert_eq!((from, to), (0, 0));
                     Ok::<_, StageError>(())
                 })
                 .unwrap();

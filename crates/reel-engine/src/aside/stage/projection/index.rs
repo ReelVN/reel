@@ -1,14 +1,17 @@
-//! Weak heap dependencies of the currently mounted stage projection.
+//! Weak dependencies and reusable work queues for the mounted stage.
 use super::super::*;
+use super::Update;
 use aside_vm::{ChangeCursor, HeapReservation};
 
 pub(in crate::aside::stage) struct Index {
     cursor: Option<ChangeCursor>,
     topology: u64,
     dependencies: Vec<(u64, NodeId)>,
-    changed: Vec<u64>,
+    changed: Vec<usize>,
     changed_charge: HeapReservation,
-    pub pending: Vec<NodeId>,
+    pub(super) pending: Vec<NodeId>,
+    pub(super) updates: Vec<Update>,
+    update_charge: HeapReservation,
     virtuals: Vec<NodeId>,
     dependency_charge: HeapReservation,
     pending_charge: HeapReservation,
@@ -24,6 +27,8 @@ impl Index {
             changed: Vec::new(),
             changed_charge: heap.budget_usage().reserve(0)?,
             pending: Vec::new(),
+            updates: Vec::new(),
+            update_charge: heap.budget_usage().reserve(0)?,
             virtuals: Vec::new(),
             dependency_charge: heap.budget_usage().reserve(0)?,
             pending_charge: heap.budget_usage().reserve(0)?,
@@ -31,6 +36,27 @@ impl Index {
             invalid: true,
         })
     }
+    pub(super) fn push_node(&mut self, heap: &Heap, id: NodeId) -> Result<(), AdapterError> {
+        reserve(heap, &mut self.pending, &mut self.pending_charge)?;
+        self.pending.push(id);
+        Ok(())
+    }
+
+    pub(super) fn queue_update(
+        &mut self,
+        heap: &Heap,
+        first: &mut Option<Update>,
+        update: Update,
+    ) -> Result<(), AdapterError> {
+        if first.is_none() {
+            *first = Some(update);
+        } else {
+            reserve(heap, &mut self.updates, &mut self.update_charge)?;
+            self.updates.push(update);
+        }
+        Ok(())
+    }
+
     /// Return false when topology, session or bounded history requires a rebuild.
     pub fn collect(&mut self, heap: &Heap, stage: &Stage) -> Result<bool, AdapterError> {
         self.pending.clear();
@@ -44,52 +70,50 @@ impl Index {
         // effect or override. Visit each dependency range only once per batch.
         self.changed.clear();
         for handle in changes {
-            if self
-                .dependencies
-                .binary_search_by_key(&handle.key, |(key, _)| *key)
-                .is_err()
-            {
-                continue;
+            if let Some(start) = self.dependency_start(handle.key) {
+                reserve(heap, &mut self.changed, &mut self.changed_charge)?;
+                self.changed.push(start);
             }
-            reserve(heap, &mut self.changed, &mut self.changed_charge)?;
-            self.changed.push(handle.key);
         }
         self.changed.sort_unstable();
         self.changed.dedup();
-        for &changed in &self.changed {
-            let start = self.dependencies.partition_point(|(key, _)| *key < changed);
-            for &(key, id) in &self.dependencies[start..] {
-                if key != changed {
-                    break;
-                }
-                if let Err(at) = self.pending.binary_search(&id) {
-                    reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-                    self.pending.insert(at, id);
-                }
-            }
+        for &start in &self.changed {
+            let key = self.dependencies[start].0;
+            let dependents = self.dependencies[start..]
+                .iter()
+                .take_while(|(source, _)| *source == key)
+                .map(|&(_, id)| id);
+            merge_pending(
+                heap,
+                &mut self.pending,
+                &mut self.pending_charge,
+                dependents,
+            )?;
         }
         if !self.pending.is_empty() {
-            for &id in &self.virtuals {
-                if let Err(at) = self.pending.binary_search(&id) {
-                    reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-                    self.pending.insert(at, id);
-                }
-            }
+            merge_pending(
+                heap,
+                &mut self.pending,
+                &mut self.pending_charge,
+                self.virtuals.iter().copied(),
+            )?;
         }
-        // Keep the pending allocation bounded by unique nodes while different
-        // changed sources can share every dependent node.
         Ok(true)
     }
+
+    fn dependency_start(&self, key: u64) -> Option<usize> {
+        let start = self
+            .dependencies
+            .partition_point(|(source, _)| *source < key);
+        (self.dependencies.get(start)?.0 == key).then_some(start)
+    }
+
     pub fn is_current(&self, heap: &Heap, stage: &Stage) -> Option<bool> {
         if self.invalid || self.topology != stage.topology_revision() {
             return None;
         }
         let mut changes = heap.changes_since(self.cursor?)?;
-        Some(!changes.any(|handle| {
-            self.dependencies
-                .binary_search_by_key(&handle.key, |(key, _)| *key)
-                .is_ok()
-        }))
+        Some(!changes.any(|handle| self.dependency_start(handle.key).is_some()))
     }
     pub fn accept(&mut self, heap: &Heap) {
         self.cursor = Some(heap.change_cursor());
@@ -112,8 +136,7 @@ impl Index {
         self.virtuals.clear();
         self.pending.clear();
         if let Some(root) = scene.root() {
-            reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-            self.pending.push(root);
+            self.push_node(heap, root)?;
         }
         let mut next = 0;
         while next < self.pending.len() {
@@ -121,8 +144,7 @@ impl Index {
             next += 1;
             let node = scene.node(id).unwrap();
             for &child in &node.children {
-                reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-                self.pending.push(child);
+                self.push_node(heap, child)?;
             }
             if matches!(node.kind, NodeKind::VirtualList(_)) {
                 reserve(heap, &mut self.virtuals, &mut self.virtual_charge)?;
@@ -130,12 +152,13 @@ impl Index {
             }
             let binding = &handles[&id];
             let host = heap.import_handle(binding.handle)?;
-            self.watch(heap, heap.host_fields(host)?, id)?;
+            let fields = heap.host_fields(host)?;
+            self.watch(heap, fields, id)?;
             if let Some(pose) = warp::pose(binding.warp_source.as_deref()) {
                 self.watch(heap, heap.import_handle(pose)?, id)?;
             }
             if binding.shape == shape::Shape::ScrollBar {
-                let target = scrollbar::target(heap, heap.host_fields(host)?)?;
+                let target = scrollbar::target(heap, fields)?;
                 if let Ok(fields) = heap.host_fields(target) {
                     self.watch(heap, target, id)?;
                     self.watch(heap, fields, id)?;
@@ -148,14 +171,9 @@ impl Index {
                     self.watch(heap, fields, id)?;
                 }
             }
-            for (handle, _) in [binding.mask_source, binding.effect_source]
-                .into_iter()
-                .flatten()
-            {
+            for handle in binding.properties.effect_handles().into_iter().flatten() {
                 let value = heap.import_handle(handle)?;
-                if crate::aside::effects::is_effect(heap, value) {
-                    self.watch(heap, heap.host_fields(value)?, id)?;
-                }
+                self.watch(heap, heap.host_fields(value)?, id)?;
             }
             if binding.overrides.is_some() {
                 overrides::visit_dependencies(heap, host, |heap, fields| {
@@ -165,10 +183,16 @@ impl Index {
         }
         self.dependencies.sort_unstable();
         self.dependencies.dedup();
+        self.virtuals.sort_unstable();
         self.changed.clear();
         if !self.dependencies.is_empty() {
             // Admit the first change batch with the mounted projection, before input.
             reserve(heap, &mut self.changed, &mut self.changed_charge)?;
+        }
+        // A large scene must not pin its entire update buffer after replacement.
+        if self.updates.capacity() / 2 >= self.pending.len() && self.updates.capacity() != 0 {
+            self.updates = Vec::new();
+            self.update_charge.resize(0)?;
         }
         self.pending.clear();
         self.topology = scene.topology_revision();
@@ -176,6 +200,28 @@ impl Index {
         self.invalid = false;
         Ok(())
     }
+}
+
+// Each input range is sorted and unique. Shared sources often update the same
+// nodes in order. Skip matching runs and only reserve storage for new nodes.
+fn merge_pending(
+    heap: &Heap,
+    pending: &mut Vec<NodeId>,
+    charge: &mut HeapReservation,
+    nodes: impl Iterator<Item = NodeId>,
+) -> Result<(), AdapterError> {
+    let mut at = 0;
+    for id in nodes {
+        if pending.get(at).is_some_and(|&current| current < id) {
+            at += pending[at..].partition_point(|&current| current < id);
+        }
+        if pending.get(at) != Some(&id) {
+            reserve(heap, pending, charge)?;
+            pending.insert(at, id);
+        }
+        at += 1;
+    }
+    Ok(())
 }
 
 fn reserve<T>(
@@ -207,6 +253,23 @@ fn reserve<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partially_shared_ranges_insert_before_between_and_after_pending_nodes() {
+        let heap = Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
+        let mut pending = Vec::new();
+        let mut charge = heap.budget_usage().reserve(0).unwrap();
+        for ids in [&[2, 4, 5, 8][..], &[1, 2, 3, 5, 7, 9], &[1, 6, 8]] {
+            merge_pending(
+                &heap,
+                &mut pending,
+                &mut charge,
+                ids.iter().copied().map(NodeId),
+            )
+            .unwrap();
+        }
+        assert!(pending.into_iter().eq((1..=9).map(NodeId)));
+    }
 
     #[test]
     fn overlapping_sources_keep_pending_storage_bounded_by_unique_nodes() {

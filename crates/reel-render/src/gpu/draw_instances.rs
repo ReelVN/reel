@@ -166,15 +166,8 @@ impl Context<'_> {
             pending.state.bounded,
             pending.state.opaque,
         )?;
-        self.transient(
-            (size_of::<wgpu::BindGroup>()
-                + if pending.state.appearance.is_some() {
-                    size_of::<crate::common::gradient::Uniform>()
-                } else {
-                    0
-                }) as u64,
-        )?;
-        let group = self.paint_group(&pending.state);
+        self.transient(pending.state.binding_bytes())?;
+        let group = pending.state.brush(self.gpu, &self.pipelines);
         let (storage, local) = self.geometry_cache.upload_instances(
             self.gpu,
             self.budgets,
@@ -211,7 +204,7 @@ impl Context<'_> {
         );
         pass.set_pipeline(&pipeline);
         pending.state.scissor.apply(&mut pass);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group.as_ref(), &[]);
         pass.set_vertex_buffer(0, storage.vertices.slice(..));
         pass.set_vertex_buffer(1, storage.instances.as_ref().unwrap().slice(..));
         pass.set_index_buffer(storage.indices.slice(..), wgpu::IndexFormat::Uint16);

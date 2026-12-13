@@ -15,18 +15,20 @@ pub struct SiteLayout {
     pub capacity_bytes: usize,
 }
 struct Op {
-    pc: usize,
-    end: usize,
+    pc: Pc,
+    end: Pc,
     instruction: bc::Instruction,
-    next: [usize; 2],
-    next_count: usize,
-    incoming: Option<(usize, usize)>,
-    block_entry: usize,
+    next: [u32; 2],
+    next_count: u8,
+    incoming: Option<(Pc, Pc)>,
+    block_entry: Pc,
     known_callee: Option<FunctionId>,
 }
 impl Op {
-    fn successors(&self) -> &[usize] {
-        &self.next[..self.next_count]
+    fn successors(&self) -> impl ExactSizeIterator<Item = usize> + Clone {
+        self.next[..self.next_count as usize]
+            .iter()
+            .map(|&to| to as usize)
     }
 }
 
@@ -37,8 +39,7 @@ pub struct FlowAnalysis<'a> {
     ops: Vec<Op>,
     live: Matrix,
     reachable: Vec<bool>,
-    initialized: Matrix,
-    cells: Matrix,
+    bindings: Matrix,
     /// Work and temporary storage charged once for this function.
     pub work_units: u64,
     pub capacity_bytes: usize,
@@ -55,7 +56,7 @@ pub fn analyze_site(
     host_types: &[crate::HostTypeSupport],
     limits: ResumeLimits,
 ) -> Result<SiteLayout, ResumeError> {
-    let mut budget = Budget::new(limits);
+    let mut budget = Verification::new(limits);
     let flow = prepare_flow(program, function, &mut budget).map_err(|e| e.at(function, call))?;
     let mut site = flow.site_in(prepare, call, host_types, &mut budget)?;
     site.work_units = budget.work;
@@ -65,7 +66,7 @@ pub fn analyze_site(
 pub(crate) fn prepare_flow<'a>(
     program: &'a bc::VerifiedProgram,
     function: FunctionId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FlowAnalysis<'a>, ResumeError> {
     let (start_work, start_bytes) = (b.work, b.bytes);
     let f = program
@@ -87,35 +88,32 @@ pub(crate) fn prepare_flow<'a>(
         b.work(1)?;
         let (range, instruction) = item.map_err(|e| ResumeError::new(e.to_string()))?;
         ops.push(Op {
-            pc: range.start,
-            end: range.end,
+            pc: Pc(range.start as u32),
+            end: Pc(range.end as u32),
             instruction,
             next: [0; 2],
             next_count: 0,
             incoming: None,
-            block_entry: 0,
+            block_entry: Pc(0),
             known_callee: None,
         });
     }
-    let mut starts = Vec::new();
-    reserve(&mut starts, ops.len())?;
-    starts.extend(ops.iter().map(|op| op.pc));
+    let search_work = u64::from(ops.len().max(1).ilog2()) + 1;
     // A lowered for loop leaves through an iterator-only finally. Modeling
     // Leave as an edge to its destination is valid for lexical binding facts
     // once that cleanup has finished. Arbitrary catch/finally can write bindings.
     for (id, region) in f.regions.iter().enumerate() {
-        b.work(u64::from(starts.len().max(1).ilog2()) + 1)?;
+        b.work(search_work)?;
         let cleanup = region.finally.filter(|_| region.catch.is_none());
         let valid = cleanup.is_some_and(|range| {
-            starts
-                .binary_search(&range.start.index())
+            ops.binary_search_by_key(&range.start, |op| op.pc)
                 .ok()
                 .is_some_and(|index| {
                     matches!(ops.get(index..index + 2), Some([close, finish])
                     if close.instruction.opcode == bc::Opcode::IterClose as u16
                     && finish.instruction.opcode == bc::Opcode::EndFinally as u16
                     && finish.instruction.operands[0] as usize == id
-                    && finish.end == range.end.index())
+                    && finish.end == range.end)
                 })
         });
         if !valid {
@@ -124,8 +122,9 @@ pub(crate) fn prepare_flow<'a>(
             ));
         }
     }
+    b.work(ops.len() as u64)?;
     for i in 0..ops.len() {
-        b.work(1 + 2 * u64::from(ops.len().checked_ilog2().unwrap_or(0) + 1))?;
+        let pc = ops[i].pc;
         let instruction = ops[i].instruction;
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         let mut targets = [0; 2];
@@ -135,15 +134,17 @@ pub(crate) fn prepare_flow<'a>(
                 1
             }
             bc::Flow::Jump | bc::Flow::Leave => {
-                targets[0] = starts
-                    .binary_search(&(instruction.operands[0] as usize))
+                b.work(search_work)?;
+                targets[0] = ops
+                    .binary_search_by_key(&Pc(instruction.operands[0]), |op| op.pc)
                     .map_err(|_| ResumeError::new("resume control-flow target"))?;
                 1
             }
             bc::Flow::Branch => {
+                b.work(2 * search_work)?;
                 for (target, slot) in targets.iter_mut().zip([1, 2]) {
-                    *target = starts
-                        .binary_search(&(instruction.operands[slot] as usize))
+                    *target = ops
+                        .binary_search_by_key(&Pc(instruction.operands[slot]), |op| op.pc)
                         .map_err(|_| ResumeError::new("resume branch target"))?;
                 }
                 2
@@ -151,29 +152,26 @@ pub(crate) fn prepare_flow<'a>(
             _ => 0,
         };
         for &to in &targets[..next_count] {
-            let (low, high) = ops[to].incoming.unwrap_or((i, i));
-            ops[to].incoming = Some((low.min(i), high.max(i)));
+            let (low, high) = ops[to].incoming.unwrap_or((pc, pc));
+            ops[to].incoming = Some((low.min(pc), high.max(pc)));
             if spec.flow != bc::Flow::Next {
                 ops[to].block_entry = ops[to].pc;
             }
         }
-        ops[i].next = targets;
-        ops[i].next_count = next_count;
-    }
-    b.work(ops.len() as u64)?;
-    let mut entry = 0;
-    for op in &mut ops {
-        entry = entry.max(op.block_entry);
-        op.block_entry = entry;
+        ops[i].next = targets.map(|target| target as u32);
+        ops[i].next_count = next_count as u8;
     }
     let register_words = registers.div_ceil(usize::BITS as usize);
-    let mut uses = Matrix::new(ops.len(), register_words)?;
-    let mut defs = Matrix::new(ops.len(), register_words)?;
+    let binding_words = count.div_ceil(usize::BITS as usize);
+    let mut access = Matrix::new(ops.len(), 2 * register_words.max(binding_words))?;
     // Known targets belong to one straight-line block. Other targets use the
     // existing backward proof with the active host registrations.
     let mut callees = filled(registers, None::<FunctionId>)?;
     let mut new_block = true;
+    let mut entry = Pc(0);
     for (i, op) in ops.iter_mut().enumerate() {
+        entry = entry.max(op.block_entry);
+        op.block_entry = entry;
         let spec = bc::instruction_spec(op.instruction.opcode).unwrap();
         if new_block || op.pc == op.block_entry {
             b.work(registers as u64)?;
@@ -197,7 +195,6 @@ pub(crate) fn prepare_flow<'a>(
                 let target = program.package().modules[module.index()]
                     .globals
                     .get(global.index())
-                    .filter(|binding| !binding.mutable)
                     .and_then(|binding| binding.linked_function);
                 (a, target)
             }
@@ -217,6 +214,7 @@ pub(crate) fn prepare_flow<'a>(
             bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), callees[d]),
             _ => (registers, None),
         };
+        let (uses, defs) = access[i].split_at_mut(register_words);
         spec.visit_registers_budgeted(
             f,
             &op.instruction,
@@ -230,11 +228,11 @@ pub(crate) fn prepare_flow<'a>(
                     callees[reg] = None;
                 }
                 match access {
-                    bc::Access::Read => set_bit(&mut uses[i], reg),
-                    bc::Access::Write => set_bit(&mut defs[i], reg),
+                    bc::Access::Read => set_bit(uses, reg),
+                    bc::Access::Write => set_bit(defs, reg),
                     bc::Access::ReadWrite => {
-                        set_bit(&mut uses[i], reg);
-                        set_bit(&mut defs[i], reg);
+                        set_bit(uses, reg);
+                        set_bit(defs, reg);
                     }
                     bc::Access::ConditionalWrite => {}
                 }
@@ -253,34 +251,37 @@ pub(crate) fn prepare_flow<'a>(
             let successors = ops[i].successors();
             let mut updated = false;
             b.work(registers as u64 * (1 + successors.len() as u64))?;
-            for (word, (&used, &defined)) in uses[i].iter().zip(&defs[i]).enumerate() {
-                let live_out = successors.iter().fold(0, |bits, &to| bits | live[to][word]);
+            let (uses, defs) = access[i].split_at(register_words);
+            for (word, (&used, &defined)) in uses.iter().zip(defs).enumerate() {
+                let live_out = successors.clone().fold(0, |bits, to| bits | live[to][word]);
                 let live_in = used | (live_out & !defined);
                 updated |= live[i][word] != live_in;
                 live[i][word] = live_in;
             }
             // Earlier predecessors will see these facts later in this sweep.
-            changed |= updated && ops[i].incoming.is_some_and(|(_, last)| last >= i);
+            changed |= updated && ops[i].incoming.is_some_and(|(_, last)| last >= ops[i].pc);
         }
         if !changed {
             break;
         }
     }
-    let binding_words = count.div_ceil(usize::BITS as usize);
-    let mut initialized = Matrix::new(ops.len(), binding_words)?;
-    let mut cells = Matrix::new(ops.len(), binding_words)?;
+    // Register reads and writes are dead after the backward pass. The forward
+    // pass writes a complete binding row when it first reaches an instruction.
+    let mut bindings = access;
+    bindings.columns = 2 * binding_words;
+    bindings[0].fill(0);
+    let (initialized, cells) = bindings[0].split_at_mut(binding_words);
     let mut reachable = filled(ops.len(), false)?;
     for (index, def) in f.bindings.iter().enumerate() {
         if matches!(def.initialization, bc::BindingInitialization::Parameter(_)) {
-            set_bit(&mut initialized[0], index);
+            set_bit(initialized, index);
             if matches!(def.storage, bc::BindingStorage::Cell(_)) {
-                set_bit(&mut cells[0], index);
+                set_bit(cells, index);
             }
         }
     }
     reachable[0] = true;
-    let mut init = filled(binding_words, 0usize)?;
-    let mut allocated = filled(binding_words, 0usize)?;
+    let mut outgoing = filled(bindings.columns, 0usize)?;
     loop {
         let mut changed = false;
         for (i, op) in ops.iter().enumerate() {
@@ -288,15 +289,15 @@ pub(crate) fn prepare_flow<'a>(
                 continue;
             }
             b.work(count as u64 * 2)?;
-            init.copy_from_slice(&initialized[i]);
-            allocated.copy_from_slice(&cells[i]);
+            outgoing.copy_from_slice(&bindings[i]);
+            let (init, allocated) = outgoing.split_at_mut(binding_words);
             let instruction = op.instruction;
             match bc::instruction_spec(instruction.opcode).unwrap().opcode {
-                bc::Opcode::BindInit => set_bit(&mut init, instruction.operands[0] as usize),
+                bc::Opcode::BindInit => set_bit(init, instruction.operands[0] as usize),
                 bc::Opcode::CellNew => {
                     let at = instruction.operands[0] as usize;
-                    set_bit(&mut allocated, at);
-                    clear_bit(&mut init, at);
+                    set_bit(allocated, at);
+                    clear_bit(init, at);
                 }
                 bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3 => {
                     let n = if instruction.opcode == bc::Opcode::Clear as u16 {
@@ -308,29 +309,24 @@ pub(crate) fn prepare_flow<'a>(
                     };
                     for d in 0..count {
                         if instruction.operands[..n].contains(&f.bindings[d].storage.reg().0) {
-                            clear_bit(&mut init, d);
-                            clear_bit(&mut allocated, d);
+                            clear_bit(init, d);
+                            clear_bit(allocated, d);
                         }
                     }
                 }
                 _ => {}
             }
-            for &to in op.successors() {
+            for to in op.successors() {
                 b.work(count as u64 * 2)?;
                 if !reachable[to] {
                     reachable[to] = true;
-                    initialized[to].copy_from_slice(&init);
-                    cells[to].copy_from_slice(&allocated);
+                    bindings[to].copy_from_slice(&outgoing);
                     changed |= to <= i;
                 } else {
-                    let previous = &mut initialized[to];
-                    let ci = &mut cells[to];
-                    for word in 0..binding_words {
-                        let a = previous[word] & init[word];
-                        let c = ci[word] & allocated[word];
-                        changed |= to <= i && (a != previous[word] || c != ci[word]);
-                        previous[word] = a;
-                        ci[word] = c;
+                    for (previous, &incoming) in bindings[to].iter_mut().zip(&outgoing) {
+                        let merged = *previous & incoming;
+                        changed |= to <= i && merged != *previous;
+                        *previous = merged;
                     }
                 }
             }
@@ -345,8 +341,7 @@ pub(crate) fn prepare_flow<'a>(
         ops,
         live,
         reachable,
-        initialized,
-        cells,
+        bindings,
         work_units: b.work - start_work,
         capacity_bytes: b.bytes - start_bytes,
     })
@@ -359,7 +354,19 @@ impl<'a> FlowAnalysis<'a> {
         function: FunctionId,
         limits: ResumeLimits,
     ) -> Result<Self, ResumeError> {
-        prepare_flow(program, function, &mut Budget::new(limits))
+        prepare_flow(program, function, &mut Verification::new(limits))
+    }
+
+    /// Yield call and await positions in instruction order, reusing the decoded flow.
+    pub fn call_sites(&self) -> impl Iterator<Item = Pc> {
+        self.ops.iter().filter_map(|op| {
+            let opcode = bc::instruction_spec(op.instruction.opcode).unwrap().opcode;
+            matches!(
+                opcode,
+                bc::Opcode::Call | bc::Opcode::CallNoWait | bc::Opcode::Await
+            )
+            .then_some(op.pc)
+        })
     }
 
     /// Resolve a call using the shared control-flow boundaries. Returns the target and proof work.
@@ -380,7 +387,7 @@ impl<'a> FlowAnalysis<'a> {
         host_types: &[crate::HostTypeSupport],
         limits: ResumeLimits,
     ) -> (Result<FunctionId, ResumeError>, u64) {
-        let mut budget = Budget::new(limits);
+        let mut budget = Verification::new(limits);
         let target = self.target_in(call, host_types, &mut budget);
         (target, budget.work)
     }
@@ -389,12 +396,12 @@ impl<'a> FlowAnalysis<'a> {
         &self,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        budget: &mut Budget,
+        budget: &mut Verification,
     ) -> Result<FunctionId, ResumeError> {
         budget.work(u64::from(self.ops.len().max(1).ilog2()) + 1)?;
         let index = self
             .ops
-            .binary_search_by_key(&call.index(), |op| op.pc)
+            .binary_search_by_key(&call, |op| op.pc)
             .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))?;
         let op = &self.ops[index];
         if let Some(target) = op.known_callee {
@@ -405,7 +412,7 @@ impl<'a> FlowAnalysis<'a> {
             &self.program.package().functions[self.function.index()],
             op.instruction,
             call,
-            Some(op.block_entry),
+            Some(op.block_entry.index()),
             host_types,
             budget,
         )
@@ -431,7 +438,7 @@ impl<'a> FlowAnalysis<'a> {
         host_types: &[crate::HostTypeSupport],
         limits: ResumeLimits,
     ) -> (Result<SiteLayout, ResumeError>, u64) {
-        let mut budget = Budget::new(limits);
+        let mut budget = Verification::new(limits);
         let site = self.site_in(prepare, call, host_types, &mut budget);
         (site, budget.work)
     }
@@ -441,7 +448,7 @@ impl<'a> FlowAnalysis<'a> {
         prepare: Option<Pc>,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        b: &mut Budget,
+        b: &mut Verification,
     ) -> Result<SiteLayout, ResumeError> {
         self.check_site(prepare, call, host_types, b)
             .map_err(|error| error.at(self.function, call))
@@ -452,19 +459,19 @@ impl<'a> FlowAnalysis<'a> {
         prepare: Option<Pc>,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        b: &mut Budget,
+        b: &mut Verification,
     ) -> Result<SiteLayout, ResumeError> {
         let start_work = b.work;
         let f = &self.program.package().functions[self.function.index()];
         let ops = &self.ops;
         let count = f.bindings.len();
         let registers = f.register_count as usize;
-        let locate = |pc: usize| {
+        let locate = |pc: Pc| {
             ops.binary_search_by_key(&pc, |op| op.pc)
                 .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))
         };
         b.work(2 * u64::from(ops.len().checked_ilog2().unwrap_or(0) + 1))?;
-        let call_index = locate(call.index())?;
+        let call_index = locate(call)?;
         let call_op = ops[call_index].instruction;
         if !matches!(
             bc::instruction_spec(call_op.opcode).unwrap().opcode,
@@ -474,7 +481,7 @@ impl<'a> FlowAnalysis<'a> {
                 "resume site must identify a call or await instruction",
             ));
         }
-        let entry = prepare.map_or(Ok(call_index + 1), |pc| locate(pc.index()))?;
+        let entry = prepare.map_or(Ok(call_index + 1), locate)?;
         if entry >= ops.len() || prepare.is_some_and(|p| p > call) {
             return Err(ResumeError::new("resume entry range"));
         }
@@ -482,8 +489,7 @@ impl<'a> FlowAnalysis<'a> {
         let end = ops[entry.max(call_index)].end;
         for region in &f.regions {
             b.work(1)?;
-            let overlaps =
-                |range: bc::PcRange| range.start.index() < end && start < range.end.index();
+            let overlaps = |range: bc::PcRange| range.start < end && start < range.end;
             if overlaps(region.protected) || region.finally.is_some_and(overlaps) {
                 return Err(ResumeError::new(
                     "cannot save at this wait inside an active for loop. Move the checkpoint after the loop",
@@ -497,7 +503,7 @@ impl<'a> FlowAnalysis<'a> {
                 if offset != 0
                     && op
                         .incoming
-                        .is_some_and(|(low, high)| low < entry || high >= call_index)
+                        .is_some_and(|(low, high)| low < start || high >= call)
                 {
                     return Err(ResumeError::new(
                         "point argument preparation has an interior control-flow entry",
@@ -505,8 +511,7 @@ impl<'a> FlowAnalysis<'a> {
                 }
                 if op
                     .successors()
-                    .iter()
-                    .any(|to| !(entry..=call_index).contains(to))
+                    .any(|to| !(entry..=call_index).contains(&to))
                 {
                     return Err(ResumeError::new(
                         "point argument preparation leaves its call",
@@ -518,8 +523,7 @@ impl<'a> FlowAnalysis<'a> {
         if !self.reachable[entry] {
             return Err(ResumeError::new("unreachable resume entry"));
         }
-        let init = &self.initialized[entry];
-        let allocated = &self.cells[entry];
+        let (init, allocated) = self.bindings[entry].split_at(self.bindings.columns / 2);
         let result = Reg(call_op.operands[0]);
         let mut bindings = Vec::new();
         reserve(&mut bindings, count)?;
@@ -566,7 +570,7 @@ impl<'a> FlowAnalysis<'a> {
         reserve(&mut initialized_dead, dead.clone().count())?;
         initialized_dead.extend(dead.map(|(index, _)| BindingId(index as u32)));
         Ok(SiteLayout {
-            after_call: Pc(ops[call_index].end as u32),
+            after_call: ops[call_index].end,
             result,
             live: bindings,
             cells: allocated_cells,
@@ -581,18 +585,15 @@ fn admit_scratch(
     instructions: usize,
     registers: usize,
     bindings: usize,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     use std::mem::size_of;
     let overflow = || ResumeError::new("resume analysis scratch size overflow");
     let binding_words = bindings.div_ceil(usize::BITS as usize);
     let binding_row_bytes = binding_words * size_of::<usize>();
-    let rows = registers
-        .div_ceil(usize::BITS as usize)
-        .checked_mul(3 * size_of::<usize>())
-        .and_then(|n| n.checked_add(2 * binding_row_bytes))
-        .ok_or_else(overflow)?;
-    let headers = size_of::<Op>() + size_of::<usize>() + size_of::<bool>();
+    let register_words = registers.div_ceil(usize::BITS as usize);
+    let rows = (register_words + 2 * register_words.max(binding_words)) * size_of::<usize>();
+    let headers = size_of::<Op>() + size_of::<bool>();
     let bytes = rows
         .checked_add(headers)
         .and_then(|n| n.checked_mul(instructions))
@@ -604,7 +605,7 @@ fn admit_scratch(
         .and_then(|n| n.checked_add(2 * binding_row_bytes + 3 * size_of::<usize>()))
         .and_then(|n| n.checked_add(registers * size_of::<Option<FunctionId>>()))
         .ok_or_else(overflow)?;
-    // Include all fact rows, two reusable scratch rows, and the returned bindings.
+    // Include the live and shared rows, outgoing binding row and returned bindings.
     b.bytes(bytes)?;
     let init = registers
         .checked_mul(3)
@@ -670,7 +671,7 @@ fn readonly(
     f: &bc::RuntimeFunction,
     op: &Op,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     let instruction = &op.instruction;
     let spec = bc::instruction_spec(instruction.opcode).unwrap();
@@ -684,8 +685,8 @@ fn readonly(
                 program,
                 f,
                 call.target,
-                Pc(op.pc as u32),
-                Some(op.block_entry),
+                op.pc,
+                Some(op.block_entry.index()),
                 host_types,
                 b,
             )?,
@@ -796,7 +797,7 @@ mod tests {
             let flow = FlowAnalysis::new(&program, function, limits).unwrap();
             let op = &flow.ops[4];
             assert_eq!(op.known_callee, expected);
-            let call = Pc(op.pc as u32);
+            let call = op.pc;
             assert_eq!(
                 flow.target(call, &[], limits)
                     .ok()

@@ -13,12 +13,12 @@ pub mod audio;
 mod dialogue_stream;
 mod input;
 mod interaction;
-use interaction::Interaction;
 pub use interaction::{
     ChoiceInput, ChoiceInteraction, ChoiceOption, DialogueInteraction, DialogueLine,
     DialogueLineInput, DialogueMode, HistoryGroup, HistoryInput, HistoryLine, Reveal, TextContent,
     TextInput,
 };
+use interaction::{Interaction, PreparedInteraction};
 pub mod localization;
 pub mod media;
 mod owners;
@@ -619,7 +619,7 @@ impl Session {
         lines: &[DialogueLineInput<'_>],
         page_locale: &str,
         reveal_skippable: bool,
-    ) -> Result<InteractionId, SessionError> {
+    ) -> Result<PreparedInteraction, SessionError> {
         let id = self.prepare_interaction(owner)?;
         if page_locale.is_empty() {
             return Err(SessionError::EmptyLocale);
@@ -633,7 +633,15 @@ impl Session {
         let mut owned_lines = reserved_vec(lines.len())?;
         let mut current_line_ids = reserved_vec(lines.len())?;
         let retain_history = self.history_limits.max_lines != 0;
-        let mut history_lines = reserved_vec(if retain_history { lines.len() } else { 0 })?;
+        let history_count = if retain_history {
+            lines
+                .iter()
+                .filter(|line| !matches!(line.history, HistoryInput::Omit))
+                .count()
+        } else {
+            0
+        };
+        let mut history_lines = reserved_vec(history_count)?;
         for (index, line) in lines.iter().enumerate() {
             let line_id = DialogueLineId {
                 interaction_id: id,
@@ -641,21 +649,9 @@ impl Session {
             };
             let boundaries = dialogue_stream::boundaries(&line.text, &[])?;
             let content = copy_content(line)?;
-            owned_lines.push(DialogueLine {
-                id: line_id,
-                previously_read: self.read_progress.contains(line.content_id),
-                speaker_id: copy_optional_text(line.speaker_id)?,
-                speaker_name: copy_text(line.speaker_name)?,
-                content: content.clone(),
-                grapheme_boundaries: boundaries.into(),
-                revealed_count: 0,
-                advance_requested: false,
-                timing: Default::default(),
-            });
-            current_line_ids.push(line_id);
             if retain_history {
                 let history_content = match line.history {
-                    HistoryInput::Display => Some(content),
+                    HistoryInput::Display => Some(content.clone()),
                     HistoryInput::Omit => None,
                     HistoryInput::Text(text) => {
                         Some(copy_content(&DialogueLineInput { text, ..*line })?)
@@ -671,6 +667,18 @@ impl Session {
                     });
                 }
             }
+            owned_lines.push(DialogueLine {
+                id: line_id,
+                previously_read: self.read_progress.contains(line.content_id),
+                speaker_id: copy_optional_text(line.speaker_id)?,
+                speaker_name: copy_text(line.speaker_name)?,
+                content,
+                grapheme_boundaries: boundaries.into(),
+                revealed_count: 0,
+                advance_requested: false,
+                timing: Default::default(),
+            });
+            current_line_ids.push(line_id);
         }
         self.read_progress
             .ids
@@ -708,14 +716,10 @@ impl Session {
         } else {
             None
         };
-        // Everything fallible is complete. Both publications use reserved storage.
-        self.reading_data.active = Some(Interaction::Dialogue(dialogue));
-        self.check_skip_boundary();
-        if let Some(history) = history {
-            self.reading_data.history.push(history);
-        }
-        self.next_interaction = id.generation.checked_add(1);
-        Ok(id)
+        Ok(PreparedInteraction {
+            interaction: Interaction::Dialogue(dialogue),
+            history,
+        })
     }
 
     /// Append history without changing the active dialogue, choices or read progress.
@@ -800,6 +804,14 @@ impl Session {
         owner: OwnerHandle,
         options: &[ChoiceInput<'_>],
     ) -> Result<InteractionId, SessionError> {
+        Ok(self.prepare_choice(owner, options)?.commit(self))
+    }
+
+    fn prepare_choice(
+        &self,
+        owner: OwnerHandle,
+        options: &[ChoiceInput<'_>],
+    ) -> Result<PreparedInteraction, SessionError> {
         let id = self.prepare_interaction(owner)?;
         if options.is_empty() {
             return Err(SessionError::EmptyChoices);
@@ -825,13 +837,13 @@ impl Session {
                 label: copy_text(option.label)?,
             });
         }
-        self.reading_data.active = Some(Interaction::Choice(ChoiceInteraction {
-            id,
-            options: copied,
-        }));
-        self.check_skip_boundary();
-        self.next_interaction = id.generation.checked_add(1);
-        Ok(id)
+        Ok(PreparedInteraction {
+            interaction: Interaction::Choice(ChoiceInteraction {
+                id,
+                options: copied,
+            }),
+            history: None,
+        })
     }
 
     /// Reveal a bounded number of logical graphemes on every current ADV line.

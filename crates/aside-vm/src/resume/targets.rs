@@ -9,7 +9,7 @@ pub(crate) fn static_target(
     pc: Pc,
     entry: Option<usize>,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     match target {
         bc::CallTarget::Function(function) => Ok(function),
@@ -31,7 +31,7 @@ fn register_target(
     block: std::ops::Range<usize>,
     allow_global: bool,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     let mut end = block.end;
     let mut window = Default::default();
@@ -83,13 +83,16 @@ fn register_target(
         }
         if op == bc::Opcode::MemberGet && instruction.operands[0] == reg.0 {
             let receiver = receiver_type(f, Reg(instruction.operands[1]), Pc(start as u32), b)?;
-            return method_target(
-                program,
-                receiver,
-                SymbolId(instruction.operands[2]),
-                host_types,
-                b,
-            );
+            let member = SymbolId(instruction.operands[2]);
+            if let Some((ty, name, target)) = b.last_method
+                && ty == receiver
+                && name == member
+            {
+                return Ok(target);
+            }
+            let target = method_target(program, receiver, member, host_types, b)?;
+            b.last_method = Some((receiver, member, target));
+            return Ok(target);
         }
         if op == bc::Opcode::BindRead && instruction.operands[0] == reg.0 {
             let binding = &f.bindings[instruction.operands[1] as usize];
@@ -133,7 +136,7 @@ fn register_target(
     ))
 }
 
-fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Budget) -> Result<usize, ResumeError> {
+fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Verification) -> Result<usize, ResumeError> {
     let mut entry = 0;
     for instruction in f.code.iter() {
         b.work(1)?;
@@ -154,34 +157,41 @@ fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Budget) -> Result<usize, 
     Ok(entry)
 }
 
-pub(super) fn global_target(
+/// Verification has already resolved every import and excluded alias cycles.
+pub(super) fn owned_global(
     program: &bc::VerifiedProgram,
-    mut module: bc::ModuleId,
-    mut global: bc::GlobalId,
-    host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
-) -> Result<FunctionId, ResumeError> {
-    let mut visited = std::collections::BTreeSet::new();
-    let def = loop {
+    mut module: ModuleId,
+    mut global: GlobalId,
+    b: &mut Verification,
+) -> Result<(ModuleId, GlobalId), ResumeError> {
+    let modules = &program.package().modules;
+    loop {
         b.work(1)?;
-        b.bytes(std::mem::size_of::<(bc::ModuleId, bc::GlobalId)>())?;
-        if !visited.insert((module, global)) {
-            return Err(ResumeError::new("cyclic imported resume callee"));
-        }
-        let owner = &program.package().modules[module.index()];
-        if let Some(def) = owner.globals.get(global.index()) {
-            break def;
+        let owner = &modules[module.index()];
+        if global.index() < owner.globals.len() {
+            return Ok((module, global));
         }
         let import = &owner.imports[global.index() - owner.globals.len()];
         module = import.module;
-        b.work(program.package().modules[module.index()].exports.len() as u64)?;
-        global = program.package().modules[module.index()]
-            .exports
+        let exports = &modules[module.index()].exports;
+        b.work(exports.len() as u64)?;
+        global = exports
             .iter()
             .find(|e| e.name == import.export)
-            .unwrap()
+            .expect("verified import")
             .global;
-    };
+    }
+}
+
+pub(super) fn global_target(
+    program: &bc::VerifiedProgram,
+    module: ModuleId,
+    global: GlobalId,
+    host_types: &[crate::HostTypeSupport],
+    b: &mut Verification,
+) -> Result<FunctionId, ResumeError> {
+    let (module, global) = owned_global(program, module, global, b)?;
+    let def = &program.package().modules[module.index()].globals[global.index()];
     if def.mutable {
         return Err(ResumeError::new(
             "mutable global callee is not a stable resume target",
@@ -235,7 +245,7 @@ fn receiver_type(
     f: &bc::RuntimeFunction,
     mut reg: Reg,
     mut pc: Pc,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<TypeId, ResumeError> {
     let mut window = Default::default();
     'resolve: loop {
@@ -312,7 +322,7 @@ fn host_callable_target(
     program: &bc::VerifiedProgram,
     ty: TypeId,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<Option<FunctionId>, ResumeError> {
     host_nominal_target(program, ty, host_types, false, b)
 }
@@ -322,7 +332,7 @@ pub(super) fn await_target(
     reg: Reg,
     pc: Pc,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     let ty = receiver_type(f, reg, pc, b)?;
     host_nominal_target(program, ty, host_types, true, b)?.ok_or_else(|| {
@@ -336,7 +346,7 @@ fn host_nominal_target(
     mut ty: TypeId,
     host_types: &[crate::HostTypeSupport],
     awaiting: bool,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<Option<FunctionId>, ResumeError> {
     let p = program.package();
     if let bc::TypeDef::Union(types) = &p.types[ty.index()] {
@@ -385,7 +395,7 @@ fn method_target(
     receiver: TypeId,
     member: SymbolId,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     let p = program.package();
     let receiver = if let bc::TypeDef::Union(types) = &p.types[receiver.index()] {
@@ -452,7 +462,7 @@ fn declared_method(
     module: bc::ModuleId,
     name: SymbolId,
     member: SymbolId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<Option<FunctionId>, ResumeError> {
     let p = program.package();
     let globals = &p.modules[module.index()].globals;
@@ -495,7 +505,7 @@ fn declared_method(
 fn native_target(
     program: &bc::VerifiedProgram,
     native: bc::NativeId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FunctionId, ResumeError> {
     b.work(1)?;
     program

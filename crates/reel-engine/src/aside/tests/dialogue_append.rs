@@ -19,6 +19,43 @@ fn advance(session: &mut Session) {
 }
 
 #[test]
+fn completed_page_keeps_the_read_status_of_an_appended_line() {
+    let (mut session, mut vm) = models::prepared(
+        "fn opening(){ game.dialogue(); await completion(); }",
+        false,
+    );
+    models::drive(&mut vm, &mut session, true);
+    session.read_progress = crate::ReadProgress::from_ids(["known".into()]).unwrap();
+    let owner = session.root_owner();
+    let id = session
+        .begin_open_say(
+            owner,
+            &[DialogueLineInput {
+                speaker_id: None,
+                speaker_name: "",
+                content_id: "known",
+                text: "Already read.".into(),
+                history: Default::default(),
+            }],
+            "en",
+            true,
+        )
+        .unwrap();
+    vm.sync_narrative(&session).unwrap();
+    assert!(vm.checkpoint_display().unwrap().lines[0].previously_read());
+    session
+        .append_dialogue(owner, id, &" New text.".into(), "new", Default::default())
+        .unwrap();
+    vm.sync_narrative(&session).unwrap();
+    session.wait_dialogue(owner, id).unwrap();
+    advance(&mut session);
+    vm.sync_narrative(&session).unwrap();
+    let saved = &vm.checkpoint_display().unwrap().lines[0];
+    assert_eq!(saved.fallback_text(), "Already read. New text.");
+    assert!(!saved.previously_read());
+}
+
+#[test]
 fn dialogue_append_wait_source_asb_defaults_and_nonblocking_choreography() {
     let code = r#"
     fn opening() {

@@ -17,7 +17,25 @@ struct State {
     storage: Option<BudgetTicket>,
     split: crate::common::mask::split::Cache,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pass {
+    Transition,
+    SourceOver,
+    Blend,
+    ExtendedBlend,
+}
+impl Pass {
+    pub(super) fn group(blend: u32) -> Self {
+        match blend {
+            0 => Self::SourceOver,
+            1..=4 => Self::Blend,
+            _ => Self::ExtendedBlend,
+        }
+    }
+}
+
 struct Entry {
+    pass: Pass,
     builtin: bool,
     split: bool,
     hash: u64,
@@ -29,9 +47,7 @@ struct Entry {
 }
 pub(super) struct Compiled {
     layout: wgpu::BindGroupLayout,
-    normal: wgpu::RenderPipeline,
-    blend: wgpu::RenderPipeline,
-    extended_blend: wgpu::RenderPipeline,
+    render: wgpu::RenderPipeline,
     split_plan: Option<Arc<crate::common::mask::split::AccountedPlan>>,
 }
 pub(super) struct Prepared {
@@ -95,6 +111,7 @@ impl Cache {
         quality: Quality,
         program: &Arc<MaskProgram>,
         parameters: [f32; 5],
+        pass: Pass,
         budget: &BudgetPool,
     ) -> Result<Prepared, GpuError> {
         self.prune();
@@ -131,6 +148,7 @@ impl Cache {
         let split_plan = split.as_ref().map(|split| &split.plan.plan);
         if let Some(entry) = state.entries.iter_mut().find(|entry| {
             entry.hash == hash
+                && entry.pass == pass
                 && entry.split == split.is_some()
                 && (entry
                     .programs
@@ -139,16 +157,11 @@ impl Cache {
                     || entry.operations == program.operations()
                         && entry.images == program.sources().len())
         }) {
-            if entry.builtin {
-                return Ok(Prepared {
-                    pipeline: entry.pipeline.clone(),
-                    split,
-                });
-            }
-            if !entry
-                .programs
-                .iter()
-                .any(|p| p.as_ptr() == Arc::as_ptr(program))
+            if !entry.builtin
+                && !entry
+                    .programs
+                    .iter()
+                    .any(|p| p.as_ptr() == Arc::as_ptr(program))
             {
                 if entry.programs.len() == entry.programs.capacity() {
                     let capacity = entry.programs.len() + 1;
@@ -206,8 +219,7 @@ impl Cache {
             }
             state.entries.reserve_exact(1);
         }
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::PipelineCreate);
-        let (layout, shader) = pipeline::validation_scope(gpu, || {
+        let (layout, render) = pipeline::validated(gpu, || {
             let mut bindings = Vec::with_capacity(8 + program.sources().len());
             bindings.extend([
                 pipeline::texture(0),
@@ -235,51 +247,34 @@ impl Cache {
                 #[cfg(test)]
                 None,
             );
-            (layout, shader)
+            let entry = match pass {
+                Pass::Transition => "transition",
+                Pass::ExtendedBlend => "extended_blend",
+                Pass::SourceOver | Pass::Blend => "fragment",
+            };
+            let render = pipeline::pipeline_module(
+                &gpu.device,
+                quality,
+                &layout,
+                &shader,
+                (pipeline::VertexInput::None, "vertex"),
+                pipeline::FragmentOutput {
+                    entry,
+                    blend: (pass == Pass::SourceOver)
+                        .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                },
+                #[cfg(test)]
+                None,
+            );
+            (layout, render)
         })?;
-        let compile = |entry, blend| {
-            pipeline::validation_scope(gpu, || {
-                pipeline::pipeline_module(
-                    &gpu.device,
-                    quality,
-                    &layout,
-                    &shader,
-                    (pipeline::VertexInput::None, "vertex"),
-                    pipeline::FragmentOutput { entry, blend },
-                    #[cfg(test)]
-                    None,
-                )
-            })
-        };
-        let normal = || {
-            compile(
-                "fragment",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            )
-        };
-        let extended_blend = || compile("extended_blend", None);
-        #[cfg(not(target_arch = "wasm32"))]
-        let (normal, blend, extended_blend) = std::thread::scope(|scope| {
-            let normal = scope.spawn(normal);
-            let extended_blend = scope.spawn(extended_blend);
-            let blend = compile("fragment", None);
-            (
-                normal.join().unwrap(),
-                blend,
-                extended_blend.join().unwrap(),
-            )
-        });
-        #[cfg(target_arch = "wasm32")]
-        let (normal, blend, extended_blend) =
-            (normal(), compile("fragment", None), extended_blend());
         let compiled = Arc::new(Compiled {
             layout,
-            normal: normal?,
-            blend: blend?,
-            extended_blend: extended_blend?,
+            render,
             split_plan: split.as_ref().map(|split| split.plan.clone()),
         });
         state.entries.push(Entry {
+            pass,
             builtin,
             split: split.is_some(),
             hash,
@@ -310,7 +305,7 @@ impl Cache {
             .unwrap()
             .entries
             .iter()
-            .any(|entry| entry.builtin)
+            .any(|entry| entry.builtin && entry.pass == Pass::Transition)
         {
             return Ok(());
         }
@@ -319,6 +314,7 @@ impl Cache {
             quality,
             &MaskProgram::image("image-threshold".into()),
             [0.; 5],
+            Pass::Transition,
             budget,
         )?;
         Ok(())
@@ -513,13 +509,7 @@ impl Prepared {
             occlusion_query_set: None,
         });
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
-        pass.set_pipeline(if params.blend == 0 && !params.operation.replaces() {
-            &self.pipeline.normal
-        } else if params.blend > 4 {
-            &self.pipeline.extended_blend
-        } else {
-            &self.pipeline.blend
-        });
+        pass.set_pipeline(&self.pipeline.render);
         params.scissor.apply(&mut pass);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);

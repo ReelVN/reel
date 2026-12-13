@@ -16,7 +16,7 @@ impl SessionVm {
     pub(super) fn dispatch_view(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         match ticket.input {
             NativeInput::Entry => {
-                let args = self.vm.host_arguments(ticket)?.to_vec();
+                let build = self.vm.host_arguments(ticket)?[0];
                 let (output, node) = if let Some(output) = self.vm.reactive_output(ticket)? {
                     let node = self.vm.heap().derived_state(output)?;
                     if self.stage.id(self.vm.heap(), node).is_err() {
@@ -27,24 +27,23 @@ impl SessionVm {
                     }
                     (output, node)
                 } else {
-                    let mut layout = args[1..].to_vec();
-                    layout.push(Value::NULL);
                     let origin = self.stage_origin(ticket);
+                    let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                     let node = self.stage.dispatch(
-                        &mut self.vm,
+                        heap,
                         self.root_owner,
                         "reel::stack",
-                        &layout,
+                        &args[1..],
                         self.read_limit,
                         origin,
                     )?;
-                    let output = self.vm.heap_mut().alloc_derived(args[0])?;
-                    self.vm.heap_mut().set_derived_state(output, node)?;
-                    self.vm.heap_mut().set_host_payload(node, 3, output)?;
+                    let output = heap.alloc_derived(build)?;
+                    heap.set_derived_state(output, node)?;
+                    heap.set_host_payload(node, 3, output)?;
                     (output, node)
                 };
                 self.vm
-                    .call_reactive(ticket, output, args[0], false, &[output, node])?;
+                    .call_reactive(ticket, output, build, false, &[output, node])?;
             }
             NativeInput::CallbackReturned => {
                 let retained = self.vm.host_continuation(ticket)?;

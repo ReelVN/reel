@@ -288,7 +288,7 @@ impl SessionVm {
 
     fn dispatch_virtual_list_work(&mut self, t: HostTicket) -> Result<(), AdapterError> {
         if t.input == NativeInput::Entry {
-            let args = self.vm.host_arguments(t)?.to_vec();
+            let source = self.vm.host_arguments(t)?[0];
             let (output, s) = if let Some(output) = self.vm.reactive_output(t)? {
                 let s = self.vm.heap().derived_state(output)?;
                 if self
@@ -318,18 +318,17 @@ impl SessionVm {
                 }
                 (output, s)
             } else {
-                let mut layout = args[4..].to_vec();
-                layout.push(Value::NULL);
                 let origin = self.stage_origin(t);
+                let (args, heap) = self.vm.host_arguments_and_heap(t)?;
                 let host = self.stage.create(
-                    &mut self.vm,
-                    ("reel::stack", "reel::types::VirtualListNode"),
-                    &layout,
+                    heap,
+                    (stage::shape::Shape::Stack, "reel::types::VirtualListNode"),
+                    &args[4..],
                     self.read_limit,
                     origin,
                 )?;
-                let output = self.vm.heap_mut().alloc_derived(args[0])?;
-                let window = self.vm.heap_mut().alloc_derived(args[0])?;
+                let output = heap.alloc_derived(source)?;
+                let window = heap.alloc_derived(source)?;
                 let demand =
                     observable::record(self.vm.heap_mut(), &[("revision", Value::int(0))], &[])?;
                 let empty = self.vm.heap_mut().alloc_array(&[])?;
@@ -397,7 +396,7 @@ impl SessionVm {
                 version: 0,
             };
             self.vm
-                .call_reactive(t, output, args[0], false, &w.values())?;
+                .call_reactive(t, output, source, false, &w.values())?;
         } else {
             let mut w = Work::load(self.vm.host_continuation(t)?);
             if t.input == NativeInput::CallbackFault {

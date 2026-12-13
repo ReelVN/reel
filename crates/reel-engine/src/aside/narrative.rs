@@ -668,11 +668,14 @@ impl Narrative {
         let update_text = self.interaction == interaction && self.text_revision != text_revision;
         if interaction != self.interaction {
             if self.interaction.is_some() {
-                for line in &mut self.page.lines {
-                    if Some(line.id.interaction_id) == self.interaction {
-                        line.revealed_count = line.grapheme_boundaries.len() - 1;
-                        line.skip_timing();
+                // The current group is always appended as a contiguous suffix.
+                // Earlier groups on a long page have already settled.
+                for line in self.page.lines.iter_mut().rev() {
+                    if Some(line.id.interaction_id) != self.interaction {
+                        break;
                     }
+                    line.revealed_count = line.grapheme_boundaries.len() - 1;
+                    line.skip_timing();
                 }
                 // Completion can remove the active Session row before its final reveal is projected.
                 let rows = heap.host_payload(self.dialogue, 0)?;
@@ -889,6 +892,7 @@ impl Narrative {
                     saved.advance_requested = line.advance_requested;
                     saved.timing = line.timing.clone();
                     if update_text {
+                        saved.previously_read = line.previously_read;
                         saved.content = line.content.clone();
                         saved.grapheme_boundaries = line.grapheme_boundaries.clone();
                     }

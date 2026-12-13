@@ -23,17 +23,31 @@ pub(crate) struct TypeChecks {
     pub(crate) host_types: crate::host_types::HostTypes,
 }
 
+fn lookup_symbol(p: &RuntimePackage, symbols: &[SymbolId], name: &str) -> Option<SymbolId> {
+    symbols
+        .binary_search_by(|symbol| p.symbols[symbol.index()].as_str().cmp(name))
+        .ok()
+        .map(|index| symbols[index])
+}
+
 impl TypeChecks {
     pub(super) fn new(
-        p: &BytecodePackage<
-            impl crate::bytecode::InstructionSequence,
-            impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
-        >,
+        program: &VerifiedProgram,
         usage: &HeapBudgetUsage,
         registrations: &[crate::HostTypeSupport],
     ) -> Result<Self, VmError> {
-        let host_types = crate::host_types::HostTypes::new(p, registrations, usage)?;
+        let p = program.package();
+        let mut symbols = ChargedVec::new(usage, p.symbols.len())?;
+        symbols
+            .data
+            .extend((0..p.symbols.len()).map(|i| SymbolId(i as u32)));
+        symbols
+            .data
+            .sort_unstable_by(|a, b| p.symbols[a.index()].cmp(&p.symbols[b.index()]));
+        let host_types =
+            crate::host_types::HostTypes::new(program, registrations, usage, |name| {
+                lookup_symbol(p, &symbols.data, name)
+            })?;
         let mut work = ChargedVec::new(usage, p.types.len())?;
         let mut depths = ChargedVec::new(usage, p.types.len())?;
         for ty in &p.types {
@@ -86,13 +100,6 @@ impl TypeChecks {
             );
         }
         let stack = ChargedVec::new(usage, depths.data.iter().copied().max().unwrap_or(0))?;
-        let mut symbols = ChargedVec::new(usage, p.symbols.len())?;
-        symbols
-            .data
-            .extend((0..p.symbols.len()).map(|i| SymbolId(i as u32)));
-        symbols
-            .data
-            .sort_unstable_by(|a, b| p.symbols[a.index()].cmp(&p.symbols[b.index()]));
         Ok(Self {
             work,
             signature_work,
@@ -122,20 +129,8 @@ impl TypeChecks {
         u64::from(self.symbols.data.len().checked_ilog2().unwrap_or(0) + 1) * (u64::from(bytes) + 1)
     }
 
-    pub(crate) fn symbol_str(
-        &self,
-        p: &BytecodePackage<
-            impl crate::bytecode::InstructionSequence,
-            impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
-        >,
-        name: &str,
-    ) -> Option<SymbolId> {
-        self.symbols
-            .data
-            .binary_search_by(|symbol| p.symbols[symbol.index()].as_str().cmp(name))
-            .ok()
-            .map(|index| self.symbols.data[index])
+    pub(crate) fn symbol_str(&self, p: &RuntimePackage, name: &str) -> Option<SymbolId> {
+        lookup_symbol(p, &self.symbols.data, name)
     }
 
     /// Resolve dynamic property names without allocating text or scanning all symbols.
@@ -404,7 +399,7 @@ mod tests {
             value = heap.alloc_tuple(&[value]).unwrap();
         }
         let checked = crate::bytecode::verify(p, crate::bytecode::Limits::default()).unwrap();
-        let checks = TypeChecks::new(checked.package(), &heap.budget_usage(), &[]).unwrap();
+        let checks = TypeChecks::new(&checked, &heap.budget_usage(), &[]).unwrap();
         let measured = allocation_counter::measure(|| {
             for _ in 0..10_000 {
                 assert!(checks.accepts(checked.package(), &heap, ty, value).unwrap());

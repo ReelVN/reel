@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn repeated_constructor_sites_share_labels_after_a_backward_source_jump() {
+    let source = r#"fn early() { text("early") }
+fn opening() {
+    let root = stack();
+    stage.replace(root);
+    let label = "中文🐈"; root.add(text(label));
+    for i in 0..4 { root.add(early()); }
+    narrator("ready");
+}"#
+    .replace('\n', "\r\n");
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(&source, encoded);
+        models::drive(&mut vm, &mut session, false);
+        let stage = vm.stage();
+        let root = stage.node(stage.root().unwrap()).unwrap();
+        let labels: Vec<_> = root
+            .children
+            .iter()
+            .map(|&id| {
+                stage
+                    .node(id)
+                    .unwrap()
+                    .props
+                    .appearance_origin
+                    .as_ref()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(labels[0].as_ref(), "model:5:33");
+        assert_eq!(labels[1].as_ref(), "model:1:14");
+        assert!(
+            labels[2..]
+                .iter()
+                .all(|label| std::sync::Arc::ptr_eq(labels[1], label))
+        );
+    }
+}
+
+#[test]
 fn node_property_names_share_storage_without_keeping_retired_schemas_alive() {
     let source = r#"
         fn page() { column() { for i in 0..200 { text(f"{i}", x: i); } } }
@@ -85,6 +124,10 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
         if rejected != 6 { throw "invalid edit accepted"; }
         let remove_part = part.remove;
         narrator("inserted");
+        root.move(last, index: 0);
+        last.reparent(root, index: 1);
+        root.move(first, index: 0);
+        narrator("reordered");
         remove_part();
         remove_part();
         let mut cancelled = false;
@@ -108,6 +151,7 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
     for (labels, count, retains_children) in [
         (vec!["nested", "first"], 4, true),
         (vec!["nested", "first", "last"], 5, true),
+        (vec!["first", "nested", "last"], 5, true),
         (vec!["retained", "last"], 3, true),
         (vec!["replacement"], 2, false),
     ] {

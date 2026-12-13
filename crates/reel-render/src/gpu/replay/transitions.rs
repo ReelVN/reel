@@ -45,6 +45,7 @@ impl Context<'_> {
             self.quality,
             &definition.program,
             definition.parameters,
+            super::super::mask::Pass::Transition,
             &self.budgets.resources,
         )?;
         self.transient(

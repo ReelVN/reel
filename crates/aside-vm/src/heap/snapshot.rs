@@ -91,7 +91,7 @@ pub(crate) struct GraphCapture {
 }
 impl GraphCapture {
     pub fn new(heap: &Heap) -> Result<Self, SnapshotError> {
-        if heap.property_proposal.is_some() {
+        if heap.validating_properties {
             return Err(SnapshotError::Busy(
                 "property proposal must finish before capture",
             ));
