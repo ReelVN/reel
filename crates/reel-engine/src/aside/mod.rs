@@ -228,8 +228,7 @@ impl SessionVm {
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         story.validate()?;
-        let mut vm = Self::load(session, story.program, limits)?;
-        vm.resume = story.resume;
+        let mut vm = Self::load_program(session, story.program, story.resume, limits)?;
         vm.visual_plan = story.visual_plan;
         vm.stage.set_effect_products(vm.vm.heap(), story.effects)?;
         if !story.catalogs.catalogs.is_empty() {
@@ -249,9 +248,21 @@ impl SessionVm {
     pub fn resume_table(&self) -> &aside_vm::resume::VerifiedResumeTable {
         &self.resume
     }
+    /// Start a bare program without story continuation metadata.
     pub fn load(
         session: &Session,
         program: VerifiedProgram,
+        limits: VmLimits,
+    ) -> Result<Self, AdapterError> {
+        let resume = program
+            .verify_resume(Default::default(), source::types(), Default::default())
+            .expect("the empty continuation table is valid for every verified program");
+        Self::load_program(session, program, resume, limits)
+    }
+    fn load_program(
+        session: &Session,
+        program: VerifiedProgram,
+        resume: aside_vm::resume::VerifiedResumeTable,
         limits: VmLimits,
     ) -> Result<Self, AdapterError> {
         let support = aside_host::runtime_support(
@@ -266,22 +277,9 @@ impl SessionVm {
             return Err(AdapterError::Input("owner revoked"));
         }
         let vm = Vm::load(program, support, limits, SessionEpoch(identity.epoch.0))?;
-        Self::from_vm(session, vm, limits)
-    }
-    fn from_vm(session: &Session, vm: Vm, limits: VmLimits) -> Result<Self, AdapterError> {
-        let identity = session.identity();
-        let owner = session.root_owner();
         let stage = stage::StageBinding::new(vm.heap())?;
         let standard = aside_std::StandardLibrary::new(vm.program());
         let dispatch_routes = dispatch::resolve(vm.program());
-        let resume = vm
-            .program()
-            .verify_resume(
-                Default::default(),
-                crate::aside::source::types(),
-                Default::default(),
-            )
-            .expect("the empty continuation table is valid for every verified program");
         Ok(Self {
             vm,
             dispatch_routes,

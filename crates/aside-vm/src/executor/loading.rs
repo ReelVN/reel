@@ -78,7 +78,7 @@ impl Vm {
             Ok(())
         })?;
         program.require_text_pool()?;
-        let type_checks = types::TypeChecks::new(p, &usage, &support.host_types)?;
+        let type_checks = types::TypeChecks::new(&program, &usage, &support.host_types)?;
         let optional_index = program.text_match_capacity_bytes() as u64;
         let mut program_charge = Reservation::new(
             &usage,

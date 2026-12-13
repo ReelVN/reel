@@ -275,7 +275,7 @@ pub struct CompiledStory {
 
 impl CompiledStory {
     /// Validate host entry metadata in addition to B01 verification. Native
-    /// admission remains exclusively the responsibility of SessionVm::load.
+    /// admission happens when the session loads the program.
     pub fn validate(&self) -> Result<(), SourceError> {
         let p = self.program.package();
         validate_entry(&self.program, self.entry)?;

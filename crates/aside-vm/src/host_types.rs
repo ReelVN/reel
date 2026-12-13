@@ -1,7 +1,9 @@
 //! Trusted nominal host identities, shared by all objects using one code lease.
 use crate::{
     Heap, HeapBudgetUsage, HeapError, HeapId, Value,
-    bytecode::{BytecodePackage, FunctionId, FunctionKind, SymbolId, TypeDef, TypeId},
+    bytecode::{
+        BuiltinType, FunctionId, NativeDef, NativeId, SymbolId, TypeDef, TypeId, VerifiedProgram,
+    },
     executor::VmError,
     root_ranges::{ChargedVec, Reservation},
 };
@@ -58,7 +60,7 @@ struct Entry {
     accepts: ChargedVec<TypeId>,
     methods: ChargedVec<(SymbolId, FunctionId)>,
     call: Option<FunctionId>,
-    await_adapter: Option<crate::bytecode::NativeId>,
+    await_adapter: Option<NativeId>,
 }
 pub(crate) struct HostTypes {
     entries: ChargedVec<Entry>,
@@ -69,14 +71,12 @@ pub(crate) struct HostTypes {
 }
 impl HostTypes {
     pub fn new(
-        package: &BytecodePackage<
-            impl crate::bytecode::InstructionSequence,
-            impl crate::bytecode::SourceMapSequence,
-            impl crate::bytecode::DescriptorSequence,
-        >,
+        program: &VerifiedProgram,
         registrations: &[HostTypeSupport],
         usage: &HeapBudgetUsage,
+        symbol: impl Fn(&str) -> Option<SymbolId>,
     ) -> Result<Self, VmError> {
+        let package = program.package();
         // Zero means untyped. All encoded nonzero ids fit u32, so shifting the
         // credential left once always fits a positive i64 without truncation.
         if registrations.len() > u32::MAX as usize {
@@ -150,36 +150,47 @@ impl HostTypes {
             }
         }
         let names = Reservation::new(usage, names_bytes)?;
-        let mut owners = ChargedVec::new(usage, package.types.len())?;
-        for ty in &package.types {
-            let owner = if let TypeDef::Named { module, name, .. } = ty {
-                let path = &package.symbols[package.modules[module.index()].path.index()];
-                let name = &package.symbols[name.index()];
-                order.data.iter().position(|&id| {
-                    registrations[id].name.rsplit_once("::") == Some((path.as_str(), name.as_str()))
-                })
-            } else {
-                None
-            };
-            owners
-                .data
-                .push(owner.map_or(u32::MAX, |index| index as u32));
+        // Resolve the small host registry to package symbols once. Only matching
+        // nominal types can appear in an entry's inheritance closure.
+        let mut names_by_symbol = ChargedVec::new(usage, registrations.len())?;
+        for (index, &id) in order.data.iter().enumerate() {
+            let (path, name) = registrations[id].name.rsplit_once("::").unwrap();
+            if let (Some(path), Some(name)) = (symbol(path), symbol(name)) {
+                names_by_symbol.data.push(((path, name), index as u32));
+            }
         }
-        let mut nominal = ChargedVec::new(
-            usage,
-            owners
+        names_by_symbol.data.sort_unstable_by_key(|&(key, _)| key);
+        let named_count = package
+            .types
+            .iter()
+            .filter(|ty| matches!(ty, TypeDef::Named { .. }))
+            .count();
+        let mut owners = ChargedVec::new(usage, named_count)?;
+        for (index, ty) in package.types.iter().enumerate() {
+            let TypeDef::Named { module, name, .. } = ty else {
+                continue;
+            };
+            let key = (package.modules[module.index()].path, *name);
+            if let Ok(slot) = names_by_symbol
                 .data
-                .iter()
-                .filter(|&&owner| owner != u32::MAX)
-                .count(),
-        )?;
-        nominal.data.extend(
-            owners
-                .data
+                .binary_search_by_key(&key, |&(key, _)| key)
+            {
+                owners
+                    .data
+                    .push((TypeId(index as u32), names_by_symbol.data[slot].1));
+            }
+        }
+        let mut nominal = ChargedVec::new(usage, owners.data.len())?;
+        nominal.data.extend(owners.data.iter().map(|&(ty, _)| ty));
+        let find_native = |name: &str| {
+            let symbol = symbol(name)?;
+            package
+                .natives
                 .iter()
                 .enumerate()
-                .filter_map(|(index, &owner)| (owner != u32::MAX).then_some(TypeId(index as u32))),
-        );
+                .find(|(_, native)| native.symbol == symbol)
+                .map(|(index, native)| (NativeId(index as u32), native))
+        };
         let mut visited = ChargedVec::new(usage, registrations.len())?;
         visited.data.resize(registrations.len(), false);
         let mut pending = ChargedVec::new(usage, registrations.len())?;
@@ -203,106 +214,82 @@ impl HostTypes {
                     }
                 }
             }
-            let count = owners
+            let accepted = owners
                 .data
                 .iter()
-                .filter(|&&owner| owner != u32::MAX && visited.data[owner as usize])
-                .count();
+                .filter_map(|&(ty, owner)| visited.data[owner as usize].then_some(ty));
+            let count = accepted.clone().count();
             let mut accepts = ChargedVec::new(usage, count)?;
-            accepts
-                .data
-                .extend(owners.data.iter().enumerate().filter_map(|(i, &owner)| {
-                    (owner != u32::MAX && visited.data[owner as usize]).then_some(TypeId(i as u32))
-                }));
+            accepts.data.extend(accepted);
             max_accepts = max_accepts.max(count);
+            // Receiver types can refer to earlier alternatives in the type DAG.
+            // Build the prefix only as far as the registered methods require.
             receiver_types.data.clear();
-            for ty in &package.types {
-                receiver_types.data.push(match ty {
-                    TypeDef::Builtin(crate::bytecode::BuiltinType::Any) => true,
-                    TypeDef::Named { .. } => accepts
-                        .data
-                        .binary_search(&TypeId(receiver_types.data.len() as u32))
-                        .is_ok(),
-                    TypeDef::Union(items) => items.iter().any(|ty| receiver_types.data[ty.index()]),
-                    _ => false,
-                });
-            }
+            let mut accepts_receiver = |ty: TypeId| {
+                while receiver_types.data.len() <= ty.index() {
+                    let next = receiver_types.data.len();
+                    receiver_types.data.push(match &package.types[next] {
+                        TypeDef::Builtin(BuiltinType::Any) => true,
+                        TypeDef::Named { .. } => {
+                            accepts.data.binary_search(&TypeId(next as u32)).is_ok()
+                        }
+                        TypeDef::Union(items) => {
+                            items.iter().any(|ty| receiver_types.data[ty.index()])
+                        }
+                        _ => false,
+                    });
+                }
+                receiver_types.data[ty.index()]
+            };
             let declaration = &registrations[order.data[start]];
-            let await_adapter = declaration
-                .await_adapter
-                .as_ref()
-                .map(|call| {
-                    let Some((index, native)) =
-                        package.natives.iter().enumerate().find(|(_, native)| {
-                            package.symbols[native.symbol.index()] == call.native
-                        })
-                    else {
-                        return Ok(None);
-                    };
-                    let signature = &package.signatures[native.signature.index()];
-                    if call.abi_version == 0
-                        || native.abi_version != call.abi_version
-                        || signature.parameters.len() != 1
-                        || signature.rest.is_some()
-                        || signature.parameters[0].default.is_some()
-                        || package.types[signature.parameters[0].ty.index()]
-                            != TypeDef::Builtin(crate::bytecode::BuiltinType::Any)
-                        || signature.effects.0 & crate::bytecode::Effects::WAIT == 0
-                    {
-                        return Err(VmError::Contract(
-                            "host await adapter requires one any parameter and WAIT",
-                        ));
-                    }
-                    Ok(Some(crate::bytecode::NativeId(index as u32)))
-                })
-                .transpose()?
-                .flatten();
-            let call = declaration
-                .call
-                .as_ref()
-                .map(|call| {
-                    let Some((index, native)) =
-                        package.natives.iter().enumerate().find(|(_, native)| {
-                            package.symbols[native.symbol.index()] == call.native
-                        })
-                    else {
-                        return Ok(None);
-                    };
-                    if call.abi_version == 0
-                        || native.abi_version != call.abi_version
-                        || package.signatures[native.signature.index()]
-                            .parameters
-                            .first()
-                            .is_none_or(|parameter| {
-                                parameter.default.is_some()
-                                    || !receiver_types.data[parameter.ty.index()]
-                            })
-                    {
-                        return Err(VmError::Contract(
-                            "host callable requires an admitted native receiver",
-                        ));
-                    }
-                    package
-                        .functions
-                        .iter()
-                        .position(|function| {
-                            function.kind
-                                == FunctionKind::Native(crate::bytecode::NativeId(index as u32))
-                        })
-                        .map(|index| Some(FunctionId(index as u32)))
-                        .ok_or(VmError::Contract("host native callable is missing"))
-                })
-                .transpose()?
-                .flatten();
+            let await_adapter = if let Some(call) = &declaration.await_adapter
+                && let Some((id, native)) = find_native(&call.native)
+            {
+                let signature = &package.signatures[native.signature.index()];
+                if native.abi_version != call.abi_version
+                    || signature.parameters.len() != 1
+                    || signature.rest.is_some()
+                    || signature.parameters[0].default.is_some()
+                    || package.types[signature.parameters[0].ty.index()]
+                        != TypeDef::Builtin(BuiltinType::Any)
+                    || signature.effects.0 & crate::bytecode::Effects::WAIT == 0
+                {
+                    return Err(VmError::Contract(
+                        "host await adapter requires one any parameter and WAIT",
+                    ));
+                }
+                Some(id)
+            } else {
+                None
+            };
+            let mut has_receiver = |native: &NativeDef| {
+                package.signatures[native.signature.index()]
+                    .parameters
+                    .first()
+                    .is_some_and(|parameter| {
+                        parameter.default.is_none() && accepts_receiver(parameter.ty)
+                    })
+            };
+            let call = if let Some(call) = &declaration.call
+                && let Some((id, native)) = find_native(&call.native)
+            {
+                if native.abi_version != call.abi_version || !has_receiver(native) {
+                    return Err(VmError::Contract(
+                        "host callable requires an admitted native receiver",
+                    ));
+                }
+                Some(
+                    program
+                        .native_function(id)
+                        .ok_or(VmError::Contract("host native callable is missing"))?,
+                )
+            } else {
+                None
+            };
             let linked_methods = declaration
                 .methods
                 .iter()
-                .filter(|method| {
-                    package
-                        .natives
-                        .iter()
-                        .any(|native| package.symbols[native.symbol.index()] == method.native)
-                })
+                .filter(|method| find_native(&method.native).is_some())
                 .count();
             let mut methods = ChargedVec::new(usage, linked_methods)?;
             for (index, method) in declaration.methods.iter().enumerate() {
@@ -316,46 +303,23 @@ impl HostTypes {
                         "invalid or duplicate trusted host method",
                     ));
                 }
-                let Some((native_index, native)) =
-                    package.natives.iter().enumerate().find(|(_, native)| {
-                        package.symbols[native.symbol.index()] == method.native
-                    })
-                else {
+                let Some((id, native)) = find_native(&method.native) else {
                     // A smaller package may omit this native altogether. Its
                     // registry does not add executable code to the package.
                     continue;
                 };
-                if native.abi_version != method.abi_version
-                    || package.signatures[native.signature.index()]
-                        .parameters
-                        .first()
-                        .is_none_or(|parameter| {
-                            parameter.default.is_some()
-                                || !receiver_types.data[parameter.ty.index()]
-                        })
-                {
+                if native.abi_version != method.abi_version || !has_receiver(native) {
                     return Err(VmError::Contract(
                         "host method requires an admitted native receiver",
                     ));
                 }
-                let name = package
-                    .symbols
-                    .iter()
-                    .position(|name| name == &method.name)
-                    .ok_or(VmError::Contract(
-                        "host method name is missing from the package",
-                    ))?;
-                let function = package
-                    .functions
-                    .iter()
-                    .position(|function| {
-                        function.kind
-                            == FunctionKind::Native(crate::bytecode::NativeId(native_index as u32))
-                    })
+                let name = symbol(&method.name).ok_or(VmError::Contract(
+                    "host method name is missing from the package",
+                ))?;
+                let function = program
+                    .native_function(id)
                     .ok_or(VmError::Contract("host method native callable is missing"))?;
-                methods
-                    .data
-                    .push((SymbolId(name as u32), FunctionId(function as u32)));
+                methods.data.push((name, function));
             }
             methods.data.sort_unstable_by_key(|method| method.0);
             entries.data.push(Entry {
