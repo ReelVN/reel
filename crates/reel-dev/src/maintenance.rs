@@ -368,11 +368,11 @@ fn measurement_executable(
     );
     let source = root().join(format!("crates/reel-ui/tests/{target}.rs"));
     let directory = Path::new(
-        metadata["target_directory"]
+        metadata["build_directory"]
             .as_str()
-            .context("Cargo target directory")?,
+            .context("Cargo build directory")?,
     )
-    .join("release/deps");
+    .join("release");
     let mut executable = None;
     for row in crate::cargo_artifacts(build) {
         let row = row?;
@@ -394,7 +394,7 @@ fn measurement_executable(
             );
             let path = PathBuf::from(path);
             ensure!(
-                path.parent() == Some(directory.as_path())
+                path.starts_with(&directory)
                     && path
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -720,9 +720,11 @@ mod tests {
     #[test]
     fn measurement_selection_rejects_foreign_manifest_and_ambiguous_artifacts() {
         let mut metadata = ui_metadata();
-        metadata["target_directory"] = json!(root().join("target"));
+        metadata["build_directory"] = json!(root().join("cache"));
         let target = "r01_measurements";
-        let executable = root().join(format!("target/release/deps/{target}-fixture"));
+        let executable = root().join(format!(
+            "cache/release/build/reel-ui/fixture/out/{target}-fixture"
+        ));
         let artifact = json!({
             "reason": "compiler-artifact", "package_id": "reel-ui",
             "manifest_path": root().join("crates/reel-ui/Cargo.toml"),

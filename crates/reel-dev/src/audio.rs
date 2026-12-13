@@ -1,8 +1,7 @@
 //! Workspace audio regressions and PCM allocation probes.
 use crate::{maintenance::artifacts, process, root};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -70,28 +69,6 @@ pub fn regression(release: bool) -> Result<()> {
     );
     Ok(())
 }
-fn library(build: &[u8], manifest: &Path, target: &str) -> Result<PathBuf> {
-    let mut selected = BTreeSet::new();
-    for row in crate::cargo_artifacts(std::str::from_utf8(build)?) {
-        let row = row?;
-        if row["target"]["name"] == target
-            && row["manifest_path"].as_str().map(Path::new) == Some(manifest)
-            && let Some(filenames) = row["filenames"].as_array()
-        {
-            for file in filenames.iter().filter_map(|f| f.as_str()) {
-                if Path::new(file).extension().is_some_and(|e| e == "rlib") {
-                    selected.insert(PathBuf::from(file));
-                }
-            }
-        }
-    }
-    ensure!(
-        selected.len() == 1,
-        "expected one exact {target} library in Cargo JSON"
-    );
-    selected.into_iter().next().context("library")
-}
-
 pub fn probes() -> Result<()> {
     let dir = directory("audio-probe")?;
     let support = root().join("crates/reel-media/tests/support");
@@ -120,35 +97,14 @@ pub fn probes() -> Result<()> {
             &format!("build-{profile}"),
             BUILD_TIMEOUT,
         )?;
-        let media = library(
-            &build,
-            &root().join("crates/reel-media/Cargo.toml"),
-            "reel_media",
-        )?;
-        let core = library(
-            &build,
-            &root().join("crates/reel-core/Cargo.toml"),
-            "reel_core",
-        )?;
         for probe in ["pcm", "reclaim"] {
             let label = format!("{probe}-{profile}");
             let executable = dir.join(format!("{label}{}", std::env::consts::EXE_SUFFIX));
-            let mut command = Command::new("rustc");
+            let mut command = crate::cargo_artifacts::probe_compiler(&root(), &build)?;
             command
-                .args(["--edition", "2024"])
                 .arg(support.join(format!("{probe}_probe.rs")))
-                .arg("--extern")
-                .arg(format!("reel_media={}", media.display()))
-                .arg("--extern")
-                .arg(format!("reel_core={}", core.display()))
-                .arg("-L")
-                .arg(format!(
-                    "dependency={}",
-                    core.parent().context("dependency directory")?.display()
-                ))
                 .arg("-o")
-                .arg(&executable)
-                .current_dir(root());
+                .arg(&executable);
             if release {
                 command.arg("-O");
             }
@@ -177,28 +133,60 @@ pub fn probes() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cargo_artifacts::probe_compiler;
+    use serde_json::json;
+    use std::path::Path;
 
     #[test]
     fn cargo_library_selection_uses_exact_manifest_and_rejects_ambiguity() {
-        let manifest = Path::new("/repo/crates/reel-media/Cargo.toml");
-        let row = serde_json::json!({"reason":"compiler-artifact", "manifest_path":manifest, "target":{"name":"reel_media"}, "filenames":["/build/deps/libreel_media-a.rlib","/build/deps/libreel_media-a.rmeta"]});
-        let unrelated = serde_json::json!({"reason":"compiler-artifact", "manifest_path":"/other/reel-media/Cargo.toml", "target":{"name":"reel_media"}, "filenames":["/old/libreel_media-b.rlib"]});
-        let data = format!("{unrelated}\n{row}\n");
-        assert_eq!(
-            library(data.as_bytes(), manifest, "reel_media").unwrap(),
-            Path::new("/build/deps/libreel_media-a.rlib")
+        let root = Path::new("/repo");
+        let artifact = |package: &str, manifest: &str, file: &str| {
+            json!({
+                "reason": "compiler-artifact",
+                "manifest_path": manifest,
+                "target": { "name": package },
+                "filenames": [file],
+            })
+        };
+        let core = artifact(
+            "reel_core",
+            "/repo/crates/reel-core/Cargo.toml",
+            "/cache/core/libreel_core.rlib",
         );
-        assert!(library(format!("{unrelated}\n").as_bytes(), manifest, "reel_media").is_err());
-        let mut duplicate = row;
-        duplicate["filenames"] = serde_json::json!(["/build/deps/libreel_media-b.rlib"]);
+        let other = artifact(
+            "reel_media",
+            "/other/reel-media/Cargo.toml",
+            "/old/libreel_media.rlib",
+        );
+        let media = artifact(
+            "reel_media",
+            "/repo/crates/reel-media/Cargo.toml",
+            "/build/libreel_media.rlib",
+        );
+        let dependency = artifact(
+            "reel_audio",
+            "/repo/crates/reel-audio/Cargo.toml",
+            "/cache/audio/libreel_audio.rlib",
+        );
+        let build = format!("{core}\n{other}\n{dependency}\n");
+        assert!(probe_compiler(root, build.as_bytes()).is_err());
+        let build = format!("{build}{media}\n");
+        let command = probe_compiler(root, build.as_bytes()).unwrap();
         assert!(
-            library(
-                format!("{data}{duplicate}\n").as_bytes(),
-                manifest,
-                "reel_media"
-            )
-            .is_err()
+            command
+                .get_args()
+                .any(|arg| arg == "reel_media=/build/libreel_media.rlib")
         );
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == "dependency=/cache/audio")
+        );
+        let duplicate = artifact(
+            "reel_media",
+            "/repo/crates/reel-media/Cargo.toml",
+            "/other/libreel_media.rlib",
+        );
+        assert!(probe_compiler(root, format!("{build}{duplicate}\n").as_bytes()).is_err());
     }
 }

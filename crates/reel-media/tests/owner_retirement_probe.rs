@@ -1,45 +1,12 @@
 //! Build only reel-media, then compile an isolated unsafe allocator observer.
 //! No VM, Aside, reel-dev, native device or workspace test execution.
+#[path = "../../reel-dev/src/cargo_artifacts.rs"]
+mod cargo_artifacts;
+
 use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-
-fn rlib(messages: &str, crate_name: &str) -> PathBuf {
-    let prefix = format!("lib{crate_name}-");
-    let mut found = None;
-    for line in messages.lines() {
-        if !line.contains("\"reason\":\"compiler-artifact\"") {
-            continue;
-        }
-        let Some((_, filenames)) = line.split_once("\"filenames\":[") else {
-            continue;
-        };
-        let filenames = filenames.split(']').next().unwrap();
-        for value in filenames.split(',') {
-            let path = value.trim().trim_matches('"').replace("\\\\", "\\");
-            let path = PathBuf::from(path);
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "rlib")
-                && path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(&prefix)
-                || path
-                    .file_name()
-                    .is_some_and(|name| name == format!("lib{crate_name}.rlib").as_str())
-            {
-                assert!(
-                    found.replace(path).is_none(),
-                    "ambiguous Cargo library artifact"
-                );
-            }
-        }
-    }
-    found.unwrap_or_else(|| panic!("Cargo did not report {crate_name} rlib"))
-}
 
 #[test]
 fn physical_pcm_deallocation_precedes_owner_retirement_evidence() {
@@ -83,22 +50,12 @@ fn run_probe(name: &str, features: &[&str]) {
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
-    let messages = String::from_utf8(build.stdout).unwrap();
-    let media = rlib(&messages, "reel_media");
-    let core = rlib(&messages, "reel_core");
     let executable = artifacts
         .path()
         .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let compile = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .current_dir(root)
-        .args(["--edition", "2024"])
+    let compile = cargo_artifacts::probe_compiler(root, &build.stdout)
+        .unwrap()
         .arg(manifest.join(format!("tests/support/{name}.rs")))
-        .arg("--extern")
-        .arg(format!("reel_media={}", media.display()))
-        .arg("--extern")
-        .arg(format!("reel_core={}", core.display()))
-        .arg("-L")
-        .arg(format!("dependency={}", core.parent().unwrap().display()))
         .arg("-o")
         .arg(&executable)
         .output()

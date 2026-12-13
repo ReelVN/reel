@@ -3506,6 +3506,7 @@ dependencies = [
  "reel-media",
  "rtrb",
  "rubato",
+ "serde_json",
  "symphonia",
  "sync_wrapper",
  "tempfile",
