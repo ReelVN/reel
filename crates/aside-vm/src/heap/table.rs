@@ -178,7 +178,6 @@ impl Heap {
         Ok(values.len / 2)
     }
     pub fn alloc_table(&mut self) -> Result<Value, HeapError> {
-        self.input_values(&[])?;
         self.ensure_object_slot()?;
         Ok(self.allocate(ObjectKind::Table, Payload::Table(Table::default()), None, 0))
     }

@@ -171,7 +171,9 @@ impl Heap {
         input: &[Value],
     ) -> Result<usize, HeapError> {
         let input = &input[..input.len().min(self.limits.max_mutation_values as usize)];
-        self.input_values(input)?;
+        for &value in input {
+            self.validate_value(value)?;
+        }
         self.write_private_array(
             array,
             ArrayWrite::Copy {

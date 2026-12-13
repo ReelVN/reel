@@ -601,7 +601,7 @@ impl Heap {
         }
         Ok(obj)
     }
-    fn validate_value(&self, value: Value) -> Result<(), HeapError> {
+    pub(crate) fn validate_value(&self, value: Value) -> Result<(), HeapError> {
         if value.object_parts().is_some() {
             self.object(self.key(value)?)?;
         }
@@ -648,18 +648,6 @@ impl Heap {
         if self.gc.phase == GcPhase::Mark && obj.mark_for_scan(self.gc.cycle) {
             assert!(self.gray.len() < self.limits.max_objects as usize);
             self.gray.push_back(key);
-        }
-        Ok(())
-    }
-    fn input_values(&self, values: &[Value]) -> Result<(), HeapError> {
-        if values.len() as u64 > self.limits.max_mutation_values as u64 {
-            return Err(HeapError::OperationLimit {
-                requested: values.len() as u64,
-                limit: self.limits.max_mutation_values as u64,
-            });
-        }
-        for &v in values {
-            self.validate_value(v)?;
         }
         Ok(())
     }
@@ -742,35 +730,38 @@ impl Heap {
         }
         Value::object(self.id, key.data().as_ffi())
     }
-    fn allocate_values(&mut self, kind: ObjectKind, input: &[Value]) -> Result<Value, HeapError> {
-        self.input_values(input)?;
-        self.ensure_object_slot()?;
-        if kind == ObjectKind::Cell {
-            self.shade(input[0]);
-            return Ok(self.allocate(
-                kind,
-                Payload::Cell(crate::cell::CellState {
-                    value: Some(input[0]),
-                    contract: crate::CellContract::untyped_mutable(),
-                }),
-                None,
-                0,
-            ));
+    fn allocate_values<const N: usize>(
+        &mut self,
+        kind: ObjectKind,
+        parts: [&[Value]; N],
+    ) -> Result<Value, HeapError> {
+        let count = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+        let limit = u64::from(self.limits.max_mutation_values);
+        if count > limit {
+            return Err(HeapError::OperationLimit {
+                requested: count,
+                limit,
+            });
         }
-        let bytes = Values::allocation_bytes(input.len() as u64);
+        for &value in parts.into_iter().flatten() {
+            self.validate_value(value)?;
+        }
+        self.ensure_object_slot()?;
+        let bytes = Values::allocation_bytes(count);
         self.ensure_bytes(bytes)?;
+        if self.gc.phase == GcPhase::Mark {
+            for &value in parts.into_iter().flatten() {
+                self.shade(value);
+            }
+        }
         let mut values = Values::default();
-        for &v in input {
-            self.shade(v);
-            values.push(v);
+        for part in parts {
+            values.extend_from_slice(part);
         }
         Ok(self.allocate(kind, Payload::Values(values), None, bytes))
     }
-    pub fn alloc_cell(&mut self, value: Value) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Cell, &[value])
-    }
     pub fn alloc_array(&mut self, values: &[Value]) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Array, values)
+        self.allocate_values(ObjectKind::Array, [values])
     }
     /// Freeze a private, unpublished array builder without copying its edges.
     pub fn seal_tuple(&mut self, builder: Value) -> Result<(), HeapError> {
@@ -783,14 +774,14 @@ impl Heap {
         Ok(())
     }
     pub fn alloc_tuple(&mut self, values: &[Value]) -> Result<Value, HeapError> {
-        self.allocate_values(ObjectKind::Tuple, values)
+        self.allocate_values(ObjectKind::Tuple, [values])
     }
     /// Storage schema only: fields are strong edges, without language/native execution.
     pub fn alloc_record(&mut self, kind: ObjectKind, fields: &[Value]) -> Result<Value, HeapError> {
         if !kind.record() {
             return Err(HeapError::WrongKind);
         }
-        self.allocate_values(kind, fields)
+        self.allocate_values(kind, [fields])
     }
     /// A stable host identity with script-visible properties and private strong edges.
     pub fn alloc_host(
@@ -835,15 +826,13 @@ impl Heap {
         validator: Option<&'static HostPropertyValidator>,
     ) -> Result<Value, HeapError> {
         self.table_len(fields)?;
-        let mut values = Vec::with_capacity(payload.len() + 4);
-        values.extend([
+        let header = [
             fields,
             Value::int(i64::from(composable)),
             Value::NULL,
             Value::NULL,
-        ]);
-        values.extend_from_slice(payload);
-        let host = self.allocate_values(ObjectKind::Host, &values)?;
+        ];
+        let host = self.allocate_values(ObjectKind::Host, [&header, payload])?;
         let key = self.key(host)?;
         self.objects.get_mut(key).unwrap().host_validator = validator;
         Ok(host)
