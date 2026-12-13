@@ -7,6 +7,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Virtual lists wait for shared portrait poses to update even when many properties change in one frame.
 - Completed dialogue pages retain the correct read status after appending unread text.
 - Preparing a dialogue or choice no longer stops fast-forward if the submission fails.
+- Returning to a repacked image or another view of the same atlas now reuses its uploaded texture while it remains cached. Repeated expression changes no longer upload duplicate copies of that page.
 - Layered images now apply the scale and offset of bound layer properties. Logical saves reconnect bound model and State fields even when the destination appears before its source.
 - Updating an image now rejects a combination of `warp` with corners, nine-slicing or repetition before it changes the image. Switch modes in one `.with()` call.
 - Give each particle its own fade-in, hold and fade-out with the optional `opacity_curve` on `emit`. Rebuild projects using `emit` with the matching CLI and player.

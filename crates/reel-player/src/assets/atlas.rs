@@ -89,6 +89,16 @@ impl Service {
                 std::mem::replace(&mut self.loads.get_mut(&id).unwrap().phase, Phase::Describe);
             match phase {
                 Phase::AtlasResolve(view) => {
+                    // Only the backing texture survives in the device cache. Rebuild
+                    // this view with its own layout. CPU requests still need pixels.
+                    if self.loads[&id].reuse_uploaded_image
+                        && let Some(backing) = self.origins.stage_image(&view.manifest.page)
+                    {
+                        let result = self.register_atlas(id, &view.manifest, backing);
+                        self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
+                        self.wake.wake();
+                        continue;
+                    }
                     let result = self.attach_atlas(id, &view.manifest.page);
                     self.loads.get_mut(&id).unwrap().phase = match result {
                         Ok(()) => Phase::AtlasWait(view),
@@ -227,9 +237,8 @@ mod tests {
         texture::{ImageView, TextureDescriptor, TextureFormat, TextureHeader, TextureLayout},
     };
 
-    #[test]
-    fn shared_page_survives_one_view_cancel_and_is_loaded_once() {
-        let assets = Assets::with_adapters(AssetOptions::default(), |wake| {
+    fn atlas_assets() -> Assets {
+        Assets::with_adapters(AssetOptions::default(), |wake| {
             let limits = QueueLimits {
                 max_requests: 32,
                 max_bytes: 1 << 20,
@@ -282,7 +291,44 @@ mod tests {
                 Box::new(MemoryReader::new(io, wake.clone(), true, None)),
                 Box::new(ImageExecutor::new(limits, wake)),
             )
-        });
+        })
+    }
+
+    #[test]
+    fn uploaded_page_is_shared_by_stage_views_but_cpu_reads_restore_pixels() {
+        use crate::assets::tests::load_until_done;
+
+        let assets = atlas_assets();
+        let first = assets.request_stage_asset("a.png".into(), AssetKind::Image);
+        let first = load_until_done(&assets, first).unwrap();
+        let backing = first.image_backing();
+        let handle = backing.handle();
+        assert!(backing.discard_uploaded_pixels());
+        let resident = backing.retain_uploaded_image().unwrap();
+        drop(first);
+
+        let next = assets.prefetch("b.png".into(), AssetKind::Image, u64::MAX);
+        let next = load_until_done(&assets, next).unwrap();
+        assert_eq!(next.image_backing().handle(), handle);
+        assert!(!next.pixels_resident());
+        assert_eq!(next.image_view().unwrap().content_origin, [4, 2]);
+        drop(next);
+
+        let again = assets.request_stage_asset("a.png".into(), AssetKind::Image);
+        let again = load_until_done(&assets, again).unwrap();
+        assert_eq!(again.image_backing().handle(), handle);
+        assert_eq!(again.image_view().unwrap().content_origin, [0, 2]);
+
+        let cpu = assets.request("c.png", AssetKind::Image);
+        let cpu = load_until_done(&assets, cpu).unwrap();
+        assert!(cpu.image_backing().read_pixels().is_some());
+        assert_ne!(cpu.image_backing().handle(), handle);
+        drop(resident);
+    }
+
+    #[test]
+    fn shared_page_survives_one_view_cancel_and_is_loaded_once() {
+        let assets = atlas_assets();
         let a = assets.prefetch("a.png".into(), AssetKind::Image, 0);
         let b = assets.prefetch("b.png".into(), AssetKind::Image, 0);
         let c = assets.prefetch("c.png".into(), AssetKind::Image, 0);
