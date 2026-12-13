@@ -359,6 +359,21 @@ impl CallDesc {
     }
 }
 impl super::Descriptor {
+    /// Account for indirect operands, including variable-length register windows.
+    pub(super) fn charge_registers(
+        &self,
+        f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
+        charge: impl FnMut(u64) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.visit_registers(
+            f,
+            &mut RegisterVisitor {
+                charge,
+                visit: |_, _| {},
+            },
+        )
+    }
+
     fn visit_registers(
         &self,
         f: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
