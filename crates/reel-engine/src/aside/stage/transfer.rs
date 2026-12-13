@@ -35,30 +35,22 @@ pub(in crate::aside) fn reparent(
                 .map_err(|_| AdapterError::Input("child index must be nonnegative"))
         })
         .transpose()?;
-    let previous_parent = heap.host_payload(receiver, 2)?;
-    let handles = &context.host.handles;
     context.host.scene.reparent_with::<AdapterError>(
         child_id,
         parent_id,
         index,
-        |_, previous_children, children| {
-            let references = |heap: &mut Heap, children: &[NodeId]| {
-                let values = children
-                    .iter()
-                    .map(|id| heap.import_handle(handles[id].handle))
-                    .collect::<Result<Vec<_>, _>>()?;
-                heap.alloc_array(&values)
-            };
-            // Allocate both replacement edge lists before publishing either one.
-            let next = references(heap, children)?;
-            let previous = previous_children
-                .map(|children| references(heap, children))
-                .transpose()?;
-            heap.set_host_payload(parent, 1, next)?;
-            if let Some(previous) = previous {
-                heap.set_host_payload(previous_parent, 1, previous)?;
+        |previous, from, to| {
+            let destination = heap.host_payload(parent, 1)?;
+            if previous == parent_id {
+                tree::move_edge(heap, destination, from as u32, to as u32)?;
+            } else {
+                let previous_parent = heap.host_payload(receiver, 2)?;
+                let source = heap.host_payload(previous_parent, 1)?;
+                // Admit the only growing edge before detaching the child.
+                tree::insert_edge(heap, destination, to as u32, receiver)?;
+                tree::remove_edge(heap, source, from as u32)?;
+                heap.set_host_payload(receiver, 2, parent)?;
             }
-            heap.set_host_payload(receiver, 2, parent)?;
             Ok(())
         },
     )?;

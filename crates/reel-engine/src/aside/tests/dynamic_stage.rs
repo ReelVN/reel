@@ -85,6 +85,10 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
         if rejected != 6 { throw "invalid edit accepted"; }
         let remove_part = part.remove;
         narrator("inserted");
+        root.move(last, index: 0);
+        last.reparent(root, index: 1);
+        root.move(first, index: 0);
+        narrator("reordered");
         remove_part();
         remove_part();
         let mut cancelled = false;
@@ -108,6 +112,7 @@ fn bound_node_methods_edit_the_same_tree_and_retire_owned_activities() {
     for (labels, count, retains_children) in [
         (vec!["nested", "first"], 4, true),
         (vec!["nested", "first", "last"], 5, true),
+        (vec!["first", "nested", "last"], 5, true),
         (vec!["retained", "last"], 3, true),
         (vec!["replacement"], 2, false),
     ] {

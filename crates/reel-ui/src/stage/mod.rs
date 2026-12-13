@@ -1012,14 +1012,15 @@ impl Stage {
         Ok(())
     }
 
-    /// Transfer an attached subtree without retiring any node. Preparation runs
-    /// after validation and before either parent publishes its new child order.
+    /// Transfer an attached subtree without retiring any node. After validation,
+    /// pass the old parent, original index and final index to the host so it can
+    /// update its ownership edges before the stage publishes the new order.
     pub fn reparent_with<E: From<StageError>>(
         &mut self,
         child: NodeId,
         parent: NodeId,
         index: Option<usize>,
-        prepare: impl FnOnce(NodeId, Option<&[NodeId]>, &[NodeId]) -> Result<(), E>,
+        prepare: impl FnOnce(NodeId, usize, usize) -> Result<(), E>,
     ) -> Result<(), E> {
         let previous = self
             .nodes
@@ -1048,24 +1049,28 @@ impl Stage {
         if same_parent && position == index {
             return Ok(());
         }
-        let mut children = Vec::with_capacity(remaining + 1);
-        children.extend_from_slice(&destination.children);
-        let previous_children = if same_parent {
-            children.remove(position);
-            None
+        prepare(previous, position, index)?;
+        if same_parent {
+            let children = &mut self.nodes.get_mut(&parent).unwrap().children;
+            if position < index {
+                children[position..=index].rotate_left(1);
+            } else {
+                children[index..=position].rotate_right(1);
+            }
         } else {
-            let mut retained = self.nodes[&previous].children.clone();
-            retained.remove(position);
-            Some(retained)
-        };
-        children.insert(index, child);
-        prepare(previous, previous_children.as_deref(), &children)?;
-        if let Some(retained) = previous_children {
-            self.nodes.get_mut(&previous).unwrap().children = retained;
+            self.nodes
+                .get_mut(&previous)
+                .unwrap()
+                .children
+                .remove(position);
+            self.nodes
+                .get_mut(&parent)
+                .unwrap()
+                .children
+                .insert(index, child);
+            self.nodes.get_mut(&child).unwrap().parent = Some(parent);
             self.changed(previous, true);
         }
-        self.nodes.get_mut(&parent).unwrap().children = children;
-        self.nodes.get_mut(&child).unwrap().parent = Some(parent);
         self.changed(parent, true);
         self.nodes.get_mut(&child).unwrap().revision.properties = self.revision;
         Ok(())
