@@ -36,37 +36,21 @@ impl StageBinding {
         read_limit: usize,
     ) -> Result<(), AdapterError> {
         self.projection_index.invalid = true;
-        let mut pending = vec![root];
-        let mut nodes = Vec::new();
-        while let Some(id) = pending.pop() {
-            let node = self
-                .scene
-                .node(id)
-                .ok_or(AdapterError::Input("retired stage node"))?;
-            pending.extend(node.children.iter().copied());
-            nodes.push(id);
-        }
-        self.sync_nodes(heap, nodes, read_limit)
+        self.projection_index.pending.clear();
+        self.projection_index.push_node(heap, root)?;
+        self.sync_nodes(heap, read_limit, true)
     }
 
-    fn sync_nodes(
+    fn prepare_nodes(
         &mut self,
         heap: &mut Heap,
-        nodes: impl IntoIterator<Item = NodeId>,
         read_limit: usize,
-    ) -> Result<(), AdapterError> {
-        // A single animated node needs no heap buffer. Decode and validate
-        // the whole batch before publishing its stage properties.
+        visit_children: bool,
+    ) -> Result<Option<Update>, AdapterError> {
+        // Keep one update on the stack. Only a batch needs reusable heap storage.
         let mut first_update = None;
-        let mut remaining_updates = Vec::new();
-        let mut queue_update = |update| {
-            if first_update.is_none() {
-                first_update = Some(update);
-            } else {
-                remaining_updates.push(update);
-            }
-        };
-        for id in nodes {
+        let index = &mut self.projection_index;
+        while let Some(id) = index.pending.pop() {
             #[cfg(test)]
             {
                 self.projection_visits += 1;
@@ -75,6 +59,11 @@ impl StageBinding {
                 .scene
                 .node(id)
                 .ok_or(AdapterError::Input("retired stage node"))?;
+            if visit_children {
+                for &child in &node.children {
+                    index.push_node(heap, child)?;
+                }
+            }
             let binding = self.handles.get_mut(&id).unwrap();
             let value = heap.import_handle(binding.handle)?;
             let fields = heap.host_fields(value)?;
@@ -102,18 +91,22 @@ impl StageBinding {
                             warp.as_ref().zip(binding.warp_source.as_deref()),
                         )?;
                         *warp = updated;
-                        queue_update(Update {
-                            id,
-                            kind,
-                            props: node.props.clone(),
-                            version,
-                            properties: binding.properties,
-                            source: SourceUpdate::Image {
-                                asset,
-                                skin: None,
-                                warp: stamp,
+                        index.queue_update(
+                            heap,
+                            &mut first_update,
+                            Update {
+                                id,
+                                kind,
+                                props: node.props.clone(),
+                                version,
+                                properties: binding.properties,
+                                source: SourceUpdate::Image {
+                                    asset,
+                                    skin: None,
+                                    warp: stamp,
+                                },
                             },
-                        });
+                        )?;
                         continue;
                     }
                 } else {
@@ -354,15 +347,32 @@ impl StageBinding {
             } else {
                 version
             };
-            queue_update(Update {
-                id,
-                kind,
-                props,
-                version,
-                properties,
-                source: source_update,
-            });
+            index.queue_update(
+                heap,
+                &mut first_update,
+                Update {
+                    id,
+                    kind,
+                    props,
+                    version,
+                    properties,
+                    source: source_update,
+                },
+            )?;
         }
+        Ok(first_update)
+    }
+
+    fn sync_nodes(
+        &mut self,
+        heap: &mut Heap,
+        read_limit: usize,
+        visit_children: bool,
+    ) -> Result<(), AdapterError> {
+        let first_update = self.prepare_nodes(heap, read_limit, visit_children);
+        // Start draining before propagating errors so a failed batch immediately
+        // releases all of its decoded resources without publishing any node.
+        let remaining_updates = self.projection_index.updates.drain(..);
         for Update {
             id,
             kind,
@@ -370,7 +380,7 @@ impl StageBinding {
             version,
             properties,
             source,
-        } in first_update.into_iter().chain(remaining_updates)
+        } in first_update?.into_iter().chain(remaining_updates)
         {
             let binding = self.handles.get_mut(&id).unwrap();
             match source {
@@ -426,10 +436,9 @@ impl StageBinding {
         let incremental =
             self.last_sync.is_some() && self.projection_index.collect(heap, &self.scene)?;
         if incremental {
-            let pending = std::mem::take(&mut self.projection_index.pending);
-            let result = self.sync_nodes(heap, pending.iter().copied(), read_limit);
-            self.projection_index.pending = pending;
-            result?;
+            // Pop the sorted changed set in the same order it was collected.
+            self.projection_index.pending.reverse();
+            self.sync_nodes(heap, read_limit, false)?;
         } else if let Some(root) = self.scene.root() {
             self.sync_tree(heap, root, read_limit)?;
         }

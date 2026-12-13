@@ -14,16 +14,24 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 #[test]
 fn moving_images_reuse_fixed_property_storage() {
-    for constructor in [
-        "image(\"scene.png\")",
-        "image(\"scene.png\", sampling: \"nearest\", alpha_layout: \"top_bottom\")",
+    for (count, constructor) in [
+        (1, "image(\"scene.png\")"),
+        (
+            1,
+            "image(\"scene.png\", sampling: \"nearest\", alpha_layout: \"top_bottom\")",
+        ),
+        (16, "image(\"scene.png\")"),
     ] {
         let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
         let script = format!(
             r#"fn opening() {{
-            let panel = {constructor};
-            stage.replace(panel);
-            tween(panel, x: 100, duration: 100).run();
+            let root = stack();
+            for i in 0..{count} {{
+                let panel = {constructor};
+                root.add(panel);
+                tween(panel, x: 100, duration: 100).run();
+            }}
+            stage.replace(root);
             narrator("measure");
         }}"#
         );
@@ -43,7 +51,12 @@ fn moving_images_reuse_fixed_property_storage() {
         }
         let elapsed = started.elapsed();
         let allocations = region.change();
-        assert_eq!(vm.stage().nodes().next().unwrap().props.x, 21.);
+        let stage = vm.stage();
+        let panels = &stage.node(stage.root().unwrap()).unwrap().children;
+        assert_eq!(panels.len(), count);
+        for id in panels {
+            assert_eq!(stage.node(*id).unwrap().props.x, 21.);
+        }
         assert_eq!(
             vm.vm().heap().stats().chunk_allocations,
             before.chunk_allocations
@@ -56,10 +69,10 @@ fn moving_images_reuse_fixed_property_storage() {
         assert_eq!(
             cost,
             (0, 0, 0),
-            "moving {constructor} allocated: {allocations:?}"
+            "moving {count} × {constructor} allocated: {allocations:?}"
         );
         println!(
-            "projection constructor={constructor} frames=1200 elapsed_us={} allocations={} reallocations={} bytes={}",
+            "projection count={count} constructor={constructor} frames=1200 elapsed_us={} allocations={} reallocations={} bytes={}",
             elapsed.as_micros(),
             cost.0,
             cost.1,

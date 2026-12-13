@@ -1,5 +1,6 @@
-//! Weak heap dependencies of the currently mounted stage projection.
+//! Weak dependencies and reusable work queues for the mounted stage.
 use super::super::*;
+use super::Update;
 use aside_vm::{ChangeCursor, HeapReservation};
 
 pub(in crate::aside::stage) struct Index {
@@ -8,7 +9,9 @@ pub(in crate::aside::stage) struct Index {
     dependencies: Vec<(u64, NodeId)>,
     changed: Vec<u64>,
     changed_charge: HeapReservation,
-    pub pending: Vec<NodeId>,
+    pub(super) pending: Vec<NodeId>,
+    pub(super) updates: Vec<Update>,
+    update_charge: HeapReservation,
     virtuals: Vec<NodeId>,
     dependency_charge: HeapReservation,
     pending_charge: HeapReservation,
@@ -24,6 +27,8 @@ impl Index {
             changed: Vec::new(),
             changed_charge: heap.budget_usage().reserve(0)?,
             pending: Vec::new(),
+            updates: Vec::new(),
+            update_charge: heap.budget_usage().reserve(0)?,
             virtuals: Vec::new(),
             dependency_charge: heap.budget_usage().reserve(0)?,
             pending_charge: heap.budget_usage().reserve(0)?,
@@ -31,6 +36,27 @@ impl Index {
             invalid: true,
         })
     }
+    pub(super) fn push_node(&mut self, heap: &Heap, id: NodeId) -> Result<(), AdapterError> {
+        reserve(heap, &mut self.pending, &mut self.pending_charge)?;
+        self.pending.push(id);
+        Ok(())
+    }
+
+    pub(super) fn queue_update(
+        &mut self,
+        heap: &Heap,
+        first: &mut Option<Update>,
+        update: Update,
+    ) -> Result<(), AdapterError> {
+        if first.is_none() {
+            *first = Some(update);
+        } else {
+            reserve(heap, &mut self.updates, &mut self.update_charge)?;
+            self.updates.push(update);
+        }
+        Ok(())
+    }
+
     /// Return false when topology, session or bounded history requires a rebuild.
     pub fn collect(&mut self, heap: &Heap, stage: &Stage) -> Result<bool, AdapterError> {
         self.pending.clear();
@@ -112,8 +138,7 @@ impl Index {
         self.virtuals.clear();
         self.pending.clear();
         if let Some(root) = scene.root() {
-            reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-            self.pending.push(root);
+            self.push_node(heap, root)?;
         }
         let mut next = 0;
         while next < self.pending.len() {
@@ -121,8 +146,7 @@ impl Index {
             next += 1;
             let node = scene.node(id).unwrap();
             for &child in &node.children {
-                reserve(heap, &mut self.pending, &mut self.pending_charge)?;
-                self.pending.push(child);
+                self.push_node(heap, child)?;
             }
             if matches!(node.kind, NodeKind::VirtualList(_)) {
                 reserve(heap, &mut self.virtuals, &mut self.virtual_charge)?;
@@ -165,6 +189,11 @@ impl Index {
         if !self.dependencies.is_empty() {
             // Admit the first change batch with the mounted projection, before input.
             reserve(heap, &mut self.changed, &mut self.changed_charge)?;
+        }
+        // A large scene must not pin its entire update buffer after replacement.
+        if self.updates.capacity() / 2 >= self.pending.len() && self.updates.capacity() != 0 {
+            self.updates = Vec::new();
+            self.update_charge.resize(0)?;
         }
         self.pending.clear();
         self.topology = scene.topology_revision();
