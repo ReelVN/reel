@@ -82,12 +82,7 @@ type GlyphGeometry = crate::common::recording_cache::Cache<
 #[derive(Default)]
 pub(super) struct Cache {
     pool: Mutex<Pool<Buffers>>,
-    pub shapes: Mutex<
-        crate::common::recording_cache::Cache<
-            crate::common::recording_cache::ShapeDependency,
-            Arc<crate::common::recording_cache::Mesh>,
-        >,
-    >,
+    pub shapes: Mutex<crate::common::recording_cache::Shapes>,
     pub glyphs: Mutex<GlyphGeometry>,
     #[cfg(test)]
     pub uploaded_bytes: std::sync::atomic::AtomicU64,

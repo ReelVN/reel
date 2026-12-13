@@ -76,10 +76,7 @@ pub(super) struct Cache {
     pool: Pool<Buffers, super::ownership::NativeTicket>,
     pub cpu_disabled: bool,
     pub optional_used: bool,
-    pub shapes: crate::common::recording_cache::Cache<
-        crate::common::recording_cache::ShapeDependency,
-        std::sync::Arc<crate::common::recording_cache::Mesh>,
-    >,
+    pub shapes: crate::common::recording_cache::Shapes,
     pub glyphs: GlyphGeometry,
 }
 impl Cache {

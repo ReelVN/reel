@@ -125,6 +125,77 @@ fn indexed_lookup_keeps_the_new_recording_when_a_slot_is_replaced() {
 }
 
 #[test]
+fn moving_rounded_fills_share_only_local_triangles_and_release_idle_storage() {
+    let (_bridge, frame) = frame(1);
+    let origin = frame
+        .commands()
+        .iter()
+        .find(|command| matches!(command.op, FrameOp::Draw(_)))
+        .unwrap()
+        .origin;
+    let limits = crate::common::GpuLimits::default();
+    let shared = Budgets::new(limits);
+    let local = Budgets::new(limits);
+    let mut shapes = Shapes::default();
+    let mut uncached = Shapes::default();
+    let rect = Rect::new(1., 2., 95., 50.);
+    let stroke = Stroke::new(2.);
+    for (step, (radius, line)) in [
+        (8., None),
+        (8., None),
+        (8., None),
+        (5., None),
+        (8., Some(&stroke)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shape = Geometry::RoundedRect(rect.to_rounded_rect(radius));
+        let dependency = ShapeDependency {
+            transform: Affine::translate((step as f64, 7.)),
+            size: [400, 300],
+            uv: Affine::scale((1. + step as f64) / 100.),
+            color: [0.15 * step as f32, 0.4, 0.5, 0.9],
+            sampling: mesh::ImageSampling::new(Some(rect), [128, 64], [step % 2 == 0, false]),
+        };
+        let draw = |cache: &mut Shapes, enabled| {
+            cache
+                .shape(
+                    frame.drawing(),
+                    origin,
+                    (&shape, Fill::NonZero, line),
+                    dependency,
+                    mesh::Allocation::new(&shared, &local, limits.transient_bytes, 1 << 26),
+                    Scope {
+                        budgets: &shared,
+                        limit: limits.transient_bytes,
+                        enabled,
+                    },
+                )
+                .unwrap()
+        };
+        let actual = draw(&mut shapes, true);
+        let expected = draw(&mut uncached, false);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&actual.vertices),
+            bytemuck::cast_slice::<_, u8>(&expected.vertices)
+        );
+        assert_eq!(actual.indices, expected.indices);
+        assert!(actual.identity.is_none());
+        if step == 2 {
+            assert!(shapes.bytes() > shapes.projected.bytes());
+        }
+    }
+    assert_eq!(local.transient.usage().bytes, 0);
+    assert_eq!(shared.transient.usage().bytes, shapes.bytes());
+    shapes.begin_replay();
+    shapes.begin_replay();
+    assert_eq!(shapes.bytes(), shapes.projected.bytes());
+    shapes.clear();
+    assert_eq!(shared.transient.usage().bytes, 0);
+}
+
+#[test]
 fn moving_recordings_admit_after_settling_and_preserve_inflight_geometry() {
     let (_bridge, frame) = frame(8);
     let origins: Vec<_> = frame

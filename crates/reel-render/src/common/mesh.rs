@@ -28,6 +28,17 @@ pub struct Vertex {
     /// Zero span selects the ordinary whole-texture sampler.
     pub source_window: [f32; 4],
 }
+impl Vertex {
+    fn fill(position: [f32; 2]) -> Self {
+        Self {
+            position,
+            uv: [0.; 2],
+            color: [1.; 4],
+            source_window: [0.; 4],
+        }
+    }
+}
+
 /// Axis-aligned geometry clip in the same float32 clip space as draw vertices.
 /// Single-sample rasterization keeps this binary, so ordinary draws can be
 /// clipped individually without changing their source-over composition.
@@ -545,6 +556,20 @@ impl Mesh {
             clip_identity: None,
         }
     }
+    /// Build an unpainted local mesh from an existing fill tessellation.
+    pub(crate) fn from_fill(
+        positions: &[[f32; 2]],
+        indices: &[u32],
+        allocation: Allocation,
+    ) -> Result<Self, GpuError> {
+        let mut mesh = Self::new(allocation);
+        mesh.allocation.grow(&mut mesh.vertices, positions.len())?;
+        mesh.allocation.grow(&mut mesh.indices, indices.len())?;
+        mesh.vertices
+            .extend(positions.iter().copied().map(Vertex::fill));
+        mesh.indices.extend_from_slice(indices);
+        Ok(mesh)
+    }
     /// Append trusted triangle indices with shared vertices from an internal planner.
     pub(crate) fn indexed_triangles(
         &mut self,
@@ -625,12 +650,7 @@ impl Mesh {
             return Err(GeometryBuilderError::TooManyVertices);
         }
         let id = VertexId(self.vertices.len() as u32);
-        self.vertices.push(Vertex {
-            position: [p.x, p.y],
-            uv: [0.; 2],
-            color: [1.; 4],
-            source_window: [0.; 4],
-        });
+        self.vertices.push(Vertex::fill([p.x, p.y]));
         Ok(id)
     }
 }
@@ -667,7 +687,6 @@ pub fn tessellate(
     allocation: Allocation,
 ) -> Result<Mesh, GpuError> {
     let stroke_options = stroke.map(|s| stroke_options(s, at)).transpose()?;
-    let mut mesh = Mesh::new(allocation);
     if let (Geometry::Rect(rect), None) = (shape, stroke) {
         let [mut x0, mut y0, mut x1, mut y1] =
             [rect.x0, rect.y0, rect.x1, rect.y1].map(|v| v as f32);
@@ -687,18 +706,11 @@ pub fn tessellate(
             if y0 > y1 {
                 std::mem::swap(&mut y0, &mut y1);
             }
-            mesh.allocation.grow(&mut mesh.vertices, 4)?;
-            mesh.allocation.grow(&mut mesh.indices, 6)?;
-            mesh.vertices.extend(
-                [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|position| Vertex {
-                    position,
-                    uv: [0.; 2],
-                    color: [1.; 4],
-                    source_window: [0.; 4],
-                }),
+            return Mesh::from_fill(
+                &[[x0, y0], [x1, y0], [x0, y1], [x1, y1]],
+                &[1, 0, 2, 1, 2, 3],
+                allocation,
             );
-            mesh.indices.extend([1, 0, 2, 1, 2, 3]);
-            return Ok(mesh);
         }
     }
     for e in elements(shape) {
@@ -739,6 +751,7 @@ pub fn tessellate(
         }
     }
     let path = events(path);
+    let mut mesh = Mesh::new(allocation);
     let result = if let Some(options) = stroke_options {
         StrokeTessellator::new().tessellate(path, &options, &mut mesh)
     } else {
