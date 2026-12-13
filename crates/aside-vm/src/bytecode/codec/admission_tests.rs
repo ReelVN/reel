@@ -197,7 +197,7 @@ fn compressed_code_precharges_construction_workspace_before_inflating() {
             ErrorKind::Limit
         );
     });
-    assert!(rejected.code_store.is_none());
+    assert!(rejected.code_scan.is_none());
     assert!(
         allocated.bytes_max < super::super::code_residency::PAGE_BYTES as u64,
         "inflater workspace was allocated before admission"
@@ -211,9 +211,10 @@ fn compressed_code_precharges_construction_workspace_before_inflating() {
     );
     get_code_store(&mut admitted).unwrap();
     assert_eq!(admitted.allocation, capacity);
+    let mut scan = admitted.code_scan.unwrap();
+    assert_eq!(scan.function(0, 1, |_, _| Ok(())).unwrap(), 1);
     assert_eq!(
-        admitted
-            .code_store
+        scan.finish(1)
             .unwrap()
             .cache_stats()
             .resident_capacity_bytes,
