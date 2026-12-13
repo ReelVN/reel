@@ -51,19 +51,19 @@ pub(in crate::aside) enum Shape {
 }
 
 pub(in crate::aside) struct Fields {
-    pub names: &'static [&'static str],
+    names: &'static [&'static str],
     pub properties: &'static [aside_host::Property],
-    pub documentation: fn(usize) -> &'static str,
+    pub(super) documentation: fn(usize) -> &'static str,
 }
 
 impl Fields {
-    const EMPTY: Self = Self {
+    pub(super) const EMPTY: Self = Self {
         names: &[],
         properties: &[],
         documentation: |_| "",
     };
 
-    const fn of<S: PropertySchema>() -> Self {
+    pub(super) const fn of<S: PropertySchema>() -> Self {
         Self {
             names: S::NAMES,
             properties: S::PROPERTIES,

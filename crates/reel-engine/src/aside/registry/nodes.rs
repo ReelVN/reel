@@ -4,22 +4,26 @@ use crate::aside::{
     particles,
     stage::{appearance, shape::Shape},
 };
-use aside_host::{Property, PropertyDocumentation, PropertySchema};
+use aside_host::{Property, PropertySchema};
 use aside_vm::bytecode::{BuiltinType, Const, Effects};
 
-struct NodeConstructor {
-    name: &'static str,
-    type_name: &'static str,
-    shape: Shape,
+/// A registered stage constructor and its stable script and save identities.
+pub(in crate::aside) struct NodeConstructor {
+    pub name: &'static str,
+    pub type_name: &'static str,
+    pub shape: Shape,
+    // Only nodes restored without a view factory have a logical save kind.
+    pub saved_kind: Option<&'static str>,
     abi_version: u32,
-    children: bool,
+    pub children: bool,
 }
 
-const CONSTRUCTORS: &[NodeConstructor] = &[
+pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
     NodeConstructor {
         name: "text",
         type_name: "reel::types::TextNode",
         shape: Shape::Text,
+        saved_kind: Some("reel.text"),
         abi_version: 2,
         children: false,
     },
@@ -27,6 +31,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "text_input",
         type_name: "reel::types::TextInputNode",
         shape: Shape::TextInput,
+        saved_kind: Some("reel.text_input"),
         abi_version: 2,
         children: false,
     },
@@ -34,6 +39,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "text_area",
         type_name: "reel::types::TextInputNode",
         shape: Shape::TextArea,
+        saved_kind: Some("reel.text_area"),
         abi_version: 2,
         children: false,
     },
@@ -41,6 +47,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "image",
         type_name: "reel::types::ImageNode",
         shape: Shape::Image,
+        saved_kind: Some("reel.image"),
         abi_version: 3,
         children: false,
     },
@@ -48,6 +55,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "layered_image",
         type_name: "reel::types::LayeredImageNode",
         shape: Shape::LayeredImage,
+        saved_kind: Some("reel.layered_image"),
         abi_version: 4,
         children: false,
     },
@@ -55,6 +63,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "video",
         type_name: "reel::types::VideoNode",
         shape: Shape::Video,
+        saved_kind: Some("reel.video"),
         abi_version: 3,
         children: false,
     },
@@ -62,6 +71,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "particles",
         type_name: "reel::types::ParticlesNode",
         shape: Shape::Particles,
+        saved_kind: None,
         abi_version: 2,
         children: false,
     },
@@ -69,6 +79,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "row",
         type_name: "reel::types::FlowNode",
         shape: Shape::Row,
+        saved_kind: Some("reel.row"),
         abi_version: 2,
         children: true,
     },
@@ -76,6 +87,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "column",
         type_name: "reel::types::FlowNode",
         shape: Shape::Column,
+        saved_kind: Some("reel.column"),
         abi_version: 2,
         children: true,
     },
@@ -83,6 +95,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "grid",
         type_name: "reel::types::GridNode",
         shape: Shape::Grid,
+        saved_kind: Some("reel.grid"),
         abi_version: 2,
         children: true,
     },
@@ -90,6 +103,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "stack",
         type_name: "reel::types::Node",
         shape: Shape::Stack,
+        saved_kind: Some("reel.stack"),
         abi_version: 2,
         children: true,
     },
@@ -97,6 +111,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "page_stack",
         type_name: "reel::types::PageStackNode",
         shape: Shape::PageStack,
+        saved_kind: None,
         abi_version: 3,
         children: false,
     },
@@ -104,6 +119,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "tab_bar",
         type_name: "reel::types::TabBarNode",
         shape: Shape::TabBar,
+        saved_kind: None,
         abi_version: 3,
         children: false,
     },
@@ -111,6 +127,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "cursor",
         type_name: "reel::types::Node",
         shape: Shape::Cursor,
+        saved_kind: Some("reel.cursor"),
         abi_version: 2,
         children: true,
     },
@@ -118,6 +135,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "button",
         type_name: "reel::types::ButtonNode",
         shape: Shape::Button,
+        saved_kind: Some("reel.button"),
         abi_version: 2,
         children: true,
     },
@@ -125,6 +143,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "input",
         type_name: "reel::types::InputNode",
         shape: Shape::Input,
+        saved_kind: Some("reel.input"),
         abi_version: 3,
         children: true,
     },
@@ -132,6 +151,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "slider",
         type_name: "reel::types::SliderNode",
         shape: Shape::Slider,
+        saved_kind: Some("reel.slider"),
         abi_version: 3,
         children: true,
     },
@@ -139,6 +159,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "progress_bar",
         type_name: "reel::types::ProgressBarNode",
         shape: Shape::ProgressBar,
+        saved_kind: Some("reel.progress_bar"),
         abi_version: 2,
         children: true,
     },
@@ -146,6 +167,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "toggle",
         type_name: "reel::types::ToggleNode",
         shape: Shape::Switch,
+        saved_kind: Some("reel.toggle"),
         abi_version: 2,
         children: true,
     },
@@ -153,6 +175,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "checkbox",
         type_name: "reel::types::ToggleNode",
         shape: Shape::Checkbox,
+        saved_kind: Some("reel.checkbox"),
         abi_version: 2,
         children: true,
     },
@@ -160,6 +183,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "radio",
         type_name: "reel::types::RadioNode",
         shape: Shape::Radio,
+        saved_kind: Some("reel.radio"),
         abi_version: 2,
         children: true,
     },
@@ -167,6 +191,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "scroll",
         type_name: "reel::types::ScrollNode",
         shape: Shape::Scroll,
+        saved_kind: Some("reel.scroll"),
         abi_version: 2,
         children: true,
     },
@@ -174,6 +199,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "scrollbar",
         type_name: "reel::types::ScrollBarNode",
         shape: Shape::ScrollBar,
+        saved_kind: None,
         abi_version: 2,
         children: false,
     },
@@ -181,6 +207,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "popup",
         type_name: "reel::types::PopupNode",
         shape: Shape::Popup,
+        saved_kind: Some("reel.popup"),
         abi_version: 2,
         children: true,
     },
@@ -188,6 +215,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "tooltip",
         type_name: "reel::types::TooltipNode",
         shape: Shape::Tooltip,
+        saved_kind: Some("reel.tooltip"),
         abi_version: 2,
         children: true,
     },
@@ -195,6 +223,7 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "camera",
         type_name: "reel::types::CameraNode",
         shape: Shape::Camera,
+        saved_kind: Some("reel.camera"),
         abi_version: 3,
         children: true,
     },
@@ -202,57 +231,23 @@ const CONSTRUCTORS: &[NodeConstructor] = &[
         name: "camera_plane",
         type_name: "reel::types::CameraPlaneNode",
         shape: Shape::CameraPlane,
+        saved_kind: Some("reel.camera_plane"),
         abi_version: 2,
         children: true,
     },
 ];
 
-fn find(symbol: &str) -> Option<&'static NodeConstructor> {
+pub(in crate::aside) fn node_constructor(symbol: &str) -> Option<&'static NodeConstructor> {
     let name = symbol.strip_prefix("reel::")?;
-    CONSTRUCTORS.iter().find(|node| node.name == name)
-}
-
-pub(in crate::aside) fn node_constructors() -> impl Iterator<Item = (&'static str, &'static str)> {
-    CONSTRUCTORS.iter().map(|node| (node.name, node.type_name))
-}
-
-pub(in crate::aside) fn node_constructor(symbol: &str) -> Option<(Shape, &'static str)> {
-    find(symbol).map(|node| (node.shape, node.type_name))
-}
-
-pub(in crate::aside) fn node_type(symbol: &str) -> Option<&'static str> {
-    match symbol {
-        "reel::list" | "reel::view" => Some("reel::types::Node"),
-        _ => find(symbol).map(|node| node.type_name),
-    }
+    NODE_CONSTRUCTORS.iter().find(|node| node.name == name)
 }
 
 pub(in crate::aside) fn is_node_constructor(symbol: &str) -> bool {
-    node_type(symbol).is_some()
-}
-
-pub(in crate::aside) fn node_prefix(symbol: &str) -> &'static [&'static str] {
-    find(symbol).map_or(&[], |node| node.shape.fields().names)
-}
-
-pub(in crate::aside) fn node_properties(symbol: &str) -> Vec<PropertyDocumentation> {
-    let Some(node) = find(symbol) else {
-        return Vec::new();
-    };
-    let fields = node.shape.fields();
-    fields
-        .properties
-        .iter()
-        .enumerate()
-        .map(|(index, property)| PropertyDocumentation {
-            property,
-            markdown: (fields.documentation)(index),
-        })
-        .collect()
+    matches!(symbol, "reel::list" | "reel::view") || node_constructor(symbol).is_some()
 }
 
 pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
-    CONSTRUCTORS.iter().map(|node| {
+    NODE_CONSTRUCTORS.iter().map(|node| {
         let properties = node.shape.fields().properties;
         let mut parameters = if node.shape == Shape::Particles {
             particles::parameters()

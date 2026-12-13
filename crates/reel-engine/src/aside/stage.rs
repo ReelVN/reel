@@ -778,13 +778,8 @@ impl StageBinding {
             return self.create_scrollbar(heap, owner, args, read_limit, origin);
         }
 
-        self.create(
-            heap,
-            registry::node_constructor(symbol).expect("registered stage constructor"),
-            args,
-            read_limit,
-            origin,
-        )
+        let node = registry::node_constructor(symbol).expect("registered stage constructor");
+        self.create(heap, (node.shape, node.type_name), args, read_limit, origin)
     }
 
     pub(super) fn create(

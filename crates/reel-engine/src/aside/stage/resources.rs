@@ -6,7 +6,6 @@ use std::cell::RefCell;
 mod connections;
 mod curve;
 mod random;
-mod schema;
 pub(super) use connections::Restoring;
 
 /// A candidate stage adapter. The typed graph owns every allocated native value;
@@ -96,10 +95,11 @@ pub(in crate::aside) fn logical_owner(
         "logical resource owner must be a Node, the current Root scope or null",
     ))
 }
-fn shape(kind: &str) -> Result<shape::Shape, TypedDataError> {
-    schema::shape(kind).ok_or(TypedDataError::Contract(
-        "unsupported logical scene resource kind",
-    ))
+fn saved_kind(shape: shape::Shape) -> Option<&'static str> {
+    registry::NODE_CONSTRUCTORS
+        .iter()
+        .find(|node| node.shape == shape)?
+        .saved_kind
 }
 impl LogicalReferences for SceneCapture<'_> {
     fn property_name(
@@ -146,7 +146,7 @@ impl LogicalReferences for SceneCapture<'_> {
             return self.activities.resource_header(heap, value);
         };
         let shape = stage.handles[&id].shape;
-        let Some(kind) = schema::kind(shape) else {
+        let Some(kind) = saved_kind(shape) else {
             return Some(Err(TypedDataError::Contract(
                 "this scene node requires the current view factory",
             )));
@@ -338,9 +338,15 @@ impl LogicalReferences for SceneRestore<'_> {
                 reference,
             );
         }
+        let constructor = registry::NODE_CONSTRUCTORS
+            .iter()
+            .find(|node| node.saved_kind == Some(reference.kind.as_str()))
+            .ok_or(TypedDataError::Contract(
+                "unsupported logical scene resource kind",
+            ))?;
         self.stage
             .borrow_mut()
-            .resource_shell(heap, shape(&reference.kind)?)
+            .resource_shell(heap, constructor)
             .map_err(|error| TypedDataError::Field {
                 path: reference.kind.clone(),
                 reason: error.to_string(),
@@ -409,7 +415,7 @@ impl LogicalReferences for SceneRestore<'_> {
         let key = heap.table_entry(fields, index as u32)?.0;
         heap.table_store(fields, index as u32, key, field)
             .map_err(|error| TypedDataError::Field {
-                path: format!("{}.{name}", schema::kind(stage.handles[&id].shape).unwrap()),
+                path: format!("{}.{name}", saved_kind(stage.handles[&id].shape).unwrap()),
                 reason: error.to_string(),
             })?;
         Ok(())
@@ -677,8 +683,9 @@ impl StageBinding {
     fn resource_shell(
         &mut self,
         heap: &mut Heap,
-        shape: shape::Shape,
+        constructor: &registry::NodeConstructor,
     ) -> Result<Value, AdapterError> {
+        let shape = constructor.shape;
         let mut values = shape
             .fields()
             .properties
@@ -686,10 +693,10 @@ impl StageBinding {
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
-        let type_name = registry::node_type(schema::symbol(shape)).unwrap();
         let fields = self.node_fields(heap, shape, &values)?;
         let children = heap.alloc_array(&[])?;
-        let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
+        let (id, value) =
+            self.allocate_node_shell(heap, fields, children, shape, constructor.type_name)?;
         let offset = shape.field_count() as u32;
         self.initialize_node_properties(heap, value, fields, shape, offset, true)?;
         self.scene.create(

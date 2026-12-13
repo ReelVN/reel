@@ -104,7 +104,7 @@ pub(super) fn finish_step(
                 .map_err(|error| TypedDataError::Field {
                     path: format!(
                         "{}.{}",
-                        schema::kind(shape).unwrap(),
+                        saved_kind(shape).unwrap(),
                         shape.names().nth(field as usize).unwrap()
                     ),
                     reason: error.to_string(),

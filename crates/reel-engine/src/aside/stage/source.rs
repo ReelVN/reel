@@ -1,5 +1,8 @@
 //! The same node property declarations feed constructor types and named host types.
-use super::*;
+use super::{
+    shape::{Fields, Shape},
+    *,
+};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     PropertyDocumentation,
@@ -19,29 +22,28 @@ fn property(owner: &str, doc: PropertyDocumentation) -> Member {
     member
 }
 
-fn schema<T: PropertySchema>() -> Vec<PropertyDocumentation> {
-    T::PROPERTIES
-        .iter()
-        .enumerate()
-        .map(|(index, property)| PropertyDocumentation {
-            property,
-            markdown: T::documentation(index),
-        })
-        .collect()
-}
-
-fn editable_text(symbol: &str) -> bool {
-    matches!(symbol, "reel::text_input" | "reel::text_area")
-}
-
-pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
-    let mut properties = registry::node_properties(symbol);
-    if symbol == "reel::video" {
+pub(super) fn properties(shape: Option<Shape>) -> Vec<PropertyDocumentation> {
+    let specific = shape.map_or(Fields::EMPTY, Shape::fields);
+    let prefix = specific.properties.len();
+    let mut properties = Vec::with_capacity(prefix + NodeProperty::PROPERTIES.len());
+    for fields in [specific, Fields::of::<NodeProperty>()] {
+        properties.extend(
+            fields
+                .properties
+                .iter()
+                .enumerate()
+                .map(|(index, property)| PropertyDocumentation {
+                    property,
+                    markdown: (fields.documentation)(index),
+                }),
+        );
+    }
+    if shape == Some(Shape::Video) {
         properties[appearance::ImageField::Source.index()].markdown =
             "The video asset path. The property is read-only after construction.";
     }
-    let mut shared = schema::<NodeProperty>();
-    if editable_text(symbol) {
+    if matches!(shape, Some(Shape::TextInput | Shape::TextArea)) {
+        let shared = &mut properties[prefix..];
         shared[NodeProperty::TextGradient.index()].markdown =
             "Editable text has no gradient. Omit this property or use null.";
         shared[NodeProperty::WritingMode.index()].markdown =
@@ -49,7 +51,6 @@ pub(in crate::aside) fn properties(symbol: &str) -> Vec<PropertyDocumentation> {
         shared[NodeProperty::RevealFades.index()].markdown =
             "Editable text has no reveal fades. Omit this property or use null or an empty array.";
     }
-    properties.extend(shared);
     properties
 }
 
@@ -131,20 +132,25 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         members,
     );
     api.types.push(base.clone());
-    for (constructor, type_name) in registry::node_constructors() {
-        let symbol = format!("reel::{constructor}");
-        let property_docs = properties(&symbol);
-        let prefix = registry::node_prefix(&symbol);
+    for constructor in registry::NODE_CONSTRUCTORS {
+        let symbol = format!("reel::{}", constructor.name);
+        let type_name = constructor.type_name;
+        let shape = constructor.shape;
+        let property_docs = properties(Some(shape));
+        let prefix = shape.prefix();
         let declaration = api.native_mut(&symbol);
         declaration.property_group(
             &format!("{} properties", type_name.rsplit("::").next().unwrap()),
-            property_docs[..prefix.len()].iter(),
+            property_docs[..prefix].iter(),
         );
-        declaration.property_group("Node properties", property_docs[prefix.len()..].iter());
+        declaration.property_group("Node properties", property_docs[prefix..].iter());
         let mut hints = property_docs
             .iter()
             .map(|doc| {
-                let ty = match (editable_text(&symbol), doc.property.name) {
+                let ty = match (
+                    matches!(shape, Shape::TextInput | Shape::TextArea),
+                    doc.property.name,
+                ) {
                     (true, "text_gradient") => TypeHint::Null,
                     (true, "writing_mode") => TypeHint::StringLiteral("horizontal-tb".into()),
                     _ => doc.property.source_type(),
@@ -159,20 +165,11 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 )
             })
             .collect::<Vec<_>>();
-        if api
-            .native(&symbol)
-            .symbol
-            .signature
-            .as_ref()
-            .unwrap()
-            .parameters
-            .iter()
-            .any(|p| p.name == "children")
-        {
+        if constructor.children {
             hints.push(("children", nullable(TypeHint::Array)));
         }
         api.refine(&symbol, named(type_name), &hints);
-        if constructor == "video" {
+        if shape == Shape::Video {
             api.refine(&symbol, named(type_name), &[("source", TypeHint::String)]);
         }
         if type_name == node_name || api.types.iter().any(|ty| ty.name == type_name) {
@@ -180,7 +177,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         }
         let mut members = property_docs
             .into_iter()
-            .take(prefix.len())
+            .take(prefix)
             .map(|doc| property(type_name, doc))
             .collect::<Vec<_>>();
         let declaration = api.native(&symbol);
@@ -191,12 +188,12 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 .and_then(aside_host::source::ParameterDefault::value)
                 .cloned();
         }
-        if constructor == "input" {
+        if shape == Shape::Input {
             members.push(Member::method(
                 api.native("reel::node::input_value").clone().bound("value"),
             ));
         }
-        if constructor == "scroll" {
+        if shape == Shape::Scroll {
             api.refine(
                 "reel::scroll::reveal_child",
                 nullable(named("reel::types::Activity")),
@@ -224,10 +221,10 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 ));
             }
         }
-        if constructor == "text_input" {
+        if shape == Shape::TextInput {
             text_input::describe(api, &mut members);
         }
-        if constructor == "video" {
+        if shape == Shape::Video {
             let source = members
                 .iter_mut()
                 .find(|member| member.declaration.symbol.name == "source")
@@ -247,14 +244,15 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             NamedType::new(type_name, &api.native(&symbol).documentation, members).extends(&base),
         );
     }
+    let shared = properties(None);
+    let hints = NodeProperty::PROPERTIES
+        .iter()
+        .map(|property| (property.name, bindable(property.source_type())))
+        .collect::<Vec<_>>();
     for symbol in ["reel::list", "reel::view"] {
-        let hints = NodeProperty::PROPERTIES
-            .iter()
-            .map(|property| (property.name, bindable(property.source_type())))
-            .collect::<Vec<_>>();
         api.refine(symbol, node.clone(), &hints);
         api.native_mut(symbol)
-            .property_group("Node properties", &schema::<NodeProperty>());
+            .property_group("Node properties", &shared);
     }
     api.refine("reel::stage::replace", TypeHint::Null, &[("root", node)]);
     api.refine(
