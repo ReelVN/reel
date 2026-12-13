@@ -143,7 +143,7 @@ struct ImagePrediction {
 pub struct SessionVm {
     vm: Vm,
     dispatch_routes: Box<[dispatch::Route]>,
-    origins: smallvec::SmallVec<[location::Origin; 4]>,
+    origins: Vec<location::Origin>,
     resume: aside_vm::resume::VerifiedResumeTable,
     flow: checkpoint::FlowRuntime,
     reading_resume: Option<checkpoint::ReadingResume>,
@@ -285,7 +285,7 @@ impl SessionVm {
         Ok(Self {
             vm,
             dispatch_routes,
-            origins: Default::default(),
+            origins: Vec::new(),
             resume,
             flow: checkpoint::FlowRuntime::default(),
             reading_resume: None,

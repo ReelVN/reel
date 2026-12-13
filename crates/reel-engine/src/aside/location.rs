@@ -40,6 +40,7 @@ impl SessionVm {
     }
 
     pub(super) fn stage_origin(&mut self, ticket: HostTicket) -> Option<Arc<str>> {
+        const RECENT_SITES: usize = 4;
         let span = ticket.location.source?;
         // Lists repeat a handful of call sites. For distinct constructors in
         // the same file, count only lines between here and the nearest site.
@@ -55,7 +56,7 @@ impl SessionVm {
         }
         let (line, text) = self.source_label(span, nearest);
         let label = Arc::<str>::from(text);
-        if self.origins.len() == self.origins.inline_size() {
+        if self.origins.len() == RECENT_SITES {
             self.origins.remove(0);
         }
         self.origins.push(Origin {

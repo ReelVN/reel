@@ -39,6 +39,23 @@ struct Observation {
     read: bool,
 }
 
+#[test]
+fn stripped_asb_creates_nodes_without_allocating_source_labels() {
+    let code = r#"fn opening() {
+        stage.replace(column() { text("one"); text("two"); });
+        narrator("ready");
+    }"#;
+    let (mut session, mut vm) = prepared(code, 2);
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(vm.stage().nodes().count(), 3);
+    assert!(
+        vm.stage()
+            .nodes()
+            .all(|node| node.props.appearance_origin.is_none())
+    );
+    assert_eq!(vm.origins.capacity(), 0);
+}
+
 fn observe(session: &Session) -> Observation {
     let Some(InteractionView::Dialogue(dialogue)) = session.view().interaction else {
         panic!("dialogue")
