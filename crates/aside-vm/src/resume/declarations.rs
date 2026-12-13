@@ -19,7 +19,7 @@ pub(super) fn definition(
     program: &bc::VerifiedProgram,
     module: ModuleId,
     global: GlobalId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<ClassDefinition, ResumeError> {
     let p = program.package();
     let m = p
@@ -153,7 +153,7 @@ pub fn class_locator(
         program,
         module,
         global,
-        &mut Budget::new(ResumeLimits::default()),
+        &mut Verification::new(ResumeLimits::default()),
     )?
     .locator)
 }

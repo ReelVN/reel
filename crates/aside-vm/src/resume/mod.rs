@@ -240,17 +240,21 @@ impl std::fmt::Display for ResumeError {
 }
 impl std::error::Error for ResumeError {}
 
-pub(crate) struct Budget {
+// One verification pass uses a fixed program and host registry. Repeated calls
+// on the same type can share the last method proof for the life of this pass.
+pub(crate) struct Verification {
     work: u64,
     bytes: usize,
     limits: ResumeLimits,
+    last_method: Option<(TypeId, SymbolId, FunctionId)>,
 }
-impl Budget {
+impl Verification {
     pub(crate) fn new(limits: ResumeLimits) -> Self {
         Self {
             work: 0,
             bytes: 0,
             limits,
+            last_method: None,
         }
     }
     pub(crate) fn work(&mut self, n: u64) -> Result<(), ResumeError> {

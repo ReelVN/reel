@@ -55,7 +55,7 @@ pub fn analyze_site(
     host_types: &[crate::HostTypeSupport],
     limits: ResumeLimits,
 ) -> Result<SiteLayout, ResumeError> {
-    let mut budget = Budget::new(limits);
+    let mut budget = Verification::new(limits);
     let flow = prepare_flow(program, function, &mut budget).map_err(|e| e.at(function, call))?;
     let mut site = flow.site_in(prepare, call, host_types, &mut budget)?;
     site.work_units = budget.work;
@@ -65,7 +65,7 @@ pub fn analyze_site(
 pub(crate) fn prepare_flow<'a>(
     program: &'a bc::VerifiedProgram,
     function: FunctionId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<FlowAnalysis<'a>, ResumeError> {
     let (start_work, start_bytes) = (b.work, b.bytes);
     let f = program
@@ -359,7 +359,7 @@ impl<'a> FlowAnalysis<'a> {
         function: FunctionId,
         limits: ResumeLimits,
     ) -> Result<Self, ResumeError> {
-        prepare_flow(program, function, &mut Budget::new(limits))
+        prepare_flow(program, function, &mut Verification::new(limits))
     }
 
     /// Resolve a call using the shared control-flow boundaries. Returns the target and proof work.
@@ -380,7 +380,7 @@ impl<'a> FlowAnalysis<'a> {
         host_types: &[crate::HostTypeSupport],
         limits: ResumeLimits,
     ) -> (Result<FunctionId, ResumeError>, u64) {
-        let mut budget = Budget::new(limits);
+        let mut budget = Verification::new(limits);
         let target = self.target_in(call, host_types, &mut budget);
         (target, budget.work)
     }
@@ -389,7 +389,7 @@ impl<'a> FlowAnalysis<'a> {
         &self,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        budget: &mut Budget,
+        budget: &mut Verification,
     ) -> Result<FunctionId, ResumeError> {
         budget.work(u64::from(self.ops.len().max(1).ilog2()) + 1)?;
         let index = self
@@ -431,7 +431,7 @@ impl<'a> FlowAnalysis<'a> {
         host_types: &[crate::HostTypeSupport],
         limits: ResumeLimits,
     ) -> (Result<SiteLayout, ResumeError>, u64) {
-        let mut budget = Budget::new(limits);
+        let mut budget = Verification::new(limits);
         let site = self.site_in(prepare, call, host_types, &mut budget);
         (site, budget.work)
     }
@@ -441,7 +441,7 @@ impl<'a> FlowAnalysis<'a> {
         prepare: Option<Pc>,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        b: &mut Budget,
+        b: &mut Verification,
     ) -> Result<SiteLayout, ResumeError> {
         self.check_site(prepare, call, host_types, b)
             .map_err(|error| error.at(self.function, call))
@@ -452,7 +452,7 @@ impl<'a> FlowAnalysis<'a> {
         prepare: Option<Pc>,
         call: Pc,
         host_types: &[crate::HostTypeSupport],
-        b: &mut Budget,
+        b: &mut Verification,
     ) -> Result<SiteLayout, ResumeError> {
         let start_work = b.work;
         let f = &self.program.package().functions[self.function.index()];
@@ -581,7 +581,7 @@ fn admit_scratch(
     instructions: usize,
     registers: usize,
     bindings: usize,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     use std::mem::size_of;
     let overflow = || ResumeError::new("resume analysis scratch size overflow");
@@ -670,7 +670,7 @@ fn readonly(
     f: &bc::RuntimeFunction,
     op: &Op,
     host_types: &[crate::HostTypeSupport],
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     let instruction = &op.instruction;
     let spec = bc::instruction_spec(instruction.opcode).unwrap();

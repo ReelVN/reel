@@ -36,7 +36,7 @@ fn owned_global(
     program: &bc::VerifiedProgram,
     module: ModuleId,
     global: GlobalId,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(ModuleId, GlobalId), ResumeError> {
     let binding = program
         .global_binding(module, global)
@@ -72,7 +72,7 @@ fn check_named_types(
     scripted: &BTreeSet<(&str, &str)>,
     identities: &Identities,
     native_admission: bool,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<(), ResumeError> {
     b.work(1)?;
     match ty {
@@ -116,7 +116,7 @@ pub(super) fn normalize(
     program: &bc::VerifiedProgram,
     table: &ResumeTable,
     host_types: Option<&[crate::HostTypeSupport]>,
-    b: &mut Budget,
+    b: &mut Verification,
 ) -> Result<StateContracts, ResumeError> {
     let p = program.package();
     if table.states.is_empty() && table.root.is_none() {
@@ -436,7 +436,7 @@ impl VerifiedResumeTable {
             &self.program,
             self.table(),
             Some(host_types),
-            &mut Budget::new(limits),
+            &mut Verification::new(limits),
         )
     }
 }

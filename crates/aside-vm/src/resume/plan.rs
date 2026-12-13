@@ -39,7 +39,7 @@ impl VerifiedResumeTable {
         program: VerifiedProgram,
         table: ResumeTable,
         point_targets: &[FunctionId],
-        budget: &mut Budget,
+        budget: &mut Verification,
     ) -> Result<Self, ResumeError> {
         let index = Arc::new(ResumeIndex::new(&table, point_targets, budget)?);
         Ok(Self {

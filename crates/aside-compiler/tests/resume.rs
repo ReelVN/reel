@@ -685,6 +685,52 @@ fn single_module_static_calls_are_proved_from_the_real_closure_initializer() {
 }
 
 #[test]
+fn method_returns_keep_the_receiver_and_member_identity() {
+    let source = r#"
+        use std::resume::{flow,point};
+        class First {
+            fn line(self) {flow("first.line"); 1}
+            fn pause(self) {flow("first.pause"); 2}
+        }
+        class Second {
+            fn line(self) {flow("second.line"); 3}
+        }
+        fn main(first: First, second: Second) {
+            flow("root");
+            point("a"); first.line();
+            point("b"); first.line();
+            point("c"); first.pause();
+            point("d"); first.line();
+            point("e"); second.line()
+        }
+    "#;
+    let compiled = compile(source, 1).unwrap();
+    let flows = &compiled.resume.table().flows;
+    let root = flows.iter().find(|flow| flow.key.0 == "root").unwrap();
+    let targets: Vec<_> = root
+        .returns
+        .iter()
+        .map(|site| {
+            let target = flows
+                .iter()
+                .find(|flow| flow.function == site.callee)
+                .unwrap();
+            target.key.0.as_str()
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "first.line",
+            "first.line",
+            "first.pause",
+            "first.line",
+            "second.line"
+        ]
+    );
+}
+
+#[test]
 fn one_point_marker_classifies_cross_module_flow_calls() {
     let inputs = [
         SourceModule {
