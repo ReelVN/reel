@@ -914,7 +914,7 @@ enum MaskSource {
 }
 
 /// Dependencies observed while decoding the node's effective properties.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct PropertyState {
     mask: Option<MaskSource>,
     effect: Option<effects::InstanceKey>,

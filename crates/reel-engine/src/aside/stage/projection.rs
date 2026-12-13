@@ -342,6 +342,18 @@ impl StageBinding {
             if matches!(kind, NodeKind::VirtualList(_)) {
                 validate_virtual_props(&props)?;
             }
+            // A host field can change without changing the stage. Acknowledge
+            // that version without retaining an otherwise empty batch of updates.
+            if matches!(source_update, SourceUpdate::None)
+                && binding.overrides.is_none()
+                && binding.properties == properties
+                && node.kind == kind
+                && node.props == props
+            {
+                binding.fields_version = version;
+                binding.projection_dirty = false;
+                continue;
+            }
             let version = if matches!(kind, NodeKind::TextInput { .. }) {
                 heap.info(fields)?.content_version
             } else {
