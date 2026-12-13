@@ -323,17 +323,11 @@ pub(super) fn validate_program(
         for import in &m.imports {
             symbol(p, import.name)?;
             symbol(p, import.export)?;
-            let from = get(&p.modules, import.module.0, "import module")?;
-            b.work((from.exports.len() + m.globals.len()) as u64)?;
+            b.work(m.globals.len() as u64)?;
             check(
                 import.content_version == p.content_version,
                 ErrorKind::Version,
                 "fixed import content version",
-            )?;
-            check(
-                from.exports.iter().any(|e| e.name == import.export),
-                ErrorKind::Index,
-                "import missing export",
             )?;
             check(
                 !m.globals.iter().any(|g| g.name == import.name),

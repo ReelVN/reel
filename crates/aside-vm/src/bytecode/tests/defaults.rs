@@ -180,6 +180,48 @@ fn forward_readonly_cell_carries_initialization_and_write_contract() {
     );
 }
 #[test]
+fn reexports_resolve_to_one_declaration_and_reject_cycles_at_load() {
+    let mut p = gallery(Opcode::MakeClass);
+    p.modules[0].globals[0].mutable = false;
+    p.modules[0].globals[0].linked_function = Some(FunctionId(1));
+    let name = SymbolId(9);
+    let global = GlobalId(0);
+    p.modules[0].exports.push(Export { name, global });
+    for (path, target) in [("game::entry", ModuleId(2)), ("game::relay", ModuleId(0))] {
+        let path_id = SymbolId(p.symbols.len() as u32);
+        p.symbols.push(path.into());
+        p.modules.push(ModuleDef {
+            path: path_id,
+            imports: vec![Import {
+                name,
+                module: target,
+                export: name,
+                content_version: p.content_version,
+            }],
+            exports: vec![Export { name, global }],
+            globals: vec![],
+            initializer: None,
+        });
+    }
+    let program = verify(p.clone(), limits()).unwrap();
+    let owner = program.global_binding(ModuleId(0), global).unwrap();
+    for module in [ModuleId(1), ModuleId(2)] {
+        let alias = program.global_binding(module, global).unwrap();
+        assert!(alias.imported);
+        assert_eq!(alias.offset, owner.offset);
+        assert_eq!(
+            crate::resume::static_global_function(&program, module, global).unwrap(),
+            FunctionId(1)
+        );
+    }
+    let mut missing = p.clone();
+    missing.modules[2].exports.clear();
+    bad(missing, ErrorKind::Index);
+    p.modules[2].imports[0].module = ModuleId(1);
+    bad(p, ErrorKind::Index);
+}
+
+#[test]
 fn modules_structural_types_rest_schema_and_lexical_initializers_roundtrip() {
     let mut p = gallery(Opcode::MakeClass);
     let module_path = SymbolId(p.symbols.len() as u32);

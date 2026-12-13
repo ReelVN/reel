@@ -157,34 +157,41 @@ fn last_entry(f: &bc::RuntimeFunction, pc: Pc, b: &mut Verification) -> Result<u
     Ok(entry)
 }
 
-pub(super) fn global_target(
+/// Verification has already resolved every import and excluded alias cycles.
+pub(super) fn owned_global(
     program: &bc::VerifiedProgram,
-    mut module: bc::ModuleId,
-    mut global: bc::GlobalId,
-    host_types: &[crate::HostTypeSupport],
+    mut module: ModuleId,
+    mut global: GlobalId,
     b: &mut Verification,
-) -> Result<FunctionId, ResumeError> {
-    let mut visited = std::collections::BTreeSet::new();
-    let def = loop {
+) -> Result<(ModuleId, GlobalId), ResumeError> {
+    let modules = &program.package().modules;
+    loop {
         b.work(1)?;
-        b.bytes(std::mem::size_of::<(bc::ModuleId, bc::GlobalId)>())?;
-        if !visited.insert((module, global)) {
-            return Err(ResumeError::new("cyclic imported resume callee"));
-        }
-        let owner = &program.package().modules[module.index()];
-        if let Some(def) = owner.globals.get(global.index()) {
-            break def;
+        let owner = &modules[module.index()];
+        if global.index() < owner.globals.len() {
+            return Ok((module, global));
         }
         let import = &owner.imports[global.index() - owner.globals.len()];
         module = import.module;
-        b.work(program.package().modules[module.index()].exports.len() as u64)?;
-        global = program.package().modules[module.index()]
-            .exports
+        let exports = &modules[module.index()].exports;
+        b.work(exports.len() as u64)?;
+        global = exports
             .iter()
             .find(|e| e.name == import.export)
-            .unwrap()
+            .expect("verified import")
             .global;
-    };
+    }
+}
+
+pub(super) fn global_target(
+    program: &bc::VerifiedProgram,
+    module: ModuleId,
+    global: GlobalId,
+    host_types: &[crate::HostTypeSupport],
+    b: &mut Verification,
+) -> Result<FunctionId, ResumeError> {
+    let (module, global) = owned_global(program, module, global, b)?;
+    let def = &program.package().modules[module.index()].globals[global.index()];
     if def.mutable {
         return Err(ResumeError::new(
             "mutable global callee is not a stable resume target",
