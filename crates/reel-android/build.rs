@@ -6,5 +6,10 @@ fn main() {
         println!("cargo:rustc-link-lib=static:-bundle=c++abi");
         // NDK r27 still defaults to 4 KiB. Support devices with 16 KiB pages too.
         println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+        // API 28 and 29 support packed relative relocations under Android's
+        // original ELF tags. Newer loaders also recognize those tags.
+        println!(
+            "cargo:rustc-link-arg-cdylib=-Wl,--pack-dyn-relocs=android+relr,--use-android-relr-tags"
+        );
     }
 }

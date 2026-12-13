@@ -6,6 +6,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 - Fix startup on Android GPUs with smaller uniform buffers and surfaces that inherit the window's alpha mode.
 - Fix a stall on the opening line when the window gains focus while fonts are loading.
+- Shrink the Android release player by removing local symbols and packing relocations.
 
 ## 0.4.16 — 2026-12-13
 
