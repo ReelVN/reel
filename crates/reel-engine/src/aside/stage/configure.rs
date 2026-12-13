@@ -44,14 +44,9 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                     return None;
                 }
                 let prefix = shape.map_or(0, Shape::prefix);
-                let mut properties: Vec<_> =
-                    source::properties(shape).into_iter().enumerate().collect();
-                if matches!(shape, Some(Shape::Image | Shape::Video)) {
-                    // Preserve existing positional field order, as in the constructor.
-                    properties[super::appearance::ImageField::Warp.index()..].rotate_left(2);
-                }
-                let fields = properties
+                let fields = source::properties(shape)
                     .into_iter()
+                    .enumerate()
                     .filter(|(_, doc)| {
                         doc.property.writable
                             && !(shape == Some(Shape::Video) && doc.property.name == "source")
@@ -101,7 +96,7 @@ pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
                 read_only_leaf: None,
                 symbol: schema.symbol.clone(),
                 abi_version: match schema.type_name {
-                    "reel::types::ImageNode" | "reel::types::VideoNode" => 2,
+                    "reel::types::ImageNode" | "reel::types::VideoNode" => 3,
                     _ => 1,
                 },
                 parameters,

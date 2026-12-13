@@ -908,12 +908,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
                 .map(|p| parameter(p.name, Some(bc::Const::Null))),
         );
     }
-    // Preserve the pre-warp positional argument for the start values.
-    let from_index = tween
-        .iter()
-        .position(|field| field.name == "warp_weight")
-        .expect("image animation fields are registered");
-    tween.insert(from_index, parameter("from", Some(bc::Const::Null)));
+    tween.push(parameter("from", Some(bc::Const::Null)));
     for (name, parameters, waits) in [
         ("tween", tween, false),
         (
@@ -1174,7 +1169,7 @@ pub(super) fn contracts() -> Vec<NativeContract> {
             rest: None,
             symbol: format!("reel::{name}"),
             abi_version: match name {
-                "tween" => 3,
+                "tween" => 4,
                 "stage::transition" => 2,
                 _ => 1,
             },

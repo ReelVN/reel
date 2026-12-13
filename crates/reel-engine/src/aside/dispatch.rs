@@ -4,10 +4,6 @@ mod routes;
 use self::routes::Kind;
 pub(super) use self::routes::{Route, resolve};
 use super::*;
-use smallvec::SmallVec;
-use std::borrow::Cow;
-
-type HostArgs = SmallVec<[Value; 16]>;
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -80,17 +76,11 @@ impl SessionVm {
                 let origin = self.stage_origin(ticket);
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let work = if scrollbar { 5 } else { args.len() as u32 };
-                let mut arguments = Cow::Borrowed(args);
-                if matches!(symbol, "reel::image" | "reel::video") {
-                    // The public constructor keeps the warp pair after layout.
-                    arguments.to_mut()[stage::appearance::ImageField::Warp.index()..]
-                        .rotate_right(2);
-                }
                 let value = self.stage.dispatch(
                     heap,
                     self.root_owner,
                     symbol,
-                    &arguments,
+                    args,
                     self.read_limit,
                     origin,
                 )?;
@@ -157,32 +147,28 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             LinearGradient => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
-                let value = gradients::create(self.vm.heap_mut(), &args, self.read_limit)?;
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let value = gradients::create(heap, args, self.read_limit)?;
                 self.stage
                     .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::LinearGradient")?;
+                    .mark(heap, value, "reel::types::LinearGradient")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             InteractionAppearance => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
-                let value = stage::interaction_appearance::create(
-                    self.vm.heap_mut(),
-                    &args,
-                    self.read_limit,
-                )?;
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let value = stage::interaction_appearance::create(heap, args, self.read_limit)?;
                 self.stage
                     .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::Appearance")?;
+                    .mark(heap, value, "reel::types::Appearance")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             ImageSkin => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
-                let value = stage::image_skin::create(&self.stage, self.vm.heap_mut(), &args)?;
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let value = stage::image_skin::create(&self.stage, heap, args)?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work: 1 })
@@ -201,8 +187,9 @@ impl SessionVm {
                 "texture sampling is evaluated inside a compiled effect",
             )),
             Effect => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let args = self.vm.host_arguments(ticket)?;
                 let function = self.vm.unbound_function(args[0])?;
+                let parameters = args[1];
                 let definition =
                     self.stage
                         .effect_products
@@ -210,7 +197,7 @@ impl SessionVm {
                         .ok_or(AdapterError::Input(
                             "effect function has no compiled definition",
                         ))?;
-                let value = effects::create(self.vm.heap_mut(), function, definition, args[1])?;
+                let value = effects::create(self.vm.heap_mut(), function, definition, parameters)?;
                 self.stage
                     .types
                     .mark(self.vm.heap_mut(), value, "reel::types::Effect")?;
@@ -222,12 +209,9 @@ impl SessionVm {
                 "fragment sampling is evaluated inside a compiled effect",
             )),
             Mask => {
-                let args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
-                let value =
-                    masks::create(self.vm.heap_mut(), &symbol[12..], &args, self.read_limit)?;
-                self.stage
-                    .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::Mask")?;
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                let value = masks::create(heap, &symbol[12..], args, self.read_limit)?;
+                self.stage.types.mark(heap, value, "reel::types::Mask")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work: 1 })
@@ -437,18 +421,12 @@ impl SessionVm {
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             ActionConstruct => {
-                let mut args = HostArgs::from_slice(self.vm.host_arguments(ticket)?);
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let mut work = 1;
-                if symbol == "reel::tween" {
-                    // The activity builder consumes all animation endpoints before 'from'.
-                    let last = args.len() - 1;
-                    args.swap(last - 1, last);
-                }
                 let value = match symbol {
-                    "reel::delay" => activity::action::delay(self.vm.heap_mut(), args[0])?,
+                    "reel::delay" => activity::action::delay(heap, args[0])?,
                     "reel::motion" | "reel::keyframes" | "reel::blend_pose" | "reel::spring" => {
-                        work =
-                            activity::action::motion::required_work(self.vm.heap(), symbol, &args)?;
+                        work = activity::action::motion::required_work(heap, symbol, args)?;
                         if budget.with_minimum(work) < work {
                             return Ok(NativeDispatch::BudgetYield {
                                 work: 0,
@@ -456,27 +434,20 @@ impl SessionVm {
                             });
                         }
                         activity::action::motion::build(
-                            self.vm.heap_mut(),
+                            heap,
                             &self.stage,
-                            &args,
+                            args,
                             symbol,
                             self.read_limit,
                         )?
                     }
-                    "reel::tween" => activity::action::tween(
-                        self.vm.heap_mut(),
-                        &self.stage,
-                        &args,
-                        self.read_limit,
-                    )?,
-                    "reel::repeat" => {
-                        activity::action::repeat(self.vm.heap_mut(), args[0], args[1])?
+                    "reel::tween" => {
+                        activity::action::tween(heap, &self.stage, args, self.read_limit)?
                     }
+                    "reel::repeat" => activity::action::repeat(heap, args[0], args[1])?,
                     _ => unreachable!("registered activity constructor"),
                 };
-                self.stage
-                    .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::Action")?;
+                self.stage.types.mark(heap, value, "reel::types::Action")?;
                 self.vm.respond(ticket, HostResponse::Ready(value))?;
                 self.issued = None;
                 Ok(NativeDispatch::Ready { work })

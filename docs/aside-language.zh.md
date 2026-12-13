@@ -180,6 +180,8 @@ fn panel(title, children = []) {
 
 ## 15. 宿主 ABI、属性与标准库
 
+原生函数的参数顺序属于宿主 ABI。调整顺序时，宿主更新对应函数的 ABI 版本，作者用配套的宿主重新编译脚本。具名参数按当前声明绑定。
+
 宿主通过注册原生函数、可观察属性、名义类型与 `Awaitable` 契约接入；Rust 宏（`#[native]`、`#[aside(rest)]`、`#[aside(context)]`、`#[derive(Properties)]`）、`bind_native`/`bind_callable` 与 `HostPropertyValidator` 详见 [宿主 SDK](aside-host.md)。
 
 - `HostPropertyValidator` 在提交前同步验证候选更新；校验失败转化为可捕获语言错误并保留旧值。访问已退休宿主对象报 `InvalidState`。

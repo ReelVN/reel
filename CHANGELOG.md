@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Rebuild ASB files with the matching engine. For positional calls, `image`, `video` and their `with` methods now take `warp` and `warp_weight` before layout. `layered_image` takes layers, color settings, then layout. `tween` takes `from` last. Named calls need no edits.
 - Virtual lists wait for shared portrait poses to update even when many properties change in one frame.
 - Completed dialogue pages retain the correct read status after appending unread text.
 - Preparing a dialogue or choice no longer stops fast-forward if the submission fails.

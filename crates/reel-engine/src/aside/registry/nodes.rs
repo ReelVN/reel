@@ -1,9 +1,6 @@
 //! Node constructors shared by native dispatch, property storage and source tools.
 use super::{NativeContract, NativeParameter, NodeProperty};
-use crate::aside::{
-    particles,
-    stage::{appearance, shape::Shape},
-};
+use crate::aside::stage::shape::Shape;
 use aside_host::{Property, PropertySchema};
 use aside_vm::bytecode::{BuiltinType, Const, Effects};
 
@@ -48,7 +45,7 @@ pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
         type_name: "reel::types::ImageNode",
         shape: Shape::Image,
         saved_kind: Some("reel.image"),
-        abi_version: 3,
+        abi_version: 4,
         children: false,
     },
     NodeConstructor {
@@ -56,7 +53,7 @@ pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
         type_name: "reel::types::LayeredImageNode",
         shape: Shape::LayeredImage,
         saved_kind: Some("reel.layered_image"),
-        abi_version: 4,
+        abi_version: 5,
         children: false,
     },
     NodeConstructor {
@@ -64,7 +61,7 @@ pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
         type_name: "reel::types::VideoNode",
         shape: Shape::Video,
         saved_kind: Some("reel.video"),
-        abi_version: 3,
+        abi_version: 4,
         children: false,
     },
     NodeConstructor {
@@ -249,35 +246,30 @@ pub(in crate::aside) fn is_node_constructor(symbol: &str) -> bool {
 pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
     NODE_CONSTRUCTORS.iter().map(|node| {
         let properties = node.shape.fields().properties;
-        let mut parameters = if node.shape == Shape::Particles {
-            particles::parameters()
-        } else {
-            properties.iter().map(Property::parameter).collect()
-        };
-        parameters.extend(NodeProperty::PROPERTIES.iter().map(Property::parameter));
-        if matches!(node.shape, Shape::Image | Shape::Video) {
-            // Append the warp pair after layout so earlier positional calls still work.
-            parameters[appearance::ImageField::Warp.index()..].rotate_left(2);
-        }
+        let mut parameters =
+            Vec::with_capacity(properties.len() + NodeProperty::PROPERTIES.len() + 1);
         if node.shape == Shape::LayeredImage {
-            // Keep the original positional layout arguments immediately after layers.
-            parameters.rotate_left(properties.len());
-            parameters.insert(
-                0,
-                NativeParameter {
-                    name: "layers".into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                },
-            );
+            parameters.push(NativeParameter {
+                name: "layers".into(),
+                ty: BuiltinType::Any,
+                default: None,
+            });
         }
+        parameters.extend(
+            properties
+                .iter()
+                .chain(NodeProperty::PROPERTIES)
+                .map(Property::parameter),
+        );
         // The shared property schema validates the resolved value after binding.
         for parameter in &mut parameters {
             parameter.ty = BuiltinType::Any;
             match (node.shape, parameter.name.as_str()) {
                 (Shape::PageStack | Shape::TabBar, "items")
                 | (Shape::Text, "value")
-                | (Shape::Image | Shape::Video, "source") => parameter.default = None,
+                | (Shape::Image | Shape::Video | Shape::Particles, "source") => {
+                    parameter.default = None
+                }
                 (Shape::ProgressBar, "background") => {
                     parameter.default = Some(Const::Utf8("#303845".into()));
                 }

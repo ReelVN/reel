@@ -61,15 +61,7 @@ pub(super) const PREFIX: &[&str] = <ParticleField as aside_host::PropertySchema>
 /// Shared node payload: 0 identity, 1 children, 2 parent, 3 derived view;
 /// particles alone add 4, the next deterministic emission sequence.
 const SEQUENCE: u32 = 4;
-pub(super) fn parameters() -> Vec<aside_host::NativeParameter> {
-    use aside_host::PropertySchema;
-    let mut parameters = ParticleField::PROPERTIES
-        .iter()
-        .map(|property| property.parameter())
-        .collect::<Vec<_>>();
-    parameters[0].default = None;
-    parameters
-}
+
 pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
     use aside_vm::bytecode::{BuiltinType, Const};
     let number = |value: f64| Some(Const::FloatBits(value.to_bits()));

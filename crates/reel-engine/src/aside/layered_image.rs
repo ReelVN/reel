@@ -288,16 +288,13 @@ impl SessionVm {
                 }
                 (output, state)
             } else {
-                // The public constructor appends color after the original layout
-                // parameters. The stage stores node-specific properties first.
-                let mut layout = self.vm.host_arguments(ticket)?[1..].to_vec();
-                layout.rotate_right(ImageField::COLOR_COUNT);
                 let origin = self.stage_origin(ticket);
+                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let node = self.stage.dispatch(
-                    self.vm.heap_mut(),
+                    heap,
                     self.root_owner,
                     "reel::layered_image",
-                    &layout,
+                    &args[1..],
                     self.read_limit,
                     origin,
                 )?;
