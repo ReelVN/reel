@@ -89,11 +89,14 @@ fn stored_initialization_wins_over_a_proposal_and_observation_errors() {
         .alloc_language_cell(CellContract::untyped_mutable())
         .unwrap();
     heap.observe_model_object(cell).unwrap();
-    heap.property_proposal = Some(Value::int(77));
-    heap.work_push(PropertyId {
-        host: cell,
-        field: 0,
-    })
+    heap.validating_properties = true;
+    heap.push_property_value(
+        PropertyId {
+            host: cell,
+            field: 0,
+        },
+        Value::int(77),
+    )
     .unwrap();
     assert_eq!(heap.proposed_property(cell, 0).unwrap().as_int(), Some(77));
     same(heap.cell_read(cell), ordinary_reference(&heap, cell));

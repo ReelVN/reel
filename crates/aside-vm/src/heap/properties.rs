@@ -392,7 +392,11 @@ impl Heap {
         self.push_property_value(property, Value::NULL)
     }
 
-    fn push_property_value(&mut self, property: PropertyId, value: Value) -> Result<(), HeapError> {
+    pub(super) fn push_property_value(
+        &mut self,
+        property: PropertyId,
+        value: Value,
+    ) -> Result<(), HeapError> {
         if self.property_work.len() == self.property_work.capacity() {
             let old = self.property_work.capacity();
             let new = (old * 2).max(8);
@@ -468,18 +472,18 @@ impl Heap {
     }
 
     pub(crate) fn proposed_property(&self, table: Value, field: u32) -> Option<Value> {
-        let value = self.property_proposal?;
+        if !self.validating_properties {
+            return None;
+        }
         let owner = self.object(self.key(table).ok()?).ok()?.property_owner?;
         let host = Value::object(self.id, owner.data().as_ffi());
         let field = self.model_field(host, field).ok()?;
-        if self
-            .property_work
-            .first()
-            .is_some_and(|(p, _)| p.host.same_bits(host) && p.field == field)
-        {
+        let property = PropertyId { host, field };
+        let (source, value) = self.property_work[0];
+        if source.same(property) {
             return Some(value);
         }
-        let metadata = self.property_metadata(PropertyId { host, field }).ok()?;
+        let metadata = self.property_metadata(property).ok()?;
         if metadata.same_bits(Value::NULL) {
             return None;
         }
@@ -492,20 +496,21 @@ impl Heap {
             .map(|&(_, value)| value)
     }
 
-    fn validate_properties(&mut self, value: Value) -> Result<(), HeapError> {
-        for i in 0..self.property_work.len() {
+    fn validate_properties(&mut self) -> Result<(), HeapError> {
+        // The source is always first and need not have binding metadata.
+        for i in 1..self.property_work.len() {
             let metadata = self.property_metadata(self.property_work[i].0)?;
             if !metadata.same_bits(Value::NULL) {
                 self.set_field(metadata, Slot::Proposed as u32, Value::int(i as i64))?;
             }
         }
-        self.property_proposal = Some(value);
+        self.validating_properties = true;
         let result = self
             .property_work
             .iter()
             .try_for_each(|&(p, proposed)| self.validate_host_property(p.host, p.field, proposed));
-        self.property_proposal = None;
-        for i in 0..self.property_work.len() {
+        self.validating_properties = false;
+        for i in 1..self.property_work.len() {
             let metadata = self.property_metadata(self.property_work[i].0)?;
             if !metadata.same_bits(Value::NULL) {
                 self.set_field(metadata, Slot::Proposed as u32, Value::NULL)?;
@@ -526,8 +531,7 @@ impl Heap {
         Ok(())
     }
 
-    fn commit_properties(&mut self, script: bool) -> Result<(), HeapError> {
-        self.prepare_properties(script)?;
+    fn commit_prepared_properties(&mut self, script: bool) -> Result<(), HeapError> {
         for i in 0..self.property_work.len() {
             let (property, value) = self.property_work[i];
             self.commit_property_value(property, value, script)?;
@@ -572,8 +576,9 @@ impl Heap {
             PropertyRead::current(self).check_publication_path(property, source)?;
         }
         self.collect_properties(source, value)?;
-        self.validate_properties(value)?;
-        self.commit_properties(false)
+        self.validate_properties()?;
+        self.prepare_properties(false)?;
+        self.commit_prepared_properties(false)
     }
 
     /// Preflight an animation endpoint against every connected constraint.
@@ -587,7 +592,7 @@ impl Heap {
             return Err(HeapError::ReadOnly);
         }
         self.collect_properties(source, value)?;
-        self.validate_properties(value)
+        self.validate_properties()
     }
 
     /// Script and control writes preserve connections. Animation producers pass
@@ -614,8 +619,9 @@ impl Heap {
             return Err(HeapError::ReadOnly);
         }
         self.collect_properties(source, value)?;
-        self.validate_properties(value)?;
-        self.commit_properties(script)
+        self.validate_properties()?;
+        self.prepare_properties(script)?;
+        self.commit_prepared_properties(script)
     }
 
     pub fn bind_host_property(
@@ -627,18 +633,9 @@ impl Heap {
             return Err(HeapError::ReadOnly);
         }
         let (source, permission) = self.property_ref(reference)?;
-        let writable = permission && self.property_source(source)?.1;
-        let mut cursor = source;
-        loop {
-            if cursor.same(target) {
-                return Err(HeapError::BindingCycle);
-            }
-            let binding = self.property_binding(cursor)?;
-            if binding.same_bits(Value::NULL) {
-                break;
-            }
-            cursor = self.property_ref(binding)?.0;
-        }
+        let (_, source_writable) =
+            PropertyRead::current(self).source_avoiding(source, Some(target))?;
+        let writable = permission && source_writable;
         self.check_derived_cycle(target, source)?;
         let value = self.map_property_value(reference, self.host_property(source)?)?;
         self.collect_properties(target, value)?;
@@ -655,7 +652,7 @@ impl Heap {
                 }
             }
         }
-        self.validate_properties(value)?;
+        self.validate_properties()?;
         self.prepare_properties(true)?;
         let target_meta = self.ensure_property_metadata(target)?;
         let source_meta = self.ensure_property_metadata(source)?;
@@ -676,7 +673,7 @@ impl Heap {
         self.binding_changed()?;
         self.set_field(target_meta, Slot::Binding as u32, reference)?;
         self.reconnect_derived(source.host)?;
-        self.commit_properties(true)
+        self.commit_prepared_properties(true)
     }
 
     fn binding_changed(&mut self) -> Result<(), HeapError> {
@@ -722,10 +719,15 @@ impl Heap {
         if !writable {
             return Err(HeapError::ReadOnly);
         }
+        self.unbind_target(target)
+    }
+
+    fn unbind_target(&mut self, target: PropertyId) -> Result<Value, HeapError> {
         let value = self.host_property(target)?;
         self.collect_properties(target, value)?;
+        self.prepare_properties(true)?;
         self.detach_property(target)?;
-        self.commit_properties(true)?;
+        self.commit_prepared_properties(true)?;
         Ok(value)
     }
 
@@ -788,11 +790,7 @@ impl Heap {
             if let Some(host) = self.subscriber_target(weak)?
                 && self.property_fields(host).is_ok()
             {
-                let target = PropertyId { host, field };
-                let value = self.host_property(target)?;
-                self.collect_properties(target, value)?;
-                self.detach_property(target)?;
-                self.commit_properties(true)?;
+                self.unbind_target(PropertyId { host, field })?;
             } else {
                 self.remove_subscriber(list, 0)?;
             }

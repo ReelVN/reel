@@ -637,15 +637,16 @@ mod tests {
         }
         let host = heap.alloc_host(table, &[], None).unwrap();
         heap.observe_host_properties(host, 2, 0).unwrap();
-        heap.work_push(PropertyId { host, field: 0 }).unwrap();
-        heap.property_proposal = Some(Value::int(42));
+        heap.push_property_value(PropertyId { host, field: 0 }, Value::int(42))
+            .unwrap();
+        heap.validating_properties = true;
         {
             let view = heap.table_read(table).unwrap();
             assert_eq!(view.entry(0).unwrap().1.as_int(), Some(42));
             assert_eq!(view.value(0).unwrap().as_int(), Some(42));
             assert_eq!(view.entry(1).unwrap().1.as_int(), Some(9));
         }
-        heap.property_proposal = None;
+        heap.validating_properties = false;
         heap.property_work.clear();
         assert_eq!(
             heap.table_read(table).unwrap().entry(0).unwrap().1.as_int(),
