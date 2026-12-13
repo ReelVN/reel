@@ -753,7 +753,7 @@ impl StageBinding {
         symbol: &str,
         args: &[Value],
         read_limit: usize,
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
         if symbol == "reel::stage::replace" {
             let node = args[0];
@@ -788,7 +788,7 @@ impl StageBinding {
         (shape, type_name): (shape::Shape, &str),
         raw_args: &[Value],
         read_limit: usize,
-        origin: Option<String>,
+        appearance_origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
         // Resolve values before creating the node. Keep the original references
         // for binding, and copy the arguments only when resolution changes one.
@@ -802,7 +802,6 @@ impl StageBinding {
         let args = resolved.as_ref();
         let field_count = shape.field_count();
         let fields = self.node_fields(heap, shape, args)?;
-        let appearance_origin = origin.map(Arc::<str>::from);
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
             ((kind, None), Some(declaration))

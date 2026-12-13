@@ -601,17 +601,6 @@ impl SessionVm {
         }
     }
 
-    pub(super) fn stage_origin(&self, ticket: HostTicket) -> Option<String> {
-        let p = self.vm.program().package();
-        ticket.location.source.map(|span| {
-            let source = &p.sources[span.file.index()];
-            let before = &source.text[..span.start as usize];
-            let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
-            let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
-            format!("{}:{line}:{column}", p.symbols[source.path.index()])
-        })
-    }
-
     pub(super) fn dispatch_choose(
         &mut self,
         session: &mut Session,

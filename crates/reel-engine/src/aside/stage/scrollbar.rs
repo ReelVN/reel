@@ -134,7 +134,7 @@ impl StageBinding {
         owner: RootOwner,
         args: &[Value],
         limit: usize,
-        origin: Option<String>,
+        origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
         let viewport = self.id(heap, args[0])?;
         if !matches!(

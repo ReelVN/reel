@@ -27,6 +27,7 @@ mod keys;
 mod layered_image;
 mod lists;
 mod localization;
+mod location;
 pub use localization::SourceCatalogs;
 mod narrative;
 mod observable;
@@ -142,6 +143,7 @@ struct ImagePrediction {
 pub struct SessionVm {
     vm: Vm,
     dispatch_routes: Box<[dispatch::Route]>,
+    origins: smallvec::SmallVec<[location::Origin; 4]>,
     resume: aside_vm::resume::VerifiedResumeTable,
     flow: checkpoint::FlowRuntime,
     reading_resume: Option<checkpoint::ReadingResume>,
@@ -283,6 +285,7 @@ impl SessionVm {
         Ok(Self {
             vm,
             dispatch_routes,
+            origins: Default::default(),
             resume,
             flow: checkpoint::FlowRuntime::default(),
             reading_resume: None,
@@ -827,12 +830,8 @@ impl SessionVm {
         } else {
             session.prepare_open_say(self.owner, lines, locale, reveal_skippable)?
         };
-        let media = dialogue::history_media::read(
-            self.vm.heap(),
-            portrait,
-            &voice,
-            self.read_limit,
-        )?;
+        let media =
+            dialogue::history_media::read(self.vm.heap(), portrait, &voice, self.read_limit)?;
         if let Some(group) = &mut publication.history
             && let Some(line) = group.lines.first_mut()
         {

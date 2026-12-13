@@ -950,14 +950,11 @@ impl StoryRuntime {
     }
 
     fn location_text(&self, location: aside_vm::executor::Location) -> String {
-        let package = self.driver().adapter().vm().program().package();
+        let adapter = self.driver().adapter();
         if let Some(span) = location.source {
-            let source = &package.sources[span.file.index()];
-            let before = &source.text[..span.start as usize];
-            let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-            let column = before.rsplit('\n').next().unwrap().chars().count() + 1;
-            format!("{}:{line}:{column}", package.symbols[source.path.index()])
+            adapter.source_location(span)
         } else {
+            let package = adapter.vm().program().package();
             let id = location.code.function;
             let function = &package.functions[id.index()];
             let module = &package.modules[function.module.index()];
