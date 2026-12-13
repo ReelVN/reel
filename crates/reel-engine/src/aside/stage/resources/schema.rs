@@ -54,26 +54,3 @@ pub(super) fn shape(kind: &str) -> Option<Shape> {
 pub(super) fn symbol(shape: Shape) -> &'static str {
     SHAPES.iter().find(|entry| entry.0 == shape).unwrap().2
 }
-pub(super) fn properties(shape: Shape) -> &'static [aside_host::Property] {
-    match shape {
-        Shape::Text => appearance::TextField::PROPERTIES,
-        Shape::TextInput | Shape::TextArea => text_input::TextInputField::PROPERTIES,
-        Shape::Button => appearance::ButtonField::PROPERTIES,
-        Shape::Slider => controls::SliderField::PROPERTIES,
-        Shape::ProgressBar => controls::ProgressField::PROPERTIES,
-        Shape::Switch | Shape::Checkbox => controls::ToggleField::PROPERTIES,
-        Shape::Radio => controls::RadioField::PROPERTIES,
-        Shape::Input => input::InputField::PROPERTIES,
-        Shape::Image | Shape::Video => appearance::ImageField::PROPERTIES,
-        Shape::LayeredImage => appearance::ImageField::COLOR_PROPERTIES,
-        Shape::Camera => camera::CameraField::PROPERTIES,
-        Shape::CameraPlane => camera::PlaneField::PROPERTIES,
-        Shape::Scroll => scroll::ScrollField::PROPERTIES,
-        Shape::Popup => popup::PopupField::PROPERTIES,
-        Shape::Tooltip => popup::TOOLTIP_PROPERTIES,
-        Shape::Row | Shape::Column => flow::FlowField::PROPERTIES,
-        Shape::Grid => flow::GridField::PROPERTIES,
-        Shape::Stack | Shape::Cursor => &[],
-        _ => &[],
-    }
-}

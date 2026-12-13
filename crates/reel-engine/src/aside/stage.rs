@@ -590,10 +590,10 @@ impl StageBinding {
     fn node_fields(
         &mut self,
         heap: &mut Heap,
-        prefix: &[&'static str],
+        shape: shape::Shape,
         args: &[Value],
     ) -> Result<Value, AdapterError> {
-        let count = args.len().min(prefix.len() + NodeProperty::NAMES.len());
+        let count = args.len().min(shape.field_count());
         if self.field_entries.capacity() < count {
             let bytes = size_of::<(Value, Value)>();
             let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
@@ -606,7 +606,7 @@ impl StageBinding {
             self.field_charge = charge;
         }
         self.field_entries.clear();
-        for (&name, &argument) in prefix.iter().chain(NodeProperty::NAMES).zip(args) {
+        for (name, &argument) in shape.names().zip(args) {
             let key = self.property_key(heap, name)?;
             self.field_entries.push((key, argument));
         }
@@ -780,10 +780,7 @@ impl StageBinding {
 
         self.create(
             heap,
-            (
-                symbol,
-                registry::node_type(symbol).expect("node constructor type"),
-            ),
+            registry::node_constructor(symbol).expect("registered stage constructor"),
             args,
             read_limit,
             origin,
@@ -793,7 +790,7 @@ impl StageBinding {
     pub(super) fn create(
         &mut self,
         heap: &mut Heap,
-        (symbol, type_name): (&str, &str),
+        (shape, type_name): (shape::Shape, &str),
         raw_args: &[Value],
         read_limit: usize,
         origin: Option<String>,
@@ -808,10 +805,8 @@ impl StageBinding {
             }
         }
         let args = resolved.as_ref();
-        let prefix = registry::node_prefix(symbol);
-        let field_count = prefix.len() + NodeProperty::PROPERTIES.len();
-        let fields = self.node_fields(heap, prefix, args)?;
-        let shape = shape::Shape::from_symbol(symbol);
+        let field_count = shape.field_count();
+        let fields = self.node_fields(heap, shape, args)?;
         let appearance_origin = origin.map(Arc::<str>::from);
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
@@ -831,7 +826,7 @@ impl StageBinding {
         let (mut props, properties) = read_props(
             heap,
             fields,
-            prefix.len(),
+            shape.prefix(),
             Value::NULL,
             read_limit,
             property_values::PropertyContext {
@@ -941,12 +936,12 @@ impl StageBinding {
                 text_history: None,
                 text_source: if image_skin.is_none()
                     && matches!(
-                        symbol,
-                        "reel::text"
-                            | "reel::text_input"
-                            | "reel::text_area"
-                            | "reel::image"
-                            | "reel::video"
+                        shape,
+                        shape::Shape::Text
+                            | shape::Shape::TextInput
+                            | shape::Shape::TextArea
+                            | shape::Shape::Image
+                            | shape::Shape::Video
                     ) {
                     Some(heap.handle(args[0])?)
                 } else {
@@ -954,8 +949,8 @@ impl StageBinding {
                 },
                 image_skin,
                 warp_source,
-                text_listening: symbol == "reel::text" && args[1].tag() != ValueTag::Null,
-                radio_option: (symbol == "reel::radio").then_some(args[0]),
+                text_listening: shape == shape::Shape::Text && args[1].tag() != ValueTag::Null,
+                radio_option: (shape == shape::Shape::Radio).then_some(args[0]),
             },
         );
         Ok(value)

@@ -7,7 +7,8 @@ pub(super) const IMAGE_PREFIX: &[&str] = super::stage::appearance::ImageField::N
 
 mod nodes;
 pub(super) use nodes::{
-    is_node_constructor, node_constructors, node_prefix, node_properties, node_type,
+    is_node_constructor, node_constructor, node_constructors, node_prefix, node_properties,
+    node_type,
 };
 
 pub(super) fn contracts() -> Vec<NativeContract> {

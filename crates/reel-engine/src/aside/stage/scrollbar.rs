@@ -147,7 +147,7 @@ impl StageBinding {
         }
         let root = self.create(
             heap,
-            ("reel::scrollbar", "reel::types::ScrollBarNode"),
+            (shape::Shape::ScrollBar, "reel::types::ScrollBarNode"),
             args,
             limit,
             origin,

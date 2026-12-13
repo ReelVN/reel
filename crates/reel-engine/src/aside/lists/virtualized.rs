@@ -322,7 +322,7 @@ impl SessionVm {
                 let (args, heap) = self.vm.host_arguments_and_heap(t)?;
                 let host = self.stage.create(
                     heap,
-                    ("reel::stack", "reel::types::VirtualListNode"),
+                    (stage::shape::Shape::Stack, "reel::types::VirtualListNode"),
                     &args[4..],
                     self.read_limit,
                     origin,

@@ -50,64 +50,85 @@ pub(in crate::aside) enum Shape {
     LayeredImage,
 }
 
-impl Shape {
-    pub(super) fn from_symbol(symbol: &str) -> Self {
-        match symbol {
-            "reel::page_stack" => Self::PageStack,
-            "reel::tab_bar" => Self::TabBar,
-            "reel::scrollbar" => Self::ScrollBar,
-            "reel::text" => Self::Text,
-            "reel::text_input" => Self::TextInput,
-            "reel::text_area" => Self::TextArea,
-            "reel::button" => Self::Button,
-            "reel::slider" => Self::Slider,
-            "reel::progress_bar" => Self::ProgressBar,
-            "reel::toggle" => Self::Switch,
-            "reel::checkbox" => Self::Checkbox,
-            "reel::radio" => Self::Radio,
-            "reel::input" => Self::Input,
-            "reel::image" => Self::Image,
-            "reel::layered_image" => Self::LayeredImage,
-            "reel::video" => Self::Video,
-            "reel::particles" => Self::Particles,
-            "reel::camera" => Self::Camera,
-            "reel::camera_plane" => Self::CameraPlane,
-            "reel::scroll" => Self::Scroll,
-            "reel::popup" => Self::Popup,
-            "reel::tooltip" => Self::Tooltip,
-            "reel::grid" => Self::Grid,
-            "reel::row" => Self::Row,
-            "reel::column" => Self::Column,
-            "reel::stack" => Self::Stack,
-            "reel::cursor" => Self::Cursor,
-            _ => unreachable!("registered stage constructor"),
+pub(in crate::aside) struct Fields {
+    pub names: &'static [&'static str],
+    pub properties: &'static [aside_host::Property],
+    pub documentation: fn(usize) -> &'static str,
+}
+
+impl Fields {
+    const EMPTY: Self = Self {
+        names: &[],
+        properties: &[],
+        documentation: |_| "",
+    };
+
+    const fn of<S: PropertySchema>() -> Self {
+        Self {
+            names: S::NAMES,
+            properties: S::PROPERTIES,
+            documentation: S::documentation,
         }
     }
-    pub(super) fn prefix(self) -> usize {
+}
+
+const TOOLTIP_FIELDS: Fields = Fields {
+    names: popup::TOOLTIP_NAMES,
+    properties: popup::TOOLTIP_PROPERTIES,
+    documentation: popup::PopupField::documentation,
+};
+
+impl Shape {
+    /// One schema supplies constructor storage, source tooling and logical saves.
+    pub(in crate::aside) fn fields(self) -> Fields {
         match self {
-            Self::PageStack => PageField::PROPERTIES.len(),
-            Self::TabBar => TabField::PROPERTIES.len(),
-            Self::ScrollBar => scrollbar::ScrollBarField::PROPERTIES.len(),
-            Self::Text => appearance::TextField::PROPERTIES.len(),
-            Self::Button => appearance::ButtonField::PROPERTIES.len(),
-            Self::Image | Self::Video => registry::IMAGE_PREFIX.len(),
-            Self::LayeredImage => appearance::ImageField::COLOR_COUNT,
-            Self::TextInput | Self::TextArea => text_input::TextInputField::PROPERTIES.len(),
-            Self::Slider => controls::SliderField::PROPERTIES.len(),
-            Self::ProgressBar => controls::ProgressField::PROPERTIES.len(),
-            Self::Switch | Self::Checkbox => controls::ToggleField::PROPERTIES.len(),
-            Self::Radio => controls::RadioField::PROPERTIES.len(),
-            Self::Input => input::InputField::PROPERTIES.len(),
-            Self::Particles => super::super::particles::PREFIX.len(),
-            Self::Camera => camera::CameraField::PROPERTIES.len(),
-            Self::CameraPlane => camera::PlaneField::PROPERTIES.len(),
-            Self::Scroll => scroll::ScrollField::PROPERTIES.len(),
-            Self::Popup => popup::PopupField::PROPERTIES.len(),
-            Self::Tooltip => popup::TOOLTIP_PROPERTIES.len(),
-            Self::Row | Self::Column => flow::FlowField::PROPERTIES.len(),
-            Self::Grid => flow::GridField::PROPERTIES.len(),
-            Self::Stack | Self::VirtualList | Self::Cursor => 0,
+            Self::Text => Fields::of::<appearance::TextField>(),
+            Self::TextInput | Self::TextArea => Fields::of::<text_input::TextInputField>(),
+            Self::Image | Self::Video => Fields::of::<appearance::ImageField>(),
+            Self::LayeredImage => Fields {
+                names: appearance::ImageField::COLOR_NAMES,
+                properties: appearance::ImageField::COLOR_PROPERTIES,
+                documentation: |index| {
+                    appearance::ImageField::documentation(
+                        appearance::ImageField::COLORS.start + index,
+                    )
+                },
+            },
+            Self::Particles => Fields::of::<super::super::particles::ParticleField>(),
+            Self::Row | Self::Column => Fields::of::<flow::FlowField>(),
+            Self::Grid => Fields::of::<flow::GridField>(),
+            Self::Stack | Self::Cursor | Self::VirtualList => Fields::EMPTY,
+            Self::PageStack => Fields::of::<PageField>(),
+            Self::TabBar => Fields::of::<TabField>(),
+            Self::Button => Fields::of::<appearance::ButtonField>(),
+            Self::Input => Fields::of::<input::InputField>(),
+            Self::Slider => Fields::of::<controls::SliderField>(),
+            Self::ProgressBar => Fields::of::<controls::ProgressField>(),
+            Self::Switch | Self::Checkbox => Fields::of::<controls::ToggleField>(),
+            Self::Radio => Fields::of::<controls::RadioField>(),
+            Self::Scroll => Fields::of::<scroll::ScrollField>(),
+            Self::ScrollBar => Fields::of::<scrollbar::ScrollBarField>(),
+            Self::Popup => Fields::of::<popup::PopupField>(),
+            Self::Tooltip => TOOLTIP_FIELDS,
+            Self::Camera => Fields::of::<camera::CameraField>(),
+            Self::CameraPlane => Fields::of::<camera::PlaneField>(),
         }
+    }
+
+    pub(super) fn prefix(self) -> usize {
+        self.fields().properties.len()
+    }
+
+    pub(super) fn field_count(self) -> usize {
+        self.prefix() + NodeProperty::PROPERTIES.len()
+    }
+
+    pub(super) fn names(self) -> impl Iterator<Item = &'static str> {
+        self.fields()
+            .names
+            .iter()
+            .chain(NodeProperty::NAMES)
+            .copied()
     }
     pub(super) fn writable_fields(self) -> impl Iterator<Item = u32> {
         let fields = match self {

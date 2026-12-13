@@ -101,12 +101,6 @@ fn shape(kind: &str) -> Result<shape::Shape, TypedDataError> {
         "unsupported logical scene resource kind",
     ))
 }
-fn names(shape: shape::Shape) -> impl Iterator<Item = &'static str> {
-    schema::properties(shape)
-        .iter()
-        .map(|p| p.name)
-        .chain(NodeProperty::PROPERTIES.iter().map(|p| p.name))
-}
 impl LogicalReferences for SceneCapture<'_> {
     fn property_name(
         &self,
@@ -162,7 +156,7 @@ impl LogicalReferences for SceneCapture<'_> {
                 payload: Vec::new(),
                 kind: kind.into(),
                 version: 1,
-                fields: (shape.prefix() + NodeProperty::PROPERTIES.len() + 1) as u32 + bindings,
+                fields: (shape.field_count() + 1) as u32 + bindings,
             }),
         )
     }
@@ -208,18 +202,19 @@ impl LogicalReferences for SceneCapture<'_> {
         }
         let id = stage.id(heap, value)?;
         let shape = stage.handles[&id].shape;
-        if index as usize == shape.prefix() + NodeProperty::PROPERTIES.len() {
+        if index as usize == shape.field_count() {
             return Ok(("children".into(), heap.host_payload(value, 1)?));
         }
-        if index as usize > shape.prefix() + NodeProperty::PROPERTIES.len() {
+        if index as usize > shape.field_count() {
             return connections::capture_binding(
                 heap,
                 value,
                 shape,
-                index - (shape.prefix() + NodeProperty::PROPERTIES.len() + 1) as u32,
+                index - (shape.field_count() + 1) as u32,
             );
         }
-        let name = names(shape)
+        let name = shape
+            .names()
             .nth(index as usize)
             .ok_or(TypedDataError::Contract("invalid scene resource field"))?;
         let property = PropertyId {
@@ -397,13 +392,17 @@ impl LogicalReferences for SceneRestore<'_> {
             return Ok(());
         }
         if let Some(name) = name.strip_prefix("binding.") {
-            let field_index = names(stage.handles[&id].shape)
+            let field_index = stage.handles[&id]
+                .shape
+                .names()
                 .position(|n| n == name)
                 .ok_or(TypedDataError::Contract("unknown bound scene property"))?
                 as u32;
             return connections::connect_binding(heap, value, field_index, field);
         }
-        let index = names(stage.handles[&id].shape)
+        let index = stage.handles[&id]
+            .shape
+            .names()
             .position(|n| n == name)
             .ok_or(TypedDataError::Contract("unknown scene resource property"))?;
         let fields = heap.host_fields(value)?;
@@ -495,7 +494,7 @@ impl LogicalReferences for SceneRestore<'_> {
             interaction::publish(
                 heap,
                 value,
-                (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32,
+                shape.field_count() as u32,
                 reel_ui::stage::InteractionState {
                     disabled: !props.enabled,
                     ..Default::default()
@@ -570,7 +569,9 @@ impl StageBinding {
         let Ok(id) = self.id(heap, property.host) else {
             return Ok(None);
         };
-        Ok(names(self.handles[&id].shape)
+        Ok(self.handles[&id]
+            .shape
+            .names()
             .nth(property.field as usize)
             .map(Cow::Borrowed))
     }
@@ -595,7 +596,9 @@ impl StageBinding {
             return Err(AdapterError::Input("unknown model field"));
         }
         let id = self.id(heap, value)?;
-        names(self.handles[&id].shape)
+        self.handles[&id]
+            .shape
+            .names()
             .position(|p| p == name)
             .map(|p| p as u32)
             .ok_or(AdapterError::Input("unknown public scene property"))
@@ -676,17 +679,18 @@ impl StageBinding {
         heap: &mut Heap,
         shape: shape::Shape,
     ) -> Result<Value, AdapterError> {
-        let mut values = schema::properties(shape)
+        let mut values = shape
+            .fields()
+            .properties
             .iter()
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
         let type_name = registry::node_type(schema::symbol(shape)).unwrap();
-        let fields =
-            self.node_fields(heap, registry::node_prefix(schema::symbol(shape)), &values)?;
+        let fields = self.node_fields(heap, shape, &values)?;
         let children = heap.alloc_array(&[])?;
         let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
-        let offset = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
+        let offset = shape.field_count() as u32;
         self.initialize_node_properties(heap, value, fields, shape, offset, true)?;
         self.scene.create(
             NodeKind::Stack,
