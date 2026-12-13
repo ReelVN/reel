@@ -178,6 +178,43 @@ fn resident_text_is_shared_on_demand_and_unrooted_literals_are_collected() {
 }
 
 #[test]
+fn colliding_text_and_bytes_keep_their_own_values_and_share_nested_tuples() {
+    let mut constants = vec![Const::Utf8("first".into()), Const::Tuple(vec![ConstId(0)])];
+    constants.resize(4096, Const::Int(0));
+    constants.push(Const::Bytes(b"second".to_vec()));
+    constants.push(Const::Tuple(vec![
+        ConstId(1),
+        ConstId(4096),
+        ConstId(0),
+        ConstId(1),
+    ]));
+    let program = verify(package(constants, 4097), Limits::default()).unwrap();
+    assert_eq!(
+        program.constant_cache_len(),
+        3,
+        "one byte slot and two tuples"
+    );
+    let mut vm = Vm::load(program, support(), VmLimits::default(), SessionEpoch(1)).unwrap();
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    let delivery = finish(&mut vm, task);
+    let tuple = vm.delivery_value(delivery).unwrap();
+    let child = |i| vm.heap.get_field(tuple, i).unwrap();
+    assert!(child(0).same_bits(child(3)));
+    assert_eq!(vm.heap.info(child(1)).unwrap().kind, ObjectKind::Bytes);
+    assert_eq!(vm.heap.byte_segment(child(1), 0).unwrap(), b"second");
+    assert_eq!(vm.heap.info(child(2)).unwrap().kind, ObjectKind::String);
+    assert_eq!(vm.heap.byte_segment(child(2), 0).unwrap(), b"first");
+    assert_eq!(
+        vm.heap
+            .byte_segment(vm.heap.get_field(child(0), 0).unwrap(), 0)
+            .unwrap(),
+        b"first"
+    );
+}
+
+#[test]
 fn nested_tuple_dag_resumes_after_snapshot_with_gc_and_releases_on_cancel() {
     let mut constants = vec![Const::Utf8("小さな物語😀".into())];
     for id in 0..80 {

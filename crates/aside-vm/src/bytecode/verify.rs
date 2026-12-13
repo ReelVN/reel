@@ -60,6 +60,7 @@ struct VerifiedData {
     identity: [u8; 32],
     package: RuntimePackage,
     stats: PackageStats,
+    constant_slots: program::ConstantSlots,
     canonical_encoded_size: bool,
     limits: Limits,
     /// Sorted (signature, parameter) pairs; only Cell parameters are retained.
@@ -102,6 +103,7 @@ struct InstructionUses {
     writes_linked_globals: bool,
 }
 struct DerivedLayouts {
+    constant_slots: program::ConstantSlots,
     native_parameters: Vec<(u32, u32)>,
     native_functions: Vec<Option<FunctionId>>,
     script_parameters: Vec<(u32, u32)>,
@@ -626,6 +628,7 @@ fn publish(
             identity,
             package,
             stats,
+            constant_slots: layouts.constant_slots,
             canonical_encoded_size,
             limits,
             native_parameter_cells: layouts.native_parameters,

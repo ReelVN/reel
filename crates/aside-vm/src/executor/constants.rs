@@ -54,18 +54,27 @@ impl Vm {
         if let Some(value) = scalar_constant(constant) {
             return ConstantLoad::Ready(value);
         }
-        let missing = match constant {
-            Const::Utf8(_) | Const::Text { .. } => ConstantLoad::Bytes(id, ObjectKind::String),
-            Const::Bytes(_) => ConstantLoad::Bytes(id, ObjectKind::Bytes),
-            Const::Tuple(_) => ConstantLoad::Tuple(id),
+        let (slot, missing) = match constant {
+            Const::Utf8(_) | Const::Text { .. } => {
+                (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::String))
+            }
+            Const::Bytes(_) => (id.byte_slot(), ConstantLoad::Bytes(id, ObjectKind::Bytes)),
+            Const::Tuple(_) => (self.program.tuple_slot(id), ConstantLoad::Tuple(id)),
             _ => unreachable!("immediate constants return above"),
         };
         // Object lookup checks both generation and liveness after the GC cutoff.
-        self.constant_cache.data[id.index()]
-            .filter(|&key| self.heap.object(key).is_ok())
-            .map_or(missing, |key| {
-                ConstantLoad::Ready(Value::object(self.heap.id(), key.data().as_ffi()))
-            })
+        let Some(key) = self.constant_cache.data[slot] else {
+            return missing;
+        };
+        let Ok(object) = self.heap.object(key) else {
+            return missing;
+        };
+        if let crate::payload::Payload::Bytes(bytes) = &object.payload
+            && bytes.constant_id() != Some(id)
+        {
+            return missing;
+        }
+        ConstantLoad::Ready(Value::object(self.heap.id(), key.data().as_ffi()))
     }
 
     fn materialize_constant(&mut self, load: ConstantLoad) -> Result<Option<Value>, HeapError> {
@@ -75,7 +84,7 @@ impl Vm {
                 let value = self
                     .heap
                     .alloc_constant_bytes(kind, self.program.clone(), id)?;
-                self.constant_cache.data[id.index()] = Some(self.heap.key(value)?);
+                self.constant_cache.data[id.byte_slot()] = Some(self.heap.key(value)?);
                 Ok(Some(value))
             }
             ConstantLoad::Tuple(_) => Ok(None),
@@ -160,7 +169,8 @@ impl Vm {
             return Ok(None);
         }
         self.heap.seal_tuple(builder).map_err(heap_fault)?;
-        self.constant_cache.data[id.index()] = Some(self.heap.key(builder).map_err(heap_fault)?);
+        self.constant_cache.data[self.program.tuple_slot(id)] =
+            Some(self.heap.key(builder).map_err(heap_fault)?);
         if self.heap.info(parents).map_err(heap_fault)?.len == 0 {
             return Ok(Some(builder));
         } else {
