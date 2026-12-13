@@ -19,6 +19,7 @@ impl PreparedAtlasView {
     /// Fixed signature for the view envelope, independent of the author path.
     pub const MAGIC: &'static [u8; 8] = b"REELATL1";
     const REPACKED_MAGIC: &'static [u8; 8] = b"REELATL2";
+    const HEADER_LEN: usize = 40;
     /// Check whether the resource starts with either atlas view signature.
     pub fn recognizes(bytes: &[u8]) -> bool {
         bytes.starts_with(Self::MAGIC) || bytes.starts_with(Self::REPACKED_MAGIC)
@@ -27,7 +28,8 @@ impl PreparedAtlasView {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.validate()?;
         let length = u32::try_from(self.page.len()).map_err(|_| "atlas page path too long")?;
-        let mut bytes = Vec::with_capacity(40 + self.page.len());
+        let layout_len = self.repacked.as_ref().map_or(0, RepackedImage::encoded_len);
+        let mut bytes = Vec::with_capacity(Self::HEADER_LEN + self.page.len() + layout_len);
         bytes.extend_from_slice(if self.repacked.is_some() {
             Self::REPACKED_MAGIC
         } else {
@@ -57,12 +59,12 @@ impl PreparedAtlasView {
     }
     /// Parse the complete envelope; page bounds are checked when the page resolves.
     pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() < 40 || !Self::recognizes(bytes) {
+        if bytes.len() < Self::HEADER_LEN || !Self::recognizes(bytes) {
             return Err("invalid atlas view header");
         }
         let word = |i: usize| u32::from_le_bytes(bytes[8 + i * 4..12 + i * 4].try_into().unwrap());
         let length = word(7) as usize;
-        let rest = &bytes[40..];
+        let rest = &bytes[Self::HEADER_LEN..];
         let (page, tail) = rest
             .split_at_checked(length)
             .ok_or("invalid atlas view path length")?;

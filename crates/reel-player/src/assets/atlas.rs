@@ -70,67 +70,51 @@ impl Service {
     /// Advance only the requests present at entry; page requests run next pump.
     pub(super) fn advance_atlases(&mut self) {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::AssetAtlas);
-        let limit = self.next;
-        let mut after = 0;
-        while let Some(id) = self
+        let limit = LoadId(self.next);
+        let mut after = LoadId(0);
+        while let Some((&id, load)) = self
             .loads
-            .range((Excluded(LoadId(after)), Included(LoadId(limit))))
-            .next()
-            .map(|(&id, _)| id)
+            .range_mut((Excluded(after), Included(limit)))
+            .find(|(_, load)| matches!(load.phase, Phase::AtlasResolve(_) | Phase::AtlasWait(_)))
         {
-            after = id.0;
-            if !matches!(
-                self.loads[&id].phase,
-                Phase::AtlasResolve(_) | Phase::AtlasWait(_)
-            ) {
-                continue;
-            }
-            let phase =
-                std::mem::replace(&mut self.loads.get_mut(&id).unwrap().phase, Phase::Describe);
-            match phase {
+            after = id;
+            let phase = std::mem::replace(&mut load.phase, Phase::Describe);
+            let (view, result) = match phase {
                 Phase::AtlasResolve(view) => {
-                    // Only the backing texture survives in the device cache. Rebuild
-                    // this view with its own layout. CPU requests still need pixels.
-                    if self.loads[&id].reuse_uploaded_image
+                    // Stage views can share a device-resident page. CPU requests
+                    // must go through the normal load to obtain readable pixels.
+                    if load.reuse_uploaded_image
                         && let Some(backing) = self.origins.stage_image(&view.manifest.page)
                     {
-                        let result = self.register_atlas(id, &view.manifest, backing);
-                        self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
-                        self.wake.wake();
+                        (view, Ok(backing))
+                    } else {
+                        let result = self.attach_atlas(id, &view.manifest.page);
+                        self.loads.get_mut(&id).unwrap().phase = match result {
+                            Ok(()) => Phase::AtlasWait(view),
+                            Err(error) => Phase::Done(Err(error)),
+                        };
                         continue;
                     }
-                    let result = self.attach_atlas(id, &view.manifest.page);
-                    self.loads.get_mut(&id).unwrap().phase = match result {
-                        Ok(()) => Phase::AtlasWait(view),
-                        Err(error) => Phase::Done(Err(error)),
-                    };
                 }
                 Phase::AtlasWait(view) => {
                     let page = &view.manifest.page;
-                    let result = self
-                        .atlas_pages
-                        .0
-                        .get(page)
-                        .and_then(|shared| self.loads.get(&shared.load))
-                        .and_then(|load| match &load.phase {
-                            Phase::Done(result) => Some(result.clone()),
-                            Phase::ImageManifest(_) => {
-                                Some(Err("atlas page is a tiled image".into()))
-                            }
-                            _ => None,
-                        });
-                    if let Some(result) = result {
-                        let result = result
-                            .and_then(|backing| self.register_atlas(id, &view.manifest, backing));
-                        self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
-                        self.release_atlas(page);
-                        self.wake.wake();
-                    } else {
-                        self.loads.get_mut(&id).unwrap().phase = Phase::AtlasWait(view);
-                    }
+                    let backing = self.atlas_pages.0[page].load;
+                    let result = match &self.loads[&backing].phase {
+                        Phase::Done(result) => result.clone(),
+                        Phase::ImageManifest(_) => Err("atlas page is a tiled image".into()),
+                        _ => {
+                            self.loads.get_mut(&id).unwrap().phase = Phase::AtlasWait(view);
+                            continue;
+                        }
+                    };
+                    self.release_atlas(page);
+                    (view, result)
                 }
                 _ => unreachable!(),
-            }
+            };
+            let result = result.and_then(|backing| self.register_atlas(id, view.manifest, backing));
+            self.loads.get_mut(&id).unwrap().phase = Phase::Done(result);
+            self.wake.wake();
         }
     }
     fn attach_atlas(&mut self, id: LoadId, path: &str) -> Result<(), String> {
@@ -191,7 +175,7 @@ impl Service {
     fn register_atlas(
         &mut self,
         id: LoadId,
-        view: &PreparedAtlasView,
+        view: PreparedAtlasView,
         backing: ResourceLease,
     ) -> Result<ResourceLease, String> {
         let load = &self.loads[&id];
@@ -203,7 +187,7 @@ impl Service {
                 .ok_or("atlas view has no fixed version")?,
         };
         let piece_bytes = view.repacked.as_ref().map_or(0, |layout| {
-            layout.pieces.len() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
+            layout.pieces.capacity() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
         });
         let mut registry =
             ResourceRegistry::new(1, 1024 + (version.key.0.capacity() + piece_bytes) as u64)
@@ -214,7 +198,7 @@ impl Service {
                 view.image,
                 view.encoding,
                 backing,
-                view.repacked.clone(),
+                view.repacked,
             )
             .map_err(|e| format!("atlas view: {e:?}"))?;
         let lease = registry
@@ -233,9 +217,29 @@ mod tests {
     use crate::assets::tests::memory_reader::MemoryReader;
     use reel_core::{
         identity::ContentVersion,
+        prepared_atlas::{RepackedImage, RepackedPiece},
         test_support::{MemoryAsset, MemoryAssetIo},
         texture::{ImageView, TextureDescriptor, TextureFormat, TextureHeader, TextureLayout},
     };
+
+    fn packed_layout() -> RepackedImage {
+        RepackedImage {
+            content_size: [6, 10],
+            transposed: true,
+            pieces: vec![
+                RepackedPiece {
+                    source: [0, 0],
+                    size: [5, 4],
+                    page: [1, 1],
+                },
+                RepackedPiece {
+                    source: [5, 3],
+                    size: [5, 3],
+                    page: [8, 2],
+                },
+            ],
+        }
+    }
 
     fn atlas_assets() -> Assets {
         Assets::with_adapters(AssetOptions::default(), |wake| {
@@ -272,12 +276,23 @@ mod tests {
                 };
                 files.push((name.into(), view.encode().unwrap()));
             }
+            let packed = PreparedAtlasView {
+                page: page.into(),
+                image: ImageView {
+                    logical_size: [12, 20],
+                    content_origin: [0, 0],
+                    content_size: [16, 8],
+                },
+                encoding: ColorEncoding::Srgb,
+                repacked: Some(packed_layout()),
+            };
+            files.push(("packed.png".into(), packed.encode().unwrap()));
             for (key, bytes) in files {
                 let version = ResourceVersion {
                     key: AssetKey(key),
                     version: ContentVersion([1; 32]),
                 };
-                let ticket = input.reserve(bytes.len() as u64).unwrap();
+                let ticket = input.reserve(bytes.capacity() as u64).unwrap();
                 io.insert_asset(
                     version,
                     MemoryAsset {
@@ -302,6 +317,7 @@ mod tests {
         let first = assets.request_stage_asset("a.png".into(), AssetKind::Image);
         let first = load_until_done(&assets, first).unwrap();
         let backing = first.image_backing();
+        let weak = backing.downgrade();
         let handle = backing.handle();
         assert!(backing.discard_uploaded_pixels());
         let resident = backing.retain_uploaded_image().unwrap();
@@ -318,12 +334,30 @@ mod tests {
         let again = load_until_done(&assets, again).unwrap();
         assert_eq!(again.image_backing().handle(), handle);
         assert_eq!(again.image_view().unwrap().content_origin, [0, 2]);
+        drop(again);
+
+        let packed = assets.request_stage_asset("packed.png".into(), AssetKind::Image);
+        let packed = load_until_done(&assets, packed).unwrap();
+        let (layout, page) = packed.repacked_image().unwrap();
+        assert_eq!(layout, &packed_layout());
+        assert_eq!(page.handle(), handle);
+        assert_eq!(assets.output_pool().usage().bytes, 0);
+        assert!(assets.0.borrow().atlas_pages.0.is_empty());
+        drop(packed);
 
         let cpu = assets.request("c.png", AssetKind::Image);
         let cpu = load_until_done(&assets, cpu).unwrap();
         assert!(cpu.image_backing().read_pixels().is_some());
         assert_ne!(cpu.image_backing().handle(), handle);
-        drop(resident);
+        drop((resident, cpu));
+        assert!(weak.is_released());
+
+        let reload = assets.request_stage_asset("packed.png".into(), AssetKind::Image);
+        let reload = load_until_done(&assets, reload).unwrap();
+        let (layout, page) = reload.repacked_image().unwrap();
+        assert_eq!(layout, &packed_layout());
+        assert_ne!(page.handle(), handle);
+        assert!(page.pixels_resident());
     }
 
     #[test]
