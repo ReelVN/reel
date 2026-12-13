@@ -15,18 +15,20 @@ pub struct SiteLayout {
     pub capacity_bytes: usize,
 }
 struct Op {
-    pc: usize,
-    end: usize,
+    pc: Pc,
+    end: Pc,
     instruction: bc::Instruction,
-    next: [usize; 2],
-    next_count: usize,
-    incoming: Option<(usize, usize)>,
-    block_entry: usize,
+    next: [u32; 2],
+    next_count: u8,
+    incoming: Option<(Pc, Pc)>,
+    block_entry: Pc,
     known_callee: Option<FunctionId>,
 }
 impl Op {
-    fn successors(&self) -> &[usize] {
-        &self.next[..self.next_count]
+    fn successors(&self) -> impl ExactSizeIterator<Item = usize> + Clone {
+        self.next[..self.next_count as usize]
+            .iter()
+            .map(|&to| to as usize)
     }
 }
 
@@ -87,35 +89,32 @@ pub(crate) fn prepare_flow<'a>(
         b.work(1)?;
         let (range, instruction) = item.map_err(|e| ResumeError::new(e.to_string()))?;
         ops.push(Op {
-            pc: range.start,
-            end: range.end,
+            pc: Pc(range.start as u32),
+            end: Pc(range.end as u32),
             instruction,
             next: [0; 2],
             next_count: 0,
             incoming: None,
-            block_entry: 0,
+            block_entry: Pc(0),
             known_callee: None,
         });
     }
-    let mut starts = Vec::new();
-    reserve(&mut starts, ops.len())?;
-    starts.extend(ops.iter().map(|op| op.pc));
+    let search_work = u64::from(ops.len().max(1).ilog2()) + 1;
     // A lowered for loop leaves through an iterator-only finally. Modeling
     // Leave as an edge to its destination is valid for lexical binding facts
     // once that cleanup has finished. Arbitrary catch/finally can write bindings.
     for (id, region) in f.regions.iter().enumerate() {
-        b.work(u64::from(starts.len().max(1).ilog2()) + 1)?;
+        b.work(search_work)?;
         let cleanup = region.finally.filter(|_| region.catch.is_none());
         let valid = cleanup.is_some_and(|range| {
-            starts
-                .binary_search(&range.start.index())
+            ops.binary_search_by_key(&range.start, |op| op.pc)
                 .ok()
                 .is_some_and(|index| {
                     matches!(ops.get(index..index + 2), Some([close, finish])
                     if close.instruction.opcode == bc::Opcode::IterClose as u16
                     && finish.instruction.opcode == bc::Opcode::EndFinally as u16
                     && finish.instruction.operands[0] as usize == id
-                    && finish.end == range.end.index())
+                    && finish.end == range.end)
                 })
         });
         if !valid {
@@ -124,8 +123,9 @@ pub(crate) fn prepare_flow<'a>(
             ));
         }
     }
+    b.work(ops.len() as u64)?;
     for i in 0..ops.len() {
-        b.work(1 + 2 * u64::from(ops.len().checked_ilog2().unwrap_or(0) + 1))?;
+        let pc = ops[i].pc;
         let instruction = ops[i].instruction;
         let spec = bc::instruction_spec(instruction.opcode).unwrap();
         let mut targets = [0; 2];
@@ -135,15 +135,17 @@ pub(crate) fn prepare_flow<'a>(
                 1
             }
             bc::Flow::Jump | bc::Flow::Leave => {
-                targets[0] = starts
-                    .binary_search(&(instruction.operands[0] as usize))
+                b.work(search_work)?;
+                targets[0] = ops
+                    .binary_search_by_key(&Pc(instruction.operands[0]), |op| op.pc)
                     .map_err(|_| ResumeError::new("resume control-flow target"))?;
                 1
             }
             bc::Flow::Branch => {
+                b.work(2 * search_work)?;
                 for (target, slot) in targets.iter_mut().zip([1, 2]) {
-                    *target = starts
-                        .binary_search(&(instruction.operands[slot] as usize))
+                    *target = ops
+                        .binary_search_by_key(&Pc(instruction.operands[slot]), |op| op.pc)
                         .map_err(|_| ResumeError::new("resume branch target"))?;
                 }
                 2
@@ -151,20 +153,14 @@ pub(crate) fn prepare_flow<'a>(
             _ => 0,
         };
         for &to in &targets[..next_count] {
-            let (low, high) = ops[to].incoming.unwrap_or((i, i));
-            ops[to].incoming = Some((low.min(i), high.max(i)));
+            let (low, high) = ops[to].incoming.unwrap_or((pc, pc));
+            ops[to].incoming = Some((low.min(pc), high.max(pc)));
             if spec.flow != bc::Flow::Next {
                 ops[to].block_entry = ops[to].pc;
             }
         }
-        ops[i].next = targets;
-        ops[i].next_count = next_count;
-    }
-    b.work(ops.len() as u64)?;
-    let mut entry = 0;
-    for op in &mut ops {
-        entry = entry.max(op.block_entry);
-        op.block_entry = entry;
+        ops[i].next = targets.map(|target| target as u32);
+        ops[i].next_count = next_count as u8;
     }
     let register_words = registers.div_ceil(usize::BITS as usize);
     let mut uses = Matrix::new(ops.len(), register_words)?;
@@ -173,7 +169,10 @@ pub(crate) fn prepare_flow<'a>(
     // existing backward proof with the active host registrations.
     let mut callees = filled(registers, None::<FunctionId>)?;
     let mut new_block = true;
+    let mut entry = Pc(0);
     for (i, op) in ops.iter_mut().enumerate() {
+        entry = entry.max(op.block_entry);
+        op.block_entry = entry;
         let spec = bc::instruction_spec(op.instruction.opcode).unwrap();
         if new_block || op.pc == op.block_entry {
             b.work(registers as u64)?;
@@ -197,7 +196,6 @@ pub(crate) fn prepare_flow<'a>(
                 let target = program.package().modules[module.index()]
                     .globals
                     .get(global.index())
-                    .filter(|binding| !binding.mutable)
                     .and_then(|binding| binding.linked_function);
                 (a, target)
             }
@@ -254,13 +252,13 @@ pub(crate) fn prepare_flow<'a>(
             let mut updated = false;
             b.work(registers as u64 * (1 + successors.len() as u64))?;
             for (word, (&used, &defined)) in uses[i].iter().zip(&defs[i]).enumerate() {
-                let live_out = successors.iter().fold(0, |bits, &to| bits | live[to][word]);
+                let live_out = successors.clone().fold(0, |bits, to| bits | live[to][word]);
                 let live_in = used | (live_out & !defined);
                 updated |= live[i][word] != live_in;
                 live[i][word] = live_in;
             }
             // Earlier predecessors will see these facts later in this sweep.
-            changed |= updated && ops[i].incoming.is_some_and(|(_, last)| last >= i);
+            changed |= updated && ops[i].incoming.is_some_and(|(_, last)| last >= ops[i].pc);
         }
         if !changed {
             break;
@@ -315,7 +313,7 @@ pub(crate) fn prepare_flow<'a>(
                 }
                 _ => {}
             }
-            for &to in op.successors() {
+            for to in op.successors() {
                 b.work(count as u64 * 2)?;
                 if !reachable[to] {
                     reachable[to] = true;
@@ -362,6 +360,18 @@ impl<'a> FlowAnalysis<'a> {
         prepare_flow(program, function, &mut Verification::new(limits))
     }
 
+    /// Yield call and await positions in instruction order, reusing the decoded flow.
+    pub fn call_sites(&self) -> impl Iterator<Item = Pc> {
+        self.ops.iter().filter_map(|op| {
+            let opcode = bc::instruction_spec(op.instruction.opcode).unwrap().opcode;
+            matches!(
+                opcode,
+                bc::Opcode::Call | bc::Opcode::CallNoWait | bc::Opcode::Await
+            )
+            .then_some(op.pc)
+        })
+    }
+
     /// Resolve a call using the shared control-flow boundaries. Returns the target and proof work.
     pub fn target(
         &self,
@@ -394,7 +404,7 @@ impl<'a> FlowAnalysis<'a> {
         budget.work(u64::from(self.ops.len().max(1).ilog2()) + 1)?;
         let index = self
             .ops
-            .binary_search_by_key(&call.index(), |op| op.pc)
+            .binary_search_by_key(&call, |op| op.pc)
             .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))?;
         let op = &self.ops[index];
         if let Some(target) = op.known_callee {
@@ -405,7 +415,7 @@ impl<'a> FlowAnalysis<'a> {
             &self.program.package().functions[self.function.index()],
             op.instruction,
             call,
-            Some(op.block_entry),
+            Some(op.block_entry.index()),
             host_types,
             budget,
         )
@@ -459,12 +469,12 @@ impl<'a> FlowAnalysis<'a> {
         let ops = &self.ops;
         let count = f.bindings.len();
         let registers = f.register_count as usize;
-        let locate = |pc: usize| {
+        let locate = |pc: Pc| {
             ops.binary_search_by_key(&pc, |op| op.pc)
                 .map_err(|_| ResumeError::new("resume PC is not an instruction boundary"))
         };
         b.work(2 * u64::from(ops.len().checked_ilog2().unwrap_or(0) + 1))?;
-        let call_index = locate(call.index())?;
+        let call_index = locate(call)?;
         let call_op = ops[call_index].instruction;
         if !matches!(
             bc::instruction_spec(call_op.opcode).unwrap().opcode,
@@ -474,7 +484,7 @@ impl<'a> FlowAnalysis<'a> {
                 "resume site must identify a call or await instruction",
             ));
         }
-        let entry = prepare.map_or(Ok(call_index + 1), |pc| locate(pc.index()))?;
+        let entry = prepare.map_or(Ok(call_index + 1), locate)?;
         if entry >= ops.len() || prepare.is_some_and(|p| p > call) {
             return Err(ResumeError::new("resume entry range"));
         }
@@ -482,8 +492,7 @@ impl<'a> FlowAnalysis<'a> {
         let end = ops[entry.max(call_index)].end;
         for region in &f.regions {
             b.work(1)?;
-            let overlaps =
-                |range: bc::PcRange| range.start.index() < end && start < range.end.index();
+            let overlaps = |range: bc::PcRange| range.start < end && start < range.end;
             if overlaps(region.protected) || region.finally.is_some_and(overlaps) {
                 return Err(ResumeError::new(
                     "cannot save at this wait inside an active for loop. Move the checkpoint after the loop",
@@ -497,7 +506,7 @@ impl<'a> FlowAnalysis<'a> {
                 if offset != 0
                     && op
                         .incoming
-                        .is_some_and(|(low, high)| low < entry || high >= call_index)
+                        .is_some_and(|(low, high)| low < start || high >= call)
                 {
                     return Err(ResumeError::new(
                         "point argument preparation has an interior control-flow entry",
@@ -505,8 +514,7 @@ impl<'a> FlowAnalysis<'a> {
                 }
                 if op
                     .successors()
-                    .iter()
-                    .any(|to| !(entry..=call_index).contains(to))
+                    .any(|to| !(entry..=call_index).contains(&to))
                 {
                     return Err(ResumeError::new(
                         "point argument preparation leaves its call",
@@ -566,7 +574,7 @@ impl<'a> FlowAnalysis<'a> {
         reserve(&mut initialized_dead, dead.clone().count())?;
         initialized_dead.extend(dead.map(|(index, _)| BindingId(index as u32)));
         Ok(SiteLayout {
-            after_call: Pc(ops[call_index].end as u32),
+            after_call: ops[call_index].end,
             result,
             live: bindings,
             cells: allocated_cells,
@@ -592,7 +600,7 @@ fn admit_scratch(
         .checked_mul(3 * size_of::<usize>())
         .and_then(|n| n.checked_add(2 * binding_row_bytes))
         .ok_or_else(overflow)?;
-    let headers = size_of::<Op>() + size_of::<usize>() + size_of::<bool>();
+    let headers = size_of::<Op>() + size_of::<bool>();
     let bytes = rows
         .checked_add(headers)
         .and_then(|n| n.checked_mul(instructions))
@@ -684,8 +692,8 @@ fn readonly(
                 program,
                 f,
                 call.target,
-                Pc(op.pc as u32),
-                Some(op.block_entry),
+                op.pc,
+                Some(op.block_entry.index()),
                 host_types,
                 b,
             )?,
@@ -796,7 +804,7 @@ mod tests {
             let flow = FlowAnalysis::new(&program, function, limits).unwrap();
             let op = &flow.ops[4];
             assert_eq!(op.known_callee, expected);
-            let call = Pc(op.pc as u32);
+            let call = op.pc;
             assert_eq!(
                 flow.target(call, &[], limits)
                     .ok()

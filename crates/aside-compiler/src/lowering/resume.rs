@@ -2,7 +2,6 @@
 use super::{Error, ErrorKind, FunctionMetadata, Metadata, budget::Budget};
 use crate::{TextRange, hir as h, semantic::Intrinsic};
 use aside_vm::{bytecode as bc, resume as r};
-use bc::InstructionSequence;
 use std::{collections::HashMap, mem::size_of};
 mod declarations;
 pub(super) use declarations::collect as collect_declarations;
@@ -373,21 +372,13 @@ pub(crate) fn build(
         b.work(analysis.work_units)?;
         b.capacity(analysis.capacity_bytes)?;
         let definition = &program.package().functions[source.function.index()];
-        let code = definition
-            .code
-            .ranged_iter()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| b.error(ErrorKind::Bytecode, error.to_string()))?;
+        b.work(definition.code.len() as u64)?;
         let mut calls = Vec::new();
-        for (index, (range, instruction)) in code.iter().enumerate() {
-            b.work(1)?;
-            if matches!(
-                bc::instruction_spec(instruction.opcode).unwrap().opcode,
-                bc::Opcode::Call | bc::Opcode::CallNoWait | bc::Opcode::Await
-            ) && let Some(span) = program.source_at(source.function, bc::Pc(range.start as u32))
+        for pc in analysis.call_sites() {
+            if let Some(span) = program.source_at(source.function, pc)
                 && span.file == source.source
             {
-                b.push(&mut calls, ((span.start, span.end), index))?;
+                b.push(&mut calls, ((span.start, span.end), pc))?;
             }
         }
         let lookup_work = u64::from(calls.len().max(1).ilog2()) + 1;
@@ -419,8 +410,7 @@ pub(crate) fn build(
                     "resume statement must lower to one ordinary call or await",
                 ));
             }
-            let call_index = calls[found].1;
-            let call = bc::Pc(code[call_index].0.start as u32);
+            let call = calls[found].1;
             let (target, target_work) = analysis.target_candidate(
                 call,
                 host_types,
@@ -465,22 +455,19 @@ pub(crate) fn build(
                         "point must call a statically known native waiting operation or declared flow"));
                 }
             };
-            let mut prepare_index = call_index;
+            let mut prepare = call;
             if point {
-                while prepare_index > 0 {
-                    let span = program.source_at(
-                        source.function,
-                        bc::Pc(code[prepare_index - 1].0.start as u32),
-                    );
+                while let Some(previous) = definition.code.previous_pc(prepare.index()) {
+                    let pc = bc::Pc(previous as u32);
+                    let span = program.source_at(source.function, pc);
                     if !span.is_some_and(|span| {
                         span.file == source.source && start <= span.start && span.end <= end
                     }) {
                         break;
                     }
-                    prepare_index -= 1;
+                    prepare = pc;
                 }
             }
-            let prepare = bc::Pc(code[prepare_index].0.start as u32);
             let limits = r::ResumeLimits {
                 work: b.limits.max_work.saturating_sub(b.stats.work_units),
                 allocation_bytes: b
