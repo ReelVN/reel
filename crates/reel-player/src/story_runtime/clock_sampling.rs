@@ -127,6 +127,29 @@ fn animation_cadence_follows_high_refresh_displays_and_explicit_game_rates() {
 }
 
 #[test]
+fn visual_loop_does_not_hide_a_timer_or_finite_action() {
+    use reel_core::clock::MonoTime;
+
+    for action in ["delay(0.009)", "tween(actor, y: 9, duration: 0.009)"] {
+        let mut story = runtime(&format!(
+            r#"fn main() {{
+                game.configure(frame_rate: 60);
+                let actor = stack();
+                stage.replace(actor);
+                repeat(tween(actor, x: 5, duration: 0.005)).run();
+                await {action}.run();
+                narrator("ready");
+            }}"#
+        ));
+        settle(&mut story, 0);
+        assert_eq!(story.wake_deadline(MonoTime(0)), Some(MonoTime(9_000_000)));
+        assert!(story.driver().ui().session().view().history.is_empty());
+        settle(&mut story, 9_000_001);
+        assert_eq!(story.driver().ui().session().view().history.len(), 1);
+    }
+}
+
+#[test]
 fn native_animation_uses_presentation_cadence_during_fast_story_clocks() {
     use reel_core::clock::MonoTime;
 
