@@ -130,12 +130,13 @@ impl Index {
             }
             let binding = &handles[&id];
             let host = heap.import_handle(binding.handle)?;
-            self.watch(heap, heap.host_fields(host)?, id)?;
+            let fields = heap.host_fields(host)?;
+            self.watch(heap, fields, id)?;
             if let Some(pose) = warp::pose(binding.warp_source.as_deref()) {
                 self.watch(heap, heap.import_handle(pose)?, id)?;
             }
             if binding.shape == shape::Shape::ScrollBar {
-                let target = scrollbar::target(heap, heap.host_fields(host)?)?;
+                let target = scrollbar::target(heap, fields)?;
                 if let Ok(fields) = heap.host_fields(target) {
                     self.watch(heap, target, id)?;
                     self.watch(heap, fields, id)?;
@@ -148,14 +149,9 @@ impl Index {
                     self.watch(heap, fields, id)?;
                 }
             }
-            for (handle, _) in [binding.mask_source, binding.effect_source]
-                .into_iter()
-                .flatten()
-            {
+            for handle in binding.properties.effect_handles().into_iter().flatten() {
                 let value = heap.import_handle(handle)?;
-                if crate::aside::effects::is_effect(heap, value) {
-                    self.watch(heap, heap.host_fields(value)?, id)?;
-                }
+                self.watch(heap, heap.host_fields(value)?, id)?;
             }
             if binding.overrides.is_some() {
                 overrides::visit_dependencies(heap, host, |heap, fields| {

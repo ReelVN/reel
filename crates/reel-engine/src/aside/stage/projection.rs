@@ -54,23 +54,9 @@ impl StageBinding {
             let value = heap.import_handle(binding.handle)?;
             let fields = heap.host_fields(value)?;
             let version = heap.info(fields)?.content_version;
-            let selected = if binding.overrides.is_some() {
-                overrides::selection(heap, value)?
-            } else {
-                Value::NULL
-            };
             let mut selected_skin = None;
-            if version == binding.fields_version
-                && !binding.projection_dirty
-                && !matches!(node.kind, NodeKind::ScrollBar(_))
-                && !super::super::effects::changed(heap, binding.effect_source)?
-                && !mask_changed(heap, binding.mask_source)?
-                && !binding
-                    .overrides
-                    .as_ref()
-                    .map(|cache| cache.changed(heap, value))
-                    .transpose()?
-                    .unwrap_or(false)
+            if !matches!(node.kind, NodeKind::ScrollBar(_))
+                && !binding.properties_changed(heap, value, version)?
             {
                 if warp::pose_changed(heap, binding.warp_source.as_deref())? {
                     // A shared pose changes independently of the image fields.
@@ -96,8 +82,7 @@ impl StageBinding {
                             kind,
                             node.props.clone(),
                             version,
-                            binding.mask_source,
-                            binding.effect_source,
+                            binding.properties,
                             Some((asset, None, stamp)),
                         ));
                         continue;
@@ -358,47 +343,40 @@ impl StageBinding {
                 kind => (kind.clone(), 0),
             };
             controls::project_group(heap, value, &mut kind)?;
-            let mut props = read_props(
+            let selected = if binding.overrides.is_some() {
+                overrides::selection(heap, value)?
+            } else {
+                Value::NULL
+            };
+            let (mut props, properties) = read_props(
                 heap,
                 fields,
                 offset,
                 selected,
                 read_limit,
                 property_values::PropertyContext {
-                    previous: Some(property_values::PreviousProperties {
-                        mask_source: binding.mask_source,
-                        effect_source: binding.effect_source,
-                        props: &node.props,
-                    }),
+                    previous: Some((&node.props, binding.properties)),
                     appearance_origin: node.props.appearance_origin.clone(),
                     effects: &self.effect_products,
                     effect_projection: &mut self.effect_projection,
                 },
             )?;
-            overrides::apply_offsets(heap, value, &mut props)?;
+            if binding.overrides.is_some() {
+                overrides::apply_offsets(heap, value, &mut props)?;
+            }
             super::super::pages::semantics(binding.shape, &kind, &mut props);
             validate_text_props(&kind, &props)?;
             if matches!(kind, NodeKind::VirtualList(_)) {
                 validate_virtual_props(&props)?;
             }
-            let mask_source = mask_handle(heap, fields, offset, selected)?;
-            let effect_source = effect_stamp(heap, fields, offset, selected)?;
             let version = if matches!(kind, NodeKind::TextInput { .. }) {
                 heap.info(fields)?.content_version
             } else {
                 version
             };
-            queue_update((
-                id,
-                kind,
-                props,
-                version,
-                mask_source,
-                effect_source,
-                projected_image,
-            ));
+            queue_update((id, kind, props, version, properties, projected_image));
         }
-        for (id, kind, props, version, mask_source, effect_source, projected_image) in
+        for (id, kind, props, version, properties, projected_image) in
             first_update.into_iter().chain(remaining_updates)
         {
             let mut kind = kind;
@@ -432,20 +410,14 @@ impl StageBinding {
                 }
             }
             self.scene.update(id, kind, props)?;
-            self.projection_index.invalid |= binding.mask_source.map(|(handle, _)| handle)
-                != mask_source.map(|(handle, _)| handle)
-                || binding.effect_source.map(|(handle, _)| handle)
-                    != effect_source.map(|(handle, _)| handle);
+            self.projection_index.invalid |=
+                binding.properties.effect_handles() != properties.effect_handles();
+            binding.properties = properties;
             binding.fields_version = version;
             binding.projection_dirty = false;
             if let Some(cache) = &mut binding.overrides {
                 cache.accept(heap, host)?;
             }
-            binding.mask_source = mask_source;
-            binding.effect_source = effect_source;
-            let selected = overrides::selection(heap, host)?;
-            binding.interaction_listening =
-                interaction::listening(heap, fields, binding.interaction_offset, selected)?;
         }
         Ok(())
     }

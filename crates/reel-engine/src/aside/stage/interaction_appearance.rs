@@ -144,7 +144,10 @@ pub(in crate::aside) fn validate(heap: &Heap, value: Value) -> Result<(), HeapEr
 
 /// Sparse prepared entries select into stack storage once per changed projection.
 /// No VM allocation, author callback or derived binding is needed for a state change.
-pub(super) struct Selection([Option<Value>; NodeProperty::PROPERTIES.len()]);
+pub(super) struct Selection {
+    values: [Option<Value>; NodeProperty::PROPERTIES.len()],
+    pub listens: bool,
+}
 impl Selection {
     pub(super) fn new(
         heap: &Heap,
@@ -152,7 +155,10 @@ impl Selection {
         offset: usize,
         overrides: Value,
     ) -> Result<Self, HeapError> {
-        let mut selection = Self([None; NodeProperty::PROPERTIES.len()]);
+        let mut selection = Self {
+            values: [None; NodeProperty::PROPERTIES.len()],
+            listens: false,
+        };
         let appearance = overrides::get(
             heap,
             fields,
@@ -183,25 +189,28 @@ impl Selection {
         .as_bool();
         for visual in VisualState::PRIORITY.into_iter().rev() {
             let entries = heap.host_payload(appearance, visual.index() as u32 + 1)?;
-            if entries.tag() == ValueTag::Null
-                || !visual.active(|field| {
-                    if matches!(field, Field::Disabled) && enabled == Some(false) {
-                        Ok(true)
-                    } else {
-                        state(field)
-                    }
-                })?
-            {
+            if entries.tag() == ValueTag::Null {
                 continue;
             }
-            for index in (0..heap.sequence_len(entries)?).step_by(2) {
+            let len = heap.sequence_len(entries)?;
+            selection.listens |= len != 0 && !matches!(visual, VisualState::Base);
+            if !visual.active(|field| {
+                if matches!(field, Field::Disabled) && enabled == Some(false) {
+                    Ok(true)
+                } else {
+                    state(field)
+                }
+            })? {
+                continue;
+            }
+            for index in (0..len).step_by(2) {
                 let property = heap.sequence_get(entries, index)?.as_int().unwrap() as usize;
-                selection.0[property] = Some(heap.sequence_get(entries, index + 1)?);
+                selection.values[property] = Some(heap.sequence_get(entries, index + 1)?);
             }
         }
         Ok(selection)
     }
     pub(super) fn get(&self, property: usize) -> Option<Value> {
-        self.0[property]
+        self.values[property]
     }
 }

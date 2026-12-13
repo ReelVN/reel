@@ -478,7 +478,7 @@ impl LogicalReferences for SceneRestore<'_> {
             };
             controls::project_group(heap, value, &mut kind)?;
             text_input::project(heap, value, &mut kind)?;
-            let props = read_props(
+            let (props, properties) = read_props(
                 heap,
                 fields,
                 shape.prefix(),
@@ -503,10 +503,7 @@ impl LogicalReferences for SceneRestore<'_> {
             )?;
             let binding = stage.handles.get_mut(&id).unwrap();
             binding.input = input;
-            binding.interaction_listening =
-                interaction::listening(heap, fields, binding.interaction_offset, Value::NULL)?;
-            binding.mask_source = mask_handle(heap, fields, shape.prefix(), Value::NULL)?;
-            binding.effect_source = effect_stamp(heap, fields, shape.prefix(), Value::NULL)?;
+            binding.properties = properties;
             binding.radio_option = (shape == shape::Shape::Radio)
                 .then(|| {
                     heap.table_entry(fields, controls::RadioField::Option.index() as u32)
@@ -705,7 +702,7 @@ impl StageBinding {
                 shape,
                 handle: heap.handle(value)?,
                 interaction_offset: offset,
-                interaction_listening: false,
+                properties: Default::default(),
                 fields_version: heap.info(fields)?.content_version,
                 projection_dirty: true,
                 overrides: None,
@@ -715,8 +712,6 @@ impl StageBinding {
                 image_skin: None,
                 warp_source: None,
                 text_listening: false,
-                mask_source: None,
-                effect_source: None,
                 radio_option: None,
             },
         );

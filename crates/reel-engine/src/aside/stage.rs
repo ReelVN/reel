@@ -468,7 +468,7 @@ struct NodeBinding {
     shape: shape::Shape,
     handle: HeapHandle,
     interaction_offset: u32,
-    interaction_listening: bool,
+    properties: property_values::PropertyState,
     fields_version: u64,
     projection_dirty: bool,
     overrides: Option<Box<overrides::Cache>>,
@@ -477,11 +477,31 @@ struct NodeBinding {
     text_source: Option<HeapHandle>,
     image_skin: Option<HeapHandle>,
     warp_source: Option<Box<warp::Stamp>>,
-    mask_source: Option<(HeapHandle, u64)>,
-    effect_source: Option<(HeapHandle, u64)>,
     text_listening: bool,
     /// Weak identity stamp only: never dereferenced or treated as a GC root.
     radio_option: Option<Value>,
+}
+
+impl NodeBinding {
+    fn properties_changed(
+        &self,
+        heap: &Heap,
+        host: Value,
+        version: u64,
+    ) -> Result<bool, HeapError> {
+        if self.projection_dirty || version != self.fields_version {
+            return Ok(true);
+        }
+        for effect in self.properties.effects().into_iter().flatten() {
+            if super::effects::changed(heap, effect)? {
+                return Ok(true);
+            }
+        }
+        match &self.overrides {
+            Some(cache) => cache.changed(heap, host),
+            None => Ok(false),
+        }
+    }
 }
 
 mod projection;
@@ -672,18 +692,8 @@ impl StageBinding {
         fn visit(stage: &StageBinding, heap: &Heap, id: NodeId) -> Result<bool, AdapterError> {
             let binding = &stage.handles[&id];
             let value = heap.import_handle(binding.handle)?;
-            if heap.info(heap.host_fields(value)?)?.content_version != binding.fields_version
-                || binding.projection_dirty
-                || binding.image_skin.is_some()
-                || super::effects::changed(heap, binding.effect_source)?
-                || mask_changed(heap, binding.mask_source)?
-                || binding
-                    .overrides
-                    .as_ref()
-                    .map(|c| c.changed(heap, value))
-                    .transpose()?
-                    .unwrap_or(false)
-            {
+            let version = heap.info(heap.host_fields(value)?)?.content_version;
+            if binding.image_skin.is_some() || binding.properties_changed(heap, value, version)? {
                 return Ok(false);
             }
             for child in &stage.scene.node(id).unwrap().children {
@@ -803,7 +813,7 @@ impl StageBinding {
                 None,
             )
         };
-        let mut props = read_props(
+        let (mut props, properties) = read_props(
             heap,
             fields,
             prefix.len(),
@@ -819,8 +829,6 @@ impl StageBinding {
         let image_skin = image_skin::binding(heap, shape, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
-        let mask_source = mask_handle(heap, fields, prefix.len(), Value::NULL)?;
-        let effect_source = effect_stamp(heap, fields, prefix.len(), Value::NULL)?;
         let mut children = Vec::new();
         let references = heap.alloc_array(&[])?;
         let slider_art = if let NodeKind::Slider { art, .. } = &kind {
@@ -910,12 +918,7 @@ impl StageBinding {
                 shape,
                 handle: heap.handle(value)?,
                 interaction_offset: field_count as u32,
-                interaction_listening: interaction::listening(
-                    heap,
-                    fields,
-                    field_count as u32,
-                    Value::NULL,
-                )?,
+                properties,
                 fields_version: heap.info(fields)?.content_version,
                 projection_dirty: false,
                 overrides: None,
@@ -937,8 +940,6 @@ impl StageBinding {
                 image_skin,
                 warp_source,
                 text_listening: symbol == "reel::text" && args[1].tag() != ValueTag::Null,
-                mask_source,
-                effect_source,
                 radio_option: (symbol == "reel::radio").then_some(args[0]),
             },
         );
@@ -1194,7 +1195,7 @@ impl StageBinding {
         let mut pending: Vec<_> = self.scene.root().into_iter().collect();
         while let Some(id) = pending.pop() {
             let node = self.scene.node(id).unwrap();
-            if self.handles[&id].interaction_listening
+            if self.handles[&id].properties.interaction_listening
                 || match &node.kind {
                     NodeKind::Text(_) => self.handles[&id].text_listening,
                     NodeKind::Slider { .. }
@@ -1262,15 +1263,15 @@ pub(super) use tree::{add, clear, move_child, remove};
 pub(super) mod property_values;
 mod text_fades;
 pub(super) use property_values::{
-    boolean, button_kind, color, effect_stamp, mask_changed, mask_handle, mask_offset, nonnegative,
-    number, positive, read_alpha_layout, read_corner_colors, read_fit, read_image_adjustment,
-    read_image_repeat, read_sampling, read_slice, read_source, read_source_rect, read_text,
-    validate_background, validate_blend, validate_byte_index, validate_callback, validate_color,
-    validate_dimension, validate_effect_resolution_scale, validate_font_weight,
-    validate_image_property, validate_invert, validate_layout_property, validate_mask,
-    validate_mask_offset, validate_mask_progress, validate_nonnegative, validate_number,
-    validate_opacity, validate_optional_number, validate_reveal, validate_stretch,
-    validate_text_align, validate_text_fit, validate_text_props, validate_text_spacing,
-    validate_writing_mode, validation, writing_mode,
+    boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_alpha_layout,
+    read_corner_colors, read_fit, read_image_adjustment, read_image_repeat, read_sampling,
+    read_slice, read_source, read_source_rect, read_text, validate_background, validate_blend,
+    validate_byte_index, validate_callback, validate_color, validate_dimension,
+    validate_effect_resolution_scale, validate_font_weight, validate_image_property,
+    validate_invert, validate_layout_property, validate_mask, validate_mask_offset,
+    validate_mask_progress, validate_nonnegative, validate_number, validate_opacity,
+    validate_optional_number, validate_reveal, validate_stretch, validate_text_align,
+    validate_text_fit, validate_text_props, validate_text_spacing, validate_writing_mode,
+    validation, writing_mode,
 };
 use property_values::{read_props, validate_label};
