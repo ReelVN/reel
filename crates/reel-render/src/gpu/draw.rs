@@ -1,11 +1,16 @@
-use super::{GpuError, mesh, replay::Context, resources, targets::Target};
+use super::{
+    Gpu, GpuError, mesh, pipeline::Pipelines, replay::Context, resources, targets::Target,
+};
 use reel_ui::frame::{FrameDraw, FrameDrawing, ImageAppearance, RecordLocation};
 use reel_ui::{
     imaging::record::Clip,
     kurbo::{Affine, Rect},
     peniko::{Brush, Extend, Fill, ImageQuality, color::LinearSrgb},
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 use wgpu::util::DeviceExt;
 
 #[derive(Default)]
@@ -857,10 +862,8 @@ impl Context<'_> {
                 ..Default::default()
             });
         }
-        if let Some(mut batch) = self.paint_batch.take() {
-            let result = batch.geometry.push(mesh, state);
-            self.paint_batch = Some(batch);
-            result
+        if let Some(batch) = &mut self.paint_batch {
+            batch.geometry.push(mesh, state)
         } else {
             self.paint_batch = Some(PaintBatch {
                 target: target.clone(),
@@ -883,7 +886,7 @@ impl Context<'_> {
             if binding.layout != *layout {
                 // Replace the single slot when the renderer changes quality.
                 binding.layout = layout.clone();
-                binding.group = self.paint_group(state);
+                binding.group = state.create_brush(self.gpu, &self.pipelines);
             }
         } else if let Ok(storage) = self
             .budgets
@@ -892,18 +895,33 @@ impl Context<'_> {
         {
             *cached = Some(Box::new(CachedBrush {
                 layout: layout.clone(),
-                group: self.paint_group(state),
+                group: state.create_brush(self.gpu, &self.pipelines),
                 _storage: storage,
             }));
         }
         state.brush = cached.as_ref().map(|binding| binding.group.clone());
     }
+}
 
-    fn paint_group(&self, state: &PaintState) -> wgpu::BindGroup {
-        if let Some(group) = &state.brush {
-            return group.clone();
+impl PaintState {
+    fn binding_bytes(&self) -> u64 {
+        let uniform_bytes = if self.appearance.is_some() {
+            size_of::<crate::common::gradient::Uniform>()
+        } else {
+            0
+        };
+        (size_of::<wgpu::BindGroup>() + uniform_bytes) as u64
+    }
+
+    fn brush(&self, gpu: &Gpu, pipelines: &Pipelines) -> Cow<'_, wgpu::BindGroup> {
+        match &self.brush {
+            Some(group) => Cow::Borrowed(group),
+            None => Cow::Owned(self.create_brush(gpu, pipelines)),
         }
-        let device = &self.gpu.device;
+    }
+
+    fn create_brush(&self, gpu: &Gpu, pipelines: &Pipelines) -> wgpu::BindGroup {
+        let device = &gpu.device;
         let PaintState {
             image,
             texture_format,
@@ -912,18 +930,16 @@ impl Context<'_> {
             quality,
             appearance,
             ..
-        } = state;
+        } = self;
         #[cfg(test)]
         {
-            self.gpu
-                .upload_creations
+            gpu.upload_creations
                 .brush_groups
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let appearance_buffer = appearance.as_ref().map(|values| {
             #[cfg(test)]
-            self.gpu
-                .upload_creations
+            gpu.upload_creations
                 .appearance_buffers
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -933,9 +949,9 @@ impl Context<'_> {
             })
         });
         let samplers = if *quality == ImageQuality::Low {
-            &self.pipelines.nearest_samplers
+            &pipelines.nearest_samplers
         } else {
-            &self.pipelines.samplers
+            &pipelines.samplers
         };
         let sampler = &samplers[usize::from(repeat[0]) + 2 * usize::from(repeat[1])];
         let appearance = appearance_buffer
@@ -944,12 +960,12 @@ impl Context<'_> {
                 Some(
                     reel_core::texture::TextureFormat::Bc1Rgb
                     | reel_core::texture::TextureFormat::SrgbBc1Rgb,
-                ) => &self.pipelines.block_appearance[0],
+                ) => &pipelines.block_appearance[0],
                 Some(
                     reel_core::texture::TextureFormat::Bc3Rgba
                     | reel_core::texture::TextureFormat::SrgbBc3Rgba,
-                ) => &self.pipelines.block_appearance[1],
-                _ => &self.pipelines.plain_appearance,
+                ) => &pipelines.block_appearance[1],
+                _ => &pipelines.plain_appearance,
             });
         let base = [
             wgpu::BindGroupEntry {
@@ -968,7 +984,7 @@ impl Context<'_> {
         if let Some(yuv) = yuv {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("video brush"),
-                layout: &self.pipelines.yuv_layout,
+                layout: &pipelines.yuv_layout,
                 entries: &[
                     base[0].clone(),
                     base[1].clone(),
@@ -990,11 +1006,60 @@ impl Context<'_> {
         } else {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("reel brush"),
-                layout: &self.pipelines.paint_layout,
+                layout: &pipelines.paint_layout,
                 entries: &base,
             })
         }
     }
+
+    fn pipeline<'a>(
+        &self,
+        pipelines: &'a Pipelines,
+        coverage_target: Option<&'a wgpu::RenderPipeline>,
+    ) -> &'a wgpu::RenderPipeline {
+        if let Some(pipeline) = coverage_target {
+            pipeline
+        } else if self.coverage {
+            #[cfg(test)]
+            pipelines
+                .coverage_draws
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            &pipelines.coverage
+        } else if self.yuv.is_some() {
+            &pipelines.yuv
+        } else if let Some(direct) = self.direct {
+            let index = direct as usize;
+            #[cfg(test)]
+            pipelines.direct_draws[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(test)]
+            if let Some(opaque) = self.opaque {
+                pipelines.opaque_draws[opaque as usize]
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(bounded) = pipelines.bounded.as_ref().filter(|_| self.bounded) {
+                let index = crate::common::precision::paint_index(direct);
+                if let Some(opaque) = self.opaque {
+                    let index = match opaque {
+                        mesh::OpaquePaint::Bc1 => 0,
+                        mesh::OpaquePaint::Solid => 1,
+                        mesh::OpaquePaint::RegionalBc1 => 2,
+                    };
+                    &pipelines.bounded_opaque.as_ref().unwrap()[index]
+                } else {
+                    &bounded[index]
+                }
+            } else if let Some(opaque) = self.opaque {
+                &pipelines.opaque[opaque as usize]
+            } else {
+                &pipelines.direct[index]
+            }
+        } else {
+            &pipelines.paint
+        }
+    }
+}
+
+impl Context<'_> {
     /// Consume an ordered segment in one pass; uploads remain immutable in flight.
     pub(super) fn flush_draws(&mut self) -> Result<(), GpuError> {
         self.finish_instances()?;
@@ -1008,23 +1073,9 @@ impl Context<'_> {
             batch
                 .geometry
                 .entries
-                .iter()
-                .enumerate()
-                .filter(|(i, entry)| {
-                    *i == 0
-                        || !entry
-                            .state
-                            .same_material(&batch.geometry.entries[*i - 1].state)
-                })
+                .chunk_by(|a, b| a.state.same_material(&b.state))
         };
-        let group_count = materials().count();
-        self.transient(
-            (group_count * size_of::<(usize, wgpu::BindGroup)>()
-                + materials()
-                    .filter(|(_, entry)| entry.state.appearance.is_some())
-                    .count()
-                    * size_of::<crate::common::gradient::Uniform>()) as u64,
-        )?;
+        self.transient(materials().map(|run| run[0].state.binding_bytes()).sum())?;
         let index_format = match batch.geometry.capacity().index_format {
             crate::common::indices::Format::U16 => wgpu::IndexFormat::Uint16,
             crate::common::indices::Format::U32 => wgpu::IndexFormat::Uint32,
@@ -1055,10 +1106,15 @@ impl Context<'_> {
         let vertices = &storage.vertices;
         let indices = &storage.indices;
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::DrawPrepare);
-        let mut groups = Vec::with_capacity(group_count);
-        for (index, entry) in materials() {
-            groups.push((index, self.paint_group(&entry.state)));
-        }
+        let coverage_target = matches!(
+            batch.target.texture.format(),
+            wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
+        )
+        .then(|| {
+            self.coverage_pipeline
+                .as_deref()
+                .expect("admitted coverage pipeline")
+        });
         let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reel ordered draw segment"),
             color_attachments: &[Some(
@@ -1081,79 +1137,29 @@ impl Context<'_> {
         );
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), index_format);
-        let mut groups = groups.iter().peekable();
         let mut previous_pipeline = None;
         let mut previous_scissor = None;
-        for (index, entry) in batch.geometry.entries.iter().enumerate() {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
-            #[cfg(test)]
-            self.gpu
-                .upload_creations
-                .draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let pipeline = if matches!(
-                batch.target.texture.format(),
-                wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
-            ) {
-                self.coverage_pipeline
-                    .as_ref()
-                    .expect("admitted coverage pipeline")
-            } else if entry.state.coverage {
+        for run in materials() {
+            let brush = run[0].state.brush(self.gpu, &self.pipelines);
+            pass.set_bind_group(0, brush.as_ref(), &[]);
+            for entry in run {
+                let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::Draw);
                 #[cfg(test)]
-                self.pipelines
-                    .coverage_draws
+                self.gpu
+                    .upload_creations
+                    .draws
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                &self.pipelines.coverage
-            } else if entry.state.yuv.is_some() {
-                &self.pipelines.yuv
-            } else if let Some(direct) = entry.state.direct {
-                let index = direct as usize;
-                #[cfg(test)]
-                self.pipelines.direct_draws[index]
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                #[cfg(test)]
-                if let Some(opaque) = entry.state.opaque {
-                    self.pipelines.opaque_draws[opaque as usize]
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let pipeline = entry.state.pipeline(&self.pipelines, coverage_target);
+                if previous_pipeline != Some(pipeline) {
+                    pass.set_pipeline(pipeline);
+                    previous_pipeline = Some(pipeline);
                 }
-                if let Some(bounded) = self
-                    .pipelines
-                    .bounded
-                    .as_ref()
-                    .filter(|_| entry.state.bounded)
-                {
-                    let index = crate::common::precision::paint_index(direct);
-                    if let Some(opaque) = entry.state.opaque {
-                        let index = match opaque {
-                            mesh::OpaquePaint::Bc1 => 0,
-                            mesh::OpaquePaint::Solid => 1,
-                            mesh::OpaquePaint::RegionalBc1 => 2,
-                        };
-                        &self.pipelines.bounded_opaque.as_ref().unwrap()[index]
-                    } else {
-                        &bounded[index]
-                    }
-                } else if let Some(opaque) = entry.state.opaque {
-                    &self.pipelines.opaque[opaque as usize]
-                } else {
-                    &self.pipelines.direct[index]
+                if previous_scissor != Some(entry.state.scissor) {
+                    entry.state.scissor.apply(&mut pass);
+                    previous_scissor = Some(entry.state.scissor);
                 }
-            } else {
-                &self.pipelines.paint
-            };
-            if previous_pipeline != Some(pipeline) {
-                pass.set_pipeline(pipeline);
-                previous_pipeline = Some(pipeline);
+                pass.draw_indexed(entry.range.clone(), 0, 0..1);
             }
-            if previous_scissor != Some(entry.state.scissor) {
-                entry.state.scissor.apply(&mut pass);
-                previous_scissor = Some(entry.state.scissor);
-            }
-            if groups.peek().is_some_and(|(start, _)| *start == index) {
-                let (_, group) = groups.next().expect("material starts at this draw");
-                pass.set_bind_group(0, group, &[]);
-            }
-            pass.draw_indexed(entry.range.clone(), 0, 0..1);
         }
 
         Ok(())
