@@ -81,7 +81,7 @@ The following suites also need local hardware or tools.
 
 | Suite | Command | Requires |
 | --- | --- | --- |
-| Graphics, desktop window and audio | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests,reel-render/profiling -- --test-threads=1` | WGPU adapter, interactive desktop, default audio output |
+| Graphics, desktop window and audio | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests -- --test-threads=1` | WGPU adapter, interactive desktop, default audio output |
 | Audio and video conversion | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | `ffmpeg` and `ffprobe` on `PATH` |
 | Vita shader compilation | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | Sony SDK shader compiler via `REEL_PSP2CGC`, `SCE_PSP2_SDK_DIR`, or `PATH` |
 

@@ -1,4 +1,6 @@
 //! Repository validation and reproducible measurement commands.
+#![cfg(not(target_os = "vita"))]
+
 pub mod audio;
 mod cargo_artifacts;
 pub mod frame_cost;

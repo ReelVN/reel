@@ -81,7 +81,7 @@ cargo test --locked --workspace --doc
 
 | 测试 | 命令 | 需要 |
 | --- | --- | --- |
-| 图形、桌面窗口和音频 | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests,reel-render/profiling -- --test-threads=1` | WGPU 适配器、交互式桌面与默认音频输出 |
+| 图形、桌面窗口和音频 | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests -- --test-threads=1` | WGPU 适配器、交互式桌面与默认音频输出 |
 | 音视频转换 | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | `PATH` 中的 `ffmpeg` 和 `ffprobe` |
 | Vita 着色器编译 | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | 通过 `REEL_PSP2CGC`、`SCE_PSP2_SDK_DIR` 或 `PATH` 查找 Sony SDK 着色器编译器 |
 

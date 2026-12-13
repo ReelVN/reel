@@ -128,7 +128,13 @@ cargo run --locked -p reel-dev -- debug path/to/project path/to/capture
 
 Reproduce the issue in the window and close it, then inspect `player.log`, `reports/status.json`, and `reports/summary.json`. Pass `--vm-timing` for interpreter timing or `--save-directory` to load a specific save.
 
-Low-level hardware checks run via `reel-device-checks` (`--features device-checks`, selecting cases via `ux0:/data/reel-device-checks/case.txt`, e.g. `--case effect_region`) alongside `fixtures/media_contract`. Fixed Vita runtime assets live in `crates/reel-player/runtime/vita/` and `crates/reel-dev/runtime/vita/device-checks/`.
+Build the hardware checks separately from the host tools with the same VitaSDK and shader compiler used for the player.
+
+```sh
+cargo +nightly vita build eboot --locked --release -p reel-dev --bin reel-device-checks --features device-checks
+```
+
+Select a case in `ux0:/data/reel-device-checks/case.txt`, for example `--case effect_region`. Use these checks alongside `fixtures/media_contract`. Fixed Vita runtime assets live in `crates/reel-player/runtime/vita/` and `crates/reel-dev/runtime/vita/device-checks/`.
 
 Portable crate checks:
 - `cargo test --locked -p <crate>` (including [project scenarios](../reel-cli/tests/project_scenarios.rs))

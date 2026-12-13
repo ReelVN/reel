@@ -73,7 +73,7 @@ enum Action {
     },
 }
 
-fn main() -> Result<()> {
+pub(super) fn run() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
