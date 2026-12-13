@@ -1052,6 +1052,33 @@ fn binding_keys_only_require_unique_names_among_live_values_at_each_site() {
 }
 
 #[test]
+fn wide_register_windows_leave_only_live_bindings_and_cells_at_a_point() {
+    let source = format!(
+        r#"{HEADER}
+        fn main(value:int) {{
+            flow("wide");
+            let mut kept = value;
+            let read = || kept;
+            let many = [{}];
+            while kept < many.len() {{ kept += 1; }}
+            read();
+            point("line"); wait(kept);
+            kept
+        }}"#,
+        vec!["value"; 80].join(", ")
+    );
+    let compiled = compile(&source, 1).unwrap();
+    let flow = &compiled.resume.table().flows[0];
+    let function = &compiled.program.package().functions[flow.function.index()];
+    assert!(function.register_count > usize::BITS);
+    assert!(function.bindings.len() < usize::BITS as usize);
+    let layout = &flow.layouts[flow.points[0].layout as usize];
+    assert_eq!(layout.bindings.len(), 1);
+    assert_eq!(layout.bindings[0].key.0, "kept");
+    assert_eq!(layout.cells, [layout.bindings[0].binding]);
+}
+
+#[test]
 fn read_only_point_preparation_supports_real_text_and_scalar_opcodes() {
     let source = r#"fn main(value:int){flow("one");let kept=value;
         point("line");let answer=wait(f"value {+kept % 7}: {kept is int}");

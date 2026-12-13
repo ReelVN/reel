@@ -39,8 +39,7 @@ pub struct FlowAnalysis<'a> {
     ops: Vec<Op>,
     live: Matrix,
     reachable: Vec<bool>,
-    initialized: Matrix,
-    cells: Matrix,
+    bindings: Matrix,
     /// Work and temporary storage charged once for this function.
     pub work_units: u64,
     pub capacity_bytes: usize,
@@ -163,8 +162,8 @@ pub(crate) fn prepare_flow<'a>(
         ops[i].next_count = next_count as u8;
     }
     let register_words = registers.div_ceil(usize::BITS as usize);
-    let mut uses = Matrix::new(ops.len(), register_words)?;
-    let mut defs = Matrix::new(ops.len(), register_words)?;
+    let binding_words = count.div_ceil(usize::BITS as usize);
+    let mut access = Matrix::new(ops.len(), 2 * register_words.max(binding_words))?;
     // Known targets belong to one straight-line block. Other targets use the
     // existing backward proof with the active host registrations.
     let mut callees = filled(registers, None::<FunctionId>)?;
@@ -215,6 +214,7 @@ pub(crate) fn prepare_flow<'a>(
             bc::Opcode::BindInit => (f.bindings[a].storage.reg().index(), callees[d]),
             _ => (registers, None),
         };
+        let (uses, defs) = access[i].split_at_mut(register_words);
         spec.visit_registers_budgeted(
             f,
             &op.instruction,
@@ -228,11 +228,11 @@ pub(crate) fn prepare_flow<'a>(
                     callees[reg] = None;
                 }
                 match access {
-                    bc::Access::Read => set_bit(&mut uses[i], reg),
-                    bc::Access::Write => set_bit(&mut defs[i], reg),
+                    bc::Access::Read => set_bit(uses, reg),
+                    bc::Access::Write => set_bit(defs, reg),
                     bc::Access::ReadWrite => {
-                        set_bit(&mut uses[i], reg);
-                        set_bit(&mut defs[i], reg);
+                        set_bit(uses, reg);
+                        set_bit(defs, reg);
                     }
                     bc::Access::ConditionalWrite => {}
                 }
@@ -251,7 +251,8 @@ pub(crate) fn prepare_flow<'a>(
             let successors = ops[i].successors();
             let mut updated = false;
             b.work(registers as u64 * (1 + successors.len() as u64))?;
-            for (word, (&used, &defined)) in uses[i].iter().zip(&defs[i]).enumerate() {
+            let (uses, defs) = access[i].split_at(register_words);
+            for (word, (&used, &defined)) in uses.iter().zip(defs).enumerate() {
                 let live_out = successors.clone().fold(0, |bits, to| bits | live[to][word]);
                 let live_in = used | (live_out & !defined);
                 updated |= live[i][word] != live_in;
@@ -264,21 +265,23 @@ pub(crate) fn prepare_flow<'a>(
             break;
         }
     }
-    let binding_words = count.div_ceil(usize::BITS as usize);
-    let mut initialized = Matrix::new(ops.len(), binding_words)?;
-    let mut cells = Matrix::new(ops.len(), binding_words)?;
+    // Register reads and writes are dead after the backward pass. The forward
+    // pass writes a complete binding row when it first reaches an instruction.
+    let mut bindings = access;
+    bindings.columns = 2 * binding_words;
+    bindings[0].fill(0);
+    let (initialized, cells) = bindings[0].split_at_mut(binding_words);
     let mut reachable = filled(ops.len(), false)?;
     for (index, def) in f.bindings.iter().enumerate() {
         if matches!(def.initialization, bc::BindingInitialization::Parameter(_)) {
-            set_bit(&mut initialized[0], index);
+            set_bit(initialized, index);
             if matches!(def.storage, bc::BindingStorage::Cell(_)) {
-                set_bit(&mut cells[0], index);
+                set_bit(cells, index);
             }
         }
     }
     reachable[0] = true;
-    let mut init = filled(binding_words, 0usize)?;
-    let mut allocated = filled(binding_words, 0usize)?;
+    let mut outgoing = filled(bindings.columns, 0usize)?;
     loop {
         let mut changed = false;
         for (i, op) in ops.iter().enumerate() {
@@ -286,15 +289,15 @@ pub(crate) fn prepare_flow<'a>(
                 continue;
             }
             b.work(count as u64 * 2)?;
-            init.copy_from_slice(&initialized[i]);
-            allocated.copy_from_slice(&cells[i]);
+            outgoing.copy_from_slice(&bindings[i]);
+            let (init, allocated) = outgoing.split_at_mut(binding_words);
             let instruction = op.instruction;
             match bc::instruction_spec(instruction.opcode).unwrap().opcode {
-                bc::Opcode::BindInit => set_bit(&mut init, instruction.operands[0] as usize),
+                bc::Opcode::BindInit => set_bit(init, instruction.operands[0] as usize),
                 bc::Opcode::CellNew => {
                     let at = instruction.operands[0] as usize;
-                    set_bit(&mut allocated, at);
-                    clear_bit(&mut init, at);
+                    set_bit(allocated, at);
+                    clear_bit(init, at);
                 }
                 bc::Opcode::Clear | bc::Opcode::Clear2 | bc::Opcode::Clear3 => {
                     let n = if instruction.opcode == bc::Opcode::Clear as u16 {
@@ -306,8 +309,8 @@ pub(crate) fn prepare_flow<'a>(
                     };
                     for d in 0..count {
                         if instruction.operands[..n].contains(&f.bindings[d].storage.reg().0) {
-                            clear_bit(&mut init, d);
-                            clear_bit(&mut allocated, d);
+                            clear_bit(init, d);
+                            clear_bit(allocated, d);
                         }
                     }
                 }
@@ -317,18 +320,13 @@ pub(crate) fn prepare_flow<'a>(
                 b.work(count as u64 * 2)?;
                 if !reachable[to] {
                     reachable[to] = true;
-                    initialized[to].copy_from_slice(&init);
-                    cells[to].copy_from_slice(&allocated);
+                    bindings[to].copy_from_slice(&outgoing);
                     changed |= to <= i;
                 } else {
-                    let previous = &mut initialized[to];
-                    let ci = &mut cells[to];
-                    for word in 0..binding_words {
-                        let a = previous[word] & init[word];
-                        let c = ci[word] & allocated[word];
-                        changed |= to <= i && (a != previous[word] || c != ci[word]);
-                        previous[word] = a;
-                        ci[word] = c;
+                    for (previous, &incoming) in bindings[to].iter_mut().zip(&outgoing) {
+                        let merged = *previous & incoming;
+                        changed |= to <= i && merged != *previous;
+                        *previous = merged;
                     }
                 }
             }
@@ -343,8 +341,7 @@ pub(crate) fn prepare_flow<'a>(
         ops,
         live,
         reachable,
-        initialized,
-        cells,
+        bindings,
         work_units: b.work - start_work,
         capacity_bytes: b.bytes - start_bytes,
     })
@@ -526,8 +523,7 @@ impl<'a> FlowAnalysis<'a> {
         if !self.reachable[entry] {
             return Err(ResumeError::new("unreachable resume entry"));
         }
-        let init = &self.initialized[entry];
-        let allocated = &self.cells[entry];
+        let (init, allocated) = self.bindings[entry].split_at(self.bindings.columns / 2);
         let result = Reg(call_op.operands[0]);
         let mut bindings = Vec::new();
         reserve(&mut bindings, count)?;
@@ -595,11 +591,8 @@ fn admit_scratch(
     let overflow = || ResumeError::new("resume analysis scratch size overflow");
     let binding_words = bindings.div_ceil(usize::BITS as usize);
     let binding_row_bytes = binding_words * size_of::<usize>();
-    let rows = registers
-        .div_ceil(usize::BITS as usize)
-        .checked_mul(3 * size_of::<usize>())
-        .and_then(|n| n.checked_add(2 * binding_row_bytes))
-        .ok_or_else(overflow)?;
+    let register_words = registers.div_ceil(usize::BITS as usize);
+    let rows = (register_words + 2 * register_words.max(binding_words)) * size_of::<usize>();
     let headers = size_of::<Op>() + size_of::<bool>();
     let bytes = rows
         .checked_add(headers)
@@ -612,7 +605,7 @@ fn admit_scratch(
         .and_then(|n| n.checked_add(2 * binding_row_bytes + 3 * size_of::<usize>()))
         .and_then(|n| n.checked_add(registers * size_of::<Option<FunctionId>>()))
         .ok_or_else(overflow)?;
-    // Include all fact rows, two reusable scratch rows, and the returned bindings.
+    // Include the live and shared rows, outgoing binding row and returned bindings.
     b.bytes(bytes)?;
     let init = registers
         .checked_mul(3)
