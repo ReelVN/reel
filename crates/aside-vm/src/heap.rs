@@ -910,8 +910,9 @@ impl Heap {
         index: u32,
         value: Value,
     ) -> Result<(), HeapError> {
-        self.property_fields(host)?;
-        if self.is_model_cell(host)? {
+        let receiver = self.read_object(host)?;
+        receiver.property_fields(host)?;
+        if receiver.kind() == ObjectKind::Cell {
             if index != 0 {
                 return Err(HeapError::OutOfBounds);
             }
@@ -927,7 +928,7 @@ impl Heap {
                 Err(HeapError::TypeMismatch)
             };
         }
-        if let Some(validate) = self.object(self.key(host)?)?.host_validator {
+        if let Some(validate) = receiver.object.host_validator {
             validate.validate(&PropertyRead::current(self), host, index, value)?;
         }
         Ok(())
@@ -983,22 +984,25 @@ impl Heap {
         self.binding_revision
     }
 
+    fn host_write_count(&self, host: Value) -> Result<u32, HeapError> {
+        let receiver = self.read_object(host)?;
+        let fields = receiver.property_fields(host)?;
+        match receiver.kind() {
+            ObjectKind::Cell => Ok(1),
+            ObjectKind::Table => Ok(receiver.len()),
+            _ => self.table_len(fields),
+        }
+    }
+
     /// Opt into per-field script write tracking. Storage is a traced, budgeted
     /// array; a host's own table_store updates do not count as script writes.
     pub fn track_host_writes(&mut self, host: Value) -> Result<(), HeapError> {
-        let fields = self.property_fields(host)?;
+        let count = self.host_write_count(host)?;
         let mut versions = self.property_versions(host)?;
         if versions.same_bits(Value::NULL) {
             versions = self.alloc_array(&[])?;
             self.set_property_versions(host, versions)?;
         }
-        let count = if self.is_model_table(host)? {
-            self.table_len(host)?
-        } else if self.is_model_cell(host)? {
-            1
-        } else {
-            self.table_len(fields)?
-        };
         while self.sequence_len(versions)? < count {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 4);

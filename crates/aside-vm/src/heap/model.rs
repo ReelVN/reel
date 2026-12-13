@@ -12,16 +12,35 @@ enum ModelSlot {
     Fields,
 }
 
+impl ObjectRead<'_> {
+    fn uses_model_properties(self) -> bool {
+        self.is_model() && matches!(self.kind(), ObjectKind::Table | ObjectKind::Cell)
+    }
+
+    pub(super) fn property_fields(self, host: Value) -> Result<Value, HeapError> {
+        if self.uses_model_properties() {
+            Ok(host)
+        } else {
+            self.host_fields()
+        }
+    }
+
+    fn model_slot(self, heap: &Heap, slot: ModelSlot) -> Result<Value, HeapError> {
+        let metadata = self.object.model_metadata;
+        if metadata.same_bits(Value::NULL) {
+            Ok(Value::NULL)
+        } else {
+            heap.sequence_get(metadata, slot as u32)
+        }
+    }
+}
+
 impl Heap {
     pub(crate) fn is_model_cell(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
         Ok(object.kind == ObjectKind::Cell && object.model)
     }
 
-    fn uses_model_properties(&self, value: Value) -> Result<bool, HeapError> {
-        let object = self.object(self.key(value)?)?;
-        Ok(object.model && matches!(object.kind, ObjectKind::Table | ObjectKind::Cell))
-    }
     pub fn is_model_table(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
         Ok(object.kind == ObjectKind::Table && object.model)
@@ -29,11 +48,7 @@ impl Heap {
 
     /// Resolve a stable property container without changing ordinary table semantics.
     pub fn property_fields(&self, value: Value) -> Result<Value, HeapError> {
-        if self.uses_model_properties(value)? {
-            Ok(value)
-        } else {
-            self.host_fields(value)
-        }
+        self.read_object(value)?.property_fields(value)
     }
 
     fn model_metadata(&mut self, value: Value) -> Result<Value, HeapError> {
@@ -48,27 +63,25 @@ impl Heap {
     }
 
     fn model_slot(&self, value: Value, slot: ModelSlot) -> Result<Value, HeapError> {
-        let metadata = self.object(self.key(value)?)?.model_metadata;
-        if metadata.same_bits(Value::NULL) {
-            Ok(Value::NULL)
-        } else {
-            self.sequence_get(metadata, slot as u32)
-        }
+        self.read_object(value)?.model_slot(self, slot)
     }
 
     pub(in crate::heap) fn property_storage_len(&self, host: Value) -> Result<u32, HeapError> {
-        if self.is_model_table(host)? {
-            self.table_len(host)
+        let receiver = self.read_object(host)?;
+        if receiver.is_model() && receiver.kind() == ObjectKind::Table {
+            Ok(receiver.len())
         } else {
-            Ok(self.object(self.key(host)?)?.observable_fields)
+            Ok(receiver.object.observable_fields)
         }
     }
 
     pub(super) fn property_metadata_array(&self, value: Value) -> Result<Value, HeapError> {
-        if self.uses_model_properties(value)? {
-            self.model_slot(value, ModelSlot::Properties)
+        let receiver = self.read_object(value)?;
+        if receiver.uses_model_properties() {
+            receiver.model_slot(self, ModelSlot::Properties)
         } else {
-            self.get_field(value, 3)
+            receiver.host_fields()?;
+            receiver.field(3)
         }
     }
 
@@ -77,7 +90,7 @@ impl Heap {
         value: Value,
         metadata: Value,
     ) -> Result<(), HeapError> {
-        if self.uses_model_properties(value)? {
+        if self.read_object(value)?.uses_model_properties() {
             let storage = self.model_metadata(value)?;
             self.set_field(storage, ModelSlot::Properties as u32, metadata)
         } else {
@@ -86,10 +99,11 @@ impl Heap {
     }
 
     pub(super) fn property_versions(&self, value: Value) -> Result<Value, HeapError> {
-        if self.uses_model_properties(value)? {
-            self.model_slot(value, ModelSlot::Versions)
+        let receiver = self.read_object(value)?;
+        if receiver.uses_model_properties() {
+            receiver.model_slot(self, ModelSlot::Versions)
         } else {
-            self.get_field(value, 2)
+            receiver.field(2)
         }
     }
 
@@ -98,7 +112,7 @@ impl Heap {
         value: Value,
         versions: Value,
     ) -> Result<(), HeapError> {
-        if self.uses_model_properties(value)? {
+        if self.read_object(value)?.uses_model_properties() {
             let storage = self.model_metadata(value)?;
             self.set_field(storage, ModelSlot::Versions as u32, versions)
         } else {
@@ -155,6 +169,9 @@ impl Heap {
     ) -> Result<(), HeapError> {
         if !self.object(self.key(owner)?)?.model {
             return Ok(());
+        }
+        if value.tag() != crate::ValueTag::Object {
+            return self.ensure_bytes(reserved);
         }
         self.model_work.clear();
         self.model_walk = self

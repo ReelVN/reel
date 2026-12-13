@@ -110,13 +110,13 @@ impl Heap {
         property: PropertyId,
         writable: bool,
     ) -> Result<(), HeapError> {
-        if !self.is_property_ref(reference) || !self.get_field(reference, 0)?.same_bits(Value::NULL)
-        {
+        let binding = self.binding_object(reference).ok_or(HeapError::WrongKind)?;
+        if !binding.field(0)?.same_bits(Value::NULL) {
             return Err(HeapError::WrongKind);
         }
-        let writable =
-            self.property_access(property)? && writable && self.info(reference)?.len == 4;
-        let generation = self.object(self.key(property.host)?)?.property_generation;
+        let (owner, _) = self.property_location(property)?;
+        let writable = writable && property.field < owner.observable_writable && binding.len() == 4;
+        let generation = owner.property_generation;
         self.barrier(property.host)?;
         let key = self.key(reference)?;
         let object = self.objects.get_mut(key).unwrap();
@@ -163,14 +163,19 @@ impl Heap {
         Ok(())
     }
 
-    fn property_access(&self, property: PropertyId) -> Result<bool, HeapError> {
-        self.property_fields(property.host)?;
-        let object = self.object(self.key(property.host)?)?;
-        if property.field >= object.observable_fields {
+    fn property_location(&self, property: PropertyId) -> Result<(&Object, u32), HeapError> {
+        let receiver = self.read_object(property.host)?;
+        receiver.property_fields(property.host)?;
+        if property.field >= receiver.object.observable_fields {
             return Err(HeapError::WrongKind);
         }
-        self.model_position(property)?;
-        Ok(property.field < object.observable_writable)
+        let position = receiver.model_position(self, property.field)?;
+        Ok((receiver.object, position))
+    }
+
+    fn property_access(&self, property: PropertyId) -> Result<bool, HeapError> {
+        let (owner, _) = self.property_location(property)?;
+        Ok(property.field < owner.observable_writable)
     }
 
     #[inline]
@@ -218,10 +223,8 @@ impl Heap {
             host: reference.field(0)?,
             field: reference.field(1)?.as_int().unwrap() as u32,
         };
-        self.property_access(property)?;
-        if reference.field(3)?.as_int()
-            != Some(self.object(self.key(property.host)?)?.property_generation as i64)
-        {
+        let (owner, _) = self.property_location(property)?;
+        if reference.field(3)?.as_int() != Some(owner.property_generation as i64) {
             return Err(HeapError::RetiredHost);
         }
         Ok((property, reference.field(2)?.as_bool().unwrap()))
@@ -301,16 +304,16 @@ impl Heap {
                 self.property_access(property)?;
                 return self.cell_read(property.host);
             }
-            ObjectKind::Table if receiver.is_model() => {
-                (property.host, self.model_position(property)?)
-            }
+            ObjectKind::Table if receiver.is_model() => (
+                property.host,
+                receiver.model_position(self, property.field)?,
+            ),
             _ => (receiver.host_fields()?, property.field),
         };
         self.table_read(table)?.value(position)
     }
 
     fn property_metadata(&self, property: PropertyId) -> Result<Value, HeapError> {
-        self.property_fields(property.host)?;
         let metadata = self.property_metadata_array(property.host)?;
         if metadata.same_bits(Value::NULL) {
             return Ok(Value::NULL);
@@ -320,15 +323,15 @@ impl Heap {
             Err(HeapError::RetiredHost) => return Ok(Value::NULL),
             Err(error) => return Err(error),
         };
-        if position >= self.sequence_len(metadata)? {
+        let metadata = self.read_object(metadata)?;
+        if position >= metadata.len() {
             return Ok(Value::NULL);
         }
-        self.sequence_get(metadata, position)
+        metadata.sequence_get(position)
     }
 
     fn ensure_property_metadata(&mut self, property: PropertyId) -> Result<Value, HeapError> {
-        self.property_access(property)?;
-        let position = self.model_position(property)?;
+        let (_, position) = self.property_location(property)?;
         let mut metadata = self.property_metadata_array(property.host)?;
         if metadata.same_bits(Value::NULL) {
             metadata = self.alloc_array(&[])?;
@@ -546,14 +549,15 @@ impl Heap {
         value: Value,
         script: bool,
     ) -> Result<(), HeapError> {
-        if self.is_model_cell(property.host)? {
+        let receiver = self.read_object(property.host)?;
+        let fields = receiver.property_fields(property.host)?;
+        if receiver.kind() == ObjectKind::Cell {
             if !self.cell_read(property.host)?.same_bits(value) {
                 self.store_cell_value(property.host, value)?;
             }
         } else {
-            let fields = self.property_fields(property.host)?;
-            let position = self.model_position(property)?;
-            let (_, old) = self.table_entry(fields, position)?;
+            let position = receiver.model_position(self, property.field)?;
+            let old = self.table_read(fields)?.value(position)?;
             if !old.same_bits(value) {
                 self.store_prepared_property_value(fields, position, value)?;
             }
@@ -763,7 +767,6 @@ impl Heap {
         if count == 0 {
             return Ok(());
         }
-        self.property_fields(host)?;
         let metadata = self.property_metadata_array(host)?;
         if metadata.same_bits(Value::NULL) {
             return Ok(());

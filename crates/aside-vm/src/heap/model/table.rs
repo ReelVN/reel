@@ -1,19 +1,47 @@
 //! Model field identities only need indirection after the first slot removal.
 use super::*;
 
+impl ObjectRead<'_> {
+    pub(in crate::heap) fn model_position(self, heap: &Heap, field: u32) -> Result<u32, HeapError> {
+        if !self.is_model() || self.kind() != ObjectKind::Table {
+            return Ok(field);
+        }
+        let fields = self.model_slot(heap, ModelSlot::Fields)?;
+        if fields.same_bits(Value::NULL) {
+            return Ok(field);
+        }
+        // New identities are appended in increasing order and never reused.
+        // Searching only live fields avoids retaining an entry for every past ID.
+        let fields = heap.read_object(fields)?;
+        let mut begin = 0;
+        let mut end = fields.len();
+        while begin < end {
+            let position = begin + (end - begin) / 2;
+            let candidate = fields.sequence_get(position)?.as_int().unwrap() as u32;
+            match candidate.cmp(&field) {
+                std::cmp::Ordering::Less => begin = position + 1,
+                std::cmp::Ordering::Equal => return Ok(position),
+                std::cmp::Ordering::Greater => end = position,
+            }
+        }
+        Err(HeapError::RetiredHost)
+    }
+}
+
 impl Heap {
     /// Resolve a live table position to its stable property field. Deleting
     /// earlier entries changes their successors' positions but not their fields.
     /// Keep a property reference across a full table reset to detect retirement.
     pub fn model_field(&self, table: Value, position: u32) -> Result<u32, HeapError> {
-        if !self.is_model_table(table)? {
+        let receiver = self.read_object(table)?;
+        if !receiver.is_model() || receiver.kind() != ObjectKind::Table {
             return Ok(position);
         }
-        let fields = self.model_slot(table, ModelSlot::Fields)?;
+        let fields = receiver.model_slot(self, ModelSlot::Fields)?;
         if fields.same_bits(Value::NULL) {
             Ok(position)
-        } else if position == self.table_len(table)? {
-            Ok(self.object(self.key(table)?)?.observable_fields)
+        } else if position == receiver.len() {
+            Ok(receiver.object.observable_fields)
         } else {
             Ok(self.sequence_get(fields, position)?.as_int().unwrap() as u32)
         }
@@ -22,27 +50,8 @@ impl Heap {
     /// Locate a stable field in its current model table, rejecting removed
     /// fields. Ordinary host property indices require no translation.
     pub fn model_position(&self, property: PropertyId) -> Result<u32, HeapError> {
-        if !self.is_model_table(property.host)? {
-            return Ok(property.field);
-        }
-        let fields = self.model_slot(property.host, ModelSlot::Fields)?;
-        if fields.same_bits(Value::NULL) {
-            return Ok(property.field);
-        }
-        // New identities are appended in increasing order and never reused.
-        // Searching only live fields avoids retaining an entry for every past ID.
-        let mut begin = 0;
-        let mut end = self.sequence_len(fields)?;
-        while begin < end {
-            let position = begin + (end - begin) / 2;
-            let field = self.sequence_get(fields, position)?.as_int().unwrap() as u32;
-            match field.cmp(&property.field) {
-                std::cmp::Ordering::Less => begin = position + 1,
-                std::cmp::Ordering::Equal => return Ok(position),
-                std::cmp::Ordering::Greater => end = position,
-            }
-        }
-        Err(HeapError::RetiredHost)
+        self.read_object(property.host)?
+            .model_position(self, property.field)
     }
 
     pub(crate) fn prepare_model_table_remove(
