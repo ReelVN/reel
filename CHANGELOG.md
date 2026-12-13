@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Virtual lists wait for shared portrait poses to update even when many properties change in one frame.
 - Completed dialogue pages retain the correct read status after appending unread text.
 - Preparing a dialogue or choice no longer stops fast-forward if the submission fails.
 - Layered images now apply the scale and offset of bound layer properties. Logical saves reconnect bound model and State fields even when the destination appears before its source.

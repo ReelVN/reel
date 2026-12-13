@@ -693,7 +693,10 @@ impl StageBinding {
             let binding = &stage.handles[&id];
             let value = heap.import_handle(binding.handle)?;
             let version = heap.info(heap.host_fields(value)?)?.content_version;
-            if binding.image_skin.is_some() || binding.properties_changed(heap, value, version)? {
+            if binding.image_skin.is_some()
+                || binding.properties_changed(heap, value, version)?
+                || warp::pose_changed(heap, binding.warp_source.as_deref())?
+            {
                 return Ok(false);
             }
             for child in &stage.scene.node(id).unwrap().children {

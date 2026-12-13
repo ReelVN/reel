@@ -117,7 +117,19 @@ fn shared_pose_updates_geometry_without_node_writes_and_replays_the_first_key() 
             (4., [0., 0.]),
         ] {
             advance_clock(&mut vm, &session, time, 1);
+            if time == 1.5 {
+                // Evict the pose write from the bounded change history. The full
+                // readiness check still has to notice the unsampled pose.
+                let heap = vm.vm.heap_mut();
+                let scratch = heap.alloc_array(&[Value::NULL]).unwrap();
+                heap.watch_object(scratch).unwrap();
+                for i in 0..1024 {
+                    heap.set_field(scratch, 0, Value::int(i)).unwrap();
+                }
+                assert!(!vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
+            }
             vm.sync_stage(&session).unwrap();
+            assert!(vm.stage.mounted_properties_current(vm.vm.heap()).unwrap());
             let group = vm.stage().node(vm.stage().root().unwrap()).unwrap();
             assert_eq!(group.children.len(), 2);
             for (&id, weight) in group.children.iter().zip([1., -1.]) {
