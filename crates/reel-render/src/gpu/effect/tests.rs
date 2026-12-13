@@ -10,7 +10,7 @@ use reel_ui::{
     frame::{FrameBuild, FrameInfo},
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color},
+    peniko::Color,
     resources::{EffectShaderDescriptor, EffectShaderFormat, ResourceRegistry},
     stage::effect::*,
 };
@@ -69,7 +69,7 @@ fn terminal_effect_submission_preserves_visible_sources_and_culls_invisible_outp
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Default::default(),
@@ -295,7 +295,7 @@ fn coverage_program_frame(
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Default::default(),
@@ -493,7 +493,7 @@ fn static_image_effect_chain_reuses_materialized_passes() {
         core::Widget,
         imaging::Composite,
         kurbo::{Point, Size},
-        peniko::{ImageAlphaType, ImageBrush, ImageFormat},
+        peniko::{Brush, ImageAlphaType, ImageBrush, ImageFormat},
         resources::ColorEncoding,
     };
     let pool = r01_fixture::pool();
@@ -601,7 +601,7 @@ fn static_image_effect_chain_reuses_materialized_passes() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(pixels.clone())),
+        brush: Brush::Image(ImageBrush::new(pixels.clone())).into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Composite::default(),
@@ -661,7 +661,7 @@ fn static_image_effect_chain_reuses_materialized_passes() {
     changed_scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(pixels.clone())),
+        brush: Brush::Image(ImageBrush::new(pixels.clone())).into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Composite::default(),
@@ -1181,7 +1181,7 @@ fn compact_scalar_sampling_matches_unrolled_pixels() {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::BLACK),
+                brush: Color::BLACK.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(51., 30., 120., 92.)),
                 composite: Default::default(),

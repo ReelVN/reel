@@ -25,7 +25,7 @@ fn fill(color: Color) -> Scene {
     s.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: peniko::Fill::NonZero,
-        brush: Brush::Solid(color),
+        brush: color.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
         composite: Composite::default(),
@@ -481,7 +481,7 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
             own.draw(Draw::Stroke {
                 transform: Affine::IDENTITY,
                 stroke: Stroke::new(-1.),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 10., 10.)),
                 composite: Composite::default(),
@@ -491,7 +491,7 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
             own.draw(Draw::Fill {
                 transform: Affine::new([f64::NAN, 0., 0., 1., 0., 0.]),
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 10., 10.)),
                 composite: Composite::default(),
@@ -503,7 +503,8 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
                 fill_rule: Default::default(),
                 brush: Brush::Image(peniko::ImageBrush::new(fixture::image_data([
                     255, 0, 0, 255,
-                ]))),
+                ])))
+                .into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 10., 10.)),
                 composite: Composite::default(),
@@ -519,7 +520,7 @@ fn inline_child_draws_and_errors_keep_the_actual_command_owner() {
             own.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Path(path),
                 composite: Composite::default(),
@@ -1184,7 +1185,7 @@ fn large_path_gradient_glyph_variation_dash_and_utf8_resume_then_retire() {
     scene.draw(Draw::Stroke {
         transform: Affine::IDENTITY,
         stroke,
-        brush: Brush::Gradient(gradient),
+        brush: gradient.into(),
         brush_transform: Some(Affine::scale(2.)),
         shape: Geometry::Path(path),
         composite: Composite::default(),
@@ -1366,7 +1367,7 @@ fn large_scene_and_nested_masks_use_growing_stacks_and_small_work_slices() {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: peniko::Fill::NonZero,
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
             composite: Composite::default(),
@@ -1414,7 +1415,7 @@ fn ink_bounds_cover_stroke_aa_at_dpi_and_finite_overflow_is_unbounded() {
                 miter_limit: 1.,
                 ..Stroke::new(0.2)
             },
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(
                 0.,
@@ -1470,7 +1471,7 @@ fn nonfinite_record_has_a_localized_failure() {
     scene.draw(Draw::Fill {
         transform: Affine::new([f64::NAN, 0., 0., 1., 0., 0.]),
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
         composite: Composite::default(),
@@ -1610,7 +1611,7 @@ fn retained_subtree_is_balanced_independent_of_candidate_and_sibling_resources()
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Image(peniko::ImageBrush::new(image)),
+            brush: Brush::Image(peniko::ImageBrush::new(image)).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
             composite: Default::default(),
@@ -1872,7 +1873,7 @@ fn retained_large_command_waits_for_payload_budget_then_owns_only_selected_copy(
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Path(path),
         composite: Default::default(),

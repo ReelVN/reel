@@ -67,6 +67,7 @@ impl Renderer {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
         if self.capture_output.is_none() {
@@ -244,7 +245,7 @@ mod tests {
             record::{Draw, Geometry, Scene},
         },
         kurbo::{Affine, Rect},
-        peniko::{Brush, Color},
+        peniko::Color,
     };
 
     #[test]
@@ -264,7 +265,7 @@ mod tests {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::from_rgba8(y * 21, 255 - y * 19, y * 13, 255)),
+                brush: Color::from_rgba8(y * 21, 255 - y * 19, y * 13, 255).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., f64::from(y), 65., f64::from(y + 1))),
                 composite: Composite::default(),

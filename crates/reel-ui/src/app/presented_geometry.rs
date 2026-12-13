@@ -513,7 +513,7 @@ impl RenderRoot {
             .widget_arena
             .nodes
             .roots()
-            .into_item(self.root_id())
+            .item(self.root_id())
             .expect("registered root");
         let mut pending = Vec::with_capacity(registered);
         pending.push(Visit {
@@ -568,10 +568,7 @@ impl RenderRoot {
             }
             for (slot, child) in (start..end).zip(children).rev() {
                 pending.push(Visit {
-                    node: node
-                        .children
-                        .into_item(child)
-                        .expect("registered direct child"),
+                    node: node.children.item(child).expect("registered direct child"),
                     parent: Some((index, slot)),
                     depth: depth + 1,
                 });

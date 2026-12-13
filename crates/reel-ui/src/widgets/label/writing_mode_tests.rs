@@ -27,7 +27,8 @@ fn root(label: NewWidget<Label>, width: u32, height: u32) -> RenderRoot {
 #[test]
 fn text_gradient_keeps_inline_colors_shadow_and_cached_layout() {
     use crate::core::{TextGradient, TextGradientSpace};
-    use crate::peniko::{Brush, Color};
+    use crate::imaging::Brush;
+    use crate::peniko::Color;
     for mode in [
         crate::WritingMode::HorizontalTb,
         crate::WritingMode::VerticalRl,
@@ -274,7 +275,7 @@ fn vertical_ruby_reveal_links_outline_shadow_and_viewport_share_cached_geometry(
         );
         for foreground in records
             .iter()
-            .filter(|run| run.brush != crate::peniko::Brush::Solid(crate::peniko::Color::BLACK))
+            .filter(|run| run.brush != crate::imaging::Brush::Solid(crate::peniko::Color::BLACK))
         {
             assert!(
                 records

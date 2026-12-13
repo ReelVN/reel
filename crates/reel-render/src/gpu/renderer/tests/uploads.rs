@@ -287,7 +287,8 @@ fn opaque_srgb_upload_matches_linear_reference_on_a_scaled_dark_gradient() {
             fill_rule: Default::default(),
             brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
                 &registry.acquire(handle).unwrap(),
-            ))),
+            )))
+            .into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 4., 3.)),
             composite: Composite::default(),

@@ -1523,7 +1523,7 @@ fn protocol_connection_initializes_edits_queries_closes_and_exits() {
             .into(),
         )
         .unwrap();
-    let initialized = response(&client, 1).result.unwrap();
+    let initialized = response(&client, 1).response_result.unwrap();
     assert_eq!(initialized["capabilities"]["positionEncoding"], "utf-8");
     assert_eq!(
         initialized["capabilities"]["documentFormattingProvider"],
@@ -1549,7 +1549,7 @@ fn protocol_connection_initializes_edits_queries_closes_and_exits() {
             .into(),
         )
         .unwrap();
-    let edits = response(&client, 5).result.unwrap();
+    let edits = response(&client, 5).response_result.unwrap();
     assert_eq!(edits.as_array().unwrap().len(), 1);
     assert_eq!(
         edits[0]["range"]["end"],
@@ -1569,7 +1569,7 @@ fn protocol_connection_initializes_edits_queries_closes_and_exits() {
             .into(),
         )
         .unwrap();
-    let items = response(&client, 2).result.unwrap();
+    let items = response(&client, 2).response_result.unwrap();
     assert!(
         items
             .as_array()
@@ -1589,7 +1589,7 @@ fn protocol_connection_initializes_edits_queries_closes_and_exits() {
         )
         .unwrap();
     assert_eq!(
-        response(&client, 4).error.unwrap().code,
+        response(&client, 4).response_result.unwrap_err().code,
         lsp_server::ErrorCode::InvalidParams as i32
     );
     client.sender.send(Notification::new("textDocument/didChange".into(),json!({"textDocument":{"uri":uri(),"version":3},"contentChanges":[{"range":{"start":{"line":999,"character":0},"end":{"line":999,"character":0}},"text":"bad"}]})).into()).unwrap();
@@ -1616,7 +1616,7 @@ fn protocol_connection_initializes_edits_queries_closes_and_exits() {
         .sender
         .send(Request::new(3.into(), "shutdown".into(), Value::Null).into())
         .unwrap();
-    assert!(response(&client, 3).error.is_none());
+    response(&client, 3).response_result.unwrap();
     client
         .sender
         .send(Notification::new("exit".into(), Value::Null).into())
@@ -1680,16 +1680,16 @@ fn queued_requests_cancel_or_retire_before_latest_version_queries_and_diagnostic
     let thread = std::thread::spawn(|| run_connection(server, ServerOptions::default()).unwrap());
     response(&client, 1);
     assert_eq!(
-        response(&client, 2).error.unwrap().code,
+        response(&client, 2).response_result.unwrap_err().code,
         lsp_server::ErrorCode::RequestCanceled as i32
     );
     assert_eq!(
-        response(&client, 3).error.unwrap().code,
+        response(&client, 3).response_result.unwrap_err().code,
         lsp_server::ErrorCode::ContentModified as i32
     );
     assert!(
         response(&client, 4)
-            .result
+            .response_result
             .unwrap()
             .to_string()
             .contains("value: int")

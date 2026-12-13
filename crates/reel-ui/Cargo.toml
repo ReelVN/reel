@@ -9,23 +9,23 @@ repository = "https://github.com/ReelVN/reel"
 description = "Reel UI runtime, widgets, presentation bridge and portable frames"
 
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive", "rc"] }
-blake3 = "=1.8.7"
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
+blake3 = "=1.8.9"
 accesskit.workspace = true
 anymap3 = "=1.1.0"
 anymore.workspace = true
 cursor-icon = "=1.2.0"
 dpi.workspace = true
 imaging.workspace = true
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 kurbo.workspace = true
 peniko = { workspace = true, features = ["serde"] }
 smallvec.workspace = true
-taffy = { version = "=0.14.0", default-features = false, features = ["std", "flexbox", "grid", "content_size"] }
-skrifa = "=0.48.0"
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "flexbox", "grid", "content_size"] }
+skrifa = "=0.50.0"
 tracing = { workspace = true, features = ["default"] }
 hashbrown.workspace = true
-tree_arena = { version = "=0.2.0", default-features = false }
+tree_arena = { version = "=0.3.0", default-features = false }
 reel-core = { path = "../reel-core" }
 ui-events.workspace = true
 reel-text.workspace = true
@@ -40,7 +40,7 @@ reel-text = { workspace = true, features = ["system"] }
 web-time.workspace = true
 
 [dev-dependencies]
-imaging_vello_cpu = "=0.0.2"
+imaging_vello_cpu = "=0.0.3"
 stats_alloc = "=0.1.10"
 
 [lints]

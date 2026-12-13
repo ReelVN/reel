@@ -9,7 +9,7 @@ use reel_ui::{
         Composite,
         record::{Clip, Command, Draw, Group, Scene},
     },
-    peniko::{Blob, Brush, Color},
+    peniko::{Blob, Color},
     resources::{ResourceData, ResourceRegistry},
     widgets::Label,
 };
@@ -133,7 +133,7 @@ fn recorded_reveal_prepares_only_visible_glyphs_and_bounds_the_group() {
     scene.draw(Draw::Fill {
         transform: Affine::translate((80., 10.)),
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::from_rgb8(255, 255, 255)),
+        brush: Color::from_rgb8(255, 255, 255).into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 20., 30.)),
         composite: Default::default(),
@@ -238,7 +238,7 @@ fn finite_visual_frame(groups: usize) -> RenderFrame {
             scene.draw(Draw::Fill {
                 transform: Affine::translate((index as f64 + offset, 3.)),
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 30., 40.)),
                 composite: Default::default(),

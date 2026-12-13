@@ -1020,8 +1020,11 @@ mod tests {
         app::{RenderRoot, RenderRootOptions, VisualLayerKind, VisualLayerPlan, WindowSizePolicy},
         core::{DefaultProperties, NewWidget},
         dpi::PhysicalSize,
-        imaging::record::{Command, Draw},
-        peniko::{Blob, Brush, ImageAlphaType, ImageData, ImageFormat},
+        imaging::{
+            Brush,
+            record::{Command, Draw},
+        },
+        peniko::{Blob, ImageAlphaType, ImageData, ImageFormat},
     };
     use std::sync::Arc;
 

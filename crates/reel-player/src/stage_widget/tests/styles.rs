@@ -32,7 +32,7 @@ fn progress_updates_fill_width_without_changing_layout() {
         let width = draws(&frame).find_map(|draw| match draw {
             Draw::Fill {
                 shape: Geometry::Rect(rect),
-                brush: reel_ui::peniko::Brush::Solid(color),
+                brush: reel_ui::imaging::Brush::Solid(color),
                 ..
             } if *color == fill => Some(rect.width()),
             _ => None,

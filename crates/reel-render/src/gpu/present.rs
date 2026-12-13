@@ -7,7 +7,7 @@ pub struct SurfacePass {
 }
 impl SurfacePass {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Result<Self, GpuError> {
-        if !format.is_srgb() {
+        if !format.has_srgb_suffix() {
             return Err(GpuError::Device("surface requires an sRGB format".into()));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

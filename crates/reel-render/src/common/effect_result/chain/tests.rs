@@ -91,7 +91,8 @@ fn frame(extra_draw: bool, different_domain: bool) -> (RenderFrame, Presentation
         fill_rule: Default::default(),
         brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
             &registry.acquire(image).unwrap(),
-        ))),
+        )))
+        .into(),
         brush_transform: None,
         shape: Geometry::Rect(paint.bounds),
         composite: Default::default(),
@@ -111,7 +112,7 @@ fn frame(extra_draw: bool, different_domain: bool) -> (RenderFrame, Presentation
             parent.own.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(1., 1., 2., 2.)),
                 composite: Default::default(),

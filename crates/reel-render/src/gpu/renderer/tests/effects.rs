@@ -170,7 +170,8 @@ fn effect_scene(
             fill_rule: Default::default(),
             brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
                 &registry.acquire(image).unwrap(),
-            ))),
+            )))
+            .into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Composite::default(),
@@ -214,7 +215,7 @@ fn effect_scene(
         overlay.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 8., 8.)),
             composite: Default::default(),

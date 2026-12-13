@@ -23,7 +23,7 @@ fn select(
         .formats
         .iter()
         .copied()
-        .find(|f| f.is_srgb())
+        .find(|f| f.has_srgb_suffix())
         .or_else(|| {
             // Browser canvases expose unorm base formats, with sRGB view support.
             supports_srgb_view
@@ -61,7 +61,7 @@ fn select(
         present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: 2,
         alpha_mode,
-        view_formats: if format.is_srgb() {
+        view_formats: if format.has_srgb_suffix() {
             vec![]
         } else {
             vec![format.add_srgb_suffix()]

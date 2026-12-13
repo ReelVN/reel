@@ -271,6 +271,7 @@ fn ordered_draw_segments_share_uploads_across_scissors_and_stop_at_groups() {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         });
     crate::gpu::SurfacePass::new(&renderer.gpu.device, wgpu::TextureFormat::Rgba8UnormSrgb)
@@ -542,7 +543,8 @@ fn sprite_batches_share_uploads_and_respect_paint_boundaries() {
                 fill_rule: Default::default(),
                 brush: Brush::Image(
                     ImageBrush::new(image.clone()).with_alpha((index % 10 + 1) as f32 / 10.),
-                ),
+                )
+                .into(),
                 brush_transform: Some(Affine::scale(0.5)),
                 shape: Geometry::Rect(Rect::new(0., 0., 2., 2.)),
                 composite: Composite::default(),
@@ -610,7 +612,7 @@ fn image_sampling_changes_split_batches_and_share_resident_texture() {
             scene.draw(Draw::Fill {
                 transform: Affine::translate((index as f64 * 50., 0.)),
                 fill_rule: Default::default(),
-                brush: Brush::Image(ImageBrush::new(image.clone()).with_quality(quality)),
+                brush: Brush::Image(ImageBrush::new(image.clone()).with_quality(quality)).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 40., 40.)),
                 composite: Composite::default(),

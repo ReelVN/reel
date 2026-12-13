@@ -941,10 +941,17 @@ fn geometry_bytes(g: &Geometry) -> Option<usize> {
 fn stroke_bytes(s: &Stroke) -> Option<usize> {
     s.dash_pattern.len().checked_mul(size_of::<f64>())
 }
-fn brush_bytes(b: &Brush) -> Option<usize> {
+fn brush_bytes(b: &imaging::Brush) -> Option<usize> {
     match b {
-        Brush::Gradient(g) => g.stops.len().checked_mul(size_of::<peniko::ColorStop>()),
+        imaging::Brush::Gradient(g) => g.stops.len().checked_mul(size_of::<peniko::ColorStop>()),
         _ => Some(0),
+    }
+}
+fn filter_chain(group: &record::Group) -> Option<&[Filter]> {
+    use imaging::filter::FilterEffects;
+    match &group.filters {
+        FilterEffects::Chain(filters) => Some(filters),
+        FilterEffects::Graph(_) => None,
     }
 }
 fn clip_bytes(c: &Clip) -> Option<usize> {
@@ -960,9 +967,8 @@ fn payload_bytes(scene: &Scene, c: &Command) -> Option<usize> {
         Command::PushClip(id) => clip_bytes(scene.clip(*id)),
         Command::PushGroup(id) => {
             let g = scene.group(*id);
-            g.filters
-                .len()
-                .checked_mul(size_of::<Filter>())?
+            filter_chain(g)
+                .map_or(0, std::mem::size_of_val)
                 .checked_add(g.clip.as_ref().map_or(Some(0), clip_bytes)?)
         }
         Command::Draw(id) => match scene.draw_op(*id) {
@@ -1059,11 +1065,13 @@ impl ImagePaint {
 /// Frame images store local-to-source maps, including constant source axes.
 /// Other brush kinds retain the Painter transform convention.
 fn image_sampling_transform(
-    brush: &Brush,
+    brush: &imaging::Brush,
     transform: Option<Affine>,
     paint: ImagePaint,
 ) -> Result<Option<Affine>, BuildErrorKind> {
-    if (matches!(brush, Brush::Image(_)) || paint.resource.is_some()) && !paint.sampling_transform {
+    if (matches!(brush, imaging::Brush::Image(_)) || paint.resource.is_some())
+        && !paint.sampling_transform
+    {
         transform
             .map(|transform| {
                 if transform.determinant() == 0. {
@@ -1079,7 +1087,7 @@ fn image_sampling_transform(
 }
 
 fn empty_brush(
-    b: &Brush,
+    b: &imaging::Brush,
     resources: &ResourceSnapshot,
     paint: ImagePaint,
 ) -> Result<FrameBrush, BuildErrorKind> {
@@ -1090,7 +1098,7 @@ fn empty_brush(
         ..
     } = paint;
     if let Some(binding) = image_resource {
-        if !matches!(b, Brush::Solid(_)) {
+        if !matches!(b, imaging::Brush::Solid(_)) {
             return Err(BuildErrorKind::InvalidRecord);
         }
         if !resources.contains_image(binding.resource) {
@@ -1107,8 +1115,8 @@ fn empty_brush(
         }));
     }
     Ok(match b {
-        Brush::Solid(c) => Brush::Solid(*c),
-        Brush::Gradient(g) => {
+        imaging::Brush::Solid(c) => Brush::Solid(*c),
+        imaging::Brush::Gradient(g) => {
             let mut gradient = Gradient {
                 kind: g.kind,
                 extend: g.extend,
@@ -1120,19 +1128,24 @@ fn empty_brush(
             gradient.stops.reserve_exact(g.stops.len());
             Brush::Gradient(gradient)
         }
-        Brush::Image(i) => Brush::Image(ImageBrush {
-            image: FrameImage {
-                resource: resources
-                    .image(&i.image)
-                    .ok_or(BuildErrorKind::MissingResource {
-                        blob_id: i.image.data.id(),
-                    })?,
-                color: image_color,
-                appearance: image_appearance,
-                source_rect: paint.source_rect,
-            },
-            sampler: i.sampler,
-        }),
+        imaging::Brush::Image(i) => {
+            let imaging::Image::Raster(image) = &i.image else {
+                return Err(BuildErrorKind::InvalidRecord);
+            };
+            Brush::Image(ImageBrush {
+                image: FrameImage {
+                    resource: resources
+                        .image(image)
+                        .ok_or(BuildErrorKind::MissingResource {
+                            blob_id: image.data.id(),
+                        })?,
+                    color: image_color,
+                    appearance: image_appearance,
+                    source_rect: paint.source_rect,
+                },
+                sampler: i.sampler,
+            })
+        }
     })
 }
 fn empty_clip(c: &Clip, t: Affine) -> Clip {
@@ -1265,7 +1278,9 @@ fn make_op(
                     mask_effect: prepared_mask,
                     clip: g.clip.as_ref().map(|c| empty_clip(c, t)),
                     mask,
-                    filters: Vec::with_capacity(g.filters.len()),
+                    filters: Vec::with_capacity(
+                        filter_chain(g).ok_or(BuildErrorKind::InvalidRecord)?.len(),
+                    ),
                     composite: GroupComposite {
                         alpha: g.composite.alpha,
                         blend: blend.unwrap_or_else(|| g.composite.blend.into()),

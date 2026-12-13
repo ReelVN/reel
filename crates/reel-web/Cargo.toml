@@ -15,9 +15,9 @@ authoring = ["dep:aside-compiler", "dep:aside-lsp", "dep:reel-editor", "dep:serd
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 aside-compiler = { path = "../aside-compiler", optional = true }
 aside-lsp = { path = "../aside-lsp", optional = true }
-blake3 = "=1.8.7"
+blake3 = "=1.8.9"
 console_error_panic_hook.workspace = true
-js-sys = "=0.3.106"
+js-sys = "=0.3.107"
 reel-core = { path = "../reel-core" }
 reel-editor = { path = "../reel-editor", optional = true }
 reel-engine = { path = "../reel-engine" }
@@ -25,11 +25,11 @@ reel-package = { path = "../reel-package" }
 reel-player = { path = "../reel-player" }
 reel-render = { path = "../reel-render", features = ["wgpu"] }
 reel-ui.workspace = true
-serde = { version = "=1.0.229", features = ["derive"], optional = true }
-serde_json = "=1.0.154"
-wasm-bindgen = "=0.2.129"
-wasm-bindgen-futures = "=0.4.79"
-web-sys = { version = "=0.3.106", features = [
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+serde_json = "=1.0.157"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = [
     "AbortController", "AbortSignal", "AudioContext", "AudioContextState",
     "AudioDestinationNode", "AudioNode", "AudioParam", "CanvasRenderingContext2d",
     "Document", "Element", "GainNode", "HtmlCanvasElement", "HtmlMediaElement",
@@ -37,7 +37,7 @@ web-sys = { version = "=0.3.106", features = [
     "StereoPannerNode", "Storage", "Window",
 ] }
 web-time.workspace = true
-wgpu = { version = "=30.0.1", default-features = false, features = ["webgpu", "wgsl"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["webgpu", "wgsl"] }
 
 [lints]
 workspace = true

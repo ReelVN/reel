@@ -14,7 +14,7 @@ use reel_ui::{
         record::{Draw, Geometry, Scene},
     },
     kurbo::{Affine, BezPath, Rect},
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
 use std::{alloc::System, time::Instant};
@@ -60,7 +60,7 @@ fn workload(count: usize, payload: usize) -> Scene {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape,
             composite: Composite::default(),

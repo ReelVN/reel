@@ -91,11 +91,11 @@ pub(crate) fn repeated_sources(transform: Affine, different: bool) -> RenderFram
         coverage_invert: false,
         resolution_scale: 1.,
     };
-    let fill = |scene: &mut Scene, rect: Rect, color| {
+    let fill = |scene: &mut Scene, rect: Rect, color: Color| {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(color),
+            brush: color.into(),
             brush_transform: None,
             shape: Geometry::Rect(rect),
             composite: Default::default(),
@@ -114,7 +114,7 @@ pub(crate) fn repeated_sources(transform: Affine, different: bool) -> RenderFram
         leaf.own.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Image(ImageBrush::new(image_data.clone())),
+            brush: Brush::Image(ImageBrush::new(image_data.clone())).into(),
             brush_transform: Some(Affine::scale_non_uniform(96. / 8., 64. / 8.)),
             shape: Geometry::Rect(bounds),
             composite: Default::default(),

@@ -82,19 +82,19 @@ enum FilterDef {
         color: peniko::Color,
     },
     Blur {
-        std_deviation_x: f32,
-        std_deviation_y: f32,
+        std_deviation_x: f64,
+        std_deviation_y: f64,
     },
     DropShadow {
-        dx: f32,
-        dy: f32,
-        std_deviation_x: f32,
-        std_deviation_y: f32,
+        dx: f64,
+        dy: f64,
+        std_deviation_x: f64,
+        std_deviation_y: f64,
         color: peniko::Color,
     },
     Offset {
-        dx: f32,
-        dy: f32,
+        dx: f64,
+        dy: f64,
     },
 }
 

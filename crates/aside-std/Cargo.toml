@@ -9,7 +9,7 @@ description = "Host-independent standard library for Aside"
 [dependencies]
 aside-host = { path = "../aside-host", default-features = false }
 fastrand = "=2.5.0"
-jiff = { version = "=0.2.38", features = ["js"] }
+jiff = { version = "=1.1.1", features = ["js"] }
 
 [dev-dependencies]
 aside-host = { path = "../aside-host" }

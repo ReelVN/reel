@@ -16,7 +16,7 @@ use reel_ui::{
         record::{Clip, Draw, Geometry, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 
 const SIZE: [u32; 2] = [960, 544];
@@ -44,7 +44,7 @@ fn clipped_frame() -> RenderFrame {
             scene.draw(Draw::Fill {
                 transform,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(color),
+                brush: color.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(x, -6., x + 90., 42.)),
                 composite: Composite::default(),
@@ -93,7 +93,7 @@ fn wgpu_effect_endpoints_reuse_scratch_targets() {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(x, 10., x + 100., 60.)),
             composite: Composite::default(),
@@ -304,7 +304,7 @@ fn single_sample_path_clip_uses_r8_when_color_is_rgba8() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 500., 500.)),
         composite: Composite::default(),

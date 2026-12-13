@@ -111,7 +111,7 @@ fn frame_with_image(source: [u32; 2], single_image: bool) -> (RenderFrame, Prese
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush,
+            brush: brush.into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Composite::default(),

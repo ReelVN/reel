@@ -9,7 +9,7 @@ use reel_ui::{
     frame::{FrameBuild, FrameInfo, RenderFrame},
     imaging::record::{Clip, Draw, Geometry, Group, Scene},
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceRegistry},
     stage::{MaskChannel, MaskOp, MaskProgram},
 };
@@ -131,7 +131,7 @@ fn frame(size: [u32; 2], kind: usize, clip: usize, id: u64) -> Result<RenderFram
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(color),
+            brush: color.into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Default::default(),

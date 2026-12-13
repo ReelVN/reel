@@ -15,7 +15,7 @@ use reel_ui::{
         record::{AppliedMask, Clip, Draw, Geometry, Group, Mask, Scene},
     },
     kurbo::{Affine, BezPath, Join, Rect, Stroke},
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 
 fn renderer_with_limits(limits: GpuLimits) -> Renderer {
@@ -29,7 +29,7 @@ fn fill(scene: &mut Scene) {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(10., 10., 200., 200.)),
         composite: Composite::default(),
@@ -99,7 +99,7 @@ fn stroke_scene(shape: Geometry, stroke: Stroke, clip: bool) -> Scene {
             transform: Affine::IDENTITY,
             shape,
             stroke,
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             composite: Composite::default(),
         });
@@ -291,7 +291,7 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Path(path),
         composite: Composite::default(),
@@ -359,7 +359,7 @@ fn shared_pressure_and_completion_differ_from_single_frame_oversize() {
         large.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
             composite: Composite::default(),

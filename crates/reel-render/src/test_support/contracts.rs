@@ -73,7 +73,7 @@ fn image_scene(image: &reel_ui::peniko::ImageData) -> Scene {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Image(ImageBrush::new(image.clone())),
+            brush: Brush::Image(ImageBrush::new(image.clone())).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
             composite: Composite::default(),

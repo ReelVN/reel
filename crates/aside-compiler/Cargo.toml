@@ -17,19 +17,19 @@ profiling = ["aside-vm/profiling"]
 
 [dependencies]
 hashbrown = { workspace = true, optional = true }
-blake3 = { version = "=1.8.7", optional = true }
+blake3 = { version = "=1.8.9", optional = true }
 line-index = { version = "=0.1.2", optional = true }
 aside-vm = { path = "../aside-vm" }
-logos = { version = "=0.16.1", optional = true }
+logos = { version = "=0.16.2", optional = true }
 aside-syntax = { path = "../aside-syntax", optional = true }
 text-size = "=1.1.1"
-smallvec = { version = "=1.16.3", optional = true }
+smallvec = { version = "=1.16.6", optional = true }
 unicode-ident = { version = "=1.0.27", optional = true }
 codespan-reporting = { version = "=0.13.1", optional = true }
 
 [dev-dependencies]
 stats_alloc = "=0.1.10"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "=3.27.0"

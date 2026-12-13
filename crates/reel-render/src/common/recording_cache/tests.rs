@@ -6,7 +6,7 @@ use reel_ui::{
     frame::{FrameOp, RenderFrame},
     imaging::record::{Draw, Geometry, Scene},
     kurbo::Rect,
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 
 struct Payload(u32);
@@ -22,7 +22,7 @@ fn frame(count: usize) -> (PresentationBridge, RenderFrame) {
         scene.draw(Draw::Fill {
             transform: Affine::translate((index as f64, 0.)),
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 20., 30.)),
             composite: Default::default(),

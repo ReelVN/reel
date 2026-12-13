@@ -182,7 +182,7 @@ mod tests {
             record::{Draw, Geometry, Group, Scene},
         },
         kurbo::Rect,
-        peniko::{Brush, Color, Mix},
+        peniko::{Color, Mix},
     };
 
     #[test]
@@ -193,11 +193,11 @@ mod tests {
         for cropped in [true, false] {
             for stride in [4, 8, 40] {
                 let mut scene = Scene::new();
-                let mut fill = |rect, color| {
+                let mut fill = |rect, color: Color| {
                     scene.draw(Draw::Fill {
                         transform: Affine::IDENTITY,
                         fill_rule: Default::default(),
-                        brush: Brush::Solid(color),
+                        brush: color.into(),
                         brush_transform: None,
                         shape: Geometry::Rect(rect),
                         composite: Default::default(),
@@ -226,7 +226,7 @@ mod tests {
                 scene.draw(Draw::Fill {
                     transform: Affine::IDENTITY,
                     fill_rule: Default::default(),
-                    brush: Brush::Solid(Color::from_rgba8(221, 154, 39, 151)),
+                    brush: Color::from_rgba8(221, 154, 39, 151).into(),
                     brush_transform: None,
                     shape: Geometry::Rect(rect),
                     composite: Default::default(),
@@ -357,11 +357,11 @@ mod tests {
                 Mix::SoftLight,
             ] {
                 let mut scene = Scene::new();
-                let fill = |scene: &mut Scene, rect, color| {
+                let fill = |scene: &mut Scene, rect, color: Color| {
                     scene.draw(Draw::Fill {
                         transform: Affine::IDENTITY,
                         fill_rule: Default::default(),
-                        brush: Brush::Solid(color),
+                        brush: color.into(),
                         brush_transform: None,
                         shape: Geometry::Rect(rect),
                         composite: Default::default(),

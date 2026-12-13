@@ -2,9 +2,9 @@
 use crate::{NativeError, StandardLibrary};
 use aside_host::aside_vm::{Value, bytecode::Effects};
 use aside_host::{CallContext, native};
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
-fn datetime(timestamp: i64, timezone: Option<String>) -> Result<Zoned, NativeError> {
+fn datetime(timestamp: i64, timezone: Option<String>) -> Result<ZonedDateTime, NativeError> {
     let timestamp = Timestamp::from_second(timestamp)
         .map_err(|error| NativeError::Message(error.to_string()))?;
     let timezone = match timezone {
@@ -14,7 +14,7 @@ fn datetime(timestamp: i64, timezone: Option<String>) -> Result<Zoned, NativeErr
         }
         None => TimeZone::system(),
     };
-    Ok(timestamp.to_zoned(timezone))
+    Ok(timestamp.to_zoned_datetime(timezone))
 }
 
 /// Return the current UTC Unix timestamp in whole seconds.

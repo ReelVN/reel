@@ -11,7 +11,7 @@ use reel_ui::{
     frame::{FrameBuild, FrameInfo, RenderFrame},
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Point, Rect, Size},
-    peniko::{Brush, Color},
+    peniko::Color,
     resources::{EffectShaderDescriptor, EffectShaderFormat, ResourceRegistry},
     stage::effect::*,
 };
@@ -90,7 +90,7 @@ fn frame_domains(domains: [[u32; 2]; 2]) -> RenderFrame {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Default::default(),

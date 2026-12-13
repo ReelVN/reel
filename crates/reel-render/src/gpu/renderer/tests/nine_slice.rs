@@ -238,7 +238,7 @@ fn sliced_frame(pool: &BudgetPool) -> RenderFrame {
     background.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(image.clone()).with_alpha(0.5)),
+        brush: Brush::Image(ImageBrush::new(image.clone()).with_alpha(0.5)).into(),
         brush_transform: Some(
             Affine::translate((350., 210.)) * Affine::scale_non_uniform(2., 80. / 73.),
         ),
@@ -344,7 +344,7 @@ fn singular_painter_image_transform_is_rejected_at_frame_conversion() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(image.clone())),
+        brush: Brush::Image(ImageBrush::new(image.clone())).into(),
         brush_transform: Some(Affine::scale_non_uniform(0., 2.)),
         shape: Geometry::Rect(Rect::new(0., 0., 100., 100.)),
         composite: Composite::default(),

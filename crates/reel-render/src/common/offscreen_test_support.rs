@@ -12,7 +12,7 @@ use reel_ui::{
         record::{Clip, Draw, Geometry, Scene},
     },
     kurbo::{Affine, Point, Rect, Shape, Size},
-    peniko::{Brush, Color},
+    peniko::Color,
     resources::{EffectShaderDescriptor, EffectShaderFormat, ResourceRegistry},
     stage::effect::*,
 };
@@ -158,11 +158,11 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
             resolution_scale: 1.,
         }
     });
-    let fill = |scene: &mut Scene, bounds, color| {
+    let fill = |scene: &mut Scene, bounds, color: Color| {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(color),
+            brush: color.into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Composite::default(),

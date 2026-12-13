@@ -295,6 +295,7 @@ impl WhiteTexture {
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             },
         )?;
@@ -381,6 +382,7 @@ pub(super) fn create_image(
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         },
     )?;
@@ -514,6 +516,7 @@ pub(super) fn create_texture(
             dimension: wgpu::TextureDimension::D2,
             format: texture_format(descriptor.format),
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
             view_formats: &[],
         },
     )?;

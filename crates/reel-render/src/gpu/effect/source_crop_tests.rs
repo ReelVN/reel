@@ -65,7 +65,7 @@ fn frame_config(
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(sampled)),
+        brush: Brush::Image(ImageBrush::new(sampled)).into(),
         brush_transform: Some(Affine::scale(1. / 16.)),
         shape: Geometry::Rect(Rect::new(0., 0., 2048., 512.)),
         composite: Composite {
@@ -77,7 +77,7 @@ fn frame_config(
         scene.draw(Draw::Fill {
             transform: Affine::rotate(0.03),
             fill_rule: Default::default(),
-            brush: Brush::Solid(reel_ui::peniko::Color::from_rgba8(23, 71, 113, 137)),
+            brush: reel_ui::peniko::Color::from_rgba8(23, 71, 113, 137).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(197., 61., 973., 193.)),
             composite: Default::default(),
@@ -147,7 +147,7 @@ fn frame_config(
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(reel_ui::peniko::Color::from_rgba8(32, 48, 64, 128)),
+            brush: reel_ui::peniko::Color::from_rgba8(32, 48, 64, 128).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 333., 87.)),
             composite: Default::default(),

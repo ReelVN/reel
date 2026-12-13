@@ -133,7 +133,8 @@ fn blurred_chain_radii(transform: Affine, radii: [i32; 4]) -> (RenderFrame, Pres
         fill_rule: Default::default(),
         brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
             &registry.acquire(image).unwrap(),
-        ))),
+        )))
+        .into(),
         // Painter takes a brush-to-local map; FrameBuild stores its inverse.
         brush_transform: Some(Affine::scale_non_uniform(64. / 8., 48. / 8.)),
         shape: Geometry::Rect(Rect::new(2., 2., 62., 46.)),

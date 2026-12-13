@@ -813,8 +813,8 @@ fn placeholder_is_lazy_styled_cached_and_hidden_during_composition() {
 fn editor_marks_and_shadow_paint_reuse_the_same_glyph_positions() {
     use crate::{
         app::VisualLayerKind,
+        imaging::Brush,
         imaging::record::{Command, Draw},
-        peniko::Brush,
     };
     let selection = Color::from_rgba8(11, 22, 33, 44);
     let caret = Color::from_rgb8(55, 66, 77);

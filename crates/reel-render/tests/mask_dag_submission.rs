@@ -16,7 +16,7 @@ use reel_ui::{
     core::PaintImageMask,
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceRegistry},
     stage::{MaskChannel, MaskOp, MaskProgram},
 };
@@ -104,7 +104,7 @@ fn submit_masks() {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 32., 32.)),
                 composite: Default::default(),

@@ -343,21 +343,21 @@ impl FlexboxContainerStyle for StyleRef<'_> {
             }
         }
     }
-    fn align_content(&self) -> Option<AlignContent> {
-        Some(AlignContent::START)
+    fn align_content(&self) -> AlignContent {
+        AlignContent::START
     }
-    fn align_items(&self) -> Option<AlignItems> {
-        Some(AlignItems::START)
+    fn align_items(&self) -> AlignItems {
+        AlignItems::START
     }
-    fn justify_content(&self) -> Option<JustifyContent> {
-        Some(match self.options().justify {
+    fn justify_content(&self) -> JustifyContent {
+        match self.options().justify {
             Justify::Start => JustifyContent::START,
             Justify::Center => JustifyContent::CENTER,
             Justify::End => JustifyContent::END,
             Justify::SpaceBetween => JustifyContent::SPACE_BETWEEN,
             Justify::SpaceAround => JustifyContent::SPACE_AROUND,
             Justify::SpaceEvenly => JustifyContent::SPACE_EVENLY,
-        })
+        }
     }
 }
 impl FlexboxItemStyle for StyleRef<'_> {
@@ -448,11 +448,11 @@ impl GridContainerStyle for StyleRef<'_> {
             height: length(grid.row_gap.unwrap_or(self.props.gap as f32)),
         }
     }
-    fn align_content(&self) -> Option<AlignContent> {
-        Some(AlignContent::START)
+    fn align_content(&self) -> AlignContent {
+        AlignContent::START
     }
-    fn justify_content(&self) -> Option<JustifyContent> {
-        Some(JustifyContent::START)
+    fn justify_content(&self) -> JustifyContent {
+        JustifyContent::START
     }
 }
 impl GridItemStyle for StyleRef<'_> {

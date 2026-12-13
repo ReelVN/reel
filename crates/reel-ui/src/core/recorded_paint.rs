@@ -245,7 +245,7 @@ mod tests {
         };
         assert_eq!(
             brush,
-            &crate::peniko::Brush::Solid(crate::peniko::Color::WHITE)
+            &crate::imaging::Brush::Solid(crate::peniko::Color::WHITE)
         );
         drop(cached);
         assert!(

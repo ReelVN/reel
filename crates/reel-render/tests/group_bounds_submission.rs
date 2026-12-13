@@ -19,7 +19,7 @@ use reel_ui::{
         record::{AppliedMask, Draw, Geometry, Group, Mask, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 
 const SIZE: [u32; 2] = [960, 544];
@@ -30,7 +30,7 @@ fn fill(scene: &mut Scene, rect: Rect, transform: Affine) {
     scene.draw(Draw::Fill {
         transform,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::from_rgba8(64, 128, 192, 192)),
+        brush: Color::from_rgba8(64, 128, 192, 192).into(),
         brush_transform: None,
         shape: Geometry::Rect(rect),
         composite: Composite::default(),

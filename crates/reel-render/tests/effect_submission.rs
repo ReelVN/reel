@@ -20,7 +20,7 @@ use reel_ui::{
         record::{Draw, Geometry, Scene},
     },
     kurbo::{Affine, Point, Rect, Size},
-    peniko::{Brush, Color},
+    peniko::Color,
     resources::{EffectShaderDescriptor, EffectShaderFormat, ResourceRegistry},
     stage::effect::*,
 };
@@ -188,7 +188,7 @@ fn frames_with_chain(
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::from_rgba8(64, 128, 192, 192)),
+                brush: Color::from_rgba8(64, 128, 192, 192).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 240., 80.)),
                 composite: Composite::default(),
@@ -471,7 +471,7 @@ fn mixed_extent_effect_frame() -> RenderFrame {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::from_rgba8(64, 128, 192, 192)),
+            brush: Color::from_rgba8(64, 128, 192, 192).into(),
             brush_transform: None,
             shape: Geometry::Rect(bounds),
             composite: Composite::default(),

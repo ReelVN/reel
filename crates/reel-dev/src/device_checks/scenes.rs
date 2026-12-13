@@ -19,7 +19,7 @@ use reel_ui::{
         record::{Draw, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, EffectShaderDescriptor, ResourceHandle, ResourceRegistry},
     stage::effect::{EffectInstance, EffectProgram, EffectValue, lower_mask},
 };
@@ -312,7 +312,7 @@ fn fill(scene: &mut Scene, rect: Rect, transform: Affine) {
     scene.draw(Draw::Fill {
         transform,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::from_rgba8(70, 150, 220, 220)),
+        brush: Color::from_rgba8(70, 150, 220, 220).into(),
         brush_transform: None,
         shape: Geometry::Rect(rect),
         composite: Composite::default(),

@@ -32,7 +32,7 @@ fn fill(size: [u32; 2]) -> Scene {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., size[0] as f64, size[1] as f64)),
         composite: Composite::default(),
@@ -159,7 +159,7 @@ fn make_frame_with_pattern(
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(image))),
+                brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(image))).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(color.bounds),
                 composite: Composite::default(),

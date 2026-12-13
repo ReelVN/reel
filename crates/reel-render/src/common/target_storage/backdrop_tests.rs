@@ -13,7 +13,7 @@ use reel_ui::{
         record::{Draw, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color, Compose, Mix},
+    peniko::{Color, Compose, Mix},
 };
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ fn frame_groups(domains: &[[u32; 2]], nested: bool) -> RenderFrame {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::from_rgba8(80, 120, 160, 128)),
+                brush: Color::from_rgba8(80, 120, 160, 128).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(left, 8., f64::from(width), f64::from(height))),
                 composite: Default::default(),

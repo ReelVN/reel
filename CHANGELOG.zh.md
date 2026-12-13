@@ -9,6 +9,7 @@
 - 修复窗口在字体加载期间获得焦点时，游戏可能停在第一句对白的问题。
 - Android 发布版播放器移除本地符号并压缩重定位表，减小安装包体积。
 - 设置 `[android].delivery = "play"` 和 `BUNDLETOOL_JAR` 即可导出 Android App Bundle，资源通过 Play Asset Delivery 随应用安装。
+- 源码构建更新到 Rust 1.100.1、WGPU 31、`vita-native` 0.1.0 和 `wasm-bindgen-cli` 0.2.130。自行编译 Vita 播放器前请更新 nightly 工具链和 `rust-src`。
 
 ## 0.4.16 — 2026-12-13
 

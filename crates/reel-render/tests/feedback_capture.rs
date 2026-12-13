@@ -15,7 +15,7 @@ use reel_ui::{
     frame::{FrameFeedback, RenderFrame},
     imaging::record::{Draw, Geometry, Scene},
     kurbo::{Affine, Point, Rect},
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 use std::sync::Arc;
 
@@ -43,7 +43,7 @@ fn capture_rejects_excluded_pixels_in_nested_feedback_history() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::from_rgba8(255, 0, 0, 255)),
+        brush: Color::from_rgba8(255, 0, 0, 255).into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Default::default(),

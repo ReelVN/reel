@@ -28,7 +28,7 @@ fn fill(scene: &mut Scene, color: Color) {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(color),
+        brush: color.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),
@@ -44,7 +44,7 @@ fn single_sample_and_msaa_match_aligned_rectangles_but_change_rotated_edges() {
         drawing.draw(Draw::Fill {
             transform: Affine::translate((205., 107.)) * Affine::rotate(angle),
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::from_rgba8(250, 190, 80, 218)),
+            brush: Color::from_rgba8(250, 190, 80, 218).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(-72., -46., 72., 46.)),
             composite: Composite::default(),
@@ -505,7 +505,7 @@ fn image_linear_upload_retirement_and_actual_parley_glyphs() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(image.clone())),
+        brush: Brush::Image(ImageBrush::new(image.clone())).into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Default::default(),
@@ -637,7 +637,7 @@ fn localized_refusal_and_foreign_prepared_device() {
     s.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 20., 20.)),
         composite: Composite {
@@ -747,7 +747,7 @@ fn transformed_path_clip_has_geometric_coverage() {
             transform: Affine::IDENTITY,
             shape: Geometry::Path(path),
             stroke: Stroke::new(10.),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             composite: Composite::default(),
         });
@@ -816,7 +816,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
                 scene.draw(Draw::Fill {
                     transform: Affine::IDENTITY,
                     fill_rule: Default::default(),
-                    brush: Brush::Solid(Color::from_rgba8(n, 255 - n, 128, n)),
+                    brush: Color::from_rgba8(n, 255 - n, 128, n).into(),
                     brush_transform: None,
                     shape: Geometry::Rect(Rect::new(f64::from(n), 2., f64::from(n) + 1., 3.)),
                     composite: Composite::default(),
@@ -842,7 +842,7 @@ fn rgba_encodings_and_alpha_modes_match_independent_linear_pixels() {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Image(ImageBrush::new(image.clone())),
+                brush: Brush::Image(ImageBrush::new(image.clone())).into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 256., 1.)),
                 composite: Composite::default(),

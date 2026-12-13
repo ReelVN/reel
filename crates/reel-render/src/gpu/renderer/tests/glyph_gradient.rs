@@ -69,7 +69,7 @@ fn label_frame(
             };
             let mut run = run.clone();
             assert!(run.glyphs.iter().all(|glyph| glyph.id != 0));
-            let Brush::Gradient(gradient) = &mut run.brush else {
+            let reel_ui::imaging::Brush::Gradient(gradient) = &mut run.brush else {
                 panic!("Label must produce the real gradient glyph path")
             };
             // The source API has no brush-transform or interpolation-space setter.

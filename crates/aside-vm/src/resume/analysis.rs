@@ -307,10 +307,10 @@ pub(crate) fn prepare_flow<'a>(
                     } else {
                         3
                     };
-                    for d in 0..count {
-                        if instruction.operands[..n].contains(&f.bindings[d].storage.reg().0) {
-                            clear_bit(init, d);
-                            clear_bit(allocated, d);
+                    for (index, binding) in f.bindings.iter().enumerate() {
+                        if instruction.operands[..n].contains(&binding.storage.reg().0) {
+                            clear_bit(init, index);
+                            clear_bit(allocated, index);
                         }
                     }
                 }

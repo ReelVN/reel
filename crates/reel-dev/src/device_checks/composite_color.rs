@@ -9,7 +9,7 @@ use reel_ui::{
         record::{Clip, Draw, Geometry, Group, Scene},
     },
     kurbo::{Affine, Rect},
-    peniko::{Brush, Color, Mix},
+    peniko::{Color, Mix},
     stage::{MaskOp, MaskProgram},
 };
 
@@ -24,7 +24,7 @@ fn fill(scene: &mut Scene, bounds: Rect, rgba: [u8; 4]) {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])),
+        brush: Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]).into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Default::default(),

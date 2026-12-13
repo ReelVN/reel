@@ -603,10 +603,9 @@ fn variations_iter<'a>(
 ) -> impl Iterator<Item = harfrust::font::Variation> + 'a {
     synthesis
         .variation_settings()
-        .iter()
         .map(|(tag, value)| harfrust::font::Variation {
-            tag: *tag,
-            value: *value,
+            tag: harfrust::Tag::new(&tag.to_bytes()),
+            value,
         })
         .chain(
             item.unwrap_or(&[])

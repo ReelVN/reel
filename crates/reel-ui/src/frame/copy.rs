@@ -66,7 +66,7 @@ pub(super) fn target_stroke(op: &mut FrameOp) -> Option<&mut Stroke> {
         _ => None,
     }
 }
-pub(super) fn source_brush<'a>(scene: &'a Scene, c: &Command) -> Option<&'a Brush> {
+pub(super) fn source_brush<'a>(scene: &'a Scene, c: &Command) -> Option<&'a imaging::Brush> {
     match c {
         Command::Draw(id) => match scene.draw_op(*id) {
             Draw::Fill { brush, .. } | Draw::Stroke { brush, .. } => Some(brush),
@@ -120,7 +120,9 @@ pub(super) fn field_size(scene: &Scene, c: &Command, field: u8, index: usize) ->
         },
         1 => (index < source_stroke(scene, c)?.dash_pattern.len()).then_some(size_of::<f64>()),
         2 => match source_brush(scene, c)? {
-            Brush::Gradient(g) if index < g.stops.len() => Some(size_of::<peniko::ColorStop>()),
+            imaging::Brush::Gradient(g) if index < g.stops.len() => {
+                Some(size_of::<peniko::ColorStop>())
+            }
             _ => None,
         },
         3 => (index < source_glyph(scene, c)?.glyphs.len()).then_some(size_of::<record::Glyph>()),
@@ -128,7 +130,7 @@ pub(super) fn field_size(scene: &Scene, c: &Command, field: u8, index: usize) ->
             .then_some(size_of::<imaging::NormalizedCoord>()),
         5 => {
             if let Command::PushGroup(id) = c {
-                (index < scene.group(*id).filters.len()).then_some(size_of::<Filter>())
+                (index < filter_chain(scene.group(*id))?.len()).then_some(size_of::<Filter>())
             } else {
                 None
             }
@@ -184,7 +186,7 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             target_stroke(op).unwrap().dash_pattern.push(dash);
         }
         2 => {
-            let Brush::Gradient(source) = source_brush(scene, c).unwrap() else {
+            let imaging::Brush::Gradient(source) = source_brush(scene, c).unwrap() else {
                 unreachable!()
             };
             let Brush::Gradient(target) = target_brush(op).unwrap() else {
@@ -220,7 +222,7 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             let FrameOp::PushGroup(g) = op else {
                 unreachable!()
             };
-            let filter = scene.group(*id).filters[i];
+            let filter = filter_chain(scene.group(*id)).unwrap()[i];
             if !valid_filter(filter) {
                 return Err(error());
             }

@@ -10,7 +10,7 @@ description = "Rust declaration macros for Aside host extensions"
 proc-macro = true
 
 [dependencies]
-moxy = { version = "=0.5.4", default-features = false, features = ["ast", "token", "template"] }
+moxy = { version = "=0.5.8", default-features = false, features = ["ast", "token", "template"] }
 
 [lints]
 workspace = true

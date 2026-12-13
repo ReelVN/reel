@@ -8,7 +8,7 @@ use reel_ui::{
         record::{Draw, Geometry, Group, Scene},
     },
     kurbo::Rect,
-    peniko::{Brush, Color, Mix},
+    peniko::{Color, Mix},
 };
 
 fn siblings(full: bool, wrapped: bool, clipped: bool) -> RenderFrame {
@@ -27,7 +27,7 @@ fn siblings(full: bool, wrapped: bool, clipped: bool) -> RenderFrame {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::from_rgba8(100 + index * 30, 120, 180, 160)),
+            brush: Color::from_rgba8(100 + index * 30, 120, 180, 160).into(),
             brush_transform: None,
             shape: Geometry::Rect(if full {
                 Rect::new(0., 0., 960., 544.)

@@ -447,7 +447,7 @@ pub(crate) fn analyze_text<B: Brush>(lcx: &mut LayoutContext<B>, mut text: &str)
             let general_category = properties.general_category();
             let is_emoji_or_pictograph = properties.is_emoji_or_pictograph();
             let is_variation_selector = properties.is_variation_selector();
-            let is_region_indicator = properties.is_region_indicator();
+            let is_region_indicator = properties.is_regional_indicator();
             let next_mandatory_linebreak = properties.is_mandatory_linebreak();
 
             let boundary = if is_mandatory_linebreak {

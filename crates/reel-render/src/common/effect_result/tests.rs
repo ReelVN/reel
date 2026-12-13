@@ -51,7 +51,8 @@ fn early_lookup_requires_complete_ordered_image_sources() {
                 fill_rule: Default::default(),
                 brush: Brush::Image(ImageBrush::new(crate::test_support::image_data(
                     &registry.acquire(image).unwrap(),
-                ))),
+                )))
+                .into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 32., 32.)),
                 composite: Default::default(),

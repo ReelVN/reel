@@ -65,7 +65,7 @@ impl RegionalInstances {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::from_rgb8(20, 34, 55)),
+            brush: Color::from_rgb8(20, 34, 55).into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(0., 0., 960., 544.)),
             composite: Composite::default(),

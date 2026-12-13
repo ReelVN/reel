@@ -30,10 +30,10 @@ path = "src/bin/reel-lsp.rs"
 
 [dependencies]
 guillotiere = "=0.7.0"
-walkdir = "=2.5.0"
-blake3 = "=1.8.7"
-serde = { version = "=1.0.229", features = ["derive"] }
-clap = { version = "=4.6.7", features = ["derive"] }
+walkdir = "=3.1.1"
+blake3 = "=1.8.9"
+serde = { version = "=1.0.230", features = ["derive"] }
+clap = { version = "=4.6.10", features = ["derive"] }
 tempfile = "=3.27.0"
 read-fonts = "=0.47.0"
 skera = "=0.10.0"
@@ -42,9 +42,9 @@ aside-compiler = { path = "../aside-compiler" }
 aside-lsp = { path = "../aside-lsp" }
 aside-vm = { path = "../aside-vm" }
 codespan-reporting = "=0.13.1"
-serde_json = "=1.0.154"
-toml = "=1.1.6"
-globset = "=0.4.20"
+serde_json = "=1.0.157"
+toml = "=1.2.3"
+globset = "=0.4.22"
 reel-package = { path = "../reel-package", features = ["archive-lz4hc"] }
 reel-editor = { path = "../reel-editor" }
 reel-engine = { path = "../reel-engine" }
@@ -63,20 +63,20 @@ reel-storage = { path = "../reel-storage" }
 reel-media = { path = "../reel-media", default-features = false, features = ["encode", "video-inspect"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.190"
+libc = "=0.2.191"
 
 [build-dependencies]
-blake3 = "=1.8.7"
-serde = { version = "=1.0.229", features = ["derive"] }
-toml = "=1.1.6"
+blake3 = "=1.8.9"
+serde = { version = "=1.0.230", features = ["derive"] }
+toml = "=1.2.3"
 
 [dev-dependencies]
 aside-host = { path = "../aside-host" }
-lsp-server = "=0.7.9"
+lsp-server = "=0.10.0"
 reel-media = { path = "../reel-media", default-features = false, features = ["test-support"] }
 reel-render = { path = "../reel-render", features = ["wgpu"] }
-wgpu = "=30.0.1"
-pollster = "=1.0.1"
+wgpu = "=31.0.1"
+pollster = "=1.0.3"
 
 [lints]
 workspace = true

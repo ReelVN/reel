@@ -882,7 +882,7 @@ mod tests {
         else {
             panic!("initialize response")
         };
-        let capabilities = &initialized.result.unwrap()["capabilities"];
+        let capabilities = &initialized.response_result.unwrap()["capabilities"];
         assert_eq!(capabilities["semanticTokensProvider"]["full"], true);
         assert_eq!(
             capabilities["semanticTokensProvider"]["legend"]["tokenTypes"],
@@ -917,8 +917,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(10))
                 .unwrap()
             {
-                assert!(response.error.is_none(), "{:?}", response.error);
-                break response.result.unwrap();
+                break response.response_result.unwrap();
             }
         };
         assert_eq!(

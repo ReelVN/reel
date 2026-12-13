@@ -46,7 +46,7 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown aarch64-linux-android
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
-          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
           cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Build Web player

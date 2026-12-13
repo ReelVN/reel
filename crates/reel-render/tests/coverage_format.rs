@@ -112,6 +112,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             })
         };

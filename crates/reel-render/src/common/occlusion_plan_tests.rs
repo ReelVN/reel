@@ -21,7 +21,7 @@ fn fill(scene: &mut Scene, rect: Rect, transform: Affine, composite: Composite) 
     scene.draw(Draw::Fill {
         transform,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(rect),
         composite,

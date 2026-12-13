@@ -16,8 +16,7 @@ fn request(connection: &Connection, id: i32, method: &str, params: Value) -> Val
             .unwrap()
             && response.id == id.into()
         {
-            assert!(response.error.is_none(), "{:?}", response.error);
-            return response.result.unwrap();
+            return response.response_result.unwrap();
         }
     }
 }
@@ -289,8 +288,7 @@ fn nested_src_document_uses_the_project_source_root() {
                 published.push(notification.params["uri"].clone());
             }
             Message::Response(response) if response.id == 2.into() => {
-                assert!(response.error.is_none(), "{:?}", response.error);
-                hover = response.result;
+                hover = Some(response.response_result.unwrap());
             }
             _ => {}
         }

@@ -22,7 +22,7 @@ Open the address printed by `reel serve`. To publish, copy the entire `dist/web/
 
 ## Build the runtime
 
-Install `wasm-bindgen-cli` **0.2.129** to match `Cargo.lock`. Run these commands from the repository root with Reel's pinned Rust toolchain.
+Install `wasm-bindgen-cli` **0.2.130** to match `Cargo.lock`. Run these commands from the repository root with Reel's pinned Rust toolchain.
 
 ```sh
 rustup target add wasm32-unknown-unknown

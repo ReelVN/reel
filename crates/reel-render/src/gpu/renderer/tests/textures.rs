@@ -30,14 +30,14 @@ fn frame(lease: ResourceLease, variant: u32, pool: &BudgetPool) -> RenderFrame {
             imaging::Composite,
             imaging::record::{Draw, Geometry, Scene},
             kurbo::Affine,
-            peniko::{Brush, Color},
+            peniko::Color,
         };
         let mut scene = Scene::new();
         if variant == 5 {
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 64., 48.)),
                 composite: Composite::default(),
@@ -1207,7 +1207,7 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
             record::{Draw, Geometry, Scene},
         },
         kurbo::Affine,
-        peniko::{Brush, Color},
+        peniko::Color,
         resources::{EffectShaderDescriptor, EffectShaderFormat},
         stage::effect::*,
     };
@@ -1262,7 +1262,7 @@ fn effect_frame(lease: ResourceLease, pool: &BudgetPool) -> RenderFrame {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(bounds),
         composite: Composite::default(),

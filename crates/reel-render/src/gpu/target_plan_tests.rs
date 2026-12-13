@@ -9,7 +9,7 @@ use reel_ui::{
         record::{Clip, Draw, Geometry, Group, Scene},
     },
     kurbo::Rect,
-    peniko::{Brush, Color},
+    peniko::Color,
 };
 
 struct NoGlyphs;
@@ -111,7 +111,7 @@ fn effect_chains_forward_the_complete_source_and_keep_two_scratch_targets() {
                 scene.draw(Draw::Fill {
                     transform: Affine::IDENTITY,
                     fill_rule: Default::default(),
-                    brush: Brush::Solid(Color::WHITE),
+                    brush: Color::WHITE.into(),
                     brush_transform: None,
                     shape: Geometry::Rect(paint.bounds),
                     composite: Default::default(),
@@ -337,7 +337,7 @@ fn scalar_masks_keep_two_local_sources_and_project_plain_groups_into_the_parent(
             scene.draw(Draw::Fill {
                 transform: Affine::IDENTITY,
                 fill_rule: Default::default(),
-                brush: Brush::Solid(Color::WHITE),
+                brush: Color::WHITE.into(),
                 brush_transform: None,
                 shape: Geometry::Rect(Rect::new(0., 0., 240., 80.)),
                 composite: Default::default(),
@@ -438,7 +438,7 @@ fn finite_group_admission_matches_clipped_physical_storage_for_every_sample_tier
                 scene.draw(Draw::Fill {
                     transform: Affine::translate((20., 30.)),
                     fill_rule: Default::default(),
-                    brush: Brush::Solid(Color::WHITE),
+                    brush: Color::WHITE.into(),
                     brush_transform: None,
                     shape: Geometry::Rect(Rect::new(left, 0., left + 100., 40.)),
                     composite: Default::default(),
@@ -513,11 +513,11 @@ fn interleaved_source_frame_with_inline(
     inline_before_draw: bool,
 ) -> RenderFrame {
     let mut scene = Scene::new();
-    let fill = |scene: &mut Scene, left, color, composite| {
+    let fill = |scene: &mut Scene, left, color: Color, composite| {
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(color),
+            brush: color.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(left, 20., left + 80., 80.)),
             composite,
@@ -732,7 +732,7 @@ fn sibling_frame_with_hidden(barrier: bool, excluded: bool, hidden: bool) -> Ren
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Rect(Rect::new(left, 20., left + 80., 80.)),
             composite: Default::default(),

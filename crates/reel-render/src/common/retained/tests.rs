@@ -19,7 +19,7 @@ use reel_ui::{
         record::{Draw, Geometry, Scene},
     },
     kurbo::{Affine, Point, Rect, Size},
-    peniko::{Brush, Color, ImageAlphaType, ImageFormat},
+    peniko::{Color, ImageAlphaType, ImageFormat},
     resources::{ColorEncoding, ResourceLease, ResourceRegistry, ResourceSnapshot},
 };
 
@@ -90,7 +90,7 @@ fn fill(color: Color) -> Scene {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(color),
+        brush: color.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),

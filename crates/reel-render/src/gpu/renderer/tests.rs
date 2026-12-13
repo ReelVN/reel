@@ -50,7 +50,7 @@ fn fill(scene: &mut Scene, color: Color) {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(color),
+        brush: color.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),
@@ -137,7 +137,7 @@ fn moving_triangle_fixture() -> (
         scene.draw(Draw::Fill {
             transform: Affine::IDENTITY,
             fill_rule: Default::default(),
-            brush: Brush::Solid(Color::WHITE),
+            brush: Color::WHITE.into(),
             brush_transform: None,
             shape: Geometry::Path(path),
             composite: Default::default(),
@@ -348,10 +348,9 @@ fn white_texture_reuses_initialized_source_after_cancellation() {
     gradient.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Gradient(
-            reel_ui::peniko::Gradient::new_linear((0., 0.), (400., 0.))
-                .with_stops([(0., Color::WHITE), (1., Color::WHITE)]),
-        ),
+        brush: reel_ui::peniko::Gradient::new_linear((0., 0.), (400., 0.))
+            .with_stops([(0., Color::WHITE), (1., Color::WHITE)])
+            .into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),
@@ -403,7 +402,7 @@ fn white_texture_releases_residency_under_pressure_after_gpu_completion() {
     picture.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(image)),
+        brush: Brush::Image(ImageBrush::new(image)).into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),
@@ -479,7 +478,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     image_scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Image(ImageBrush::new(image.clone())),
+        brush: Brush::Image(ImageBrush::new(image.clone())).into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 400., 300.)),
         composite: Composite::default(),
@@ -584,7 +583,7 @@ fn rectangle_clips_share_targets_and_preserve_group_opacity() {
     scene.draw(Draw::Fill {
         transform: Affine::IDENTITY,
         fill_rule: Default::default(),
-        brush: Brush::Solid(Color::WHITE),
+        brush: Color::WHITE.into(),
         brush_transform: None,
         shape: Geometry::Rect(Rect::new(0., 0., 50., 50.)),
         composite: Composite::default(),

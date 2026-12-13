@@ -193,7 +193,7 @@ mod tests {
             record::{Draw, Geometry, Group, Scene},
         },
         kurbo::{Affine, Rect},
-        peniko::{Brush, Color},
+        peniko::Color,
     };
 
     fn frame(alpha: f32, translate: f64, capture_included: bool) -> RenderFrame {
@@ -210,7 +210,7 @@ mod tests {
                 scene.draw(Draw::Fill {
                     transform: Affine::translate((translate + offset, 0.)),
                     fill_rule: Default::default(),
-                    brush: Brush::Solid(Color::WHITE),
+                    brush: Color::WHITE.into(),
                     brush_transform: None,
                     shape: Geometry::Rect(Rect::new(index as f64, 0., index as f64 + 8., 16.)),
                     composite: Default::default(),

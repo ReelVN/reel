@@ -150,7 +150,7 @@ fn exercise_device_recovery(event_loop: &ActiveEventLoop, wake: &WakeSignal) {
             .configuration()
             .unwrap()
             .format
-            .is_srgb()
+            .has_srgb_suffix()
     );
     assert!(state.player.presentation.bridge.accepted_key().is_none());
     assert!(state.player.presentation.accepted_frame.is_none());

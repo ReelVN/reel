@@ -9,6 +9,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Fix a stall on the opening line when the window gains focus while fonts are loading.
 - Shrink the Android release player by removing local symbols and packing relocations.
 - Export an Android App Bundle with install-time Play Asset Delivery packs using `[android].delivery = "play"` and `BUNDLETOOL_JAR`.
+- Source builds now use Rust 1.100.1, WGPU 31, `vita-native` 0.1.0 and `wasm-bindgen-cli` 0.2.130. Update your nightly toolchain and `rust-src` before building for Vita.
 
 ## 0.4.16 — 2026-12-13
 

@@ -400,7 +400,7 @@ fn shadow_overrides_rich_color_and_reuses_faded_glyphs_and_layout() {
                         run.composite.alpha,
                         run.style.clone(),
                     );
-                    if run.brush == crate::peniko::Brush::Solid(shadow_color) {
+                    if run.brush == crate::imaging::Brush::Solid(shadow_color) {
                         shadow.push((key, run.transform));
                     } else {
                         foreground.push((key, run.transform));

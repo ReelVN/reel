@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::imaging::Brush;
 use crate::imaging::record::{Command, Draw, Scene};
 use crate::peniko::{Blob, Color};
 use crate::reel_text::{FontContext, LayoutContext};
