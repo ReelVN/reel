@@ -74,6 +74,8 @@ cargo ndk -t arm64-v8a -P 28 build --locked --release -p reel-android
 
 Pass `--runtime /path/to/target/aarch64-linux-android/release/libreel_android.so` to the export command. A single file selects ARM64. A directory can contain either or both `arm64-v8a/libreel_android.so` and `x86_64/libreel_android.so`. For an x86-64 emulator, install the `x86_64-linux-android` Rust target and replace the ABI after `-t` with `x86_64` when building the library.
 
+For the Android Emulator, use [host GPU acceleration](https://developer.android.com/studio/run/emulator-acceleration) or `-gpu lavapipe` for software rendering. If a SwiftShader session stalls on the first frame, restart the emulator with one of these modes. On API 36, the Windows SwiftShader backend timed out waiting for a Vulkan timeline value that had already been passed.
+
 ## Device behavior
 
 - A loader thread opens the game files in place. After an upgrade it removes obsolete extracted game copies from the previous player. Uninstalling the app clears private saves and folder access. The folder you supplied remains on disk.
