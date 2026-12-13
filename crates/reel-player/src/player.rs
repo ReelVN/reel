@@ -871,8 +871,7 @@ where
     pub fn text_event(&mut self, event: TextEvent) -> Result<Handled, Error> {
         self.input_hints.text(&event);
         self.publish_input_hints()?;
-        let lost_focus = matches!(event, TextEvent::WindowFocusChange(false));
-        let cancelling = lost_focus
+        let focus_or_cancel = matches!(event, TextEvent::WindowFocusChange(_))
             || matches!(&event, TextEvent::Navigation(e) if e.phase == reel_ui::input::ActionPhase::Cancelled)
             || matches!(
                 &event,
@@ -881,7 +880,7 @@ where
                         | reel_ui::input::InputEvent::Disconnected(_)
                 )
             );
-        if self.settings_pending() && !cancelling {
+        if self.settings_pending() && !focus_or_cancel {
             return Ok(Handled::Yes);
         }
         let before = self.session.as_ref().map(|s| s.ui().projection_stamp());

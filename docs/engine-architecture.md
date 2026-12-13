@@ -110,7 +110,7 @@ Input must match the latest accepted frame. Layout and drawing produce an immuta
 
 The stage can sample the running session's accepted frame count and logical time without requesting a frame. Count each accepted, fully prepared projection once, independently of presentation waits. The sample measures submission progress and does not track display refreshes.
 
-Pointer capture belongs to a gesture and a node. It ends when the node is hidden, disabled, or retired, when focus is lost, or when the modal scope changes. Keyboard and gamepad inputs map to named actions. Each input advances the story at most once. `GamepadConfirm` and `GamepadBack` map to Circle and Cross on Vita and to South and East elsewhere.
+The player tracks both focus loss and focus gain while game settings and fonts load. Pointer capture belongs to a gesture and a node. It ends when the node is hidden, disabled, or retired, when focus is lost, or when the modal scope changes. Keyboard and gamepad inputs map to named actions. Each input advances the story at most once. `GamepadConfirm` and `GamepadBack` map to Circle and Cross on Vita and to South and East elsewhere.
 
 Glyph preparation separates CPU deduplication and rasterization from atlas allocation and ordered GPU uploads. Screenshots use a dedicated offscreen target within the shared device budget. The player rejects a capture if a feedback subtree could reveal excluded pixels from its current or previous output.
 
@@ -120,7 +120,7 @@ Glyph preparation separates CPU deduplication and rasterization from atlas alloc
 - **Color & shaders**: Compositing runs in linear premultiplied color and encodes sRGB at output. Pure Aside `effect` and `mask` functions compile to portable definitions (`REELFXD1`) and lower to WGSL on desktop, Android and Web or offline `psp2cgc` GXP shaders (`REELSHD2`) on Vita, reusing programs and uniforms across nodes and frames.
 - **Transitions**: `stage.transition` freezes the accepted old frame and builds the target subtree in a script callback, starting progression once the target frame is accepted. During fast-forward, `skip: "finish"` transitions present the target immediately upon acceptance.
 - **Textures & video**: Prepared textures separate logical coordinates, visible texel dimensions, and padded storage dimensions, supporting `BC1`/`BC3` (linear and sRGB), `P8`, `RGB888`/`RGBA8`/`RGBA16F`, `YUV422`, `REELATL2` atlases, and tiled mip manifests. Native video frames use planar YUV420 or NV12 (with optional `top_bottom` `alpha_layout` on images and videos) and convert color in GPU sampling. The browser supplies decoded RGBA frames to the same stage.
-- **Backends**: WGPU drives desktop, Android and Web. Vita GXM places source images and software video planes in CPU-uncached MAIN memory and glyph atlases, render targets, and scanout buffers in CDRAM, reclaiming resources via scene/transfer fences and display-queue sync objects. See [reel-ui](../crates/reel-ui/src/lib.rs) and [reel-render](../crates/reel-render/src/lib.rs).
+- **Backends**: WGPU drives desktop, Android and Web. Device requests stay within adapter limits, and effects use the resulting device limits for admission. Vita GXM places source images and software video planes in CPU-uncached MAIN memory and glyph atlases, render targets, and scanout buffers in CDRAM, reclaiming resources via scene/transfer fences and display-queue sync objects. See [reel-ui](../crates/reel-ui/src/lib.rs) and [reel-render](../crates/reel-render/src/lib.rs).
 
 ## 8. Resource loading, prefetch, and media
 

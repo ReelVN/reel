@@ -38,9 +38,15 @@ fn select(
                 .flatten()
         })
         .ok_or(ContractError::NoSrgbFormat)?;
-    if !caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
-        return Err(ContractError::NoOpaqueAlpha);
-    }
+    // Android Vulkan windows can expose only Inherit. The presentation
+    // shader writes alpha 1.0 for every pixel in either mode.
+    let alpha_mode = [
+        wgpu::CompositeAlphaMode::Opaque,
+        wgpu::CompositeAlphaMode::Inherit,
+    ]
+    .into_iter()
+    .find(|mode| caps.alpha_modes.contains(mode))
+    .ok_or(ContractError::NoOpaqueAlpha)?;
     if !caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
         return Err(ContractError::NoFifo);
     }
@@ -54,7 +60,7 @@ fn select(
         height: size[1].max(1),
         present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        alpha_mode,
         view_formats: if format.is_srgb() {
             vec![]
         } else {
@@ -134,6 +140,11 @@ mod tests {
             Err(ContractError::NoSrgbFormat)
         );
         fresh.formats = vec![wgpu::TextureFormat::Rgba8UnormSrgb];
+        fresh.alpha_modes = vec![wgpu::CompositeAlphaMode::Inherit];
+        assert_eq!(
+            select(&fresh, [640, 420], false).unwrap().alpha_mode,
+            wgpu::CompositeAlphaMode::Inherit
+        );
         fresh.alpha_modes = vec![wgpu::CompositeAlphaMode::PreMultiplied];
         assert_eq!(
             select(&fresh, [640, 420], false),

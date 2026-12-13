@@ -3,7 +3,7 @@ use super::*;
 use crate::assets::{AssetOptions, Assets};
 use std::time::Duration;
 
-fn ready_player(code: &str) -> (Player<Backend>, Host) {
+fn starting_player(code: &str) -> (Player<Backend>, Host) {
     let driver = AsideSessionUi::from_source(
         session(),
         code,
@@ -40,7 +40,7 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
         frames: Vec::new(),
         cancelled: Vec::new(),
     };
-    let mut player = Player::new(
+    let player = Player::new(
         driver,
         backend,
         &mut host,
@@ -51,6 +51,11 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
         },
     )
     .unwrap();
+    (player, host)
+}
+
+fn ready_player(code: &str) -> (Player<Backend>, Host) {
+    let (mut player, mut host) = starting_player(code);
     for _ in 0..1000 {
         player.tick(&mut host).unwrap();
         if !player.settings_pending() && player.session.as_ref().unwrap().frame_ready() {
@@ -97,6 +102,20 @@ fn ready_player(code: &str) -> (Player<Backend>, Host) {
             .complete_upload(upload, reel_core::result::Terminal::Completed(()))
     );
     (player, host)
+}
+
+#[test]
+fn gaining_focus_before_fonts_are_ready_resumes_reading() {
+    use reel_ui::core::TextEvent::WindowFocusChange;
+
+    let (mut player, _) = starting_player(
+        r#"fn main() { game.configure(fonts:["400.ttf"]); narrator("Opening line."); }"#,
+    );
+    assert!(player.settings_pending());
+    player.text_event(WindowFocusChange(false)).unwrap();
+    assert!(!player.session.as_ref().unwrap().ui().reading_focused);
+    player.text_event(WindowFocusChange(true)).unwrap();
+    assert!(player.session.as_ref().unwrap().ui().reading_focused);
 }
 
 #[test]

@@ -4,6 +4,9 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Fix startup on Android GPUs with smaller uniform buffers and surfaces that inherit the window's alpha mode.
+- Fix a stall on the opening line when the window gains focus while fonts are loading.
+
 ## 0.4.16 — 2026-12-13
 
 - Rebuild ASB files with the matching CLI and player. The ASB format remains at version 1, but several native signatures have changed. For positional calls, `image`, `video` and their `with` methods now take `warp` and `warp_weight` before layout. `layered_image` takes layers, color settings, then layout. `tween` takes `from` last. Named calls need no edits.

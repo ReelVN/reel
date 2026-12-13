@@ -114,7 +114,9 @@ impl Gpu {
                 label: Some("reel device"),
                 required_features: adapter.features()
                     & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::SHADER_F16),
-                required_limits: wgpu::Limits::default(),
+                // Mobile Vulkan adapters may expose 16 KiB uniform bindings.
+                // Effects already check their size against the granted limits.
+                required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
                 memory_hints,
                 trace: wgpu::Trace::Off,
                 ..Default::default()
