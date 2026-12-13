@@ -259,8 +259,7 @@ impl Heap {
             if position < self.table_len(table)? {
                 return self.write_host_property(property, value, true);
             }
-            if self.is_property_ref(value) {
-                let resolved = self.property_argument(value)?;
+            if let Some(resolved) = self.resolve_binding(value)? {
                 let before = self.info(table)?;
                 self.store_table_entry(table, position, key_value, resolved)?;
                 if let Err(error) = self.bind_host_property(property, value) {

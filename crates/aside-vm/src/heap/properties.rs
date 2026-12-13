@@ -154,8 +154,7 @@ impl Heap {
             return Err(HeapError::OutOfBounds);
         }
         let owner = self.key(host)?;
-        let key = self.key(host)?;
-        let object = self.objects.get_mut(key).unwrap();
+        let object = self.objects.get_mut(owner).unwrap();
         object.observable_fields = count;
         object.observable_writable = writable;
         let key = self.key(fields)?;
@@ -174,11 +173,19 @@ impl Heap {
         Ok(property.field < object.observable_writable)
     }
 
+    #[inline]
+    fn binding_object(&self, value: Value) -> Option<ObjectRead<'_>> {
+        if value.tag() != crate::ValueTag::Object {
+            return None;
+        }
+        self.read_object(value)
+            .ok()
+            .filter(|object| object.kind() == ObjectKind::PropertyRef)
+    }
+
+    /// Whether the argument is a live property reference in this heap.
     pub fn is_property_ref(&self, value: Value) -> bool {
-        value.tag() == crate::ValueTag::Object
-            && self
-                .info(value)
-                .is_ok_and(|info| info.kind == ObjectKind::PropertyRef)
+        self.binding_object(value).is_some()
     }
 
     pub fn alloc_property_ref(
@@ -198,21 +205,26 @@ impl Heap {
         )
     }
 
+    /// Read the referenced property and its write permission.
     pub fn property_ref(&self, reference: Value) -> Result<(PropertyId, bool), HeapError> {
-        if !self.is_property_ref(reference) {
-            return Err(HeapError::WrongKind);
-        }
+        self.read_property_ref(self.binding_object(reference).ok_or(HeapError::WrongKind)?)
+    }
+
+    fn read_property_ref(
+        &self,
+        reference: ObjectRead<'_>,
+    ) -> Result<(PropertyId, bool), HeapError> {
         let property = PropertyId {
-            host: self.get_field(reference, 0)?,
-            field: self.get_field(reference, 1)?.as_int().unwrap() as u32,
+            host: reference.field(0)?,
+            field: reference.field(1)?.as_int().unwrap() as u32,
         };
         self.property_access(property)?;
-        if self.get_field(reference, 3)?.as_int()
+        if reference.field(3)?.as_int()
             != Some(self.object(self.key(property.host)?)?.property_generation as i64)
         {
             return Err(HeapError::RetiredHost);
         }
-        Ok((property, self.get_field(reference, 2)?.as_bool().unwrap()))
+        Ok((property, reference.field(2)?.as_bool().unwrap()))
     }
 
     pub(crate) fn alloc_numeric_property_ref(
@@ -266,14 +278,20 @@ impl Heap {
         ))
     }
 
+    /// Resolve the current value of a binding, including its scale and offset.
+    /// Returns `None` for plain arguments so the host can retain only the bindings.
+    pub fn resolve_binding(&self, value: Value) -> Result<Option<Value>, HeapError> {
+        let Some(reference) = self.binding_object(value) else {
+            return Ok(None);
+        };
+        let (property, _) = self.read_property_ref(reference)?;
+        self.map_property_value(value, self.host_property(property)?)
+            .map(Some)
+    }
+
     /// Resolve a binding with its captured coefficients. Ordinary arguments pass through.
     pub fn property_argument(&self, value: Value) -> Result<Value, HeapError> {
-        if self.is_property_ref(value) {
-            let (property, _) = self.property_ref(value)?;
-            self.map_property_value(value, self.host_property(property)?)
-        } else {
-            Ok(value)
-        }
+        Ok(self.resolve_binding(value)?.unwrap_or(value))
     }
 
     pub fn host_property(&self, property: PropertyId) -> Result<Value, HeapError> {

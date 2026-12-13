@@ -2,7 +2,7 @@
 use super::*;
 use crate::aside::data::{LogicalReference, LogicalReferences, TypedDataError};
 use crate::reading::ReadingId;
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 mod connections;
 mod curve;
 mod random;
@@ -165,7 +165,7 @@ impl LogicalReferences for SceneCapture<'_> {
         heap: &Heap,
         value: Value,
         index: u32,
-    ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
+    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
         let stage = self.stage;
         if stage.id(heap, value).is_err() {
             if super::super::dialogue::character_resource_header(heap, value).is_some() {
@@ -289,7 +289,7 @@ impl LogicalReferences for SceneRestore<'_> {
         _: &Heap,
         _: Value,
         _: u32,
-    ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
+    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
         Err(TypedDataError::Contract(
             "restore adapter cannot capture resources",
         ))
@@ -693,7 +693,7 @@ impl StageBinding {
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
-        let fields = self.node_fields(heap, shape, &values)?;
+        let fields = self.node_fields(heap, shape, &values)?.table;
         let children = heap.alloc_array(&[])?;
         let (id, value) =
             self.allocate_node_shell(heap, fields, children, shape, constructor.type_name)?;

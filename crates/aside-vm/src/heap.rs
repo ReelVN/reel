@@ -896,8 +896,9 @@ impl Heap {
         index: u32,
         value: Value,
     ) -> Result<(), HeapError> {
-        self.host_fields(host)?;
-        if index >= self.host_payload_len(host)? {
+        let object = self.read_object(host)?;
+        object.host_fields()?;
+        if index >= object.host_payload_len()? {
             return Err(HeapError::OutOfBounds);
         }
         // Private continuation/scheduling state is a traced edge, not an

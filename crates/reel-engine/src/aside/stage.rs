@@ -1,5 +1,5 @@
 //! Stable Aside host nodes projected into Reel's one shared stage model.
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -435,6 +435,11 @@ pub(super) enum NodeProperty {
     FeedbackPaused,
 }
 
+struct NodeFields {
+    table: Value,
+    bindings: smallvec::SmallVec<[u32; 4]>,
+}
+
 pub(super) struct StageBinding {
     #[cfg(test)]
     pub(super) sync_count: u64,
@@ -592,7 +597,7 @@ impl StageBinding {
         heap: &mut Heap,
         shape: shape::Shape,
         args: &[Value],
-    ) -> Result<Value, AdapterError> {
+    ) -> Result<NodeFields, AdapterError> {
         let count = args.len().min(shape.field_count());
         if self.field_entries.capacity() < count {
             let bytes = size_of::<(Value, Value)>();
@@ -606,12 +611,22 @@ impl StageBinding {
             self.field_charge = charge;
         }
         self.field_entries.clear();
-        for (name, &argument) in shape.names().zip(args) {
+        // The call frame keeps references alive until the new host can subscribe.
+        let mut bindings = smallvec::SmallVec::new();
+        for (field, (name, &argument)) in shape.names().zip(args).enumerate() {
+            let value = if let Some(resolved) = heap.resolve_binding(argument)? {
+                bindings.push(field as u32);
+                resolved
+            } else {
+                argument
+            };
             let key = self.property_key(heap, name)?;
-            self.field_entries.push((key, argument));
+            self.field_entries.push((key, value));
         }
-        heap.alloc_ordered_table(&self.field_entries)
-            .map_err(Into::into)
+        Ok(NodeFields {
+            table: heap.alloc_ordered_table(&self.field_entries)?,
+            bindings,
+        })
     }
     pub(super) fn set_effect_products(
         &mut self,
@@ -790,18 +805,11 @@ impl StageBinding {
         read_limit: usize,
         appearance_origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
-        // Resolve values before creating the node. Keep the original references
-        // for binding, and copy the arguments only when resolution changes one.
-        let mut resolved = Cow::Borrowed(raw_args);
-        for (index, &argument) in raw_args.iter().enumerate() {
-            let value = heap.property_argument(argument)?;
-            if !value.same_bits(argument) {
-                resolved.to_mut()[index] = value;
-            }
-        }
-        let args = resolved.as_ref();
         let field_count = shape.field_count();
-        let fields = self.node_fields(heap, shape, args)?;
+        let NodeFields {
+            table: fields,
+            bindings,
+        } = self.node_fields(heap, shape, raw_args)?;
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
             let (kind, declaration) = input::prepare(heap, fields)?;
             ((kind, None), Some(declaration))
@@ -837,7 +845,7 @@ impl StageBinding {
         let references = heap.alloc_array(&[])?;
         let slider_art = if let NodeKind::Slider { art, .. } = &kind {
             for field in [controls::SliderField::Track, controls::SliderField::Thumb] {
-                let part = args[field.index()];
+                let part = self.field_entries[field.index()].1;
                 if part.tag() != ValueTag::Null {
                     children.push(self.id(heap, part)?);
                 }
@@ -853,9 +861,11 @@ impl StageBinding {
         };
         // Constructors put the optional children argument after all fields.
         // Internal constructors can omit it when they build their own children.
-        if let Some(&input) = args.get(field_count)
-            && input.tag() != ValueTag::Null
-        {
+        let input = match raw_args.get(field_count) {
+            Some(&argument) => heap.property_argument(argument)?,
+            None => Value::NULL,
+        };
+        if input.tag() != ValueTag::Null {
             let count = heap.sequence_len(input)?;
             children.reserve(count as usize);
             for index in 0..count {
@@ -878,6 +888,9 @@ impl StageBinding {
         for &child in &children {
             heap.array_push(references, self.value(heap, child)?)?;
         }
+        let first = self.field_entries[0].1;
+        let text_listening =
+            shape == shape::Shape::Text && self.field_entries[1].1.tag() != ValueTag::Null;
         let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
         self.initialize_node_properties(
             heap,
@@ -888,16 +901,8 @@ impl StageBinding {
             props.enabled,
         )?;
 
-        for (field, &argument) in raw_args.iter().take(field_count).enumerate() {
-            if heap.is_property_ref(argument) {
-                heap.bind_host_property(
-                    PropertyId {
-                        host: value,
-                        field: field as u32,
-                    },
-                    argument,
-                )?;
-            }
+        for field in bindings {
+            heap.bind_host_property(PropertyId { host: value, field }, raw_args[field as usize])?;
         }
         let input = if let Some(declaration) = input_declaration {
             Some(input::initialize(heap, value, fields, declaration)?)
@@ -937,14 +942,14 @@ impl StageBinding {
                             | shape::Shape::Image
                             | shape::Shape::Video
                     ) {
-                    Some(heap.handle(args[0])?)
+                    Some(heap.handle(first)?)
                 } else {
                     None
                 },
                 image_skin,
                 warp_source,
-                text_listening: shape == shape::Shape::Text && args[1].tag() != ValueTag::Null,
-                radio_option: (shape == shape::Shape::Radio).then_some(args[0]),
+                text_listening,
+                radio_option: (shape == shape::Shape::Radio).then_some(first),
             },
         );
         Ok(value)
