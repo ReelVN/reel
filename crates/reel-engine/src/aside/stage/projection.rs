@@ -3,6 +3,31 @@ use super::*;
 mod index;
 pub(super) use index::Index;
 
+// Publish source identities with the decoded node, only after the whole batch succeeds.
+enum SourceUpdate {
+    None,
+    Radio(Value),
+    Text {
+        handle: HeapHandle,
+        listening: bool,
+    },
+    TextInput(HeapHandle),
+    Image {
+        asset: HeapHandle,
+        skin: Option<HeapHandle>,
+        warp: Option<warp::Stamp>,
+    },
+}
+
+struct Update {
+    id: NodeId,
+    kind: NodeKind,
+    props: NodeProps,
+    version: u64,
+    properties: property_values::PropertyState,
+    source: SourceUpdate,
+}
+
 impl StageBinding {
     pub(in crate::aside) fn sync_tree(
         &mut self,
@@ -77,14 +102,18 @@ impl StageBinding {
                             warp.as_ref().zip(binding.warp_source.as_deref()),
                         )?;
                         *warp = updated;
-                        queue_update((
+                        queue_update(Update {
                             id,
                             kind,
-                            node.props.clone(),
+                            props: node.props.clone(),
                             version,
-                            binding.properties,
-                            Some((asset, None, stamp)),
-                        ));
+                            properties: binding.properties,
+                            source: SourceUpdate::Image {
+                                asset,
+                                skin: None,
+                                warp: stamp,
+                            },
+                        });
                         continue;
                     }
                 } else {
@@ -104,126 +133,73 @@ impl StageBinding {
                     selected_skin = Some(selection);
                 }
             }
-            let mut projected_image = None;
-            let (mut kind, offset) = match &node.kind {
-                NodeKind::Stack => (NodeKind::Stack, binding.shape.prefix()),
-                _ if binding.shape == shape::Shape::TabBar => (
-                    super::super::pages::tab_kind(heap, fields, read_limit)?,
-                    super::super::pages::TabField::PROPERTIES.len(),
-                ),
-                NodeKind::Row(_) | NodeKind::Column(_) => (
-                    flow::flow_kind(heap, fields, matches!(node.kind, NodeKind::Row(_)))?,
-                    flow::FlowField::PROPERTIES.len(),
-                ),
-                NodeKind::Grid(_) => (
-                    flow::grid_kind(heap, fields)?,
-                    flow::GridField::PROPERTIES.len(),
-                ),
-                NodeKind::VirtualList(_) => (
-                    NodeKind::VirtualList(super::super::lists::virtualized::project(heap, value)?),
-                    0,
-                ),
+            let mut source_update = SourceUpdate::None;
+            let mut kind = match &node.kind {
+                NodeKind::Stack => NodeKind::Stack,
+                NodeKind::VirtualList(_) => {
+                    NodeKind::VirtualList(super::super::lists::virtualized::project(heap, value)?)
+                }
                 NodeKind::Input { bindings, .. } => {
                     let state = binding.input.as_mut().unwrap();
                     let bindings = input::replace(heap, value, fields, bindings, state)?;
-                    (
-                        input::kind(heap, fields, bindings)?,
-                        input::InputField::PROPERTIES.len(),
-                    )
+                    input::kind(heap, fields, bindings)?
                 }
-                NodeKind::Camera(_) => (
-                    camera::kind(heap, fields)?,
-                    camera::CameraField::PROPERTIES.len(),
-                ),
-                NodeKind::CameraPlane { .. } => (
-                    camera::plane_kind(heap, fields)?,
-                    camera::PlaneField::PROPERTIES.len(),
-                ),
-                NodeKind::Scroll { .. } => (
-                    scroll::kind(heap, fields)?,
-                    scroll::ScrollField::PROPERTIES.len(),
-                ),
-                NodeKind::ScrollBar(_) => (
-                    scrollbar::kind(heap, fields)?,
-                    scrollbar::ScrollBarField::PROPERTIES.len(),
-                ),
-                NodeKind::Popup(view) => (
-                    popup::kind(heap, fields, view.hint)?,
-                    binding.shape.prefix(),
-                ),
-                NodeKind::Slider { .. } => (
-                    controls::slider_kind(heap, fields)?,
-                    controls::SliderField::PROPERTIES.len(),
-                ),
-                NodeKind::ProgressBar { .. } => (
-                    controls::progress_kind(heap, fields)?,
-                    controls::ProgressField::PROPERTIES.len(),
-                ),
-                NodeKind::Toggle { appearance, .. } => (
-                    controls::toggle_kind(heap, fields, read_limit, *appearance)?,
-                    controls::ToggleField::PROPERTIES.len(),
-                ),
+                NodeKind::Popup(view) => popup::kind(heap, fields, view.hint)?,
                 NodeKind::Radio { revision, .. } => {
                     let option = heap
                         .table_entry(fields, controls::RadioField::Option.index() as u32)?
                         .1;
+                    source_update = SourceUpdate::Radio(option);
                     let changed = !binding
                         .radio_option
                         .is_some_and(|old| old.same_bits(option));
-                    (
-                        controls::radio_kind(
-                            heap,
-                            fields,
-                            revision.wrapping_add(u64::from(changed)),
-                            read_limit,
-                        )?,
-                        controls::RadioField::PROPERTIES.len(),
-                    )
-                }
-                NodeKind::Button { .. } => (
-                    button_kind(
+                    controls::radio_kind(
                         heap,
-                        heap.table_entry(fields, 0)?.1,
-                        heap.table_entry(fields, 1)?.1,
-                        heap.table_entry(fields, 2)?.1,
-                        heap.table_entry(fields, 3)?.1,
+                        fields,
+                        revision.wrapping_add(u64::from(changed)),
                         read_limit,
-                    )?,
-                    appearance::ButtonField::PROPERTIES.len(),
-                ),
+                    )?
+                }
                 NodeKind::Text(text) => {
-                    let source = heap.table_entry(fields, 0)?.1;
-                    let unchanged = binding.text_source == Some(heap.handle(source)?);
-                    (
-                        NodeKind::Text(if unchanged {
-                            text.clone()
-                        } else {
-                            super::super::rich_text::read_or_reuse(heap, source, text, read_limit)?
-                        }),
-                        2,
-                    )
+                    let table = heap.table_read(fields)?;
+                    let raw = table.value(0)?;
+                    let handle = heap.handle(raw)?;
+                    source_update = SourceUpdate::Text {
+                        handle,
+                        listening: table.value(1)?.tag() != ValueTag::Null,
+                    };
+                    NodeKind::Text(if binding.text_source == Some(handle) {
+                        text.clone()
+                    } else {
+                        super::super::rich_text::read_or_reuse(heap, raw, text, read_limit)?
+                    })
                 }
                 NodeKind::TextInput {
-                    value,
+                    value: previous,
                     multiline,
                     options,
                 } => {
-                    let source = heap.table_entry(fields, 0)?.1;
-                    let projected = if binding.text_source == Some(heap.handle(source)?)
+                    let raw = heap.table_entry(fields, 0)?.1;
+                    let handle = heap.handle(raw)?;
+                    source_update = SourceUpdate::TextInput(handle);
+                    let unchanged = binding.text_source == Some(handle);
+                    let projected = if unchanged
                         || binding.text_source.is_none()
-                            && text_input::matches_text(heap, source, value)?
+                            && text_input::matches_text(heap, raw, previous)?
                     {
-                        value.clone()
+                        previous.clone()
                     } else {
-                        Arc::from(read_text(heap, source, read_limit)?)
+                        Arc::from(read_text(heap, raw, read_limit)?)
                     };
-                    if binding.text_history.as_ref().is_some_and(|h| {
-                        h.state == text_input::HistoryState::Invalidated
-                            || Some(h.expected) != heap.handle(source).ok()
-                    }) || binding.text_source != Some(heap.handle(source)?)
-                        && binding.text_history.is_none()
-                    {
-                        let host = heap.import_handle(binding.handle)?;
+                    let reset = match &binding.text_history {
+                        Some(history) => {
+                            history.state == text_input::HistoryState::Invalidated
+                                || history.expected != handle
+                        }
+                        None => !unchanged,
+                    };
+                    if reset {
+                        let host = value;
                         let text = &projected;
                         let mut selected = text_input::selection(heap, host)?;
                         let boundary = |mut offset: usize| {
@@ -248,22 +224,19 @@ impl StageBinding {
                     {
                         binding.text_history = None;
                     }
-                    (
-                        NodeKind::TextInput {
-                            multiline: *multiline,
-                            options: text_input::options(heap, fields, Some(options), read_limit)?,
-                            value: projected,
-                        },
-                        text_input::TextInputField::PROPERTIES.len(),
-                    )
+                    let mut kind = NodeKind::TextInput {
+                        multiline: *multiline,
+                        options: text_input::options(heap, fields, Some(options), read_limit)?,
+                        value: projected,
+                    };
+                    text_input::project(heap, value, &mut kind)?;
+                    text_input::project_queue(binding.text_history.as_deref(), &mut kind);
+                    kind
                 }
                 NodeKind::Particles(batch) => {
                     let mut batch = batch.clone();
                     batch.size_scale = nonnegative(heap.table_entry(fields, 2)?.1)?;
-                    (
-                        NodeKind::Particles(batch),
-                        super::super::particles::PREFIX.len(),
-                    )
+                    NodeKind::Particles(batch)
                 }
                 NodeKind::Image {
                     source,
@@ -318,29 +291,36 @@ impl StageBinding {
                         slice.is_none() && repeat == [false; 2] && corners.is_none(),
                         warp.as_ref().zip(binding.warp_source.as_deref()),
                     )?;
-                    projected_image = Some((asset_handle, skin_handle, warp_source));
-                    (
-                        NodeKind::Image {
-                            source: selected_source,
-                            fit: read_fit(heap, table.value(1)?)?,
-                            slice,
-                            slice_scale: nonnegative(table.value(3)?)?,
-                            repeat,
-                            tile_scale: positive(table.value(5)?)?,
-                            corner_colors: read_corner_colors(heap, table.value(6)?)?,
-                            corners,
-                            warp,
-                            slice_center: boolean(table.value(7)?)?,
-                            adjustment: read_image_adjustment(heap, fields)?,
-                            source_rect: read_source_rect(heap, rect)?,
-                            alpha_layout: read_alpha_layout(heap, table.value(12)?)?,
-                            sampling: read_sampling(heap, table.value(13)?)?,
-                            origin: origin.clone(),
-                        },
-                        registry::IMAGE_PREFIX.len(),
-                    )
+                    source_update = SourceUpdate::Image {
+                        asset: asset_handle,
+                        skin: skin_handle,
+                        warp: warp_source,
+                    };
+                    NodeKind::Image {
+                        source: selected_source,
+                        fit: read_fit(heap, table.value(1)?)?,
+                        slice,
+                        slice_scale: nonnegative(table.value(3)?)?,
+                        repeat,
+                        tile_scale: positive(table.value(5)?)?,
+                        corner_colors: read_corner_colors(heap, table.value(6)?)?,
+                        corners,
+                        warp,
+                        slice_center: boolean(table.value(7)?)?,
+                        adjustment: read_image_adjustment(heap, fields)?,
+                        source_rect: read_source_rect(heap, rect)?,
+                        alpha_layout: read_alpha_layout(heap, table.value(12)?)?,
+                        sampling: read_sampling(heap, table.value(13)?)?,
+                        origin: origin.clone(),
+                    }
                 }
-                kind => (kind.clone(), 0),
+                // Stateless controls use the same decoder on construction and updates.
+                _ => {
+                    binding
+                        .shape
+                        .project(heap, fields, None, read_limit, &self.projection_pool)?
+                        .0
+                }
             };
             controls::project_group(heap, value, &mut kind)?;
             let selected = if binding.overrides.is_some() {
@@ -351,7 +331,7 @@ impl StageBinding {
             let (mut props, properties) = read_props(
                 heap,
                 fields,
-                offset,
+                binding.shape.prefix(),
                 selected,
                 read_limit,
                 property_values::PropertyContext {
@@ -374,39 +354,43 @@ impl StageBinding {
             } else {
                 version
             };
-            queue_update((id, kind, props, version, properties, projected_image));
+            queue_update(Update {
+                id,
+                kind,
+                props,
+                version,
+                properties,
+                source: source_update,
+            });
         }
-        for (id, kind, props, version, properties, projected_image) in
-            first_update.into_iter().chain(remaining_updates)
+        for Update {
+            id,
+            kind,
+            props,
+            version,
+            properties,
+            source,
+        } in first_update.into_iter().chain(remaining_updates)
         {
-            let mut kind = kind;
             let binding = self.handles.get_mut(&id).unwrap();
-            let host = heap.import_handle(binding.handle)?;
-            let fields = heap.host_fields(host)?;
-            text_input::project(heap, host, &mut kind)?;
-            text_input::project_queue(binding.text_history.as_deref(), &mut kind);
-            if matches!(kind, NodeKind::Radio { .. }) {
-                binding.radio_option = Some(
-                    heap.table_entry(fields, controls::RadioField::Option.index() as u32)?
-                        .1,
-                );
-            }
-            if let Some((asset, skin, warp_source)) = projected_image {
-                binding.text_source = Some(asset);
-                self.projection_index.invalid |=
-                    warp::pose(binding.warp_source.as_deref()) != warp::pose(warp_source.as_ref());
-                match (&mut binding.warp_source, warp_source) {
-                    (Some(old), Some(new)) => **old = new,
-                    (None, Some(new)) => binding.warp_source = Some(Box::new(new)),
-                    (_, None) => binding.warp_source = None,
+            match source {
+                SourceUpdate::None => {}
+                SourceUpdate::Radio(option) => binding.radio_option = Some(option),
+                SourceUpdate::Text { handle, listening } => {
+                    binding.text_source = Some(handle);
+                    binding.text_listening = listening;
                 }
-                self.projection_index.invalid |= binding.image_skin != skin;
-                binding.image_skin = skin;
-            } else if matches!(kind, NodeKind::Text(_) | NodeKind::TextInput { .. }) {
-                let source = heap.table_entry(fields, 0)?.1;
-                binding.text_source = Some(heap.handle(source)?);
-                if matches!(kind, NodeKind::Text(_)) {
-                    binding.text_listening = heap.table_entry(fields, 1)?.1.tag() != ValueTag::Null;
+                SourceUpdate::TextInput(handle) => binding.text_source = Some(handle),
+                SourceUpdate::Image { asset, skin, warp } => {
+                    binding.text_source = Some(asset);
+                    self.projection_index.invalid |= binding.image_skin != skin
+                        || warp::pose(binding.warp_source.as_deref()) != warp::pose(warp.as_ref());
+                    binding.image_skin = skin;
+                    match (&mut binding.warp_source, warp) {
+                        (Some(old), Some(new)) => **old = new,
+                        (None, Some(new)) => binding.warp_source = Some(Box::new(new)),
+                        (_, None) => binding.warp_source = None,
+                    }
                 }
             }
             self.scene.update(id, kind, props)?;
@@ -416,7 +400,7 @@ impl StageBinding {
             binding.fields_version = version;
             binding.projection_dirty = false;
             if let Some(cache) = &mut binding.overrides {
-                cache.accept(heap, host)?;
+                cache.accept(heap, heap.import_handle(binding.handle)?)?;
             }
         }
         Ok(())
