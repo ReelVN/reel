@@ -681,13 +681,10 @@ impl StageBinding {
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
-        let fields = heap.alloc_table()?;
-        for (index, (name, value)) in names(shape).zip(values).enumerate() {
-            let key = self.property_key(heap, name)?;
-            heap.table_store(fields, index as u32, key, value)?;
-        }
-        let children = heap.alloc_array(&[])?;
         let type_name = registry::node_type(schema::symbol(shape)).unwrap();
+        let fields =
+            self.node_fields(heap, registry::node_prefix(schema::symbol(shape)), &values)?;
+        let children = heap.alloc_array(&[])?;
         let (id, value) = self.allocate_node_shell(heap, fields, children, shape, type_name)?;
         let offset = (shape.prefix() + NodeProperty::PROPERTIES.len()) as u32;
         self.initialize_node_properties(heap, value, fields, shape, offset, true)?;

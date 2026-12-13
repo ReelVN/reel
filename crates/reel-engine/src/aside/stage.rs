@@ -462,6 +462,8 @@ pub(super) struct StageBinding {
     // Schema names are immutable and shared by live nodes. Weak handles let
     // unused schemas disappear with their last node and require no save roots.
     property_keys: super::observable::SchemaKeys,
+    field_entries: Vec<(Value, Value)>,
+    field_charge: aside_vm::HeapReservation,
     pub(super) editing_limits: reel_ui::widgets::TextInputEditingLimits,
 }
 struct NodeBinding {
@@ -576,12 +578,40 @@ impl StageBinding {
             page_stacks: Default::default(),
             root: None,
             property_keys: Default::default(),
+            field_entries: Vec::new(),
+            field_charge: heap.budget_usage().reserve(0)?,
             editing_limits: Default::default(),
         })
     }
 
     fn property_key(&mut self, heap: &mut Heap, name: &'static str) -> Result<Value, HeapError> {
         self.property_keys.key(heap, name)
+    }
+    fn node_fields(
+        &mut self,
+        heap: &mut Heap,
+        prefix: &[&'static str],
+        args: &[Value],
+    ) -> Result<Value, AdapterError> {
+        let count = args.len().min(prefix.len() + NodeProperty::NAMES.len());
+        if self.field_entries.capacity() < count {
+            let bytes = size_of::<(Value, Value)>();
+            let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
+            let mut entries = Vec::new();
+            entries
+                .try_reserve_exact(count)
+                .map_err(|_| AdapterError::Allocation)?;
+            charge.resize((entries.capacity() * bytes) as u64)?;
+            self.field_entries = entries;
+            self.field_charge = charge;
+        }
+        self.field_entries.clear();
+        for (&name, &argument) in prefix.iter().chain(NodeProperty::NAMES).zip(args) {
+            let key = self.property_key(heap, name)?;
+            self.field_entries.push((key, argument));
+        }
+        heap.alloc_ordered_table(&self.field_entries)
+            .map_err(Into::into)
     }
     pub(super) fn set_effect_products(
         &mut self,
@@ -780,25 +810,7 @@ impl StageBinding {
         let args = resolved.as_ref();
         let prefix = registry::node_prefix(symbol);
         let field_count = prefix.len() + NodeProperty::PROPERTIES.len();
-        let fields = {
-            let count = args.len().min(field_count);
-            let bytes = size_of::<(Value, Value)>();
-            let mut charge = heap.budget_usage().reserve((count * bytes) as u64)?;
-            let mut entries = Vec::new();
-            entries
-                .try_reserve_exact(count)
-                .map_err(|_| AdapterError::Allocation)?;
-            charge.resize((entries.capacity() * bytes) as u64)?;
-            let names = prefix.iter().copied().chain(
-                NodeProperty::PROPERTIES
-                    .iter()
-                    .map(|property| property.name),
-            );
-            for (name, &argument) in names.zip(args) {
-                entries.push((self.property_key(heap, name)?, argument));
-            }
-            heap.alloc_ordered_table(&entries)?
-        };
+        let fields = self.node_fields(heap, prefix, args)?;
         let shape = shape::Shape::from_symbol(symbol);
         let appearance_origin = origin.map(Arc::<str>::from);
         let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
