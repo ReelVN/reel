@@ -55,11 +55,11 @@ fn frame(scene: Scene, size: [u32; 2], pool: &BudgetPool) -> RenderFrame {
     while !build.step(step_budget()).unwrap().complete {}
     build.finish().unwrap()
 }
-fn counts(renderer: &Renderer, sets: usize) {
+pub(super) fn counts(renderer: &Renderer, sets: usize) {
     assert_eq!(renderer.pipelines.initialized_count(), sets);
     let coverage = renderer.pipelines.coverage_count();
     let bounded = renderer.pipelines.bounded_count();
-    let programs = 17 * sets + coverage + bounded + renderer.pipelines.optional_composite_count();
+    let programs = 18 * sets + coverage + bounded + renderer.pipelines.optional_composite_count();
     let shaders = 2 * sets + 2 * (bounded / 10);
     assert_eq!(
         renderer.pipelines.creations.snapshot(),
@@ -300,6 +300,7 @@ fn initialization_reuses_builtin_mask_without_holding_program_or_images() {
                 quality,
                 &first,
                 [0.; 5],
+                crate::gpu::mask::Pass::Transition,
                 &renderer.budgets.resources,
             )
             .unwrap();
@@ -314,6 +315,7 @@ fn initialization_reuses_builtin_mask_without_holding_program_or_images() {
                 quality,
                 &second,
                 [0.; 5],
+                crate::gpu::mask::Pass::Transition,
                 &renderer.budgets.resources,
             )
             .unwrap();
@@ -405,6 +407,7 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             quality,
             &program,
             [0.; 5],
+            crate::gpu::mask::Pass::Transition,
             &renderer.budgets.resources,
         )
         .unwrap();
@@ -417,10 +420,26 @@ fn zero_progress_transition_prepares_custom_mask_before_acceptance() {
             quality,
             &program,
             [0.; 5],
+            crate::gpu::mask::Pass::Transition,
             &renderer.budgets.resources,
         )
         .unwrap();
     assert!(Arc::ptr_eq(&first.pipeline, &second.pipeline));
+    let overlay = pipelines
+        .masks
+        .get(
+            &renderer.gpu,
+            quality,
+            &program,
+            [0.; 5],
+            crate::gpu::mask::Pass::SourceOver,
+            &renderer.budgets.resources,
+        )
+        .unwrap();
+    assert!(
+        !Arc::ptr_eq(&first.pipeline, &overlay.pipeline),
+        "an overlay cannot reuse the transition's replacement blend state"
+    );
     drop((zero, middle));
     drop(program);
     pipelines.masks.prune();
@@ -1445,6 +1464,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
                 quality,
                 &program,
                 [0.; 5],
+                crate::gpu::mask::Pass::SourceOver,
                 &renderer.budgets.resources,
             )
             .unwrap();
@@ -1496,6 +1516,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
             quality,
             &equivalent,
             [0.; 5],
+            crate::gpu::mask::Pass::SourceOver,
             &renderer.budgets.resources,
         )
         .unwrap();
@@ -1587,9 +1608,14 @@ fn mask_expression_math_edges_and_budget_admission() {
         },
     );
     assert!(matches!(
-        pipelines
-            .masks
-            .get(&renderer.gpu, quality, &program, [0.; 5], &empty),
+        pipelines.masks.get(
+            &renderer.gpu,
+            quality,
+            &program,
+            [0.; 5],
+            crate::gpu::mask::Pass::SourceOver,
+            &empty
+        ),
         Err(GpuError::Budget { .. })
     ));
     assert_eq!(empty.usage().bytes, 0);
@@ -1611,7 +1637,7 @@ fn mask_expression_math_edges_and_budget_admission() {
                 &renderer.gpu,
                 quality,
                 &program,
-                [0.; 5],
+                [0.; 5], crate::gpu::mask::Pass::SourceOver,
                 &renderer.budgets.resources
             ),
         Err(GpuError::Budget {

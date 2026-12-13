@@ -39,11 +39,6 @@ fn covered_source(v: Varying) -> vec4<f32> {
     }
     let m = textureSample(mask, linear_sampler, v.mask_uv);
     if params.mode == 3u { return mix(s, m, params.progress); }
-    if params.mode == 4u {
-        if params.progress <= 0.0 { return s; }
-        if params.progress >= 1.0 { return m; }
-        return mix(s, m, clamp(expression_coverage(v.pos.xy), 0.0, 1.0));
-    }
     var coverage = 1.0;
     if params.mode == 1u { coverage = clamp(select(m.a, m.r, params.mask_red != 0u), 0.0, 1.0); }
     if params.mode == 2u { coverage = clamp(dot(m.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0); }
@@ -107,6 +102,17 @@ fn mask_alpha(v: Varying) -> f32 {
 }
 @fragment fn alpha_mask(v: Varying) -> @location(0) vec4<f32> {
     return textureSample(source, linear_sampler, v.source_uv) * clamp(mask_alpha(v), 0.0, 1.0) * params.opacity;
+}
+
+@fragment fn transition(v: Varying) -> @location(0) vec4<f32> {
+    let old = textureSample(source, linear_sampler, v.source_uv);
+    let next = textureSample(mask, linear_sampler, v.mask_uv);
+    if params.mode == 4u {
+        if params.progress <= 0.0 { return old; }
+        if params.progress >= 1.0 { return next; }
+        return mix(old, next, clamp(expression_coverage(v.pos.xy), 0.0, 1.0));
+    }
+    return mix(old, next, params.progress);
 }
 
 @fragment fn fragment(v: Varying) -> @location(0) vec4<f32> {
