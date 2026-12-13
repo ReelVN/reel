@@ -4,11 +4,14 @@
 
 ## 未发布
 
-- Android 可直接读取 APK 或首次启动时选定的文件夹。大游戏导出时自动分离资源卷，也可将 `[android].delivery` 设为 `"apk"` 或 `"external"` 指定打包方式。升级后清理旧版解出的游戏数据，保留存档。
+## 0.4.17 — 2026-12-13
+
+- Android 可直接读取 APK 或首次启动时选定的文件夹，覆盖安装后清理旧版解出的游戏数据并保留存档。
+- Android 默认导出单个 APK，打包内容超过 2 GB 时自动分离出 `data/` 文件夹。将 `[android].delivery` 设为 `"external"` 可在更新脚本时复用原资源卷，设为 `"apk"` 则要求打成单个 APK。
+- 设置 `[android].delivery = "play"` 和 `BUNDLETOOL_JAR` 即可导出 Android App Bundle，资源通过 Play Asset Delivery 随应用安装。
 - 修复部分 Android 设备因着色器参数缓冲区上限较低或渲染表面继承窗口透明度设置而无法启动的问题。
 - 修复窗口在字体加载期间获得焦点时，游戏可能停在第一句对白的问题。
 - Android 发布版播放器移除本地符号并压缩重定位表，减小安装包体积。
-- 设置 `[android].delivery = "play"` 和 `BUNDLETOOL_JAR` 即可导出 Android App Bundle，资源通过 Play Asset Delivery 随应用安装。
 - 源码构建更新到 Rust 1.100.1、WGPU 31、`vita-native` 0.1.0 和 `wasm-bindgen-cli` 0.2.130。自行编译 Vita 播放器前请更新 nightly 工具链和 `rust-src`。
 
 ## 0.4.16 — 2026-12-13

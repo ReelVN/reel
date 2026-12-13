@@ -4,11 +4,14 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- Android reads game files directly from the APK or a folder selected on first launch. Large exports automatically separate resource volumes. Set `[android].delivery` to `"apk"` or `"external"` to choose a layout. Updating an existing installation reclaims extracted game files and preserves saves.
+## 0.4.17 — 2026-12-13
+
+- Android reads game files directly from the APK or a folder selected on first launch. Updating an existing installation removes previously extracted game files and preserves saves.
+- Android exports use a single APK by default and split out a `data/` folder when the payload exceeds 2 GB. Set `[android].delivery` to `"external"` to reuse the same resource volumes across script updates, or `"apk"` to require one APK.
+- Export an Android App Bundle with install-time Play Asset Delivery packs using `[android].delivery = "play"` and `BUNDLETOOL_JAR`.
 - Fix startup on Android GPUs with smaller uniform buffers and surfaces that inherit the window's alpha mode.
 - Fix a stall on the opening line when the window gains focus while fonts are loading.
 - Shrink the Android release player by removing local symbols and packing relocations.
-- Export an Android App Bundle with install-time Play Asset Delivery packs using `[android].delivery = "play"` and `BUNDLETOOL_JAR`.
 - Source builds now use Rust 1.100.1, WGPU 31, `vita-native` 0.1.0 and `wasm-bindgen-cli` 0.2.130. Update your nightly toolchain and `rust-src` before building for Vita.
 
 ## 0.4.16 — 2026-12-13
