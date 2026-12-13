@@ -449,12 +449,19 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                         }
                         if options.runtime.is_some()
                             && options.resource_target.as_str() == "android"
-                            && output.join("data").is_dir()
                         {
-                            writeln!(
-                                io::stdout().lock(),
-                                "Distribute the signed APK with the data folder. Select that folder on first launch."
-                            )?;
+                            let bundle = reel_cli::distribution::ANDROID_BUNDLE;
+                            if output.join(bundle).is_file() {
+                                writeln!(
+                                    io::stdout().lock(),
+                                    "Sign {bundle} with jarsigner before uploading it to Google Play."
+                                )?;
+                            } else if output.join("data").is_dir() {
+                                writeln!(
+                                    io::stdout().lock(),
+                                    "Distribute the signed APK with the data folder. Select that folder on first launch."
+                                )?;
+                            }
                         }
                     }
                     Ok(0)

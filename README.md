@@ -51,7 +51,7 @@ version_code = 1
 delivery = "auto"
 ```
 
-Run `reel export --release -t android` to produce `dist/android/release/game-unsigned.apk`. The tool bundle includes the ARM64 player. Sign the APK before installing. If the export includes a `data/` folder, ship it alongside the APK. Players select the folder on first launch. Both layouts read game files in place. See [Android setup and signing](crates/reel-android/README.md) and [Web deployment](crates/reel-web/README.md).
+Run `reel export --release -t android` to produce `dist/android/release/game-unsigned.apk`. The tool bundle includes the ARM64 player. Sign the APK before installing. If the export includes a `data/` folder, ship it alongside the APK. Players select the folder on first launch. For Google Play, set `delivery = "play"` under `[android]` and point `BUNDLETOOL_JAR` to the bundletool JAR. This produces an Android App Bundle with install-time asset packs. All layouts read files in place. See [Android setup and signing](crates/reel-android/README.md) and [Web deployment](crates/reel-web/README.md).
 
 ## Build from source
 

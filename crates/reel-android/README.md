@@ -2,7 +2,7 @@
 
 The desktop Reel tool bundle includes an ARM64 NativeActivity player for Android 9 (API 28) and later. It runs the compiled game on WGPU, with touch input, native audio output and software video decoding. Test on the devices you plan to support.
 
-## Export and sign
+## Export for direct installation
 
 Install a JDK (tested with JDK 21), Android SDK Platform 36 and Android SDK Build Tools 35 or later. Set `ANDROID_HOME` to the SDK directory. Set `JAVA_HOME` to the JDK or put its `java`, `javac` and `jar` tools on `PATH`. You only need the NDK when building a player from source.
 
@@ -26,7 +26,7 @@ apksigner sign --ks /path/to/release.jks --out lasttrain.apk dist/android/releas
 apksigner verify --verbose lasttrain.apk
 ```
 
-Keep the signing key and signed APK outside the export directory. For an update, keep the same application ID and signing key and increase `version_code`. Install the signed APK directly. Reel does not generate Android App Bundles.
+Keep signing keys and signed artifacts outside the export directory. For an update, keep the same application ID and signing key and increase `version_code`. Install the signed APK directly.
 
 ## Choose a layout
 
@@ -37,6 +37,7 @@ The APK contains the native player, program (`game.asb`) and text (`game.rtp`). 
 | `"auto"` | One APK if the libraries and game files total at most 2,000,000,000 bytes. Larger games use external resources. |
 | `"apk"` | One APK. Export reports an error if its payload exceeds the same budget. |
 | `"external"` | An APK and a `data/` folder containing all `resources*.rpk` volumes. |
+| `"play"` | `game-unsigned.aab` with install-time asset packs. Requires [bundletool](https://developer.android.com/tools/bundletool). |
 
 The payload budget leaves room for ZIP metadata, alignment and signing. It applies to Reel's direct-install exports. Google Play has its own [compressed download limits](https://support.google.com/googleplay/android-developer/answer/9859372) and [asset delivery](https://developer.android.com/guide/playcore/asset-delivery).
 
@@ -45,6 +46,21 @@ For external delivery, distribute the signed APK and the entire `data/` folder. 
 Use `delivery = "external"` for a stable layout across updates. If only scripts or text change, distribute just the new signed APK. Replace changed RPK volumes with the game closed and keep the other volumes. Game saves remain private to the app.
 
 Use `resources/@android/` for device-specific assets. To inspect the ASB, RTP and RPK files without building an APK, run `reel export --release -t android --data-only --output dist/android/data`.
+
+## Export for Google Play
+
+Set `delivery = "play"` under `[android]`. Download the standalone [bundletool JAR](https://github.com/google/bundletool/releases) (tested with 1.18.3) and set `BUNDLETOOL_JAR` to its path. Run the same export command and [sign the bundle with your upload key](https://developer.android.com/build/building-cmdline#sign_bundle).
+
+```sh
+reel export --release -t android
+java -jar "$BUNDLETOOL_JAR" validate --bundle=dist/android/release/game-unsigned.aab
+jarsigner -keystore ../keys/mygame.jks -signedjar ../MyGame-1.0.aab dist/android/release/game-unsigned.aab mygame
+jarsigner -verify ../MyGame-1.0.aab
+```
+
+Upload the signed AAB to Play Console. To test locally, use [bundletool to generate and install a device's APK set](https://developer.android.com/tools/bundletool#generate_apks). Android installs the matching native library, program, text and all resource packs together. The player opens the installed splits directly. Players do not select a folder.
+
+Reel budgets stored bytes before signing, including all supplied ABIs. It allows 490 MB for the base, 1.49 GB per asset pack and 3.99 GB in total (decimal). These conservative budgets leave space for metadata under [Play's compressed download limits](https://support.google.com/googleplay/android-developer/answer/9859372). Reel caps the RPK volume target for this layout and groups smaller volumes into packs. A single resource must fit in one pack. For larger games, reduce the assets or use `"external"` for direct installs. Reel supports install-time packs only.
 
 ## Build the runtime
 

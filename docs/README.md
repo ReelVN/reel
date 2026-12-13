@@ -15,6 +15,6 @@ For engine changes, start with the contract that governs the behavior you plan t
 | [Reel package format](../crates/reel-package/FORMAT.md) | ASB sections, resource indices, and loading |
 | [Developer tools](../crates/reel-dev/README.md) | Repository checks, debugging, and performance capture |
 | [Web player](../crates/reel-web/README.md) | Exporting, previewing and embedding WebGPU games |
-| [Android player](../crates/reel-android/README.md) | Building the runtime, exporting APKs and signing |
+| [Android player](../crates/reel-android/README.md) | Building the runtime, exporting APKs or App Bundles and signing |
 
 Editor hover and signature help read the English `///` documentation beside Rust declarations. Contribution rules are in [AGENTS.md](../AGENTS.md).

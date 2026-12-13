@@ -15,6 +15,6 @@
 | [Reel 发行包格式](../crates/reel-package/FORMAT.md) | ASB 节、资源索引和加载（英文） |
 | [开发工具](../crates/reel-dev/README.md) | 仓库检查、调试和性能采集（英文） |
 | [Web 播放器](../crates/reel-web/README.md) | WebGPU 游戏导出、预览与网页嵌入（英文） |
-| [Android 播放器](../crates/reel-android/README.md) | Android 运行库构建、APK 导出与签名（英文） |
+| [Android 播放器](../crates/reel-android/README.md) | Android 运行库构建、APK 或 App Bundle 导出与签名（英文） |
 
 编辑器的悬停与参数提示读取 Rust 声明旁的英文 `///` 文档。开发约定见 [AGENTS.md](../AGENTS.md)（英文）。

@@ -51,7 +51,7 @@ version_code = 1
 delivery = "auto"
 ```
 
-运行 `reel export --release -t android`，得到 `dist/android/release/game-unsigned.apk`。工具包自带 ARM64 播放器，安装前需自行签名。如果导出目录里还有 `data/` 文件夹，请随 APK 一起分发。玩家首次启动时选择该文件夹。两种打包方式都直接读取游戏文件。详见 [Android 构建与签名](crates/reel-android/README.md)和 [Web 部署](crates/reel-web/README.md)。
+运行 `reel export --release -t android`，得到 `dist/android/release/game-unsigned.apk`。工具包自带 ARM64 播放器，安装前需自行签名。如果导出目录里还有 `data/` 文件夹，请随 APK 一起分发。玩家首次启动时选择该文件夹。要通过 Google Play 分发，请在 `[android]` 下设置 `delivery = "play"`，将 `BUNDLETOOL_JAR` 指向 bundletool 的 JAR 文件。导出得到 Android App Bundle，资源包随应用安装。所有方式都直接读取游戏文件。详见 [Android 构建与签名](crates/reel-android/README.md)和 [Web 部署](crates/reel-web/README.md)。
 
 ## 从源码构建
 

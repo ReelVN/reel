@@ -1,7 +1,7 @@
 //! Package a Vita application and publish its game data alongside it.
 use super::{
-    ExportOptions, Exported, MAIN_PACKAGE, Runtime, copy, export_directory, publish_directory,
-    read_section, relative_path, stage_export,
+    ExportOptions, Exported, MAIN_PACKAGE, Runtime, StageOptions, copy, export_directory,
+    publish_directory, read_section, relative_path, stage_export,
 };
 use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
 use serde::Deserialize;
@@ -167,10 +167,12 @@ pub fn export_vita(
         loaded,
         artifact,
         options,
-        None,
         &output,
         &staging.join(data),
-        metadata.script_memory_mib,
+        StageOptions {
+            vita_script_memory_mib: metadata.script_memory_mib,
+            ..Default::default()
+        },
     )?;
     result.bytes += runtime_bytes;
     publish_directory(staging, &output, &manifest, options.overwrite)?;

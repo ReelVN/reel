@@ -8,6 +8,7 @@
 - 修复部分 Android 设备因着色器参数缓冲区上限较低或渲染表面继承窗口透明度设置而无法启动的问题。
 - 修复窗口在字体加载期间获得焦点时，游戏可能停在第一句对白的问题。
 - Android 发布版播放器移除本地符号并压缩重定位表，减小安装包体积。
+- 设置 `[android].delivery = "play"` 和 `BUNDLETOOL_JAR` 即可导出 Android App Bundle，资源通过 Play Asset Delivery 随应用安装。
 
 ## 0.4.16 — 2026-12-13
 

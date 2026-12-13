@@ -8,6 +8,7 @@ English · [简体中文](CHANGELOG.zh.md)
 - Fix startup on Android GPUs with smaller uniform buffers and surfaces that inherit the window's alpha mode.
 - Fix a stall on the opening line when the window gains focus while fonts are loading.
 - Shrink the Android release player by removing local symbols and packing relocations.
+- Export an Android App Bundle with install-time Play Asset Delivery packs using `[android].delivery = "play"` and `BUNDLETOOL_JAR`.
 
 ## 0.4.16 — 2026-12-13
 

@@ -329,6 +329,8 @@ fn export_directory(
 }
 
 const ANDROID_APK: &str = "game-unsigned.apk";
+/// Unsigned Play bundle produced by the Android exporter.
+pub const ANDROID_BUNDLE: &str = "game-unsigned.aab";
 
 /// Identify an ordered list of flat package files independently of their installation path.
 fn package_revision(paths: &[PathBuf]) -> io::Result<String> {
@@ -399,13 +401,16 @@ pub fn export(
         loaded,
         artifact,
         options,
-        options
-            .runtime
-            .as_ref()
-            .map(|runtime| (runtime, runtime_dir.as_path())),
         &output,
         &staging.join(data),
-        vita_script_memory_mib,
+        StageOptions {
+            runtime: options
+                .runtime
+                .as_ref()
+                .map(|runtime| (runtime, runtime_dir.as_path())),
+            vita_script_memory_mib,
+            ..Default::default()
+        },
     )?;
     if let Some(release) = release {
         release.write(staging, icon, &mut result)?;
@@ -436,17 +441,33 @@ fn export_application(
         let config = read_section::<android::Config>(project, "android")?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "distribution.toml [android] is required for an APK export",
+                "distribution.toml [android] is required for an Android application export",
             )
         })?;
-        let data = candidate.path().join("game");
-        let mut result = stage_export(loaded, artifact, options, None, &output, &data, None)?;
         fs::create_dir(&staging)?;
-        result.bytes = android::package(&config, &runtime, &data, &staging)?;
-        result
+        android::package(&config, &runtime, &staging, |data, volume_cap| {
+            stage_export(
+                loaded,
+                artifact,
+                options,
+                &output,
+                data,
+                StageOptions {
+                    volume_cap,
+                    ..Default::default()
+                },
+            )
+        })?
     } else {
         let config = read_section::<web::Config>(project, "web")?.unwrap_or_default();
-        let mut result = stage_export(loaded, artifact, options, None, &output, &staging, None)?;
+        let mut result = stage_export(
+            loaded,
+            artifact,
+            options,
+            &output,
+            &staging,
+            StageOptions::default(),
+        )?;
         web::package(&config, &runtime, &staging, &mut result)?;
         result
     };
@@ -454,15 +475,26 @@ fn export_application(
     Ok((options.output.clone(), result))
 }
 
+#[derive(Default)]
+struct StageOptions<'a> {
+    runtime: Option<(&'a Runtime, &'a Path)>,
+    vita_script_memory_mib: Option<NonZeroU32>,
+    volume_cap: Option<u64>,
+}
+
 fn stage_export(
     loaded: &Loaded,
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
-    runtime: Option<(&Runtime, &Path)>,
     output: &Path,
     staging: &Path,
-    vita_script_memory_mib: Option<NonZeroU32>,
+    stage: StageOptions<'_>,
 ) -> io::Result<Exported> {
+    let StageOptions {
+        runtime,
+        vita_script_memory_mib,
+        volume_cap,
+    } = stage;
     let target = &options.resource_target;
     let mut runtime_files = BTreeMap::new();
     if artifact.profile == BuildProfile::Release
@@ -570,7 +602,7 @@ fn stage_export(
             let (volumes, bytes) = resource_volumes(
                 &resources,
                 staging,
-                options.pack_bytes.get(),
+                options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
                 target.as_str() == "web",
             )?;
             manifest.resources = volumes;
