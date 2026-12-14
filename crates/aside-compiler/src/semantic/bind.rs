@@ -1054,7 +1054,7 @@ impl Binder<'_> {
         let mut result = NULL;
         let tail = match self.out.hir.node(n).form {
             Form::Block { tail } => tail,
-            _ => None,
+            _ => self.out.hir.expression_tail(n),
         };
         let refinement_mark = self.refinement_undo.len();
         for &child in &children {
@@ -1070,13 +1070,7 @@ impl Binder<'_> {
                 self.refine_after_if(child);
             }
         }
-        if let Some(&last) = children.last()
-            && (!matches!(
-                self.kind(last),
-                HirKind::ExpressionStatement | HirKind::Block
-            ) || (self.kind(last) == HirKind::ExpressionStatement
-                && self.token(last, K::Semi).is_some()))
-        {
+        if tail.is_none() {
             result = NULL;
         }
         self.restore_refinements(refinement_mark);

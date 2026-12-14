@@ -46,21 +46,11 @@ impl Binder<'_> {
                 aliases[symbol.0 as usize] = Some(value);
             }
         }
-        let module_tail = (self.options.context != AnalysisContext::Module)
-            .then(|| self.out.hir.children(NodeId(0)).last())
-            .flatten()
-            .filter(|&node| {
-                matches!(
-                    self.out.hir.node(node).form,
-                    Form::Statement {
-                        terminated: false,
-                        ..
-                    }
-                ) || matches!(
-                    self.kind(node),
-                    HirKind::Block | HirKind::If | HirKind::Match
-                )
-            });
+        let module_tail = if self.options.context == AnalysisContext::Module {
+            None
+        } else {
+            self.out.hir.expression_tail(NodeId(0))
+        };
         let mut contexts = vec![ResultContext::DISCARD; self.out.hir.nodes.len()];
         for i in 0..contexts.len() {
             let node = NodeId(i as u32);

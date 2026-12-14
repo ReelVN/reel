@@ -61,15 +61,7 @@ fn form(hir: &Hir, n: NodeId) -> Option<Form> {
             payload: pattern(),
         },
         H::Block => Form::Block {
-            tail: children.last().copied().filter(|&c| {
-                matches!(
-                    hir.node(c).form,
-                    Form::Statement {
-                        terminated: false,
-                        ..
-                    }
-                ) || matches!(hir.node(c).kind, H::If | H::Match)
-            }),
+            tail: hir.expression_tail(n),
         },
         H::Let => Form::Binding {
             pattern: pattern()?,

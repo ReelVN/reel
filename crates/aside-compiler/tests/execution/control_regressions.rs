@@ -116,3 +116,20 @@ fn nested_loop_closures_keep_fresh_captures_and_shadowed_parameters() {
         42,
     );
 }
+
+#[test]
+fn nested_block_returns_its_last_value_unless_terminated() {
+    assert_source_result(
+        r#"fn answer() -> int {
+            { let n = 41; { let value = n + 1; value } }
+        }
+        fn discarded() {
+            { let n = 7; n };
+        }
+        fn main() {
+            if discarded() != null { throw "terminated block returned a value"; }
+            answer()
+        }"#,
+        42,
+    );
+}
