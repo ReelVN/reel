@@ -5,6 +5,7 @@
 mod code_residency;
 mod codec;
 mod compact;
+mod compression;
 mod descriptors;
 mod encoded;
 pub mod fixtures;

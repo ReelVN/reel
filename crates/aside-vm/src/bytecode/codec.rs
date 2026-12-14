@@ -1,6 +1,8 @@
 //! Explicit little-endian wire codec. The first pass materializes no payloads.
 mod package_reader;
-use super::code_residency::{CodeBlock, CodeScan, CodeStore, CodeStoreBuilder, PAGE_WORDS};
+use super::code_residency::{
+    CodeBlock, CodeLayout, CodeScan, CodeStore, CodeStoreBuilder, PAGE_WORDS,
+};
 use super::*;
 pub use package_reader::decode;
 pub(super) use package_reader::decode_with_source_extent;
@@ -450,7 +452,6 @@ macro_rules! tuple_enum {
 unit_enum!(BuiltinType {0=>Any,1=>Null,2=>Bool,3=>Int,4=>Float,5=>String,6=>Bytes,7=>Array,8=>Table,9=>Tuple,10=>Class,11=>Instance,12=>Closure,13=>Generator,14=>Thread,15=>Future,16=>WeakRef,17=>PropertyRef});
 
 mod records;
-pub(super) use records::SOURCE_COMPRESSION_SCRATCH;
 #[cfg(test)]
 use records::compressed_source;
 fn get_source_map(r: &mut Reader<'_>, expected: u32) -> Result<CompactSourceMap, Error> {
@@ -498,14 +499,7 @@ fn put_function(
     code.captures.put(w)?;
     code.bindings.put(w)?;
     put_descriptors(&code.descriptors, w)?;
-    let words = if code.code.runtime_words().is_some() {
-        code.code.end_pc()
-    } else {
-        code.code.iter().try_fold(0usize, |n, i| {
-            n.checked_add(1 + CompactCode::shape(&i?)?.3)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))
-        })?
-    };
+    let words = CodeLayout::word_count(&code.code)?;
     w.capacity(0, code.code.capacity_bytes())?;
     let start = w.function_word;
     start.put(w)?;
@@ -533,15 +527,12 @@ fn put_function(
         {
             return Err(Error::new(ErrorKind::Limit, "encoding PC map"));
         }
-        let mut pcs = Vec::with_capacity(raw.len() + 1);
-        let mut pc = 0;
-        for i in raw {
-            pcs.push(pc);
-            pc += 1 + CompactCode::shape(i)?.3 as u32;
-        }
-        pcs.push(pc);
+        let mut pcs = Vec::new();
+        CompactCode::ordinal_pcs(raw, &mut pcs)?;
         let unverified = w.unverified_fixture();
-        put_pc_metadata(code, w, |target| encode_pc(&pcs, target, unverified))?;
+        put_pc_metadata(code, w, |target| {
+            super::compact::encode_pc(&pcs, target, unverified)
+        })?;
     }
     Ok(())
 }
@@ -596,21 +587,6 @@ fn get_descriptors(r: &mut Reader<'_>, expected: u32) -> Result<SharedDescriptor
         }
     }
     Ok(out)
-}
-fn encode_pc(pcs: &[u32], target: Pc, unverified: bool) -> Result<Pc, Error> {
-    if let Some(&pc) = pcs.get(target.index()) {
-        return Ok(Pc(pc));
-    }
-    #[cfg(test)]
-    if unverified {
-        return Ok(Pc(pcs
-            .last()
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(target.0)));
-    }
-    let _ = unverified;
-    Err(Error::new(ErrorKind::Index, "encoding PC"))
 }
 fn put_pc_metadata(
     code: &FunctionDef<impl InstructionSequence, impl SourceMapSequence, impl DescriptorSequence>,
@@ -784,99 +760,27 @@ fn prepare_code_store(
     {
         return Ok(store.clone());
     }
-    let mut builder = CodeStoreBuilder::new();
-    let mut words = 0usize;
-    let mut temporary = 0usize;
-    for f in &package.functions {
-        let count = f.code.iter().try_fold(0usize, |n, i| {
-            n.checked_add(1 + CompactCode::shape(&i?)?.3)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))
-        })?;
-        words = words
-            .checked_add(count)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))?;
-        temporary = temporary.max(
-            count
-                .checked_mul(4)
-                .and_then(|n| n.checked_add((f.code.len() + 1) * 4))
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "code mapping capacity"))?,
-        );
-    }
-    let packed_bound = words
-        .checked_mul(4)
-        .and_then(|n| n.checked_add(words / 250 + words.div_ceil(PAGE_WORDS) * 128))
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "code packing capacity"))?;
-    let bound = CodeStore::planned_capacity_bytes(
-        u32::try_from(words).map_err(|_| Error::new(ErrorKind::Limit, "code words"))?,
-        packed_bound,
-        words.div_ceil(PAGE_WORDS),
-    )?;
+    let layout = CodeLayout::measure(package.functions.iter().map(|f| &f.code))?;
     if owned
-        .checked_add(bound)
-        .and_then(|n| n.checked_add(builder.capacity_bytes()))
-        .and_then(|n| n.checked_add(temporary))
+        .checked_add(layout.capacity_bytes()?)
         .is_none_or(|n| n > limits.max_allocation_bytes)
     {
         return Err(Error::new(ErrorKind::Limit, "code packing capacity"));
     }
-    if words as u64 * 4 > limits.max_work {
+    if u64::from(layout.words) * 4 > limits.max_work {
         return Err(Error::new(ErrorKind::Limit, "code packing work"));
     }
+    let mut builder = CodeStoreBuilder::new(layout)?;
+    #[cfg(not(test))]
+    let unverified = false;
     for f in &package.functions {
         if let Some(words) = f.code.runtime_words() {
             builder.append(words)?;
         } else {
-            let raw = f.code.editable().expect("editable code");
-            #[cfg(test)]
-            if unverified {
-                append_fixture_words(&mut builder, raw)?;
-                continue;
-            }
-            let (code, _) = CompactCode::from_ordinal(raw)?;
-            builder.append(code.words())?;
+            builder.append_ordinal(f.code.editable().expect("editable code"), unverified)?;
         }
     }
     builder.finish()
-}
-#[cfg(test)]
-fn append_fixture_words(builder: &mut CodeStoreBuilder, raw: &[Instruction]) -> Result<(), Error> {
-    let mut pcs = Vec::with_capacity(raw.len() + 1);
-    let mut pc = 0;
-    for i in raw {
-        pcs.push(pc);
-        pc += 1 + CompactCode::shape(i)?.3 as u32;
-    }
-    pcs.push(pc);
-    for &original in raw {
-        let mut i = original;
-        for (kind, value) in instruction_spec(i.opcode)
-            .expect("fixture opcode")
-            .operands
-            .iter()
-            .zip(&mut i.operands)
-        {
-            if *kind == OperandKind::Pc {
-                *value = pcs
-                    .get(*value as usize)
-                    .copied()
-                    .unwrap_or_else(|| pc.saturating_add(*value));
-            }
-        }
-        let (head, wide, packed, tail) = CompactCode::shape(&i)?;
-        let mut words = vec![head];
-        if wide {
-            words.push(i.operands[0]);
-        }
-        if packed {
-            words.push(i.operands[1] | i.operands[2] << 16);
-        } else if tail - usize::from(wide) == 2 {
-            words.extend_from_slice(&i.operands[1..]);
-        } else if tail - usize::from(wide) == 1 {
-            words.push(i.operands[1]);
-        }
-        builder.append(words.into_iter().map(Ok))?;
-    }
-    Ok(())
 }
 fn put_code_store(
     package: &BytecodePackage<
@@ -909,23 +813,14 @@ fn put_code_store(
     } else {
         // Editable IR is measured before verification. Use a conservative wire
         // bound without compressing or allocating a second copy of its code.
-        let words = package.functions.iter().try_fold(0usize, |n, f| {
-            f.code.iter().try_fold(n, |n, i| {
-                n.checked_add(1 + CompactCode::shape(&i?)?.3)
-                    .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))
-            })
-        })?;
-        let blocks = words.div_ceil(PAGE_WORDS);
-        (words as u32).put(w)?;
-        (blocks as u32).put(w)?;
-        for _ in 0..blocks {
+        let layout = CodeLayout::measure(package.functions.iter().map(|f| &f.code))?;
+        layout.words.put(w)?;
+        (layout.blocks as u32).put(w)?;
+        for _ in 0..layout.blocks {
             0u32.put(w)?;
             0u32.put(w)?;
         }
-        let upper = words
-            .checked_mul(4)
-            .and_then(|n| n.checked_add(blocks * 128 + words / 250))
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "compressed code bound"))?;
+        let upper = layout.packed_bound;
         (upper as u32).put(w)?;
         // Measuring has neither an output vector nor a digest.
         debug_assert!(w.bytes.is_none() && w.digest.is_none());

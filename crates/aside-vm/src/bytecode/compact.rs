@@ -1,5 +1,5 @@
 use super::code_residency::{CodeStore, CodeWindow};
-use super::{Error, ErrorKind, Instruction, InstructionSpec, OperandKind, instruction_spec};
+use super::{Error, ErrorKind, Instruction, InstructionSpec, OperandKind, Pc, instruction_spec};
 use std::sync::Arc;
 
 /// PCs address entries in editable vectors and words in runtime code.
@@ -69,25 +69,32 @@ impl InstructionSequence for Vec<Instruction> {
         self.capacity() * size_of::<Instruction>()
     }
 }
+pub(super) fn encode_pc(pcs: &[u32], target: Pc, unverified: bool) -> Result<Pc, Error> {
+    if let Some(&pc) = pcs.get(target.index()) {
+        return Ok(Pc(pc));
+    }
+    #[cfg(test)]
+    if unverified {
+        return Ok(Pc(pcs
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(target.0)));
+    }
+    let _ = unverified;
+    Err(Error::new(ErrorKind::Index, "encoding PC"))
+}
+
 const FIRST_WIDE: u32 = (1 << 21) - 1;
 const PACKED_BC: u32 = 1 << 10;
 
-/// Runtime instructions addressed by word PC. Verified functions reference one
-/// program-shared compressed store and its boundary bitmap. Conversion can hold
-/// temporary owned words before publishing the common store.
-#[derive(Clone, Debug)]
-enum CodeData {
-    Owned(Box<[u32]>),
-    Shared {
-        store: Arc<CodeStore>,
-        start: u32,
-        count: u32,
-    },
-}
-#[derive(Clone, Debug)]
+/// A function range in the program's shared compressed words and boundary bitmap.
+#[derive(Clone, Debug, Default)]
 pub struct CompactCode {
-    data: CodeData,
+    store: Option<Arc<CodeStore>>,
+    start: u32,
     words: u32,
+    count: u32,
 }
 
 /// Inspect executable instructions already in memory. Successive reads share
@@ -109,14 +116,6 @@ impl ResidentCodeReader {
             return Ok(None);
         }
         code.fetch_budgeted(pc, &mut self.window, &mut |_, _| false)
-    }
-}
-impl Default for CompactCode {
-    fn default() -> Self {
-        Self {
-            data: CodeData::Owned(Box::new([])),
-            words: 0,
-        }
     }
 }
 impl PartialEq for CompactCode {
@@ -145,32 +144,24 @@ impl CompactCode {
             ));
         }
         Ok(Self {
-            data: CodeData::Shared {
-                store,
-                start,
-                count,
-            },
+            store: Some(store),
+            start,
             words,
+            count,
         })
     }
     pub(crate) fn store(&self) -> Option<&Arc<CodeStore>> {
-        match &self.data {
-            CodeData::Shared { store, .. } => Some(store),
-            CodeData::Owned(_) => None,
-        }
+        self.store.as_ref()
     }
     pub(crate) fn start(&self) -> u32 {
-        match &self.data {
-            CodeData::Shared { start, .. } => *start,
-            CodeData::Owned(_) => 0,
-        }
+        self.start
     }
     pub(crate) fn shape(i: &Instruction) -> Result<(u32, bool, bool, usize), Error> {
         let spec = instruction_spec(i.opcode)
             .ok_or_else(|| Error::new(ErrorKind::Opcode, "compact opcode"))?;
         Ok(Self::shape_for(i, spec))
     }
-    fn shape_for(i: &Instruction, spec: &InstructionSpec) -> (u32, bool, bool, usize) {
+    pub(super) fn shape_for(i: &Instruction, spec: &InstructionSpec) -> (u32, bool, bool, usize) {
         let [a, b, c] = i.operands;
         let wide = a >= FIRST_WIDE || spec.operands[0] == OperandKind::Pc;
         let pc_pair = spec.operands[1..].contains(&OperandKind::Pc);
@@ -191,81 +182,34 @@ impl CompactCode {
             | (if wide { FIRST_WIDE } else { a }) << 11;
         (head, wide, packed, tail)
     }
-    fn allocation_words(words: usize) -> usize {
-        if words == 0 {
-            0
-        } else {
-            words + 1 + words.div_ceil(32)
-        }
-    }
-    pub(crate) fn planned_bytes(code: &[Instruction]) -> Result<usize, Error> {
-        let words = code.iter().try_fold(0usize, |sum, i| {
-            sum.checked_add(1 + Self::shape(i)?.3)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "compact word count"))
-        })?;
-        Self::allocation_words(words)
-            .checked_mul(4)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "compact allocation"))
-    }
-    /// Fix PC operand widths before mapping so rewritten targets cannot change layout.
-    pub(crate) fn from_ordinal(code: &[Instruction]) -> Result<(Self, Vec<u32>), Error> {
-        let mut pcs = Vec::new();
+    /// PC operands always take their full width. Rebasing a jump cannot change
+    /// the size of its instruction or the position of a later target.
+    pub(super) fn ordinal_pcs(code: &[Instruction], pcs: &mut Vec<u32>) -> Result<(), Error> {
+        pcs.clear();
         pcs.try_reserve_exact(code.len() + 1)
             .map_err(|_| Error::new(ErrorKind::Allocation, "PC mapping"))?;
-        let mut words = 0usize;
-        for i in code {
-            pcs.push(u32::try_from(words).map_err(|_| Error::new(ErrorKind::Limit, "word PC"))?);
-            words += 1 + Self::shape(i)?.3;
+        let mut words = 0u32;
+        for instruction in code {
+            pcs.push(words);
+            words = words
+                .checked_add(1 + Self::shape(instruction)?.3 as u32)
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "word PC"))?;
         }
-        pcs.push(u32::try_from(words).map_err(|_| Error::new(ErrorKind::Limit, "word PC"))?);
-        let mut data = Vec::new();
-        data.try_reserve_exact(Self::allocation_words(words))
-            .map_err(|_| Error::new(ErrorKind::Allocation, "compact code"))?;
-        for i in code {
-            let mut i = *i;
-            for (kind, value) in instruction_spec(i.opcode)
-                .expect("checked opcode")
-                .operands
-                .iter()
-                .zip(&mut i.operands)
-            {
-                if *kind == OperandKind::Pc {
-                    *value = *pcs
-                        .get(*value as usize)
-                        .ok_or_else(|| Error::new(ErrorKind::Index, "ordinal PC"))?;
-                }
-            }
-            let (head, wide, packed, tail) = Self::shape(&i)?;
-            data.push(head);
-            if wide {
-                data.push(i.operands[0]);
-            }
-            if packed {
-                data.push(i.operands[1] | i.operands[2] << 16);
-            } else if tail - usize::from(wide) == 2 {
-                data.extend_from_slice(&i.operands[1..]);
-            } else if tail - usize::from(wide) == 1 {
-                data.push(i.operands[1]);
-            }
-        }
-        debug_assert_eq!(data.len(), words);
-        Self::finish(data, code.len(), &pcs[..code.len()]).map(|code| (code, pcs))
+        pcs.push(words);
+        Ok(())
     }
-    fn finish(mut data: Vec<u32>, count: usize, pcs: &[u32]) -> Result<Self, Error> {
-        let words = data.len();
-        if words == 0 {
-            return Ok(Self::default());
-        }
-        data.resize(Self::allocation_words(words), 0);
-        data[words] =
-            u32::try_from(count).map_err(|_| Error::new(ErrorKind::Limit, "instruction count"))?;
-        for &pc in pcs {
-            data[words + 1 + pc as usize / 32] |= 1 << (pc % 32);
-        }
-        Ok(Self {
-            data: CodeData::Owned(data.into_boxed_slice()),
-            words: u32::try_from(words).map_err(|_| Error::new(ErrorKind::Limit, "word count"))?,
-        })
+
+    #[cfg(test)]
+    pub(crate) fn from_ordinal(code: &[Instruction]) -> Result<(Self, Vec<u32>), Error> {
+        use super::code_residency::{CodeLayout, CodeStoreBuilder};
+        let mut pcs = Vec::new();
+        Self::ordinal_pcs(code, &mut pcs)?;
+        let layout = CodeLayout::new(pcs[code.len()] as usize, pcs.len())?;
+        let mut builder = CodeStoreBuilder::new(layout)?;
+        builder.append_ordinal(code, false)?;
+        let words = builder.words_len();
+        let compact = Self::from_store(builder.finish()?, 0, words, code.len() as u32)?;
+        Ok((compact, pcs))
     }
     /// Validate wire headers without constructing an expanded instruction vector.
     #[cfg(test)]
@@ -373,48 +317,8 @@ impl CompactCode {
         pc: usize,
         window: &mut CodeWindow,
     ) -> Result<(Instruction, usize), Error> {
-        if matches!(self.data, CodeData::Shared { .. }) {
-            return self
-                .fetch_budgeted(pc, window, &mut |_, _| true)?
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "execution code budget"));
-        }
-        let mut read = |pc| -> Result<u32, Error> {
-            match &self.data {
-                CodeData::Owned(data) => data
-                    .get(pc)
-                    .copied()
-                    .ok_or_else(|| Error::new(ErrorKind::Index, "execution word")),
-                CodeData::Shared { store, start, .. } => store.word(*start as usize + pc, window),
-            }
-        };
-        let head = read(pc)?;
-        let mut cursor = pc + 1;
-        let end = cursor + ((head >> 8) & 3) as usize;
-        let mut values = [head >> 11, 0, 0];
-        if values[0] == FIRST_WIDE {
-            values[0] = read(cursor)?;
-            cursor += 1;
-        }
-        if head & PACKED_BC != 0 {
-            let pair = read(cursor)?;
-            values[1] = pair & 0xffff;
-            values[2] = pair >> 16;
-        } else {
-            if cursor < end {
-                values[1] = read(cursor)?;
-            }
-            if cursor + 1 < end {
-                values[2] = read(cursor + 1)?;
-            }
-        }
-        Ok((
-            Instruction {
-                opcode: (head & 0xff) as u16,
-                flags: 0,
-                operands: values,
-            },
-            end,
-        ))
+        self.fetch_budgeted(pc, window, &mut |_, _| true)?
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "execution code budget"))
     }
     pub(crate) fn fetch(&self, pc: usize) -> Result<(Instruction, usize), Error> {
         self.fetch_cached(pc, &mut CodeWindow::default())
@@ -426,16 +330,14 @@ impl CompactCode {
         window: &mut CodeWindow,
         admit: &mut impl FnMut(u64, u64) -> bool,
     ) -> Result<Option<(Instruction, usize)>, Error> {
-        let CodeData::Shared { store, start, .. } = &self.data else {
-            return self.fetch_cached(pc, window).map(Some);
-        };
-        let global = *start as usize + pc;
+        let store = self.store.as_ref().expect("admitted instruction");
+        let global = self.start as usize + pc;
         if let Some(words) = window.hot_quad(store, global) {
             return Ok(Some(Self::decode_quad(words, pc)));
         }
         macro_rules! read {
             ($pc:expr) => {
-                match store.word_budgeted(*start as usize + $pc, window, admit)? {
+                match store.word_budgeted(self.start as usize + $pc, window, admit)? {
                     Some(word) => word,
                     None => return Ok(None),
                 }
@@ -509,16 +411,7 @@ impl CompactCode {
     }
     #[inline]
     pub fn len(&self) -> usize {
-        match &self.data {
-            CodeData::Owned(data) => {
-                if self.words == 0 {
-                    0
-                } else {
-                    data[self.words as usize] as usize
-                }
-            }
-            CodeData::Shared { count, .. } => *count as usize,
-        }
+        self.count as usize
     }
     pub fn is_empty(&self) -> bool {
         self.words == 0
@@ -530,14 +423,11 @@ impl CompactCode {
     pub fn is_boundary(&self, pc: usize) -> bool {
         pc == self.end_pc()
             || (pc < self.end_pc()
-                && match &self.data {
-                    CodeData::Owned(data) => {
-                        data[self.end_pc() + 1 + pc / 32] & (1 << (pc % 32)) != 0
-                    }
-                    CodeData::Shared { store, start, .. } => {
-                        store.is_boundary(*start as usize + pc)
-                    }
-                })
+                && self
+                    .store
+                    .as_ref()
+                    .expect("nonempty code")
+                    .is_boundary(self.start as usize + pc))
     }
     pub fn instruction(&self, pc: usize) -> Result<Option<Instruction>, Error> {
         if pc >= self.end_pc() || !self.is_boundary(pc) {
@@ -576,36 +466,17 @@ impl CompactCode {
         CompactIndexed(self.iter())
     }
     pub fn words(&self) -> impl ExactSizeIterator<Item = Result<u32, Error>> {
-        enum Words<'a> {
-            Owned(std::iter::Copied<std::slice::Iter<'a, u32>>),
-            Shared(super::code_residency::CodeWords),
-        }
-        impl Iterator for Words<'_> {
-            type Item = Result<u32, Error>;
-            fn next(&mut self) -> Option<Self::Item> {
-                match self {
-                    Self::Owned(values) => values.next().map(Ok),
-                    Self::Shared(values) => values.next(),
-                }
-            }
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                match self {
-                    Self::Owned(values) => values.size_hint(),
-                    Self::Shared(values) => values.size_hint(),
-                }
-            }
-        }
-        impl ExactSizeIterator for Words<'_> {}
-        match &self.data {
-            CodeData::Owned(data) => Words::Owned(data[..self.end_pc()].iter().copied()),
-            CodeData::Shared { store, start, .. } => Words::Shared(store.words(*start, self.words)),
-        }
+        let mut window = CodeWindow::default();
+        (self.start..self.start + self.words).map(move |pc| {
+            self.store
+                .as_ref()
+                .expect("nonempty code")
+                .word(pc as usize, &mut window)
+        })
     }
+    /// The package accounts for the shared store once, outside function records.
     pub fn capacity_bytes(&self) -> usize {
-        match &self.data {
-            CodeData::Owned(data) => data.len() * 4,
-            CodeData::Shared { .. } => 0,
-        }
+        0
     }
 }
 impl InstructionSequence for CompactCode {
@@ -852,20 +723,12 @@ mod tests {
             }
         }
         let (compact, pcs) = CompactCode::from_ordinal(&code).unwrap();
-        assert_eq!(
-            compact.capacity_bytes(),
-            CompactCode::planned_bytes(&code).unwrap()
-        );
+        assert_eq!(compact.capacity_bytes(), 0);
         assert_eq!(compact.iter().collect::<Result<Vec<_>, _>>().unwrap(), code);
-        let mut builder = super::super::code_residency::CodeStoreBuilder::new();
-        builder.append(compact.words()).unwrap();
-        let store = builder.finish().unwrap();
-        let shared =
-            CompactCode::from_store(store, 0, compact.end_pc() as u32, code.len() as u32).unwrap();
         let mut window = CodeWindow::default();
         for (i, &pc) in pcs[..code.len()].iter().enumerate() {
             assert_eq!(
-                shared.fetch_cached(pc as usize, &mut window).unwrap().0,
+                compact.fetch_cached(pc as usize, &mut window).unwrap().0,
                 code[i]
             );
         }
@@ -892,7 +755,7 @@ mod tests {
     }
     #[test]
     fn pc_targets_have_stable_width_and_no_runtime_index() {
-        assert_eq!(size_of::<CompactCode>(), 32);
+        assert!(size_of::<CompactCode>() <= 24);
         let raw = vec![
             Instruction::new(Opcode::BranchBool, 1, 1, 2),
             Instruction::new(Opcode::Jump, 2, 0, 0),
@@ -902,7 +765,7 @@ mod tests {
         assert_eq!(pcs, vec![0, 3, 5, 6]);
         assert_eq!(code.instruction(0).unwrap().unwrap().operands, [1, 3, 5]);
         assert_eq!(code.instruction(3).unwrap().unwrap().operands, [5, 0, 0]);
-        assert_eq!(code.capacity_bytes(), (6 + 1 + 1) * 4);
+        assert_eq!(code.capacity_bytes(), 0);
         assert_eq!(code.instruction(1).unwrap(), None);
     }
 }

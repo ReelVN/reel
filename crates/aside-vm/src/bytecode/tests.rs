@@ -36,9 +36,10 @@ fn code_section(words: &[u32]) -> Vec<u8> {
 }
 fn rewrite_execution_words(bytes: &[u8], edit: impl FnOnce(&mut [u32])) -> Vec<u8> {
     let p = decode(bytes, limits()).unwrap();
-    let store = p.functions[0].code.runtime_store().unwrap();
-    let mut words: Vec<_> = store
-        .words(0, store.words_len())
+    let mut words: Vec<_> = p
+        .functions
+        .iter()
+        .flat_map(|f| f.code.words())
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let before = code_section(&words);

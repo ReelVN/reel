@@ -1,4 +1,4 @@
-use super::code_residency::{CodeStore, CodeStoreBuilder, PAGE_WORDS};
+use super::code_residency::{CodeLayout, CodeStoreBuilder};
 use super::*;
 pub(crate) use scalar_entry::ValueEntry;
 use std::collections::{BinaryHeap, hash_map::RandomState};
@@ -685,25 +685,11 @@ fn compact_package(
     budget.work = stats.validation_work;
     let mut functions = budget.vec::<RuntimeFunction>(p.functions.len())?;
     let mut retained = stats.owned_capacity_bytes;
-    let mut builder = CodeStoreBuilder::new();
     let mut descriptors = DescriptorInterner::default();
     let mut ranges = budget.vec::<(u32, u32, u32)>(p.functions.len())?;
     let mut instruction_bytes = 0usize;
-    let total_words = p.functions.iter().try_fold(0usize, |n, f| {
-        f.code.iter().try_fold(n, |n, i| {
-            n.checked_add(1 + CompactCode::shape(&i?)?.3)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "code word count"))
-        })
-    })?;
-    let packed_bound = total_words
-        .checked_mul(4)
-        .and_then(|n| n.checked_add(total_words / 250 + total_words.div_ceil(PAGE_WORDS) * 128))
-        .ok_or_else(|| Error::new(ErrorKind::Limit, "cold code capacity"))?;
-    let build_bound = CodeStore::planned_capacity_bytes(
-        u32::try_from(total_words).map_err(|_| Error::new(ErrorKind::Limit, "code words"))?,
-        packed_bound,
-        total_words.div_ceil(PAGE_WORDS),
-    )? + builder.capacity_bytes();
+    let layout = CodeLayout::measure(p.functions.iter().map(|f| &f.code))?;
+    let build_bound = layout.capacity_bytes()?;
     check(
         retained
             .checked_add(budget.scratch)
@@ -712,6 +698,7 @@ fn compact_package(
         ErrorKind::Limit,
         "shared code construction capacity",
     )?;
+    let mut builder = CodeStoreBuilder::new(layout)?;
     let mut use_cursor = 0;
     for (fi, mut f) in p.functions.into_iter().enumerate() {
         budget.work(
@@ -719,7 +706,6 @@ fn compact_package(
                 .checked_mul(6)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "compact work"))?,
         )?;
-        let bytes = CompactCode::planned_bytes(&f.code)?;
         // Four deltas of up to five bytes are measured, encoded and scanned;
         // the remaining units cover rebasing and checkpoint publication.
         budget.work(f.source_map.len() as u64 * 64)?;
@@ -731,14 +717,12 @@ fn compact_package(
                 .checked_mul(20)
                 .ok_or_else(|| Error::new(ErrorKind::Limit, "source map construction size"))?,
         )?;
-        let map_bytes = (f.code.len() + 1)
-            .checked_mul(4)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "PC map size"))?;
         budget.admit_capacity(
             retained,
-            build_bound + descriptors.scratch_bytes() + bytes + map_bytes + source_bound,
+            build_bound + descriptors.scratch_bytes() + source_bound,
         )?;
-        let (code, pcs) = CompactCode::from_ordinal(&f.code)?;
+        let start = builder.words_len();
+        let pcs = builder.append_ordinal(&f.code, false)?;
         super::compact::map_metadata_pcs(&mut f.regions, &mut f.source_map, |pc| {
             pcs.get(pc.index())
                 .copied()
@@ -753,20 +737,12 @@ fn compact_package(
             used.pc = Pc(pcs[used.pc.index()]);
             use_cursor += 1;
         }
-        let start = builder.words_len();
-        let words = code.end_pc() as u32;
-        let count = code.len() as u32;
-        builder.append(code.words())?;
-        ranges.push((start, words, count));
-        budget.peak = budget
-            .peak
-            .max(budget.scratch + builder.capacity_bytes() + bytes + map_bytes);
+        ranges.push((start, builder.words_len() - start, f.code.len() as u32));
+        budget.peak = budget.peak.max(budget.scratch + builder.capacity_bytes());
         retained -= f.code.capacity_bytes();
         retained = retained - f.source_map.capacity_bytes() + source_map.capacity_bytes();
         drop(f.code);
         drop(f.source_map);
-        drop(code);
-        drop(pcs);
         functions.push(FunctionDef {
             module: f.module,
             name: f.name,
@@ -827,7 +803,7 @@ fn compact_package(
         .max(if package.sources.is_empty() {
             0
         } else {
-            super::codec::SOURCE_COMPRESSION_SCRATCH
+            super::compression::COMPRESSION_SCRATCH
         });
     Ok(package)
 }

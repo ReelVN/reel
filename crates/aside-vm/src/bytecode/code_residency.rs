@@ -2,7 +2,10 @@
 //! Frames retain logical PCs. Only a VM's current fetch window pins a hot page;
 //! eviction never removes the reservation of a page still owned by a reader.
 
-use super::{Error, ErrorKind};
+use super::{
+    CompactCode, Error, ErrorKind, Instruction, InstructionSequence, OperandKind, Pc, compression,
+    instruction_spec,
+};
 use miniz_oxide::inflate::{
     TINFLStatus,
     core::{DecompressorOxide, decompress, inflate_flags},
@@ -281,14 +284,6 @@ impl CodeStore {
             .map_err(|_| encoding("execution code cache lock"))?;
         Ok(cache.inflater.decode_exact(source, output))
     }
-    pub(crate) fn words(self: &Arc<Self>, start: u32, len: u32) -> CodeWords {
-        CodeWords {
-            store: self.clone(),
-            pc: start as usize,
-            end: start as usize + len as usize,
-            window: CodeWindow::default(),
-        }
-    }
     pub(crate) fn blocks(&self) -> &[CodeBlock] {
         &self.blocks
     }
@@ -501,61 +496,160 @@ impl CodeWindow {
     }
 }
 
-pub(crate) struct CodeWords {
-    store: Arc<CodeStore>,
-    pc: usize,
-    end: usize,
-    window: CodeWindow,
+/// Size the one shared store and its largest per-function PC map before packing.
+pub(super) struct CodeLayout {
+    pub words: u32,
+    pub blocks: usize,
+    pub packed_bound: usize,
+    pc_count: usize,
 }
-impl Iterator for CodeWords {
-    type Item = Result<u32, Error>;
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.pc == self.end {
-            return None;
-        }
-        let word = self.store.word(self.pc, &mut self.window);
-        self.pc += 1;
-        Some(word)
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.end - self.pc;
-        (len, Some(len))
-    }
-}
-impl ExactSizeIterator for CodeWords {}
 
-#[derive(Default)]
+impl CodeLayout {
+    pub fn measure<'a, C: InstructionSequence + 'a>(
+        functions: impl Iterator<Item = &'a C>,
+    ) -> Result<Self, Error> {
+        let mut words = 0usize;
+        let mut pc_count = 0;
+        for code in functions {
+            if code.editable().is_some() {
+                pc_count = pc_count.max(code.len() + 1);
+            }
+            words = words
+                .checked_add(Self::word_count(code)?)
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))?;
+        }
+        Self::new(words, pc_count)
+    }
+
+    pub fn word_count(code: &impl InstructionSequence) -> Result<usize, Error> {
+        if code.runtime_words().is_some() {
+            return Ok(code.end_pc());
+        }
+        code.iter().try_fold(0usize, |n, i| {
+            n.checked_add(1 + CompactCode::shape(&i?)?.3)
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "code words"))
+        })
+    }
+
+    pub fn new(words: usize, pc_count: usize) -> Result<Self, Error> {
+        let blocks = words.div_ceil(PAGE_WORDS);
+        let packed_bound = words
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(words / 250 + blocks * 128))
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "code packing capacity"))?;
+        Ok(Self {
+            words: u32::try_from(words).map_err(|_| Error::new(ErrorKind::Limit, "code words"))?,
+            blocks,
+            packed_bound,
+            pc_count,
+        })
+    }
+
+    pub fn capacity_bytes(&self) -> Result<usize, Error> {
+        let scratch = if self.words == 0 {
+            0
+        } else {
+            compression::COMPRESSION_SCRATCH + PAGE_BYTES
+        };
+        CodeStore::planned_capacity_bytes(self.words, self.packed_bound, self.blocks)?
+            .checked_add(scratch + size_of::<CodeStoreBuilder>())
+            .and_then(|n| n.checked_add(self.pc_count.checked_mul(4)?))
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "code packing capacity"))
+    }
+}
+
 pub(crate) struct CodeStoreBuilder {
     pending: Vec<u8>,
     boundaries: Vec<u32>,
     next_head: usize,
     packed: Vec<u8>,
+    packed_bound: usize,
     blocks: Vec<CodeBlock>,
     words: u32,
+    pcs: Vec<u32>,
+    compressor: Option<Box<miniz_oxide::deflate::core::CompressorOxide>>,
 }
+
 impl CodeStoreBuilder {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(super) fn new(layout: CodeLayout) -> Result<Self, Error> {
+        let mut boundaries = Vec::new();
+        boundaries
+            .try_reserve_exact((layout.words as usize).div_ceil(32))
+            .map_err(|_| allocation())?;
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(layout.blocks)
+            .map_err(|_| allocation())?;
+        let mut pcs = Vec::new();
+        pcs.try_reserve_exact(layout.pc_count)
+            .map_err(|_| allocation())?;
+        let mut pending = Vec::new();
+        if layout.words != 0 {
+            pending
+                .try_reserve_exact(PAGE_BYTES)
+                .map_err(|_| allocation())?;
+        }
+        Ok(Self {
+            pending,
+            boundaries,
+            next_head: 0,
+            packed: Vec::new(),
+            packed_bound: layout.packed_bound,
+            blocks,
+            words: 0,
+            pcs,
+            compressor: None,
+        })
     }
+
+    pub(super) fn append_ordinal(
+        &mut self,
+        code: &[Instruction],
+        unverified: bool,
+    ) -> Result<&[u32], Error> {
+        CompactCode::ordinal_pcs(code, &mut self.pcs)?;
+        for &original in code {
+            let mut i = original;
+            let spec = instruction_spec(i.opcode).expect("mapped opcode");
+            for (kind, value) in spec.operands.iter().zip(&mut i.operands) {
+                if *kind == OperandKind::Pc {
+                    *value = super::compact::encode_pc(&self.pcs, Pc(*value), unverified)?.0;
+                }
+            }
+            let (head, wide, packed, tail) = CompactCode::shape_for(&i, spec);
+            self.push(head)?;
+            if wide {
+                self.push(i.operands[0])?;
+            }
+            if packed {
+                self.push(i.operands[1] | i.operands[2] << 16)?;
+            } else {
+                for &operand in &i.operands[1..1 + tail - usize::from(wide)] {
+                    self.push(operand)?;
+                }
+            }
+        }
+        Ok(&self.pcs)
+    }
+
     pub(crate) fn append(
         &mut self,
         words: impl IntoIterator<Item = Result<u32, Error>>,
     ) -> Result<(), Error> {
-        if self.pending.capacity() < PAGE_BYTES {
-            self.pending
-                .try_reserve_exact(PAGE_BYTES - self.pending.len())
-                .map_err(|_| allocation())?;
-        }
         for word in words {
-            let word = word?;
-            self.words = self
-                .words
-                .checked_add(1)
-                .ok_or_else(|| Error::new(ErrorKind::Limit, "execution code word count"))?;
-            self.pending.extend_from_slice(&word.to_le_bytes());
-            if self.pending.len() == PAGE_BYTES {
-                self.flush()?;
-            }
+            self.push(word?)?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, word: u32) -> Result<(), Error> {
+        self.words = self
+            .words
+            .checked_add(1)
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "execution code word count"))?;
+        self.pending.extend_from_slice(&word.to_le_bytes());
+        if self.pending.len() == PAGE_BYTES {
+            self.flush()?;
         }
         Ok(())
     }
@@ -569,9 +663,6 @@ impl CodeStoreBuilder {
         let end = self.words as usize;
         let start = end - words.len();
         let len = end.div_ceil(32);
-        self.boundaries
-            .try_reserve_exact(len - self.boundaries.len())
-            .map_err(|_| allocation())?;
         self.boundaries.resize(len, 0);
         while self.next_head < end {
             self.boundaries[self.next_head / 32] |= 1 << (self.next_head % 32);
@@ -581,17 +672,36 @@ impl CodeStoreBuilder {
                 .checked_add(1 + ((head >> 8) & 3) as usize)
                 .ok_or_else(|| encoding("execution word extent"))?;
         }
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&self.pending, 6);
         let offset = u32::try_from(self.packed.len())
             .map_err(|_| Error::new(ErrorKind::Limit, "compressed code offset"))?;
-        let len = u32::try_from(packed.len())
-            .map_err(|_| Error::new(ErrorKind::Limit, "compressed code page"))?;
-        self.packed
-            .try_reserve_exact(packed.len())
-            .map_err(|_| allocation())?;
-        self.blocks.try_reserve(1).map_err(|_| allocation())?;
-        self.blocks.push(CodeBlock { offset, len });
-        self.packed.extend(packed);
+        let compressor = match &mut self.compressor {
+            Some(compressor) => {
+                compressor.reset();
+                compressor
+            }
+            None => self.compressor.insert(Box::new(compression::compressor(6))),
+        };
+        let len = compression::compress(compressor, &self.pending, |part| {
+            let packed = &mut self.packed;
+            if packed.capacity() - packed.len() < part.len() {
+                // Grow geometrically, never reserving beyond the admitted wire bound.
+                let target =
+                    (packed.len() + part.len()).max(packed.capacity() + packed.capacity() / 4);
+                let target = target.min(self.packed_bound);
+                if target - packed.len() < part.len() {
+                    return Err(encoding("compressed code bound"));
+                }
+                packed
+                    .try_reserve_exact(target - packed.len())
+                    .map_err(|_| allocation())?;
+            }
+            packed.extend_from_slice(part);
+            Ok(())
+        })?;
+        self.blocks.push(CodeBlock {
+            offset,
+            len: len as u32,
+        });
         self.pending.clear();
         Ok(())
     }
@@ -603,11 +713,12 @@ impl CodeStoreBuilder {
             + self.boundaries.capacity() * size_of::<u32>()
             + self.packed.capacity()
             + self.blocks.capacity() * size_of::<CodeBlock>()
+            + self.pcs.capacity() * size_of::<u32>()
             + size_of::<Self>()
-            + if self.words == 0 {
-                0
+            + if self.compressor.is_some() {
+                compression::COMPRESSION_SCRATCH
             } else {
-                size_of::<miniz_oxide::deflate::core::CompressorOxide>() + PAGE_BYTES * 2
+                0
             }
     }
     pub(crate) fn finish(mut self) -> Result<Arc<CodeStore>, Error> {
@@ -615,6 +726,9 @@ impl CodeStoreBuilder {
         if self.next_head != self.words as usize {
             return Err(encoding("execution code word extent"));
         }
+        drop(self.compressor);
+        drop(self.pcs);
+        drop(self.pending);
         CodeStore::indexed(
             self.words,
             self.packed,
@@ -631,7 +745,8 @@ mod tests {
     use crate::bytecode::{CompactCode, Instruction, Opcode};
 
     fn store(pages: usize) -> Arc<CodeStore> {
-        let mut builder = CodeStoreBuilder::new();
+        let layout = CodeLayout::new(pages * PAGE_WORDS, 0).unwrap();
+        let mut builder = CodeStoreBuilder::new(layout).unwrap();
         builder
             .append(std::iter::repeat_n(
                 Ok(Opcode::Return as u32),
@@ -697,7 +812,9 @@ mod tests {
                 .kind,
             ErrorKind::Limit
         );
-        let mut words = code.words((HOT_PAGES * PAGE_WORDS) as u32, 2);
+        let function =
+            CompactCode::from_store(code.clone(), (HOT_PAGES * PAGE_WORDS) as u32, 2, 2).unwrap();
+        let mut words = function.words();
         assert_eq!(words.len(), 2);
         assert_eq!(words.next().unwrap().unwrap_err().kind, ErrorKind::Limit);
         assert_eq!(words.len(), 1);
@@ -713,10 +830,8 @@ mod tests {
         let mut raw = vec![Instruction::new(Opcode::Return, 0, 0, 0); PAGE_WORDS - 1];
         raw.push(Instruction::new(Opcode::Add, 1, 70000, 80000));
         raw.push(Instruction::new(Opcode::Return, 0, 0, 0));
-        let (owned, pcs) = CompactCode::from_ordinal(&raw).unwrap();
-        let mut builder = CodeStoreBuilder::new();
-        builder.append(owned.words()).unwrap();
-        let store = builder.finish().unwrap();
+        let (shared, pcs) = CompactCode::from_ordinal(&raw).unwrap();
+        let store = shared.store().unwrap();
         let mut scan =
             CodeScan::new(store.words, store.packed.to_vec(), store.blocks.to_vec()).unwrap();
         let start = pcs[PAGE_WORDS - 1];
@@ -727,8 +842,6 @@ mod tests {
         assert_eq!(scan.function(start, store.words, |_, _| Ok(())).unwrap(), 2);
         let scanned = scan.finish(store.words).unwrap();
         assert_eq!(scanned.boundaries, store.boundaries);
-        let shared =
-            CompactCode::from_store(store, 0, owned.end_pc() as u32, raw.len() as u32).unwrap();
         let pc = pcs[PAGE_WORDS - 1] as usize;
         assert_eq!(pc, PAGE_WORDS - 1);
         assert_eq!(
@@ -778,7 +891,8 @@ mod tests {
             panic!("poison test");
         })
         .join();
-        let mut words = code.words(0, 2);
+        let function = CompactCode::from_store(code, 0, 2, 2).unwrap();
+        let mut words = function.words();
         assert_eq!(words.next().unwrap().unwrap_err().kind, ErrorKind::Encoding);
         assert_eq!(words.len(), 1);
     }

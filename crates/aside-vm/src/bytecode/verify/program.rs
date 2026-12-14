@@ -504,7 +504,7 @@ pub(super) fn validate_program(
             } else if source_extent.is_some() {
                 super::super::code_residency::INFLATE_WORKSPACE_BYTES
             } else {
-                super::super::codec::SOURCE_COMPRESSION_SCRATCH
+                super::super::compression::COMPRESSION_SCRATCH
             }),
         },
         DerivedLayouts {

@@ -160,51 +160,11 @@ impl Wire for TextPoolDescriptor {
         })
     }
 }
-// The pinned miniz compressor's Huffman, output, dictionary and hash buffers
-// together fit 256 KiB beyond its inline state. wasm32 boxes one extra 64 KiB
-// code buffer. The allocator regression below checks this workspace bound.
-pub(in crate::bytecode) const SOURCE_COMPRESSION_SCRATCH: usize = size_of::<
-    miniz_oxide::deflate::core::CompressorOxide,
->() + 256 * 1024
-    + if cfg!(target_arch = "wasm32") {
-        64 * 1024
-    } else {
-        0
-    };
-
 pub(super) fn compressed_source(
     source: &[u8],
-    mut write: impl FnMut(&[u8]) -> Result<(), Error>,
+    write: impl FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<usize, Error> {
-    use miniz_oxide::deflate::core::{
-        CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output,
-        create_comp_flags_from_zip_params,
-    };
-    let mut compressor = CompressorOxide::new(create_comp_flags_from_zip_params(1, 15, 0));
-    let mut error = None;
-    let mut len = 0usize;
-    let (status, consumed) = compress_to_output(
-        &mut compressor,
-        source,
-        TDEFLFlush::Finish,
-        |part| match write(part) {
-            Ok(()) => {
-                len += part.len();
-                true
-            }
-            Err(e) => {
-                error = Some(e);
-                false
-            }
-        },
-    );
-    if let Some(error) = error {
-        return Err(error);
-    }
-    if status != TDEFLStatus::Done || consumed != source.len() {
-        return Err(Error::new(ErrorKind::Encoding, "source compression failed"));
-    }
-    Ok(len)
+    compression::compress(&mut compression::compressor(1), source, write)
 }
 
 impl Wire for SourceFile {
@@ -214,7 +174,7 @@ impl Wire for SourceFile {
         u32::try_from(self.text.len())
             .map_err(|_| Error::new(ErrorKind::Limit, "source length"))?
             .put(w)?;
-        w.scratch(SOURCE_COMPRESSION_SCRATCH)?;
+        w.scratch(compression::COMPRESSION_SCRATCH)?;
         if w.bytes.is_some() && w.digest.is_none() {
             // The output buffer can fill the length after its single pass.
             // A digest or measurement still consumes the canonical prefix.

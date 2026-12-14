@@ -132,12 +132,12 @@ fn compressed_sources_admit_expanded_bytes_and_work_before_allocation() {
     let workspace = allocation_counter::measure(|| {
         compressed_source(source.as_bytes(), |_| Ok(())).unwrap();
     });
-    assert!(workspace.bytes_max as usize <= SOURCE_COMPRESSION_SCRATCH);
+    assert!(workspace.bytes_max as usize <= compression::COMPRESSION_SCRATCH);
 }
 
 #[test]
 fn compressed_source_rejects_wrong_lengths_trailing_data_and_invalid_utf8() {
-    let mut builder = CodeStoreBuilder::new();
+    let mut builder = CodeStoreBuilder::new(CodeLayout::new(1, 0).unwrap()).unwrap();
     builder.append([Ok(Opcode::Return as u32)]).unwrap();
     let store = builder.finish().unwrap();
     let read_source = |wire: &[u8]| {
@@ -168,7 +168,7 @@ fn compressed_source_rejects_wrong_lengths_trailing_data_and_invalid_utf8() {
 }
 #[test]
 fn compressed_code_precharges_construction_workspace_before_inflating() {
-    let mut builder = CodeStoreBuilder::new();
+    let mut builder = CodeStoreBuilder::new(CodeLayout::new(1, 0).unwrap()).unwrap();
     builder.append([Ok(Opcode::Return as u32)]).unwrap();
     let store = builder.finish().unwrap();
     let mut wire = Vec::new();
