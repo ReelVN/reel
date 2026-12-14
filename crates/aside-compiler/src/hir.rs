@@ -143,6 +143,29 @@ impl Hir {
     pub fn text(&self, span: TextRange) -> &str {
         &self.source[crate::byte_range(span)]
     }
+    /// A bare block can supply the final value of an enclosing block or script.
+    /// Its optional semicolon belongs to the parent, unlike expression statements.
+    pub(crate) fn expression_tail(&self, container: NodeId) -> Option<NodeId> {
+        for element in self.elements(container).iter().rev() {
+            match *element {
+                HirElement::Token(token) if token.kind == SyntaxKind::Semi => return None,
+                HirElement::Node(id) => {
+                    let node = self.node(id);
+                    let yields_value =
+                        matches!(
+                            node.form,
+                            Form::Statement {
+                                terminated: false,
+                                ..
+                            }
+                        ) || matches!(node.kind, HirKind::Block | HirKind::If | HirKind::Match);
+                    return yields_value.then_some(id);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
     /// A lexical statement or match arm collects its direct value, while
     /// control-flow bodies collect their own expressions.
     pub(crate) fn collects(&self, mut node: NodeId) -> bool {

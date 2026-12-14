@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Preserve the value of a final nested Aside block unless it ends with a semicolon.
+- Fix a type error when constructing local or imported classes inside an Aside `flow`.
 - Fix missing backlog jumps when several audio tracks or queued loops play together.
 
 ## 0.4.17 — 2026-12-13

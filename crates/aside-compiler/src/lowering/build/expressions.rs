@@ -309,15 +309,7 @@ impl FunctionBuilder<'_, '_> {
                 && self.l.m.entry_context() != crate::semantic::AnalysisContext::Module =>
             {
                 self.l.b.work(self.l.m.hir().elements(n).len() as u64)?;
-                self.l.m.hir().children(n).last().filter(|&last| {
-                    matches!(
-                        self.l.m.hir().node(last).form,
-                        Form::Statement {
-                            terminated: false,
-                            ..
-                        }
-                    ) || matches!(self.l.m.hir().node(last).kind, H::Block | H::If | H::Match)
-                })
+                self.l.m.hir().expression_tail(n)
             }
             _ => None,
         };
