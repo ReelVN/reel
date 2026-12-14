@@ -525,7 +525,7 @@ impl TypedCapture {
                     .unwrap_or(TypedDataError::Data(e))
             })?;
         self.done = result.0;
-        Ok((result.0, result.1 + work - remaining))
+        Ok((result.0, result.1 + (work - remaining)))
     }
     pub fn finish(
         mut self,

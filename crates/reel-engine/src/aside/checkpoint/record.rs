@@ -95,21 +95,7 @@ impl CheckpointRecord {
     pub fn retained_bytes(&self) -> u64 {
         (size_of::<Self>()
             + self.header.root.0.capacity()
-            + self.header.continuation.frames.capacity()
-                * size_of::<aside_vm::resume::FrameDescriptor>()
-            + self
-                .header
-                .continuation
-                .frames
-                .iter()
-                .map(|f| {
-                    f.flow.0.capacity()
-                        + match &f.site {
-                            aside_vm::resume::ResumeSite::Point(k) => k.0.capacity(),
-                            aside_vm::resume::ResumeSite::Return(k) => k.0.capacity(),
-                        }
-                })
-                .sum::<usize>()
+            + self.header.continuation.allocated_bytes()
             + self.header.bindings.capacity() * size_of::<Vec<CheckpointBinding>>()
             + self
                 .header

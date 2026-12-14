@@ -10,10 +10,7 @@ use crate::aside::{
 use crate::{Session, reading::checkpoint::ReadingCapture};
 use aside_vm::{
     HeapError, HeapReservation, RootKind, RootOwner, RootToken, Value,
-    resume::{
-        CaptureProgress, ContinuationDescriptor, ResumeCaptureCursor, ResumeError, ResumeSite,
-        RootKey,
-    },
+    resume::{CaptureProgress, ResumeCaptureCursor, ResumeError, RootKey},
 };
 use std::sync::Arc;
 
@@ -103,13 +100,11 @@ pub struct CheckpointCapture {
     root: RootKey,
     cursor: ResumeCaptureCursor,
     keys: Vec<Vec<CheckpointBinding>>,
-    descriptor: ContinuationDescriptor,
-    wrapper: Option<RootToken>,
+    wrapper: RootToken,
     graph: Option<TypedCapture>,
-    reading: Option<ReadingCapture>,
-    graph_complete: bool,
+    reading: ReadingCapture,
     reading_bytes: u64,
-    metadata: Option<HeapReservation>,
+    metadata: HeapReservation,
     complete: bool,
     failed: bool,
     media: Option<MediaCapture>,
@@ -160,13 +155,17 @@ impl SessionVm {
         let cursor = self
             .vm
             .capture_resume_cursor(&self.resume, active.task, active.boundary)?;
-        let descriptor = cursor.descriptor().clone();
-        let keys = vec![Vec::new(); descriptor.frames.len()];
+        let keys = vec![Vec::new(); cursor.descriptor().frames.len()];
+        let metadata_bytes = size_of::<CapturedCheckpoint>()
+            + size_of::<CheckpointRecord>()
+            + 2 * size_of::<usize>()
+            + root.0.capacity()
+            + keys.capacity() * size_of::<Vec<CheckpointBinding>>();
         let metadata = self
             .vm
             .heap()
             .budget_usage()
-            .reserve(metadata_bytes(&descriptor, &keys) + root.0.capacity() as u64)?;
+            .reserve(metadata_bytes as u64)?;
         let media = self.media.capture_logical(self.vm.heap())?;
         let voices = self.dialogue_voices()?;
         let array = self.vm.heap_mut().alloc_array(&[state])?;
@@ -179,17 +178,15 @@ impl SessionVm {
             root,
             cursor,
             keys,
-            descriptor,
-            wrapper: Some(wrapper),
+            wrapper,
             graph: None,
-            reading: Some(ReadingCapture::with_history(
+            reading: ReadingCapture::with_history(
                 session,
                 self.checkpoint_display(),
                 include_history,
-            )),
-            graph_complete: false,
+            ),
             reading_bytes: 0,
-            metadata: Some(metadata),
+            metadata,
             complete: false,
             failed: false,
             media: Some(media),
@@ -211,7 +208,8 @@ impl CheckpointCapture {
     }
     /// Detached payload and temporary metadata retained while the source is frozen.
     pub fn retained_bytes(&self) -> u64 {
-        self.metadata.as_ref().map_or(0, HeapReservation::bytes)
+        self.metadata.bytes()
+            + self.cursor.retained_bytes()
             + self.graph.as_ref().map_or(0, TypedCapture::retained_bytes)
             + self.media.as_ref().map_or(0, MediaCapture::retained_bytes)
             + self
@@ -253,10 +251,9 @@ impl CheckpointCapture {
         {
             return Ok(false);
         }
-        for _ in 0..budget.work() {
-            if self.complete {
-                return Ok(true);
-            }
+        let mut remaining = budget.work();
+        while self.graph.is_none() && remaining != 0 {
+            remaining -= 1;
             if let Some(context) = &mut self.context
                 && !context.complete()
             {
@@ -273,39 +270,6 @@ impl CheckpointCapture {
                             member: member.name.finish(),
                         },
                     )?;
-                }
-                continue;
-            }
-            if self.graph_complete {
-                let reading = self.reading.as_mut().unwrap();
-                self.complete = reading.step(session, source.checkpoint_display(), 1, chunk)?;
-                let bytes = reading.retained_bytes();
-                let metadata = self.metadata.as_mut().unwrap();
-                metadata.resize(metadata.bytes() - self.reading_bytes + bytes)?;
-                self.reading_bytes = bytes;
-                continue;
-            }
-            if let Some(graph) = &mut self.graph {
-                let references =
-                    SceneCapture::new(&source.stage, &source.activities, source.read_limit)
-                        .with_default_owner(
-                            source.default_activity_owner(
-                                source.flow.active.as_ref().unwrap().task,
-                            )?,
-                        )
-                        .with_reading(session.reading_id)
-                        .with_media(self.media.as_ref().unwrap());
-                self.graph_complete = graph
-                    .step(
-                        source.vm.heap(),
-                        source.flow.registry.as_ref().unwrap(),
-                        &references,
-                        1,
-                        chunk,
-                    )?
-                    .0;
-                if self.graph_complete {
-                    self.media = None;
                 }
                 continue;
             }
@@ -340,7 +304,7 @@ impl CheckpointCapture {
                         Source::Data => {
                             self.push_binding(frame, CheckpointBinding::Data(key))?;
                             let heap = source.vm.heap_mut();
-                            let array = heap.root_value(self.wrapper.unwrap())?;
+                            let array = heap.root_value(self.wrapper)?;
                             heap.array_push(array, value)?;
                         }
                     }
@@ -349,12 +313,50 @@ impl CheckpointCapture {
                 CaptureProgress::Complete => {
                     self.context = None;
                     let heap = source.vm.heap_mut();
-                    let array = heap.root_value(self.wrapper.unwrap())?;
+                    let array = heap.root_value(self.wrapper)?;
                     if !self.voices.same_bits(Value::NULL) && heap.sequence_len(self.voices)? != 0 {
                         heap.array_push(array, self.voices)?;
                     }
                     self.graph = Some(TypedCapture::new(heap, self.owner, array)?);
                 }
+            }
+        }
+        // The graph borrows the same frozen scene for the whole grant. Only
+        // unused units may pass on to the reading snapshot.
+        if remaining != 0
+            && let Some(media) = &self.media
+        {
+            let task = source.flow.active.as_ref().unwrap().task;
+            let references =
+                SceneCapture::new(&source.stage, &source.activities, source.read_limit)
+                    .with_default_owner(source.default_activity_owner(task)?)
+                    .with_reading(session.reading_id)
+                    .with_media(media);
+            let (done, used) = self.graph.as_mut().unwrap().step(
+                source.vm.heap(),
+                source.flow.registry.as_ref().unwrap(),
+                &references,
+                remaining,
+                chunk,
+            )?;
+            if !done {
+                return Ok(false);
+            }
+            remaining -= used;
+            self.media = None;
+        }
+        for _ in 0..remaining {
+            if self.complete {
+                break;
+            }
+            self.complete = self
+                .reading
+                .step(session, source.checkpoint_display(), 1, chunk)?;
+            let bytes = self.reading.retained_bytes();
+            if bytes != self.reading_bytes {
+                self.metadata
+                    .resize(self.metadata.bytes() - self.reading_bytes + bytes)?;
+                self.reading_bytes = bytes;
             }
         }
         Ok(self.complete)
@@ -369,69 +371,36 @@ impl CheckpointCapture {
         self.keys[frame].push(binding);
         let added =
             (self.keys[frame].capacity() - before) * size_of::<CheckpointBinding>() + key_bytes;
-        let metadata = self.metadata.as_mut().unwrap();
-        metadata.resize(metadata.bytes() + added as u64)?;
+        self.metadata.resize(self.metadata.bytes() + added as u64)?;
         Ok(())
     }
     /// Finish only after all shared values have been detached from the source heap.
-    pub fn finish(mut self, source: &mut SessionVm) -> Result<CapturedCheckpoint, CheckpointError> {
+    pub fn finish(self, source: &mut SessionVm) -> Result<CapturedCheckpoint, CheckpointError> {
         if !self.complete || self.failed {
             self.cancel(source)?;
             return Err(CheckpointError::Contract("continuation capture incomplete"));
         }
-        let result = self.graph.take().unwrap().finish(source.vm.heap_mut());
-        source
-            .vm
-            .heap_mut()
-            .release_root(self.wrapper.take().unwrap())?;
+        let result = self.graph.unwrap().finish(source.vm.heap_mut());
+        source.vm.heap_mut().release_root(self.wrapper)?;
         let (values, graph) = result?;
-        let record = CheckpointRecord::new(
-            self.root.clone(),
-            std::mem::take(&mut self.descriptor),
-            std::mem::take(&mut self.keys),
-            values,
-        )
-        .map_err(CheckpointError::Contract)?
-        .with_reading(self.reading.take().unwrap().finish()?);
+        let descriptor = self.cursor.into_descriptor();
+        let mut metadata = self.metadata;
+        metadata.resize(metadata.bytes() + descriptor.allocated_bytes() as u64)?;
+        let record = CheckpointRecord::new(self.root, descriptor, self.keys, values)
+            .map_err(CheckpointError::Contract)?
+            .with_reading(self.reading.finish()?);
         Ok(CapturedCheckpoint {
             record: Arc::new(record),
             _graph: graph,
-            _metadata: self.metadata.take().unwrap(),
+            _metadata: metadata,
         })
     }
     /// Release the temporary graph and source roots before resuming the live session.
-    pub fn cancel(mut self, source: &mut SessionVm) -> Result<(), CheckpointError> {
-        if let Some(graph) = self.graph.take() {
+    pub fn cancel(self, source: &mut SessionVm) -> Result<(), CheckpointError> {
+        if let Some(graph) = self.graph {
             graph.cancel(source.vm.heap_mut())?;
         }
-        if let Some(root) = self.wrapper.take() {
-            source.vm.heap_mut().release_root(root)?;
-        }
+        source.vm.heap_mut().release_root(self.wrapper)?;
         Ok(())
     }
-}
-fn metadata_bytes(descriptor: &ContinuationDescriptor, keys: &Vec<Vec<CheckpointBinding>>) -> u64 {
-    (size_of::<CapturedCheckpoint>()
-        + size_of::<CheckpointRecord>()
-        + 2 * size_of::<usize>()
-        + descriptor.frames.capacity() * size_of::<aside_vm::resume::FrameDescriptor>()
-        + descriptor
-            .frames
-            .iter()
-            .map(|f| {
-                f.flow.0.capacity()
-                    + match &f.site {
-                        ResumeSite::Point(k) => k.0.capacity(),
-                        ResumeSite::Return(k) => k.0.capacity(),
-                    }
-            })
-            .sum::<usize>()
-        + keys.capacity() * size_of::<Vec<CheckpointBinding>>()
-        + keys
-            .iter()
-            .map(|v| {
-                v.capacity() * size_of::<CheckpointBinding>()
-                    + v.iter().map(CheckpointBinding::string_bytes).sum::<usize>()
-            })
-            .sum::<usize>()) as u64
 }

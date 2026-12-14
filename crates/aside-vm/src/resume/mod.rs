@@ -198,6 +198,24 @@ pub struct FrameDescriptor {
 pub struct ContinuationDescriptor {
     pub frames: Vec<FrameDescriptor>,
 }
+impl ContinuationDescriptor {
+    /// Heap capacity of the frame list and its owned source keys, excluding the descriptor itself.
+    pub fn allocated_bytes(&self) -> usize {
+        self.frames.capacity() * size_of::<FrameDescriptor>() + self.key_capacity()
+    }
+    pub(crate) fn key_capacity(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|frame| {
+                let site = match &frame.site {
+                    ResumeSite::Point(key) => key.0.capacity(),
+                    ResumeSite::Return(key) => key.0.capacity(),
+                };
+                frame.flow.0.capacity() + site
+            })
+            .sum::<usize>()
+    }
+}
 /// Verification and analysis quotas; defaults follow addressable format limits.
 #[derive(Clone, Copy, Debug)]
 pub struct ResumeLimits {

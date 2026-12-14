@@ -452,13 +452,14 @@ impl Capture {
                 continue;
             }
             let source = &self.sources[self.cursor];
-            if heap.info(source.value)?.content_version != source.version {
+            let info = heap.info(source.value)?;
+            if info.content_version != source.version {
                 return Err(AdapterError::Input(
                     "persistent data changed during capture",
                 ));
             }
             let object = source.object as usize;
-            if heap.info(source.value)?.kind == ObjectKind::PropertyRef {
+            if info.kind == ObjectKind::PropertyRef {
                 self.bindings
                     .try_reserve(1)
                     .map_err(|_| AdapterError::Allocation)?;
@@ -476,10 +477,12 @@ impl Capture {
             let value = source.value;
             match &mut self.document.objects[object] {
                 Object::String(bytes) | Object::Bytes(bytes) => {
-                    let mut buffer = [0; 4096];
-                    let n =
-                        heap.read_bytes(value, offset as u32, &mut buffer[..chunk.min(4096)])?;
-                    bytes.extend_from_slice(&buffer[..n]);
+                    let count = chunk.min(4096).min(source.len as usize - offset);
+                    let end = offset + count;
+                    while bytes.len() < end {
+                        let part = heap.byte_segment(value, bytes.len() as u32)?;
+                        bytes.extend_from_slice(&part[..part.len().min(end - bytes.len())]);
+                    }
                 }
                 Object::Table(_) => {
                     let resource = self
@@ -497,7 +500,7 @@ impl Capture {
                                 AdapterError::Input("logical resource field capture failed")
                             })?;
                         (self.resource_name(name)?, field)
-                    } else if heap.info(value)?.kind == ObjectKind::Instance {
+                    } else if info.kind == ObjectKind::Instance {
                         let field = heap.instance_field(value, offset as u32)?;
                         let (key, complete) = self.field_name(&field, chunk)?;
                         if !complete {

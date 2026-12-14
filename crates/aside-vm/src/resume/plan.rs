@@ -140,6 +140,9 @@ impl VerifiedResumePlan {
     pub fn descriptor(&self) -> &ContinuationDescriptor {
         &self.descriptor
     }
+    pub(crate) fn into_descriptor(self) -> ContinuationDescriptor {
+        self.descriptor
+    }
     /// Number of ordinary business activations to rebuild.
     pub fn frame_count(&self) -> usize {
         self.frames.len()

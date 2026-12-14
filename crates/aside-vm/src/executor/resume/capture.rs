@@ -22,7 +22,7 @@ pub struct ResumeCaptureCursor {
     plan: VerifiedResumePlan,
     frame: usize,
     binding: usize,
-    _charge: HeapReservation,
+    charge: HeapReservation,
 }
 /// One bounded step through saved business bindings.
 pub enum CaptureProgress<'a> {
@@ -96,19 +96,8 @@ impl Vm {
                 site,
             });
         }
-        let key_capacity: usize = descriptor
-            .frames
-            .iter()
-            .map(|frame| {
-                frame.flow.0.capacity()
-                    + match &frame.site {
-                        ResumeSite::Point(key) => key.0.capacity(),
-                        ResumeSite::Return(key) => key.0.capacity(),
-                    }
-            })
-            .sum();
         charge
-            .resize(charge.bytes() + (key_capacity as u64 - proof.key_bytes()))
+            .resize(charge.bytes() + (descriptor.key_capacity() as u64 - proof.key_bytes()))
             .map_err(error)?;
         Ok(ResumeCaptureCursor {
             task,
@@ -119,7 +108,7 @@ impl Vm {
             plan: VerifiedResumePlan::from_matching_stack(table.clone(), planned, descriptor),
             frame: 0,
             binding: 0,
-            _charge: charge,
+            charge,
         })
     }
 }
@@ -138,9 +127,18 @@ impl ResumeCapture<'_> {
     }
 }
 impl ResumeCaptureCursor {
+    /// Live reservation for the cursor, frame plan, and source identities.
+    pub fn retained_bytes(&self) -> u64 {
+        self.charge.bytes()
+    }
     /// Stable source identities, with no package-local PCs or author values.
     pub fn descriptor(&self) -> &ContinuationDescriptor {
         self.plan.descriptor()
+    }
+    /// Take the source identities for a detached record, releasing the cursor's
+    /// plan and reservation. The record owner accounts for the transferred data.
+    pub fn into_descriptor(self) -> ContinuationDescriptor {
+        self.plan.into_descriptor()
     }
     /// Convenience traversal; use `step` to bound empty-activation traversal too.
     pub fn next_binding(&mut self, vm: &Vm) -> Result<Option<CapturedBinding<'_>>, ResumeError> {
