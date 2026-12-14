@@ -309,17 +309,21 @@ pub(super) enum NodeProperty {
     /// Horizontal text alignment: start, end, left, right, center or justify.
     #[aside(name = "text_align", ty = String, default = "start", validate = validate_text_align)]
     TextAlign,
-    /// Soft-wrap text and text_area at the available content width, retaining explicit newlines.
-    /// text_input remains single-line.
+    /// Soft-wrap text and text_area at the available line length, retaining explicit newlines.
+    /// Vertical text uses the available height. text_input remains single-line.
     #[aside(name = "text_wrap", ty = Bool, default = true)]
     TextWrap,
     /// Line-height multiplier relative to the font size.
     #[aside(name = "line_height", ty = Any, doc_type = aside_host::source::number(), default = 1.2, validate = validate_nonnegative, animatable)]
     LineHeight,
-    /// Use shrink to fit text into fixed bounds, or none for the declared size.
+    /// `"none"` keeps the authored size. `"shrink"` fits the longest explicit line without soft wrapping.
+    /// `"wrap_shrink"` follows text_wrap first, then reduces the whole paragraph only if it overflows.
+    /// Set width and height for a fixed box. With automatic height, horizontal text can grow downwards.
+    /// Rich spans and ruby scale together. Revealing text keeps the same size and line breaks.
     #[aside(name = "text_fit", ty = String, default = "none", validate = validate_text_fit)]
     TextFit,
-    /// Smallest font size allowed by text_fit: shrink.
+    /// Minimum base font size for `"shrink"` and `"wrap_shrink"` in logical pixels.
+    /// Fitting never enlarges text. At the minimum all text is retained and clip still controls overflow.
     #[aside(name = "min_font_size", ty = Any, doc_type = aside_host::source::number(), default = 0, validate = validate_nonnegative)]
     MinFontSize,
     /// Text outline width in logical pixels.

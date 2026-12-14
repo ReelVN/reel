@@ -2,6 +2,7 @@
 use super::*;
 use crate::aside::effects;
 use reel_ui::{
+    core::TextFit,
     frame::BlendMode,
     peniko::{Compose, Mix},
 };
@@ -868,21 +869,27 @@ pub(in crate::aside) fn text_align(
 pub(in crate::aside) fn validate_text_align(heap: &Heap, value: Value) -> Result<(), HeapError> {
     text_align(heap, value).map(|_| ())
 }
-pub(in crate::aside) fn shrink_text(heap: &Heap, value: Value) -> Result<bool, HeapError> {
-    let info = heap.info(value)?;
-    if info.kind != ObjectKind::String || info.len > 6 {
-        return Err(HeapError::TypeMismatch);
-    }
-    let mut bytes = [0; 6];
-    text::read_fixed_bytes(heap, value, &mut bytes[..info.len as usize])?;
-    match &bytes[..info.len as usize] {
-        b"none" => Ok(false),
-        b"shrink" => Ok(true),
-        _ => Err(HeapError::TypeMismatch),
+// Only the two shrinking modes need to read min_font_size from the stage.
+type ShrinkMode = fn(f32) -> TextFit;
+text::word_options! {
+    TEXT_FIT_CHOICES, text_fit_word -> Option<ShrinkMode> {
+        b"none" => None,
+        b"shrink" => Some(|min_font_size| TextFit::Shrink { min_font_size }),
+        b"wrap_shrink" => Some(|min_font_size| TextFit::WrapShrink { min_font_size }),
     }
 }
+fn text_fit(heap: &Heap, value: Value) -> Result<Option<ShrinkMode>, HeapError> {
+    let info = heap.info(value)?;
+    let mut bytes = [0; b"wrap_shrink".len()];
+    if info.kind != ObjectKind::String || info.len as usize > bytes.len() {
+        return Err(HeapError::TypeMismatch);
+    }
+    let word = &mut bytes[..info.len as usize];
+    text::read_fixed_bytes(heap, value, word)?;
+    text_fit_word(word).ok_or(HeapError::TypeMismatch)
+}
 pub(in crate::aside) fn validate_text_fit(heap: &Heap, value: Value) -> Result<(), HeapError> {
-    shrink_text(heap, value).map(|_| ())
+    text_fit(heap, value).map(|_| ())
 }
 text::word_options! {
     STRETCH_CHOICES, stretch_word -> reel_ui::stage::Stretch {
@@ -1083,15 +1090,12 @@ pub(super) fn read_props(
         )?,
         text_wrap: boolean(get(NodeProperty::TextWrap)?)?,
         line_height: nonnegative(get(NodeProperty::LineHeight)?)?,
-        text_fit: if enum_input(
-            shrink_text(heap, get(NodeProperty::TextFit)?),
-            "text_fit must be none or shrink",
+        text_fit: match enum_input(
+            text_fit(heap, get(NodeProperty::TextFit)?),
+            "text_fit must be none, shrink or wrap_shrink",
         )? {
-            reel_ui::core::TextFit::Shrink {
-                min_font_size: nonnegative(get(NodeProperty::MinFontSize)?)? as f32,
-            }
-        } else {
-            reel_ui::core::TextFit::None
+            None => TextFit::None,
+            Some(fit) => fit(nonnegative(get(NodeProperty::MinFontSize)?)? as f32),
         },
         text_outline: nonnegative(get(NodeProperty::TextOutline)?)?,
         text_outline_color: color(heap, get(NodeProperty::TextOutlineColor)?)?,

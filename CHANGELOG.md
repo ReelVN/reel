@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Add `text_fit: "wrap_shrink"`. Text wraps at the authored size first, then shrinks only if it still overflows. The whole paragraph, including ruby and rich text, keeps the same size and breaks throughout reveal. Existing `none` and `shrink` behavior is unchanged. Rust hosts matching `TextFit` exhaustively must handle `WrapShrink`.
 - Remove the experimental `reel-render/gxm-tile-destination` Cargo feature and its `current_pixel_blending_for_profiling` query. Custom builds that enabled it should drop the flag. The standard Vita player keeps its existing blend modes and sRGB output.
 
 ## 0.4.18 — 2026-12-14

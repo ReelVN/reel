@@ -11,7 +11,7 @@ const URI: &str = "untitled:creator-chains.aside";
 fn registered_native_choices_complete_inside_named_and_positional_strings() {
     let source = r#"fn main() {
         let node = stack(blend: "overlay");
-        let _ = text("Hello", writing_mode: "vertical-rl");
+        let _ = text("Hello", writing_mode: "vertical-rl", text_fit: "shrink");
         let _ = text_input(writing_mode: "horizontal-tb");
         let _ = popup(placement: "bottom-start");
         let _ = scroll(axis: "vertical", overscroll: "clamp");
@@ -25,6 +25,7 @@ fn registered_native_choices_complete_inside_named_and_positional_strings() {
     for (index, (at, required, excluded)) in [
         ("blend: \"over", "linear_burn", None),
         ("writing_mode: \"vertical-", "vertical-lr", None),
+        ("text_fit: \"shr", "wrap_shrink", None),
         (
             "writing_mode: \"horizontal-",
             "horizontal-tb",

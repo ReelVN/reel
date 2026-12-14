@@ -62,7 +62,7 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
             rejected += 1;
         }
         try { let _ = text("bad", text_fit: "expand"); } catch error {
-            if error.details != "text_fit must be none or shrink" { throw; }
+            if error.details != "text_fit must be none, shrink or wrap_shrink" { throw; }
             rejected += 1;
         }
         try { direct.writing_mode = dynamic(0); } catch error { rejected += 1; }
@@ -77,7 +77,8 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
             plain; direct; bound; derived; input; area;
             button("toggle", writing_mode: "vertical-rl", on_click: || {
                 state.mode = if state.mode == "vertical-rl" { "vertical-lr" } else { "vertical-rl" };
-                direct.with(writing_mode: state.mode);
+                direct.with(writing_mode: state.mode, text_fit: "wrap_shrink", min_font_size: 16);
+                if direct.text_fit != "wrap_shrink" { throw "fit update"; }
             });
             toggle("switch", writing_mode: "vertical-lr");
             radio(0, label: "option", value: 0, writing_mode: "vertical-rl");

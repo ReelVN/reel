@@ -23,6 +23,8 @@ fn fixed_property_decoders_preserve_values_across_small_heap_reads() {
             "vertical-rl",
             "justify",
             "shrink",
+            "wrap_shrink",
+            "none",
         ]
         .map(&mut value);
         assert_eq!(color(&heap, values[0]).unwrap(), [171, 1, 255, 128]);
@@ -56,7 +58,11 @@ fn fixed_property_decoders_preserve_values_across_small_heap_reads() {
             text_align(&heap, values[8]).unwrap(),
             reel_ui::TextAlign::Justify
         );
-        assert!(shrink_text(&heap, values[9]).unwrap());
+        let shrink = text_fit(&heap, values[9]).unwrap().unwrap();
+        let wrap_shrink = text_fit(&heap, values[10]).unwrap().unwrap();
+        assert_eq!(shrink(12.), TextFit::Shrink { min_font_size: 12. });
+        assert_eq!(wrap_shrink(20.), TextFit::WrapShrink { min_font_size: 20. });
+        assert!(text_fit(&heap, values[11]).unwrap().is_none());
         for invalid in ["#zzzzzz", "#12345", "#123456789", "#123456🙂"] {
             let value = text::alloc_string(&mut heap, invalid, limit as usize).unwrap();
             assert!(color(&heap, value).is_err());

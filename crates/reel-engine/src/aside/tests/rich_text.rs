@@ -174,21 +174,49 @@ fn text_wrap_validates_and_reacts_from_source_and_asb() {
         let bound = text("bound", text_wrap: bind(state.wrap));
         let derived = text("derived", text_wrap: derive(|| state.wrap));
         let explicit = text("explicit\nline", text_wrap: false);
+        let d = model({text: "opening"});
+        let line = text(value: bind(d.text), width: 824, height: 144, font_size: 36,
+            text_wrap: true, text_fit: "wrap_shrink", min_font_size: 20, line_height: 1.28);
         let mut rejected = 0;
         try { direct.text_wrap = dynamic(0); } catch e { rejected += 1; }
         try { state.wrap = "bad"; } catch e { rejected += 1; }
         if rejected != 2 || direct.text_wrap || state.wrap { throw "boolean validation"; }
+        try { line.text_fit = dynamic("wrap"); } catch e { rejected += 1; }
+        if rejected != 3 || line.text_fit != "wrap_shrink" { throw "fit validation"; }
         stage.replace(column() {
-            defaulted; direct; bound; derived; explicit;
+            defaulted; direct; bound; derived; explicit; line;
             button("toggle", on_click: |event| {
                 state.wrap = !state.wrap;
                 direct.text_wrap = state.wrap;
+                d.text = if state.wrap { "next" } else { "opening" };
+                line.text_fit = if state.wrap { "none" } else { "wrap_shrink" };
             });
         });
         narrator("ready");
     }
     "#;
     let assert_wrap = |vm: &SessionVm, expected| {
+        let line = vm
+            .stage()
+            .nodes()
+            .find(|node| node.props.width == Some(824.))
+            .unwrap();
+        assert_eq!(
+            line.kind,
+            NodeKind::Text(if expected { "next" } else { "opening" }.into())
+        );
+        assert_eq!(line.props.height, Some(144.));
+        assert_eq!(line.props.font_size, 36.);
+        assert_eq!(line.props.line_height, 1.28);
+        assert!(line.props.text_wrap);
+        assert_eq!(
+            line.props.text_fit,
+            if expected {
+                reel_ui::core::TextFit::None
+            } else {
+                reel_ui::core::TextFit::WrapShrink { min_font_size: 20. }
+            }
+        );
         for (name, wrap) in [
             ("default", true),
             ("direct", expected),

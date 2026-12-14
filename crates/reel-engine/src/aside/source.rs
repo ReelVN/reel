@@ -25,13 +25,14 @@ mod translations;
 pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> Vec<&'static str> {
     use super::stage::{flow, popup, property_values, scroll};
     match (module, export, parameter) {
-        ("reel", constructor, "blend" | "writing_mode" | "stretch" | "text_align")
+        ("reel", constructor, "blend" | "writing_mode" | "stretch" | "text_align" | "text_fit")
             if registry::is_node_constructor(&format!("reel::{constructor}")) =>
         {
             match (constructor, parameter) {
                 (_, "blend") => property_values::BLEND_CHOICES.to_vec(),
                 (_, "stretch") => property_values::STRETCH_CHOICES.to_vec(),
                 (_, "text_align") => property_values::TEXT_ALIGN_CHOICES.to_vec(),
+                (_, "text_fit") => property_values::TEXT_FIT_CHOICES.to_vec(),
                 ("text_input" | "text_area", _) => {
                     property_values::WRITING_MODE_CHOICES[..1].to_vec()
                 }

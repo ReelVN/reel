@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- 新增 `text_fit: "wrap_shrink"`。先按原字号换行，仍然放不下时才整体缩小。富文本和注音一起缩放，逐字显示期间字号和断行固定。`none` 和 `shrink` 的行为保持不变。对 `TextFit` 做穷举匹配的 Rust 宿主需补上 `WrapShrink` 分支。
 - 移除实验性 Cargo 特性 `reel-render/gxm-tile-destination` 及其查询方法 `current_pixel_blending_for_profiling`。自定义构建如启用过该特性，请移除对应参数。标准 Vita 播放器的混色模式和 sRGB 输出保持不变。
 
 ## 0.4.18 — 2026-12-14
