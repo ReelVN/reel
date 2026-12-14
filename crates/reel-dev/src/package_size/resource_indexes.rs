@@ -14,26 +14,34 @@ const METADATA_POLICY_BYTES: u64 = 32 << 20;
 const SHARED_POLICY_BYTES: u64 = 96 << 20;
 const HOST_MEASUREMENT_BYTES: u64 = 128 << 20;
 
-// Calibrated from the current ELF32 ARM release, not inferred from host pointers.
-// Files::open at 0x8115c470: base 0x8115c48e, record 0x8115c8f2,
-// file/volume slots 0x8115d118/136, workspace 0x8115d49c.
-const CALIBRATION_ELF_SHA256: &str =
-    "df57aa7a4163d53bca534900d730e96e7dda6e65d237f8d4be8ec094bdd4d835";
-
 #[derive(Clone, Copy, Serialize)]
 struct Layout {
     index_record: u64,
+    wide_index_record: u64,
     mount_base: u64,
     file_slot: u64,
     volume_slot: u64,
     compressed_workspace: u64,
 }
 
+impl Layout {
+    fn record_size(self, file_bytes: u64) -> u64 {
+        if file_bytes <= u64::from(u32::MAX) {
+            self.index_record
+        } else {
+            self.wide_index_record
+        }
+    }
+}
+
+// Inspect IndexRecord<u32/u64>, MountedIndexes (+ Arc counters), Positioned,
+// VolumeIndex and Workspace with the target compiler. See reel-dev/README.md.
 const VITA32: Layout = Layout {
-    index_record: 72,
+    index_record: 56,
+    wide_index_record: 72,
     mount_base: 40,
     file_slot: 24,
-    volume_slot: 48,
+    volume_slot: 56,
     compressed_workspace: 168,
 };
 
@@ -41,11 +49,10 @@ fn host_layout() -> Option<Layout> {
     match usize::BITS {
         32 => Some(VITA32),
         64 => Some(Layout {
-            index_record: 80,
             mount_base: 64,
-            file_slot: 24,
-            volume_slot: 80,
+            volume_slot: 88,
             compressed_workspace: 200,
+            ..VITA32
         }),
         _ => None,
     }
@@ -142,7 +149,7 @@ fn inspect(path: &Path, root: &Path) -> Result<Volume> {
     let retained = index.capacity_bytes();
     let parser_buffer = (72 * entries + path_bytes).min(64 << 10);
     let calibrated_shape = host_layout().is_some_and(|layout| {
-        retained == layout.index_record * entries + path_bytes
+        retained == layout.record_size(file_bytes) * entries + path_bytes
             && calls.as_slice() == [retained + parser_buffer, retained]
     });
     Ok(Volume {
@@ -254,7 +261,7 @@ fn project(volumes: &[Volume], layout: Layout) -> Projection {
             indexes,
             &mut peak,
         );
-        let bytes = layout.index_record * volume.entries + volume.utf8_path_bytes;
+        let bytes = layout.record_size(volume.file_bytes) * volume.entries + volume.utf8_path_bytes;
         peak = peak.max(storage + indexes + bytes + volume.parser_buffer_bytes);
         indexes += bytes;
     }
@@ -312,7 +319,7 @@ fn summarize(paths: &[std::path::PathBuf], root: &Path, metadata_policy: u64) ->
         "host_layout_crosscheck": host_schedule_matches,
         "vita32_projection": projection,
         "calibration": {"target": "armv7-sony-vita-newlibeabihf", "layout": VITA32,
-            "elf_sha256": CALIBRATION_ELF_SHA256,
+            "method": "rustc -Zprint-type-sizes",
             "device_allocator_measurement": false},
         "policies": {"metadata_bytes": metadata_policy,
             "configured_resident_bytes": 64_u64 << 20,

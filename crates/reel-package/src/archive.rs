@@ -54,44 +54,68 @@ pub struct Entry<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct EntryData {
-    offset: u64,
+struct EntryData<Offset = u64> {
+    offset: Offset,
     length: u64,
     version: [u8; 32],
-    stored_length: u64,
-    // Valid compressed directories follow a nonempty payload at offset >=32.
-    // Zero therefore encodes Raw without retaining another enum discriminant.
-    directory_offset: u64,
+    // A block directory starts exactly where the payload ends. Zero denotes
+    // raw data, whose stored length is its logical length.
+    directory_offset: Offset,
 }
-impl EntryData {
+impl<Offset: Copy + Into<u64>> EntryData<Offset> {
+    fn stored_length(&self) -> u64 {
+        match self.directory_offset.into() {
+            0 => self.length,
+            end => end - self.offset.into(),
+        }
+    }
     #[inline]
     fn view<'a>(&self, path: &'a str) -> Entry<'a> {
         Entry {
             path,
-            offset: self.offset,
+            offset: self.offset.into(),
             length: self.length,
             version: self.version,
-            stored_length: self.stored_length,
-            storage: if self.directory_offset == 0 {
-                EntryStorage::Raw
-            } else {
-                EntryStorage::Blocks {
-                    directory_offset: self.directory_offset,
-                }
+            stored_length: self.stored_length(),
+            storage: match self.directory_offset.into() {
+                0 => EntryStorage::Raw,
+                directory_offset => EntryStorage::Blocks { directory_offset },
             },
         }
     }
 }
 #[derive(Debug)]
-struct IndexRecord {
-    path: Range<usize>,
-    data: EntryData,
+struct IndexRecord<Offset> {
+    path: Range<Offset>,
+    data: EntryData<Offset>,
+}
+impl<Offset: Copy + Into<u64>> IndexRecord<Offset> {
+    fn range(&self) -> Range<usize> {
+        // Both endpoints were offsets into the addressable path arena at admission.
+        self.path.start.into() as usize..self.path.end.into() as usize
+    }
+    fn find(entries: &[Self], paths: &[u8], path: &[u8]) -> Option<usize> {
+        entries
+            .binary_search_by(|entry| paths[entry.range()].cmp(path))
+            .ok()
+    }
+    fn view<'a>(&self, paths: &'a str) -> Entry<'a> {
+        self.data.view(&paths[self.range()])
+    }
+}
+
+// File offsets and path positions fit in u32 for ordinary volumes, even on
+// 64-bit hosts. A compressed entry's logical length remains u64 in both cases.
+#[derive(Debug)]
+enum Records {
+    Compact(Vec<IndexRecord<u32>>),
+    Wide(Vec<IndexRecord<u64>>),
 }
 
 #[derive(Debug)]
 pub struct ArchiveIndex {
     kind: ArchiveKind,
-    entries: Vec<IndexRecord>,
+    entries: Records,
     paths: String,
     has_block_entries: bool,
 }
@@ -112,28 +136,36 @@ impl ArchiveIndex {
     #[inline]
     pub fn index_of(&self, path: &str) -> Option<usize> {
         let paths = self.paths.as_bytes();
-        self.entries
-            .binary_search_by(|entry| paths[entry.path.clone()].cmp(path.as_bytes()))
-            .ok()
+        match &self.entries {
+            Records::Compact(entries) => IndexRecord::find(entries, paths, path.as_bytes()),
+            Records::Wide(entries) => IndexRecord::find(entries, paths, path.as_bytes()),
+        }
     }
     /// Resolve an ordinal returned by [`Self::index_of`] on this index.
     #[inline]
     pub fn entry_at(&self, index: usize) -> Option<Entry<'_>> {
-        self.entries.get(index).map(|record| self.view(record))
+        match &self.entries {
+            Records::Compact(entries) => entries.get(index).map(|entry| entry.view(&self.paths)),
+            Records::Wide(entries) => entries.get(index).map(|entry| entry.view(&self.paths)),
+        }
     }
     /// Iterate sorted borrowed views. The index retains every path allocation.
     #[inline]
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
-        self.entries.iter().map(|entry| self.view(entry))
-    }
-    #[inline]
-    fn view(&self, entry: &IndexRecord) -> Entry<'_> {
-        entry.data.view(&self.paths[entry.path.clone()])
+        let len = match &self.entries {
+            Records::Compact(entries) => entries.len(),
+            Records::Wide(entries) => entries.len(),
+        };
+        (0..len).map(|index| self.entry_at(index).unwrap())
     }
     /// Heap payload bytes retained by record and path capacities. Inline owner
     /// metadata and the caller's collection of index owners are excluded.
     pub fn capacity_bytes(&self) -> u64 {
-        (self.entries.capacity() * size_of::<IndexRecord>() + self.paths.capacity()) as u64
+        let bytes = match &self.entries {
+            Records::Compact(entries) => entries.capacity() * size_of::<IndexRecord<u32>>(),
+            Records::Wide(entries) => entries.capacity() * size_of::<IndexRecord<u64>>(),
+        };
+        bytes as u64 + self.paths.capacity() as u64
     }
     /// Reads the header and index only. Payloads are neither loaded nor hashed.
     /// Runtime owners use [`Self::read_with_admission`] to retain a capacity reservation.
@@ -167,7 +199,7 @@ impl ArchiveIndex {
         if index_offset < HEADER_LEN || index_offset > length {
             return Err(invalid("archive index lies outside the file"));
         }
-        let mut remaining = length - index_offset;
+        let remaining = length - index_offset;
         if count > remaining / ENTRY_FIXED_LEN {
             return Err(invalid("archive entry count exceeds index length"));
         }
@@ -175,8 +207,14 @@ impl ArchiveIndex {
             .map_err(|_| invalid("archive paths exceed addressable memory"))?;
         let count = usize::try_from(count)
             .map_err(|_| invalid("archive index exceeds addressable memory"))?;
+        let compact = length <= u64::from(u32::MAX);
+        let record_size = if compact {
+            size_of::<IndexRecord<u32>>()
+        } else {
+            size_of::<IndexRecord<u64>>()
+        };
         let record_bytes = count
-            .checked_mul(size_of::<IndexRecord>())
+            .checked_mul(record_size)
             .filter(|bytes| *bytes <= isize::MAX as usize)
             .ok_or_else(|| invalid("archive index exceeds addressable memory"))?;
         if path_bytes > isize::MAX as usize {
@@ -193,99 +231,107 @@ impl ArchiveIndex {
         )?;
         input.seek(SeekFrom::Start(index_offset))?;
         let mut input = BufReader::with_capacity(parsing_bytes as usize, input.take(remaining));
-        let mut entries = Vec::new();
-        entries.try_reserve_exact(count).map_err(io::Error::other)?;
         let mut paths = Vec::new();
         paths
             .try_reserve_exact(path_bytes)
             .map_err(io::Error::other)?;
         paths.resize(path_bytes, 0);
-        let mut path_end = 0_usize;
-        let mut has_block_entries = false;
-        for _ in 0..count {
-            let mut fixed = [0; ENTRY_FIXED_LEN as usize];
-            input.read_exact(&mut fixed)?;
-            remaining = remaining
-                .checked_sub(ENTRY_FIXED_LEN)
-                .ok_or_else(|| invalid("truncated archive index"))?;
-            let path_len = u32::from_le_bytes(fixed[..4].try_into().unwrap()) as u64;
-            remaining = remaining
-                .checked_sub(path_len)
-                .ok_or_else(|| invalid("archive path exceeds index length"))?;
-            let path_len = usize::try_from(path_len)
-                .map_err(|_| invalid("archive path exceeds addressable memory"))?;
-            let start = path_end;
-            path_end = path_end
-                .checked_add(path_len)
-                .filter(|end| *end <= paths.len())
-                .ok_or_else(|| invalid("archive path exceeds index length"))?;
-            input.read_exact(&mut paths[start..path_end])?;
-            let path = std::str::from_utf8(&paths[start..path_end])
-                .map_err(|_| invalid("archive path is not UTF-8"))?;
-            validate_path(path)?;
-            let offset = u64::from_le_bytes(fixed[4..12].try_into().unwrap());
-            let length = u64::from_le_bytes(fixed[12..20].try_into().unwrap());
-            let stored_length = u64::from_le_bytes(fixed[52..60].try_into().unwrap());
-            let directory_offset = u64::from_le_bytes(fixed[60..68].try_into().unwrap());
-            match u32::from_le_bytes(fixed[68..72].try_into().unwrap()) {
-                0 if stored_length == length && directory_offset == 0 => {}
-                1 if length != 0 && stored_length != 0 && stored_length <= length => {
-                    let payload_end = offset.checked_add(stored_length);
-                    let directory_end = blocks::directory_bytes(length)
-                        .and_then(|bytes| directory_offset.checked_add(bytes));
-                    if payload_end != Some(directory_offset)
-                        || directory_end.is_none_or(|end| end > index_offset)
-                    {
-                        return Err(invalid("archive block directory lies outside payload"));
-                    }
-                    has_block_entries = true;
-                }
-                _ => return Err(invalid("invalid archive entry storage")),
-            };
-            if offset < HEADER_LEN
-                || offset
-                    .checked_add(stored_length)
-                    .is_none_or(|end| end > index_offset)
-            {
-                return Err(invalid(format!(
-                    "archive entry lies outside payload: {path}"
-                )));
-            }
-            entries.push(IndexRecord {
-                path: start..path_end,
-                data: EntryData {
-                    offset,
-                    length,
-                    version: fixed[20..52].try_into().unwrap(),
-                    stored_length,
-                    directory_offset,
-                },
-            });
-        }
-        if remaining != 0 {
-            return Err(invalid("unexpected bytes after archive index"));
-        }
-        let paths = String::from_utf8(paths).map_err(|_| invalid("archive path is not UTF-8"))?;
-        // UTF-8 string ordering is byte ordering. Internal comparisons do not
-        // need to recheck the already-validated character boundaries per probe.
-        let encoded = paths.as_bytes();
-        entries.sort_unstable_by(|a, b| encoded[a.path.clone()].cmp(&encoded[b.path.clone()]));
-        if entries
-            .windows(2)
-            .any(|pair| encoded[pair[0].path.clone()] == encoded[pair[1].path.clone()])
-        {
-            return Err(invalid("duplicate archive path"));
-        }
+        let (entries, has_block_entries) = if compact {
+            let (entries, blocks) =
+                read_records(&mut input, index_offset, count, &mut paths, |n| n as u32)?;
+            (Records::Compact(entries), blocks)
+        } else {
+            let (entries, blocks) =
+                read_records(&mut input, index_offset, count, &mut paths, |n| n)?;
+            (Records::Wide(entries), blocks)
+        };
         drop(input);
         let index = Self {
             kind,
             entries,
-            paths,
+            paths: String::from_utf8(paths).map_err(|_| invalid("archive path is not UTF-8"))?,
             has_block_entries,
         };
         admit(index.capacity_bytes())?;
         Ok(index)
     }
+}
+
+fn read_records<Offset: Copy + Into<u64>>(
+    input: &mut impl Read,
+    index_offset: u64,
+    count: usize,
+    paths: &mut [u8],
+    position: impl Fn(u64) -> Offset,
+) -> io::Result<(Vec<IndexRecord<Offset>>, bool)> {
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count).map_err(io::Error::other)?;
+    let mut path_end = 0_usize;
+    let mut has_block_entries = false;
+    for _ in 0..count {
+        let mut fixed = [0; ENTRY_FIXED_LEN as usize];
+        input.read_exact(&mut fixed)?;
+        let path_len = u32::from_le_bytes(fixed[..4].try_into().unwrap()) as usize;
+        let start = path_end;
+        path_end = path_end
+            .checked_add(path_len)
+            .filter(|end| *end <= paths.len())
+            .ok_or_else(|| invalid("archive path exceeds index length"))?;
+        input.read_exact(&mut paths[start..path_end])?;
+        let path = std::str::from_utf8(&paths[start..path_end])
+            .map_err(|_| invalid("archive path is not UTF-8"))?;
+        validate_path(path)?;
+        let offset = u64::from_le_bytes(fixed[4..12].try_into().unwrap());
+        let length = u64::from_le_bytes(fixed[12..20].try_into().unwrap());
+        let stored_length = u64::from_le_bytes(fixed[52..60].try_into().unwrap());
+        let directory_offset = u64::from_le_bytes(fixed[60..68].try_into().unwrap());
+        match u32::from_le_bytes(fixed[68..72].try_into().unwrap()) {
+            0 if stored_length == length && directory_offset == 0 => {}
+            1 if length != 0 && stored_length != 0 && stored_length <= length => {
+                let payload_end = offset.checked_add(stored_length);
+                let directory_end = blocks::directory_bytes(length)
+                    .and_then(|bytes| directory_offset.checked_add(bytes));
+                if payload_end != Some(directory_offset)
+                    || directory_end.is_none_or(|end| end > index_offset)
+                {
+                    return Err(invalid("archive block directory lies outside payload"));
+                }
+                has_block_entries = true;
+            }
+            _ => return Err(invalid("invalid archive entry storage")),
+        };
+        if offset < HEADER_LEN
+            || offset
+                .checked_add(stored_length)
+                .is_none_or(|end| end > index_offset)
+        {
+            return Err(invalid(format!(
+                "archive entry lies outside payload: {path}"
+            )));
+        }
+        entries.push(IndexRecord {
+            path: position(start as u64)..position(path_end as u64),
+            data: EntryData {
+                offset: position(offset),
+                length,
+                version: fixed[20..52].try_into().unwrap(),
+                directory_offset: position(directory_offset),
+            },
+        });
+    }
+    if path_end != paths.len() {
+        return Err(invalid("unexpected bytes after archive index"));
+    }
+    // UTF-8 string ordering is byte ordering. Internal comparisons do not
+    // need to recheck the already-validated character boundaries per probe.
+    entries.sort_unstable_by(|a, b| paths[a.range()].cmp(&paths[b.range()]));
+    if entries
+        .windows(2)
+        .any(|pair| paths[pair[0].range()] == paths[pair[1].range()])
+    {
+        return Err(invalid("duplicate archive path"));
+    }
+    Ok((entries, has_block_entries))
 }
 
 /// One writer owns a new, empty output. Entries stream through fixed payload
@@ -369,7 +415,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
         // A failed write can advance the stream without completing this entry.
         self.payload_end = None;
         let mut hash = blake3::Hasher::new();
-        let (length, stored_length, storage, end) = blocks::write(
+        let (length, storage, end) = blocks::write(
             input,
             &mut self.output,
             &mut hash,
@@ -382,7 +428,6 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             offset,
             length,
             version: *hash.finalize().as_bytes(),
-            stored_length,
             directory_offset: match storage {
                 EntryStorage::Raw => 0,
                 EntryStorage::Blocks { directory_offset } => directory_offset,
@@ -402,7 +447,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
                 index.write_all(&entry.offset.to_le_bytes())?;
                 index.write_all(&entry.length.to_le_bytes())?;
                 index.write_all(&entry.version)?;
-                index.write_all(&entry.stored_length.to_le_bytes())?;
+                index.write_all(&entry.stored_length().to_le_bytes())?;
                 index.write_all(&entry.directory_offset.to_le_bytes())?;
                 index.write_all(&u32::from(entry.directory_offset != 0).to_le_bytes())?;
                 index.write_all(path.as_bytes())?;

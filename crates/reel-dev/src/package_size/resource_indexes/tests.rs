@@ -48,7 +48,7 @@ fn multiple_volumes_keep_one_index_charge_and_count_utf8_paths() {
     assert_eq!(report["vita32_projection"]["available"], true);
     assert_eq!(
         report["vita32_projection"]["retained_bytes"],
-        40 + 2 * 24 + 2 * 48 + 3 * 72 + path_bytes
+        40 + 2 * 24 + 2 * 56 + 3 * 56 + path_bytes
     );
     assert_eq!(
         report["host_native"]["metadata_tickets"], 3,
@@ -116,7 +116,7 @@ fn compressed_indexes_charge_one_separate_range_workspace() {
     let path_bytes = ("文字/一.txt".len() + "文字/二.txt".len()) as u64;
     assert_eq!(
         report["vita32_projection"]["retained_bytes"],
-        40 + 2 * 24 + 2 * 48 + 2 * 72 + path_bytes + 168
+        40 + 2 * 24 + 2 * 56 + 2 * 56 + path_bytes + 168
     );
 }
 
@@ -186,16 +186,15 @@ fn malformed_later_archive_is_rejected_by_the_production_parser() {
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn a_larger_host_record_does_not_hide_a_passing_vita_projection() {
+fn a_larger_host_mount_does_not_hide_a_passing_vita_projection() {
     let root = tempfile::tempdir().unwrap();
     let path = archive(root.path(), "resources.rpk", &[("a", b"")], false);
-    // A scaled policy makes the actual 80-byte host record reject while the
-    // calibrated 72-byte ARM record fits, without a 32-MiB synthetic fixture.
+    // Both use the same compact index. The mount and volume headers differ.
     let report = summarize(&[path], root.path(), 300).unwrap();
     assert_eq!(report["host_native"]["mounted"], true);
     assert_eq!(report["host_native"]["within_metadata_policy"], false);
     assert_eq!(report["vita32_projection"]["available"], true);
     assert_eq!(report["vita32_projection"]["within_metadata_policy"], true);
-    assert_eq!(report["host_native"]["peak_bytes"], 322);
-    assert_eq!(report["vita32_projection"]["peak_bytes"], 258);
+    assert_eq!(report["host_native"]["peak_bytes"], 306);
+    assert_eq!(report["vita32_projection"]["peak_bytes"], 250);
 }

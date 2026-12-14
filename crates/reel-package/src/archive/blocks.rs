@@ -441,7 +441,7 @@ pub(super) fn write(
     offset: u64,
     compress: bool,
     scratch: &mut WriteScratch,
-) -> io::Result<(u64, u64, EntryStorage, u64)> {
+) -> io::Result<(u64, EntryStorage, u64)> {
     scratch.raw.resize(BLOCK_BYTES, 0);
     if compress {
         scratch
@@ -512,5 +512,5 @@ pub(super) fn write(
     } else {
         (EntryStorage::Raw, payload_end)
     };
-    Ok((length, stored_length, storage, end))
+    Ok((length, storage, end))
 }
