@@ -169,7 +169,6 @@ pub(in crate::gxm) fn prepare(
                 &color_cost,
                 Some(&coverage_cost),
                 crate::common::target_plan::MaskExecution::Sampled,
-                crate::gxm::destination_access(),
                 &selection,
                 groups,
                 Some(crate::common::offscreen::ResidentTargets {

@@ -12,7 +12,7 @@ impl Context<'_> {
         scissor: Scissor,
     ) -> Result<Stream<'a>, GpuError> {
         let mut output = self.target()?;
-        if self.programs.srgb_output.get() && !cfg!(feature = "gxm-tile-destination") {
+        if self.programs.srgb_output.get() {
             output.set_encoding(self.gpu, native::SurfaceEncoding::Srgb)?;
             self.targets[output.slot] = output.clone();
         }

@@ -198,11 +198,6 @@ impl Backend {
         self.programs.srgb_output.set(!legacy);
         Ok(())
     }
-    /// Whether this build enabled the experimental current-pixel blend path.
-    #[cfg(feature = "profiling")]
-    pub fn current_pixel_blending_for_profiling(&self) -> bool {
-        cfg!(feature = "gxm-tile-destination")
-    }
     /// Renderer-owned domains and their shared simultaneous budget peak.
     /// Native driver allocations have separate ownership from these budgets.
     pub fn usage(&self) -> crate::Usage {

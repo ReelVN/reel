@@ -1146,6 +1146,9 @@ impl Input<'_> {
                             scratch.acquire(source, &mut reserve)?;
                             scratch.release(source, &mut reserve)?;
                         }
+                        let backdrop = scope
+                            .group
+                            .is_some_and(|group| group.composite.blend != Default::default());
                         if let Some((transform, parent_size)) = scope.restore {
                             current.transform = transform;
                             current.size = parent_size;
@@ -1168,13 +1171,6 @@ impl Input<'_> {
                                         )?;
                                     }
                                 } else {
-                                    let backdrop = scope.group.is_some_and(|group| {
-                                        schedule.destination().backdrop(
-                                            group.composite.blend,
-                                            true,
-                                            false,
-                                        )
-                                    });
                                     scratch.local_backdrop |= backdrop;
                                     scratch.composite(
                                         schedule.backdrop_size(source, current.size),
@@ -1283,13 +1279,6 @@ impl Input<'_> {
                         }
                         scratch.retain_feedback(scope.group, current.size, &mut reserve)?;
                         let mask = scope.group.and_then(|group| group.mask);
-                        let backdrop = scope.group.is_some_and(|group| {
-                            schedule.destination().backdrop(
-                                group.composite.blend,
-                                !scope.clip && mask.is_none(),
-                                group.image_mask.is_some(),
-                            )
-                        });
                         if scope.clip {
                             let single = coverage_cost.is_some()
                                 && single_clip(scope.group, scope.retained_source.is_some());

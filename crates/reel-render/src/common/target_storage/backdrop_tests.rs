@@ -88,54 +88,15 @@ fn choose(frame: &RenderFrame) -> (offscreen::Plan, u64) {
 }
 
 #[test]
-fn current_pixel_destination_retires_the_backdrop_without_eliding_the_source() {
-    use crate::common::blend::DestinationAccess;
+fn blended_group_accounts_for_the_source_and_backdrop() {
     let frame = frame_groups(&[[160, 96]], false);
-    let choose_access = |destination| {
-        offscreen::Plan::choose_with_groups(
-            &frame,
-            None,
-            ROOT,
-            false,
-            1,
-            4096,
-            &glyph_plan::Plan::default(),
-            LIMIT,
-            &cost,
-            None,
-            target_plan::MaskExecution::Sampled,
-            destination,
-            &Default::default(),
-            None,
-            None,
-            |_, bytes| Ok((bytes, ())),
-            |_| Ok(()),
-        )
-        .unwrap()
-    };
-    let (sampled, sampled_bytes, _, ()) = choose_access(DestinationAccess::Sampled);
-    let (current, current_bytes, _, ()) = choose_access(DestinationAccess::CurrentPixelUnorm8);
-    assert!(sampled.sampled_backdrop());
-    assert!(!current.sampled_backdrop());
-    let source = sampled
-        .requirements()
-        .iter()
-        .find(|(size, _)| *size != ROOT)
-        .unwrap()
-        .0;
-    assert_eq!(sampled.requirements().count(ROOT), 1);
-    assert_eq!(current.requirements().count(ROOT), 1);
-    assert_eq!(sampled.requirements().count(source), 2);
-    assert_eq!(current.requirements().count(source), 1);
-    assert_eq!(
-        sampled_bytes,
-        cost(ROOT).unwrap() + 2 * cost(source).unwrap()
-    );
-    assert_eq!(current_bytes, cost(ROOT).unwrap() + cost(source).unwrap());
-    assert!(
-        current.is_empty(),
-        "source group keeps its original painter position"
-    );
+    let (plan, bytes) = choose(&frame);
+    let targets = plan.requirements();
+    let source = targets.iter().find(|(size, _)| *size != ROOT).unwrap().0;
+    assert!(plan.sampled_backdrop());
+    assert_eq!(targets.count(ROOT), 1);
+    assert_eq!(targets.count(source), 2);
+    assert_eq!(bytes, cost(ROOT).unwrap() + 2 * cost(source).unwrap());
 }
 
 fn choose_limit(frame: &RenderFrame, limit: u64) -> (offscreen::Plan, u64) {

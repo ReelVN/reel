@@ -302,7 +302,6 @@ fn cached_prefix_admits_the_frozen_map_before_cold_scratch_fallback() {
         &cost,
         None,
         target_plan::MaskExecution::Inline,
-        crate::common::blend::DestinationAccess::Sampled,
         &selection,
         None,
         None,

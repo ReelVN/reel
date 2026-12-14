@@ -9,14 +9,6 @@ pub use renderer::{Backend as GxmBackend, Capture as GxmCapture};
 type MemoryUsage = native::MemoryUsage;
 mod limits;
 
-fn destination_access() -> crate::common::blend::DestinationAccess {
-    if cfg!(feature = "gxm-tile-destination") {
-        crate::common::blend::DestinationAccess::CurrentPixelUnorm8
-    } else {
-        crate::common::blend::DestinationAccess::Sampled
-    }
-}
-
 fn target_storage() -> native::TargetStorage {
     if cfg!(feature = "gxm-tiled-targets") {
         native::TargetStorage::Tiled

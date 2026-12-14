@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 移除实验性 Cargo 特性 `reel-render/gxm-tile-destination` 及其查询方法 `current_pixel_blending_for_profiling`。自定义构建如启用过该特性，请移除对应参数。标准 Vita 播放器的混色模式和 sRGB 输出保持不变。
+
 ## 0.4.18 — 2026-12-14
 
 - 修复多路音频或多段循环同时播放时，部分历史记录无法跳转的问题。剧情状态较大时，记录每句对白的回退点也更快。

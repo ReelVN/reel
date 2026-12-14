@@ -40,11 +40,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
         ("composite", ""),
         ("source_over", "REEL_SOURCE_OVER_ONLY"),
         ("alpha_mask", "REEL_ALPHA_MASK_ONLY"),
-        ("tile_composite", "REEL_TILE_DESTINATION"),
-        (
-            "tile_extended_blend",
-            "REEL_TILE_DESTINATION\n#define REEL_EXTENDED_BLEND",
-        ),
         ("extended_blend", "REEL_EXTENDED_BLEND"),
         ("transition", "REEL_TRANSITION_ONLY"),
         ("masked_transition", "REEL_MASKED_TRANSITION_ONLY"),
@@ -58,23 +53,6 @@ pub fn sources_at(root: &std::path::Path) -> Vec<Shader> {
             } else {
                 format!("#define {define}")
             },
-        );
-    }
-    // Specialize ordinary non-inverted blends; inversion and custom modes keep
-    // the generic programs and their existing arithmetic.
-    for blend in [1, 2, 3, 5, 6, 7, 8, 9, 10] {
-        add(
-            &format!("tile_blend_{blend}"),
-            false,
-            &composite,
-            &format!(
-                "#define REEL_TILE_DESTINATION\n#define REEL_STATIC_BLEND {blend}.0\n{}",
-                if blend > 4 {
-                    "#define REEL_EXTENDED_BLEND"
-                } else {
-                    ""
-                },
-            ),
         );
     }
     let yuv_color = read("yuv422");

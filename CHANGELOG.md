@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Remove the experimental `reel-render/gxm-tile-destination` Cargo feature and its `current_pixel_blending_for_profiling` query. Custom builds that enabled it should drop the flag. The standard Vita player keeps its existing blend modes and sRGB output.
+
 ## 0.4.18 — 2026-12-14
 
 - Restore backlog jumps when several audio tracks or queued loops play together. Capturing each dialogue checkpoint also takes less work for large story states.

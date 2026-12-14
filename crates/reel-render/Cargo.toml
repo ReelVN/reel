@@ -11,8 +11,6 @@ test-support = []
 gpu-tests = ["wgpu"]
 vita-shader-tests = []
 profiling = ["reel-core/profiling", "vita-native?/profiling"]
-# Opt-in current-pixel blending for device validation on RGBA8 targets.
-gxm-tile-destination = ["gxm"]
 # Opt-in tiled offscreen storage for device validation; backdrop copies stay linear.
 gxm-tiled-targets = ["gxm"]
 wgpu = ["dep:wgpu", "dep:lyon_tessellation", "dep:swash", "dep:bytemuck", "dep:half", "dep:guillotiere", "dep:rayon", "dep:wasm-bindgen-futures"]

@@ -1,4 +1,4 @@
-//! Compare current-pixel blending with the sampled, isolated-clip path on device.
+//! Compare group blending with and without an enclosing clip on device.
 use super::{DeviceBackend, Error, Result, color_capture::capture, log, r01_fixture};
 use reel_core::identity::FrameId;
 use reel_ui::{
@@ -46,7 +46,7 @@ fn fill(scene: &mut Scene, bounds: Rect, rgba: [u8; 4]) {
     });
 }
 
-fn frame(blend: BlendMode, alpha: f32, sampled: bool, id: u64) -> Result<RenderFrame> {
+fn frame(blend: BlendMode, alpha: f32, clipped: bool, id: u64) -> Result<RenderFrame> {
     let mut scene = Scene::new();
     for (row, backdrop) in COLORS.into_iter().enumerate() {
         for col in 0..16 {
@@ -63,9 +63,8 @@ fn frame(blend: BlendMode, alpha: f32, sampled: bool, id: u64) -> Result<RenderF
         }
     }
     scene.push_group(Group {
-        // The identity clip keeps the existing sampled destination path while
-        // covering every pixel. Both paths retain the same isolated source.
-        clip: sampled.then_some(Clip::Fill {
+        // A full-size clip changes the compositing steps but covers every pixel.
+        clip: clipped.then_some(Clip::Fill {
             transform: Affine::IDENTITY,
             shape: Geometry::Rect(Rect::new(0., 0., 128., 128.)),
             fill_rule: Default::default(),
@@ -124,7 +123,7 @@ fn build(scene: Scene, id: u64) -> Result<RenderFrame> {
     build.finish().map_err(error)
 }
 
-fn scheduled_frame(separate_scopes: bool, id: u64) -> Result<RenderFrame> {
+fn overlapping_frame(separate_scopes: bool, id: u64) -> Result<RenderFrame> {
     let mut scene = Scene::new();
     fill(
         &mut scene,
@@ -169,59 +168,19 @@ fn scheduled_frame(separate_scopes: bool, id: u64) -> Result<RenderFrame> {
     build(scene, id)
 }
 
-fn scheduled_colors(renderer: &mut DeviceBackend) -> Result {
-    let previous = reel_render::profiling::shared_source_atlas();
-    let result = scheduled_color_cases(renderer);
-    reel_render::profiling::set_shared_source_atlas(previous);
-    result
-}
-
-fn scheduled_color_cases(renderer: &mut DeviceBackend) -> Result {
-    let batch_expected = renderer.current_pixel_blending_for_profiling();
-    let reference = capture(renderer, scheduled_frame(true, 1002)?, SIZE)?;
-    let mut failed = false;
-    for shared in [false, true] {
-        reel_render::profiling::set_shared_source_atlas(shared);
-        let before = reel_core::profile::Sample::snapshot();
-        let direct = capture(
-            renderer,
-            scheduled_frame(false, 1003 + u64::from(shared))?,
-            SIZE,
-        )?;
-        let batch_calls = reel_core::profile::Sample::snapshot().delta(before).calls
-            [reel_core::profile::Phase::CompositeBatch as usize];
-        let changed = direct
-            .iter()
-            .zip(&reference)
-            .filter(|(a, b)| a != b)
-            .count();
-        let max_error = direct
-            .iter()
-            .zip(&reference)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        log(format_args!(
-            "BATCH COLOR shared={shared} batch_expected={batch_expected} batch_calls={batch_calls} changed_bytes={changed} max_error={max_error}"
-        ));
-        if (batch_expected && batch_calls == 0) || changed != 0 {
-            std::fs::write(
-                super::directory().join(format!("batch-shared-{shared}.rgba")),
-                direct,
-            )?;
-            std::fs::write(super::directory().join("batch-reference.rgba"), &reference)?;
-            failed = true;
-        }
+fn overlapping_groups(renderer: &mut DeviceBackend) -> Result {
+    let reference = capture(renderer, overlapping_frame(true, 1002)?, SIZE)?;
+    let unclipped = capture(renderer, overlapping_frame(false, 1003)?, SIZE)?;
+    if unclipped == reference {
+        return Ok(());
     }
-    if failed {
-        Err("scheduled blend pixels differ or the batch was not exercised".into())
-    } else {
-        Ok(())
-    }
+    std::fs::write(super::directory().join("blend-groups.rgba"), unclipped)?;
+    std::fs::write(super::directory().join("blend-reference.rgba"), reference)?;
+    Err("overlapping blend pixels differ across clip boundaries".into())
 }
 
 pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
-    scheduled_colors(renderer)?;
+    overlapping_groups(renderer)?;
     super::image_color::run(renderer)?;
     let modes = [
         BlendMode {
@@ -242,14 +201,14 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
     let mut max_error = 0;
     for mode in modes {
         for alpha in [0., 0.1, 0.5, 0.9, 1.] {
-            let direct = capture(renderer, frame(mode, alpha, false, cases * 2 + 1)?, SIZE)?;
-            let sampled = capture(renderer, frame(mode, alpha, true, cases * 2 + 2)?, SIZE)?;
-            if direct.len() != sampled.len() {
+            let unclipped = capture(renderer, frame(mode, alpha, false, cases * 2 + 1)?, SIZE)?;
+            let clipped = capture(renderer, frame(mode, alpha, true, cases * 2 + 2)?, SIZE)?;
+            if unclipped.len() != clipped.len() {
                 return Err("blend readback size mismatch".into());
             }
             let mut local_changed = 0;
             let mut local_max = 0;
-            for (a, b) in direct.iter().zip(&sampled) {
+            for (a, b) in unclipped.iter().zip(&clipped) {
                 let distance = a.abs_diff(*b);
                 local_max = local_max.max(distance);
                 local_changed += usize::from(distance != 0);
@@ -267,7 +226,7 @@ pub(super) fn run(renderer: &mut DeviceBackend) -> Result {
         cases * u64::from(SIZE[0] * SIZE[1])
     ));
     if changed != 0 {
-        return Err("blend paths differ; inspect numerical report".into());
+        return Err("the full-size clip changed blend colors".into());
     }
     Ok(())
 }

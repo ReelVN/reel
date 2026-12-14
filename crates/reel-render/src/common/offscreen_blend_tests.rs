@@ -85,7 +85,6 @@ fn rejected_frozen_input_owners_release_their_budget_before_the_next_attempt() {
         &|size| Ok(u64::from(size[0]) * u64::from(size[1]) * 4),
         None,
         super::super::target_plan::MaskExecution::Inline,
-        super::super::blend::DestinationAccess::Sampled,
         &Default::default(),
         None,
         None,
@@ -115,7 +114,7 @@ fn rejected_frozen_input_owners_release_their_budget_before_the_next_attempt() {
 }
 
 #[test]
-fn current_pixel_blends_defer_original_sources_with_their_full_lifetimes() {
+fn blended_siblings_keep_their_painter_order() {
     for (full, wrapped, clipped) in [
         (false, false, false),
         (true, false, false),
@@ -124,52 +123,25 @@ fn current_pixel_blends_defer_original_sources_with_their_full_lifetimes() {
         (true, true, true),
     ] {
         let frame = siblings(full, wrapped, clipped);
-        let choose = |destination, limit| {
-            Plan::choose_with_groups(
-                &frame,
-                None,
-                [960, 544],
-                false,
-                1,
-                4096,
-                &glyph_plan::Plan::default(),
-                limit,
-                &|s| Ok(u64::from(s[0]) * u64::from(s[1]) * 4),
-                None,
-                super::super::target_plan::MaskExecution::Inline,
-                destination,
-                &Default::default(),
-                None,
-                None,
-                |_, bytes| Ok((bytes, ())),
-                |_| Ok(()),
-            )
-            .unwrap()
-        };
-        let (ordinary, ordinary_bytes, _, ()) =
-            choose(super::super::blend::DestinationAccess::Sampled, u64::MAX);
-        assert!(ordinary.is_empty());
-        let access = super::super::blend::DestinationAccess::CurrentPixelUnorm8;
-        let (plan, bytes, _, ()) = choose(access, u64::MAX);
-        let entries: Vec<_> = (0..frame.commands().len())
-            .filter_map(|i| plan.entry(i))
-            .collect();
-        assert_eq!(
-            entries.len(),
-            2,
-            "full={full} wrapped={wrapped} clipped={clipped}"
-        );
-        assert!(entries.iter().all(|e| e.view.is_none() == full));
-        assert!(entries[0].first && entries[1].last);
-        let mut cursor = plan.parent_cursor(entries[0].push);
+        let (plan, _, _) = Plan::choose(
+            &frame,
+            None,
+            [960, 544],
+            false,
+            1,
+            4096,
+            &glyph_plan::Plan::default(),
+            u64::MAX,
+            &|size| Ok(u64::from(size[0]) * u64::from(size[1]) * 4),
+            super::super::target_plan::MaskExecution::Inline,
+            &Default::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(plan.sampled_backdrop());
         assert!(
-            matches!(plan.next_parent(frame.commands(), &mut cursor), Some(ParentStep::Sources(range)) if range == (0..2))
+            plan.is_empty(),
+            "blends must not be deferred: full={full} wrapped={wrapped} clipped={clipped}"
         );
-        assert!(plan.next_parent(frame.commands(), &mut cursor).is_none());
-        if full {
-            assert_eq!(bytes, 960 * 544 * 4 * (3 + u64::from(wrapped)));
-            let (_, tight_bytes, _, ()) = choose(access, ordinary_bytes.min(bytes - 1));
-            assert!(tight_bytes < bytes);
-        }
     }
 }

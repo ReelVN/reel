@@ -16,7 +16,7 @@ pub(crate) mod reuse;
 mod schedule;
 pub(crate) use schedule::ParentStep;
 
-/// Compatible ordinary scratch owners for direct and sampled destination paths.
+/// Scratch targets available for frames with or without a backdrop copy.
 #[derive(Clone, Copy)]
 pub(crate) struct ResidentTargets<'a> {
     pub direct: &'a super::target_plan::Requirements,
@@ -60,7 +60,6 @@ pub(crate) struct Plan {
     stable_backdrop: bool,
     sampled_backdrop: bool,
     reused_sources: bool,
-    destination: super::blend::DestinationAccess,
 }
 
 impl Plan {
@@ -84,13 +83,10 @@ impl Plan {
     }
     /// The selected traversal needs a sampled copy of an existing destination.
     /// Native backends can preserve arbitrary integer copy rectangles by choosing
-    /// linear storage; current-pixel blends leave this false.
+    /// linear storage.
     #[cfg(any(feature = "gxm", test))]
     pub(crate) fn sampled_backdrop(&self) -> bool {
         self.sampled_backdrop
-    }
-    pub(crate) fn destination(&self) -> super::blend::DestinationAccess {
-        self.destination
     }
 
     pub(crate) fn groups(
@@ -185,7 +181,6 @@ impl Plan {
             cost,
             None,
             masks,
-            super::blend::DestinationAccess::Sampled,
             selection,
             None,
             None,
@@ -211,7 +206,6 @@ impl Plan {
         cost: &dyn Fn([u32; 2]) -> Result<u64, GpuError>,
         coverage_cost: Option<&dyn Fn([u32; 2]) -> Result<u64, GpuError>>,
         masks: super::target_plan::MaskExecution,
-        destination: super::blend::DestinationAccess,
         selection: &super::retained::Plan,
         groups: Option<std::sync::Arc<super::scopes::Cached>>,
         resident: Option<ResidentTargets<'_>>,
@@ -239,7 +233,6 @@ impl Plan {
                 transform,
                 size,
                 samples,
-                destination.for_samples(samples),
                 max_dimension,
                 glyphs,
                 width,
@@ -260,7 +253,6 @@ impl Plan {
             }
             plan.coverage_enabled = coverage_cost.is_some();
             plan.crop_disabled = crop_disabled;
-            plan.destination = destination.for_samples(samples);
             plan.groups = groups.as_ref().map(|groups| {
                 (
                     frame.commands().as_ptr() as usize,
@@ -688,7 +680,6 @@ impl Plan {
         transform: Affine,
         size: [u32; 2],
         samples: u32,
-        destination: super::blend::DestinationAccess,
         max_dimension: u32,
         glyphs: &glyph_plan::Plan,
         width: usize,
@@ -806,15 +797,13 @@ impl Plan {
                         }
                         end += 1;
                     }
-                    let current_pixel = destination.current_pixel(
-                        group.composite.blend,
-                        true,
-                        group.clip.is_some()
-                            || group.mask.is_some()
-                            || group.mask_effect.is_some()
-                            || group.image_mask.is_some(),
-                    ) && group.filters.is_empty();
-                    let source_view = SourceView::group(
+                    // The backdrop must reflect all earlier draws in this target.
+                    if group.composite.blend != Default::default() {
+                        finish_run(&mut entries, &mut run_start, &mut parent_draw);
+                        next = end + 1;
+                        continue;
+                    }
+                    let view = SourceView::group(
                         group,
                         glyphs.group_ink(group),
                         transform,
@@ -823,10 +812,6 @@ impl Plan {
                         false,
                         max_dimension,
                     );
-                    let view = (independent
-                        && (group.composite.blend == Default::default() || current_pixel))
-                        .then_some(source_view)
-                        .flatten();
                     let folded =
                         inline_group_fill(group, &commands[next + 1..], transform, size, samples)
                             .is_some();
@@ -844,7 +829,7 @@ impl Plan {
                     } else {
                         view.map_or(size, |view| view.storage_size)
                     };
-                    if independent && !folded && (view.is_some() || current_pixel || terminal) {
+                    if independent && !folded && (view.is_some() || terminal) {
                         push_stack(
                             &mut entries,
                             Entry {
@@ -872,8 +857,7 @@ impl Plan {
                         // source grid. Schedule its children in that target's
                         // own window; the parent itself has no pending source.
                         if !folded
-                            && source_view.is_none()
-                            && group.composite.blend == Default::default()
+                            && view.is_none()
                             && group.effect.is_none()
                             && group.clip.is_none()
                             && group.mask.is_none()
