@@ -24,7 +24,7 @@ use reel_ui::{
 #[cfg(test)]
 use reel_ui::{peniko::ImageData, resources::ResourceData};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Selection authorized by the UI's accepted-frame group navigation. Deferred
 /// navigation completes outside the synchronous keyboard/pointer dispatch span.
@@ -89,8 +89,9 @@ struct SceneNode {
     input_branch: bool,
     virtual_list_branch: bool,
     modal: Option<NodeId>,
-    images: SceneImages,
+    images: Arc<SceneImages>,
 }
+static NO_IMAGES: LazyLock<Arc<SceneImages>> = LazyLock::new(Arc::default);
 #[derive(Clone)]
 struct ResolvedEffect {
     shader: ResourceLease,
@@ -300,31 +301,35 @@ impl StageView {
                 old.children.clone()
             } else {
                 let source = stage.node(id).expect("mounted stage node");
-                let reordered = old
-                    .filter(|old| {
-                        !old.children
-                            .iter()
-                            .map(|n| n.node.id)
-                            .eq(source.children.iter().copied())
-                    })
-                    .map(|old| {
-                        old.children
-                            .iter()
-                            .map(|n| (n.node.id, n))
-                            .collect::<BTreeMap<_, _>>()
-                    });
-                source
-                    .children
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &id)| {
-                        let previous = match &reordered {
-                            Some(children) => children.get(&id).copied(),
-                            None => old.and_then(|old| old.children.get(index)),
-                        };
-                        capture_node(stage, id, previous)
-                    })
-                    .collect::<Arc<[_]>>()
+                if source.children.is_empty() {
+                    Arc::default()
+                } else {
+                    let reordered = old
+                        .filter(|old| {
+                            !old.children
+                                .iter()
+                                .map(|n| n.node.id)
+                                .eq(source.children.iter().copied())
+                        })
+                        .map(|old| {
+                            old.children
+                                .iter()
+                                .map(|n| (n.node.id, n))
+                                .collect::<BTreeMap<_, _>>()
+                        });
+                    source
+                        .children
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &id)| {
+                            let previous = match &reordered {
+                                Some(children) => children.get(&id).copied(),
+                                None => old.and_then(|old| old.children.get(index)),
+                            };
+                            capture_node(stage, id, previous)
+                        })
+                        .collect::<Arc<[_]>>()
+                }
             };
             let children_summary = if let Some(old) = old
                 && Arc::ptr_eq(&old.children, &children)
@@ -345,11 +350,12 @@ impl StageView {
                         summary
                     })
             };
-            let image_branch = matches!(node.kind, NodeKind::Image { .. } | NodeKind::Particles(_))
+            let has_image = matches!(node.kind, NodeKind::Image { .. } | NodeKind::Particles(_));
+            let has_resources = has_image
                 || node.props.mask.is_some()
                 || node.props.effect.is_some()
-                || node.props.mask_effect.is_some()
-                || children_summary.image;
+                || node.props.mask_effect.is_some();
+            let image_branch = has_resources || children_summary.image;
             let button_branch =
                 matches!(node.kind, NodeKind::Button { .. }) || children_summary.button;
             let input_branch =
@@ -365,21 +371,33 @@ impl StageView {
                         .or_else(|| node.props.modal.then_some(id))
                 })
                 .flatten();
-            let mut images = old.map(|old| old.images.clone()).unwrap_or_default();
-            if !matches!(node.kind, NodeKind::Image { .. } | NodeKind::Particles(_)) {
-                images.image_resource = None;
-                images.tiled_size = None;
-                images.tiles.clear();
-            }
-            if node.props.mask.is_none() {
-                images.mask_images = Arc::from([]);
-            }
-            if node.props.effect.is_none() {
-                images.effect = None;
-            }
-            if node.props.mask_effect.is_none() {
-                images.mask_effect = None;
-            }
+            let images = if has_resources && let Some(old) = old {
+                let mut images = old.images.clone();
+                if !has_image
+                    && matches!(
+                        old.node.kind,
+                        NodeKind::Image { .. } | NodeKind::Particles(_)
+                    )
+                {
+                    let resolved = Arc::make_mut(&mut images);
+                    resolved.image_resource = None;
+                    resolved.tiled_size = None;
+                    resolved.layout_size = None;
+                    resolved.tiles.clear();
+                }
+                if node.props.mask.is_none() && !images.mask_images.is_empty() {
+                    Arc::make_mut(&mut images).mask_images = Arc::default();
+                }
+                if node.props.effect.is_none() && images.effect.is_some() {
+                    Arc::make_mut(&mut images).effect = None;
+                }
+                if node.props.mask_effect.is_none() && images.mask_effect.is_some() {
+                    Arc::make_mut(&mut images).mask_effect = None;
+                }
+                images
+            } else {
+                NO_IMAGES.clone()
+            };
             Arc::new(SceneNode {
                 node,
                 revision,
@@ -786,7 +804,7 @@ impl StageView {
             if !visible {
                 return SceneImages::default();
             }
-            let mut resolved = node.images.clone();
+            let mut resolved = (*node.images).clone();
             if let Some(region) = regions.get(&node.node.id) {
                 resolved.tiles = images.tile_paint(region);
                 resources.extend(region.tiles.iter().cloned());
@@ -822,9 +840,9 @@ fn resolve_image_nodes(
         parent_enabled: bool,
         has_parent: bool,
         resolve: &mut impl FnMut(&SceneNode, bool) -> SceneImages,
-    ) -> Arc<SceneNode> {
+    ) -> Option<Arc<SceneNode>> {
         if !node.image_branch {
-            return node.clone();
+            return None;
         }
         let visible = node.image_visible(parent_visible, parent_enabled, has_parent);
         let enabled = parent_enabled
@@ -836,20 +854,26 @@ fn resolve_image_nodes(
             if !child.image_branch {
                 continue;
             }
-            let next = visit(child, visible, enabled, true, resolve);
-            if !Arc::ptr_eq(child, &next) {
-                children.get_or_insert_with(|| node.children.to_vec())[index] = next;
+            if let Some(next) = visit(child, visible, enabled, true, resolve) {
+                let changed = children.get_or_insert_with(|| node.children.clone());
+                Arc::make_mut(changed)[index] = next;
             }
         }
-        if images == node.images && children.is_none() {
-            return node.clone();
+        let same_images = images == *node.images;
+        if same_images && children.is_none() {
+            return None;
         }
-        Arc::new(SceneNode {
+        let images = if same_images {
+            node.images.clone()
+        } else if images == **NO_IMAGES {
+            NO_IMAGES.clone()
+        } else {
+            Arc::new(images)
+        };
+        Some(Arc::new(SceneNode {
             node: node.node.clone(),
             revision: node.revision,
-            children: children
-                .map(Arc::from)
-                .unwrap_or_else(|| node.children.clone()),
+            children: children.unwrap_or_else(|| node.children.clone()),
             children_summary: node.children_summary,
             image_branch: node.image_branch,
             button_branch: node.button_branch,
@@ -857,10 +881,12 @@ fn resolve_image_nodes(
             virtual_list_branch: node.virtual_list_branch,
             modal: node.modal,
             images,
-        })
+        }))
     }
-    if let Some(node) = root {
-        *node = visit(node, true, true, false, &mut resolve);
+    if let Some(node) = root
+        && let Some(next) = visit(node, true, true, false, &mut resolve)
+    {
+        *node = next;
     }
 }
 
@@ -887,9 +913,8 @@ fn image_resource(kind: &NodeKind) -> Option<&ResourceLease> {
 pub(crate) struct StageWidget {
     nodes: BTreeMap<NodeId, WidgetId>,
     root: Option<WidgetPod<SceneWidget>>,
-    root_id: Option<NodeId>,
+    root_node: Option<Arc<SceneProperties>>,
     pub(crate) identity: Option<StageIdentity>,
-    root_props: reel_ui::stage::NodeProps,
     portal: bool,
 }
 impl StageWidget {
@@ -964,9 +989,8 @@ impl StageWidget {
         Self {
             nodes,
             root: root_pod,
-            root_id: root.map(|node| node.node.id),
+            root_node: root.map(|node| node.node.clone()),
             identity: view.and_then(|view| view.identity.clone()),
-            root_props: root.map(|node| node.node.props.clone()).unwrap_or_default(),
             portal,
         }
     }
@@ -1035,13 +1059,13 @@ impl StageWidget {
             .as_ref()
             .filter(|root| this.widget.portal || !matches!(root.node.kind, NodeKind::Popup(_)));
         let id = root.map(|node| node.node.id);
-        if id != this.widget.root_id || this.widget.identity != view.identity {
+        let previous = this.widget.root_node.as_ref();
+        if id != previous.map(|node| node.id) || this.widget.identity != view.identity {
             if let Some(root) = this.widget.root.take() {
                 this.ctx.remove_child(root);
             }
             this.widget.nodes.clear();
             this.widget.root = root.map(|node| SceneWidget::new_pod(node, &mut this.widget.nodes));
-            this.widget.root_id = id;
             this.widget.identity = view.identity.clone();
             this.ctx.children_changed();
         } else if let (Some(pod), Some(node)) = (&mut this.widget.root, root) {
@@ -1055,14 +1079,18 @@ impl StageWidget {
                 this.ctx.set_stashed(pod, !node.node.props.visible);
             }
         }
-        let props = root.map(|node| node.node.props.clone()).unwrap_or_default();
-        if this.widget.root_props.visible != props.visible {
-            this.ctx.request_layout();
+        if let (Some(old), Some(next)) = (previous, root) {
+            if Arc::ptr_eq(old, &next.node) {
+                return;
+            }
+            if old.props.visible != next.node.props.visible {
+                this.ctx.request_layout();
+            }
+            if !this.widget.portal && transform_changed(&old.props, &next.node.props) {
+                this.ctx.request_compose();
+            }
         }
-        if !this.widget.portal && transform_changed(&this.widget.root_props, &props) {
-            this.ctx.request_compose();
-        }
-        this.widget.root_props = props;
+        this.widget.root_node = root.map(|node| node.node.clone());
     }
 }
 impl Widget for StageWidget {
@@ -1091,9 +1119,9 @@ impl Widget for StageWidget {
         }
     }
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
-        if let Some(root) = &mut self.root {
-            ctx.set_stashed(root, !self.root_props.visible);
-            if self.root_props.visible {
+        if let (Some(root), Some(node)) = (&mut self.root, &self.root_node) {
+            ctx.set_stashed(root, !node.props.visible);
+            if node.props.visible {
                 let chosen = ctx.compute_size(root, SizeDef::fit(size), size.into());
                 ctx.run_layout(root, chosen);
                 ctx.place_child(root, Point::ORIGIN);
@@ -1101,11 +1129,11 @@ impl Widget for StageWidget {
         }
     }
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
-        if let Some(root) = &mut self.root {
+        if let (Some(root), Some(node)) = (&mut self.root, &self.root_node) {
             let transform = if self.portal {
                 reel_ui::kurbo::Affine::IDENTITY
             } else {
-                self.root_props.transform(ctx.child_size(root))
+                node.props.transform(ctx.child_size(root))
             };
             ctx.set_child_transform(root, transform);
             let viewport = virtual_list::VirtualViewport::new(ctx.content_box())
@@ -1132,8 +1160,6 @@ impl Widget for StageWidget {
 
 struct SceneWidget {
     feedback: feedback::FeedbackClock,
-    effect: Option<ResolvedEffect>,
-    mask_effect: Option<ResolvedEffect>,
     node: Arc<SceneProperties>,
     projection: Arc<SceneNode>,
     sync_dirty: bool,
@@ -1147,9 +1173,7 @@ struct SceneWidget {
     editor: Option<WidgetPod<TextInput>>,
     image: Option<WidgetPod<Image>>,
     image_size: Size,
-    particle_image: Option<ResourceLease>,
     particle_sampler: reel_ui::stage::particles::ParticleSampler,
-    mask_images: Arc<[ResourceLease]>,
     children: Vec<(Arc<SceneProperties>, WidgetPod<SceneWidget>)>,
     size: Size,
     scroll: ScrollState,

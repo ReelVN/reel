@@ -352,9 +352,8 @@ fn particle_bounds_follow_each_captured_extent_after_resize_and_append() {
             pool.reserve(32).unwrap(),
         )
         .unwrap();
-    Arc::make_mut(view.root.as_mut().unwrap())
-        .images
-        .image_resource = Some(registry.acquire(handle).unwrap());
+    let picture = Arc::make_mut(view.root.as_mut().unwrap());
+    Arc::make_mut(&mut picture.images).image_resource = Some(registry.acquire(handle).unwrap());
     let widget = NewWidget::new(StageWidget::new(Some(&view)));
     let widget_id = widget.id();
     let root = RenderRoot::new(

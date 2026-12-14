@@ -645,7 +645,9 @@ impl Widget for SceneWidget {
                 );
             }
         }
-        if let (NodeKind::Particles(batch), Some(image)) = (&self.node.kind, &self.particle_image) {
+        if let (NodeKind::Particles(batch), Some(image)) =
+            (&self.node.kind, &self.projection.images.image_resource)
+        {
             let [width, height] = image.image_size().expect("particle image resource");
             let insets = batch.batches.iter().fold(Insets::ZERO, |insets, emission| {
                 let frame = emission.frame;
@@ -1006,7 +1008,7 @@ impl Widget for SceneWidget {
                 .props
                 .effect
                 .as_ref()
-                .zip(self.effect.as_ref())
+                .zip(self.projection.images.effect.as_ref())
                 .map(|(instance, resolved)| {
                     resolved.paint(
                         instance,
@@ -1021,7 +1023,7 @@ impl Widget for SceneWidget {
                 .props
                 .mask_effect
                 .as_ref()
-                .zip(self.mask_effect.as_ref())
+                .zip(self.projection.images.mask_effect.as_ref())
                 .map(|(instance, resolved)| {
                     resolved.paint(
                         instance,
@@ -1044,7 +1046,7 @@ impl Widget for SceneWidget {
             self.node.props.blend,
             mask.map(|program| PaintImageMask {
                 program: program.clone(),
-                images: self.mask_images.clone(),
+                images: self.projection.images.mask_images.clone(),
                 bounds: self.size.to_rect(),
                 parameters: [
                     self.node.props.mask_progress as f32,
@@ -1112,7 +1114,9 @@ impl Widget for SceneWidget {
                 )
                 .draw();
         }
-        if let (NodeKind::Particles(batch), Some(image)) = (&self.node.kind, &self.particle_image) {
+        if let (NodeKind::Particles(batch), Some(image)) =
+            (&self.node.kind, &self.projection.images.image_resource)
+        {
             use reel_ui::{kurbo::Affine, peniko::ImageSampler};
             let [width, height] = image.image_size().expect("particle image resource");
             let instances = self.particle_sampler.record(batch);

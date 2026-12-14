@@ -628,7 +628,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         .unwrap();
     let projected = &removed.root.as_ref().unwrap().children[1];
     assert!(!projected.image_branch);
-    assert!(projected.images == SceneImages::default());
+    assert!(*projected.images == SceneImages::default());
     sync(&mut root, widget, &removed);
     let parent = scene(&root, widget);
     let image_widget = root
@@ -636,7 +636,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         .unwrap()
         .downcast::<SceneWidget>()
         .unwrap();
-    assert!(image_widget.image.is_none() && image_widget.mask_images.is_empty());
+    assert!(image_widget.image.is_none() && image_widget.projection.images.mask_images.is_empty());
 }
 
 #[test]

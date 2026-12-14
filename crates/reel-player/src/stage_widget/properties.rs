@@ -325,12 +325,6 @@ impl SceneWidget {
             },
             particle_sampler: Default::default(),
             feedback: Default::default(),
-            particle_image: matches!(view.node.kind, NodeKind::Particles(_))
-                .then(|| view.images.image_resource.clone())
-                .flatten(),
-            mask_images: view.images.mask_images.clone(),
-            effect: view.images.effect.clone(),
-            mask_effect: view.images.mask_effect.clone(),
             image: Self::image_widget(view),
             image_size: view.image_size(),
             children: view
@@ -373,27 +367,32 @@ impl SceneWidget {
         {
             this.widget.syncs += 1;
         }
-        if this.widget.effect != view.images.effect
-            || this.widget.mask_effect != view.images.mask_effect
+        let previous_images = &this.widget.projection.images;
+        let images_changed = !Arc::ptr_eq(previous_images, &view.images);
+        if images_changed
+            && (previous_images.effect != view.images.effect
+                || previous_images.mask_effect != view.images.mask_effect
+                || !previous_images
+                    .mask_images
+                    .iter()
+                    .map(ResourceLease::handle)
+                    .eq(view.images.mask_images.iter().map(ResourceLease::handle)))
         {
-            this.widget.effect = view.images.effect.clone();
-            this.widget.mask_effect = view.images.mask_effect.clone();
             this.ctx.request_pre_paint();
         }
-        if !this
-            .widget
-            .mask_images
-            .iter()
-            .map(ResourceLease::handle)
-            .eq(view.images.mask_images.iter().map(ResourceLease::handle))
-        {
-            this.widget.mask_images = view.images.mask_images.clone();
-            this.ctx.request_pre_paint();
-        }
-        if matches!(view.node.kind, NodeKind::Particles(_)) {
-            if this
-                .widget
-                .particle_image
+        let resource_changed = images_changed
+            && previous_images
+                .image_resource
+                .as_ref()
+                .map(ResourceLease::handle)
+                != view
+                    .images
+                    .image_resource
+                    .as_ref()
+                    .map(ResourceLease::handle);
+        if resource_changed && matches!(view.node.kind, NodeKind::Particles(_)) {
+            if previous_images
+                .image_resource
                 .as_ref()
                 .and_then(|i| i.image_size())
                 != view
@@ -404,20 +403,7 @@ impl SceneWidget {
             {
                 this.ctx.request_layout();
             }
-            if this
-                .widget
-                .particle_image
-                .as_ref()
-                .map(ResourceLease::handle)
-                != view
-                    .images
-                    .image_resource
-                    .as_ref()
-                    .map(ResourceLease::handle)
-            {
-                this.ctx.request_paint_only();
-            }
-            this.widget.particle_image = view.images.image_resource.clone();
+            this.ctx.request_paint_only();
         }
         if this.widget.node.props.capture_included != view.node.props.capture_included {
             this.ctx.request_pre_paint();
@@ -601,7 +587,7 @@ impl SceneWidget {
             this.widget.image_size = Size::ZERO;
             this.ctx.children_changed();
         } else if !has_image
-            && this.widget.projection.images != view.images
+            && images_changed
             && let Some(pod) = &mut this.widget.image
             && let Some(mut image) = this.ctx.get_mut(pod)
         {
@@ -621,19 +607,7 @@ impl SceneWidget {
             (&this.widget.node.kind, &view.node.kind),
             (NodeKind::Image { source: old, .. }, NodeKind::Image { source, .. }) if old != source
         );
-        if (image_source_changed
-            || this
-                .widget
-                .projection
-                .images
-                .image_resource
-                .as_ref()
-                .map(ResourceLease::handle)
-                != view
-                    .images
-                    .image_resource
-                    .as_ref()
-                    .map(ResourceLease::handle))
+        if (image_source_changed || resource_changed)
             && let (Some(pod), Some(lease)) = (&mut this.widget.image, &view.images.image_resource)
             && let Some(mut image) = this.ctx.get_mut(pod)
         {
@@ -641,7 +615,7 @@ impl SceneWidget {
             this.widget.image_size = view.image_size();
         }
         if let (Some(pod), Some(size)) = (&mut this.widget.image, view.images.tiled_size)
-            && this.widget.projection.images != view.images
+            && images_changed
             && let Some(mut image) = this.ctx.get_mut(pod)
         {
             Image::set_tiles(&mut image, size, view.images.tiles.clone());
@@ -790,17 +764,11 @@ impl SceneWidget {
                         .unwrap_or_else(|| (next.node.clone(), Self::new_pod(next, nodes)))
                 })
                 .collect();
-            for (id, (_, pod)) in retained {
-                if let Some(old) = this
-                    .widget
-                    .projection
-                    .children
-                    .iter()
-                    .find(|old| old.node.id == id)
-                {
+            for old in this.widget.projection.physical_children() {
+                if let Some((_, pod)) = retained.remove(&old.node.id) {
                     Self::forget(old, nodes);
+                    this.ctx.remove_child(pod);
                 }
-                this.ctx.remove_child(pod);
             }
             this.ctx.children_changed();
             this.ctx.set_interactive(
@@ -810,12 +778,21 @@ impl SceneWidget {
             this.ctx.request_cursor_icon_change();
         }
         if children_changed {
+            // Control proposals bubble to this ancestor. Only skip a shared
+            // subtree if neither the parent nor local input needs reconciliation.
+            let reuse_siblings = !order_changed
+                && !this.widget.sync_dirty
+                && Arc::ptr_eq(&this.widget.projection.node, &view.node);
+            let mut previous = this.widget.projection.physical_children();
             for ((node, pod), next) in this
                 .widget
                 .children
                 .iter_mut()
                 .zip(view.physical_children())
             {
+                if reuse_siblings && previous.next().is_some_and(|old| Arc::ptr_eq(old, next)) {
+                    continue;
+                }
                 if node.props.visible != next.node.props.visible
                     || node.props.flex != next.node.props.flex
                     || node.props.stretch != next.node.props.stretch
@@ -824,7 +801,7 @@ impl SceneWidget {
                 {
                     this.ctx.request_layout();
                 }
-                if *node != next.node {
+                if !Arc::ptr_eq(node, &next.node) {
                     let plane_moved = matches!((&view.node.kind, &node.kind, &next.node.kind),
                         (NodeKind::Camera(_), NodeKind::CameraPlane { distance: old }, NodeKind::CameraPlane { distance: new }) if old != new);
                     if plane_moved || transform_changed(&node.props, &next.node.props) {
