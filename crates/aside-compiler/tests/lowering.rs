@@ -682,21 +682,38 @@ fn invalid_default_control_and_shared_emission_limits_are_located() {
 
     let source = "fn f(){1}";
     let module = analyzed(source);
-    let error = lowering::compile(
-        &module,
-        &Linkage::default(),
-        &[],
-        Options {
-            bytecode_limits: bc::Limits {
-                max_records: 1,
-                ..Default::default()
-            },
+    // A tighter lowering budget must not relabel a separate package quota.
+    let peak = lowering::compile(&module, &Linkage::default(), &[], Options::default())
+        .unwrap()
+        .stats
+        .capacity_peak_bytes;
+    for bytecode_limits in [
+        bc::Limits {
+            max_records: 1,
             ..Default::default()
         },
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, lowering::ErrorKind::Bytecode);
-    assert_eq!(&source[aside_compiler::byte_range(error.span)], source);
+        bc::Limits {
+            max_allocation_bytes: 1024,
+            ..Default::default()
+        },
+    ] {
+        let error = lowering::compile(
+            &module,
+            &Linkage::default(),
+            &[],
+            Options {
+                limits: lowering::Limits {
+                    max_capacity_bytes: peak,
+                    ..Default::default()
+                },
+                bytecode_limits,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, lowering::ErrorKind::Bytecode);
+        assert_eq!(&source[aside_compiler::byte_range(error.span)], source);
+    }
 }
 
 #[test]

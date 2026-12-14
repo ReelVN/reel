@@ -1,4 +1,4 @@
-use super::{Error, ErrorKind, Limits, Stats};
+use super::{Error, ErrorKind, Limits, Stats, bc};
 use crate::{TextRange, TextSize};
 use std::mem::size_of;
 
@@ -25,6 +25,48 @@ impl Budget {
             detail: detail.into(),
             stats: self.stats,
         })
+    }
+    pub(super) fn verify(
+        &self,
+        package: bc::BytecodePackage,
+        mut limits: bc::Limits,
+        metadata_bytes: usize,
+    ) -> Result<bc::VerifiedProgram, Box<Error>> {
+        let package_limit = limits.max_allocation_bytes;
+        // The verifier counts the inline package. Lowering counts only its heap
+        // allocations, and must also leave room for the retained source metadata.
+        let available = self
+            .limits
+            .max_capacity_bytes
+            .saturating_sub(metadata_bytes)
+            .saturating_add(size_of::<bc::BytecodePackage>());
+        limits.max_allocation_bytes = available.min(package_limit);
+        bc::verify(package, limits).map_err(|cause| {
+            let kind = if cause.allocation_limit_exceeded && available < package_limit {
+                ErrorKind::Limit
+            } else {
+                ErrorKind::Bytecode
+            };
+            let mut error = self.error(kind, cause.to_string());
+            if let Some(source) = cause.source {
+                error.span = TextRange::new(source.start.into(), source.end.into());
+            }
+            error
+        })
+    }
+    pub(super) fn verified_stats(
+        &mut self,
+        program: &bc::VerifiedProgram,
+        metadata_bytes: usize,
+    ) -> Result<Stats, Box<Error>> {
+        let stats = program.stats();
+        // Scratch overlaps the verifier's derived metadata, then goes away.
+        let retained =
+            stats.owned_capacity_bytes - size_of::<bc::BytecodePackage>() + metadata_bytes;
+        let peak = retained + stats.validation_scratch_peak;
+        self.capacity(peak.saturating_sub(self.stats.capacity_bytes))?;
+        self.stats.capacity_bytes = retained;
+        Ok(self.stats)
     }
     pub fn work(&mut self, n: u64) -> Result<(), Box<Error>> {
         let next = self

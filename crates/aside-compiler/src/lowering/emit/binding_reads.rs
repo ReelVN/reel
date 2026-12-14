@@ -264,14 +264,9 @@ fn visit(
             definition,
             instruction,
             |units| {
-                budget.work(units).map_err(|error| bc::Error {
-                    kind: bc::ErrorKind::Limit,
-                    offset: None,
-                    function: None,
-                    pc: None,
-                    source: None,
-                    detail: error.detail,
-                })
+                budget
+                    .work(units)
+                    .map_err(|error| bc::Error::new(bc::ErrorKind::Limit, error.detail))
             },
             visitor,
         )

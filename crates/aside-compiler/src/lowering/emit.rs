@@ -181,14 +181,8 @@ fn direct_destinations(
                 definition,
                 &instruction,
                 |units| {
-                    b.work(units).map_err(|error| bc::Error {
-                        kind: bc::ErrorKind::Limit,
-                        offset: None,
-                        function: None,
-                        pc: None,
-                        source: None,
-                        detail: error.detail,
-                    })
+                    b.work(units)
+                        .map_err(|error| bc::Error::new(bc::ErrorKind::Limit, error.detail))
                 },
                 |register, access| {
                     if matches!(
@@ -268,36 +262,17 @@ pub(super) fn emit(
     super::descriptors::intern(&mut ir.package, &mut ir.budget)?;
     let b = &mut ir.budget;
     b.span = ir.metadata.source_span;
-    let mut validation_limits = ir.options.bytecode_limits;
-    validation_limits.max_allocation_bytes = validation_limits.max_allocation_bytes.min(
-        b.limits
-            .max_capacity_bytes
-            .saturating_sub(ir.metadata.capacity_bytes)
-            .saturating_add(size_of::<bc::BytecodePackage>()),
-    );
-    let program = bc::verify(ir.package, validation_limits).map_err(|e| {
-        let mut error = b.error(ErrorKind::Bytecode, e.to_string());
-        if let Some(source) = e.source {
-            error.span = crate::TextRange::new(source.start.into(), source.end.into());
-        }
-        error
-    })?;
+    let program = b.verify(
+        ir.package,
+        ir.options.bytecode_limits,
+        ir.metadata.capacity_bytes,
+    )?;
     let resume = super::resume::build(&program, &[&ir.metadata], host_types, b)?;
-    let stats = program.stats();
-    // The shared verifier reports the final package and derived cache capacities.
-    // Replace conservative seed-clone admission with actual retained allocation;
-    // metadata owns only new Vec/String storage, while descriptors retain Arcs.
-    let capacity_bytes = stats.owned_capacity_bytes - std::mem::size_of::<bc::BytecodePackage>()
-        + ir.metadata.capacity_bytes;
-    let peak = capacity_bytes + stats.validation_scratch_peak;
-    // Verifier scratch overlaps its retained derived metadata. Admit the same
-    // complete bound that the compilation statistics expose to the embedder.
-    b.capacity(peak.saturating_sub(b.stats.capacity_bytes))?;
-    b.stats.capacity_bytes = capacity_bytes;
+    let stats = b.verified_stats(&program, ir.metadata.capacity_bytes)?;
     Ok(Compilation {
         program,
         resume,
-        stats: b.stats,
+        stats,
         metadata: ir.metadata,
         entry: ir.entry,
     })

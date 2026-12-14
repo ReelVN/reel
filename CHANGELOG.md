@@ -4,6 +4,7 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Report compiler memory exhaustion as `Limit` even during bytecode verification. Rust embedders can use `bytecode::Error::new(kind, detail)` to construct errors and `allocation_limit_exceeded` to identify the memory ceiling.
 - Preserve the value of a final nested Aside block unless it ends with a semicolon.
 - Fix a type error when constructing local or imported classes inside an Aside `flow`.
 - Fix missing backlog jumps when several audio tracks or queued loops play together.

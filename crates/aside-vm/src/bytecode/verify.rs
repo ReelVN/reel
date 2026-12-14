@@ -386,12 +386,9 @@ impl VerifiedProgram {
             unbound_capacity -= self.text_match_capacity_bytes();
             self.disable_text_matches();
         }
-        check(
-            unbound_capacity
-                .checked_add(pool.capacity_bytes())
-                .is_some_and(|n| n <= self.0.limits.max_allocation_bytes),
-            ErrorKind::Limit,
-            "package/text pool allocation limit",
+        self.0.limits.allocation(
+            unbound_capacity.checked_add(pool.capacity_bytes()),
+            "package/text pool allocation",
         )?;
         for constant in &self.package().constants {
             if let Const::Text { offset, len } = constant {
@@ -690,14 +687,7 @@ fn compact_package(
     let mut instruction_bytes = 0usize;
     let layout = CodeLayout::measure(p.functions.iter().map(|f| &f.code))?;
     let build_bound = layout.capacity_bytes()?;
-    check(
-        retained
-            .checked_add(budget.scratch)
-            .and_then(|n| n.checked_add(build_bound))
-            .is_some_and(|n| n <= limits.max_allocation_bytes),
-        ErrorKind::Limit,
-        "shared code construction capacity",
-    )?;
+    budget.admit_capacity(retained, build_bound)?;
     let mut builder = CodeStoreBuilder::new(layout)?;
     let mut use_cursor = 0;
     for (fi, mut f) in p.functions.into_iter().enumerate() {
@@ -840,11 +830,12 @@ impl Budget {
         Ok(a == b)
     }
     fn admit_capacity(&mut self, owned: usize, temporary: usize) -> Result<(), Error> {
-        let total = owned
-            .checked_add(self.scratch)
-            .and_then(|bytes| bytes.checked_add(temporary))
-            .filter(|bytes| *bytes <= self.limits.max_allocation_bytes)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "compact allocation limit"))?;
+        let total = self.limits.allocation(
+            owned
+                .checked_add(self.scratch)
+                .and_then(|bytes| bytes.checked_add(temporary)),
+            "compact allocation",
+        )?;
         self.peak = self.peak.max(total.saturating_sub(self.owned));
         Ok(())
     }
@@ -853,14 +844,12 @@ impl Budget {
         let bytes = n
             .checked_mul(std::mem::size_of::<T>())
             .ok_or_else(|| Error::new(ErrorKind::Limit, "scratch size"))?;
-        if self
-            .owned
-            .checked_add(self.scratch)
-            .and_then(|b| b.checked_add(bytes))
-            .is_none_or(|b| b > self.limits.max_allocation_bytes)
-        {
-            return Err(Error::new(ErrorKind::Limit, "validation scratch limit"));
-        }
+        self.limits.allocation(
+            self.owned
+                .checked_add(self.scratch)
+                .and_then(|b| b.checked_add(bytes)),
+            "validation scratch",
+        )?;
         let mut v = Vec::new();
         v.try_reserve_exact(n)
             .map_err(|_| Error::new(ErrorKind::Allocation, "validation scratch"))?;
@@ -870,9 +859,10 @@ impl Budget {
             .checked_add(bytes)
             .ok_or_else(|| Error::new(ErrorKind::Limit, "scratch overflow"))?;
         self.peak = self.peak.max(self.scratch);
-        if self.owned + self.scratch > self.limits.max_allocation_bytes {
-            return Err(Error::new(ErrorKind::Limit, "validation scratch capacity"));
-        }
+        self.limits.allocation(
+            self.owned.checked_add(self.scratch),
+            "validation scratch capacity",
+        )?;
         Ok(v)
     }
     fn release<T>(&mut self, v: Vec<T>) {

@@ -189,6 +189,8 @@ Hosts integrate through registered natives, observable properties, nominal types
 
 ## 16. Budgets, collection, and sliced algorithms
 
+The compiler shares its remaining memory budget with the bytecode verifier. If this tighter ceiling stops verification, lowering reports `Limit`. A quota set explicitly on the bytecode package still reports `Bytecode`.
+
 Execution budgets meter instructions, container work, hashing/comparisons, copied bytes, GC edges, and heap bytes. Long operations (string ops, sorting, container bulk edits, tuple equality/hashing, spreads) execute in resumable slices and check `ConcurrentModification` before atomic commit.
 
 The heap uses an incremental tri-color mark-and-sweep collector over generational object handles with insertion write barriers, explicit root handles, contiguous `RootRange` scanning, and budgeted weak-reference and sweep queues. Hosts configure `VmLimits` (`HeapLimits`, `max_tasks`, frame slot capacities).

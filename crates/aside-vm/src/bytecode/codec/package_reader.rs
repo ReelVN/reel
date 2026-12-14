@@ -72,9 +72,7 @@ pub(in crate::bytecode) fn decode_with_source_extent(
     let directory = (r.counts[5] as usize)
         .checked_mul(size_of::<u32>())
         .ok_or_else(|| r.error(ErrorKind::Limit, "module directory size"))?;
-    if directory > limits.max_allocation_bytes {
-        return Err(r.error(ErrorKind::Limit, "module directory allocation"));
-    }
+    r.check_allocation(directory, "module directory allocation")?;
     r.globals
         .try_reserve_exact(r.counts[5] as usize)
         .map_err(|_| r.error(ErrorKind::Allocation, "module count directory"))?;

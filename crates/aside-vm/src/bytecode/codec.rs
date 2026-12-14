@@ -39,15 +39,8 @@ impl Writer {
             .max(self.capacity)
             .checked_add(self.bytes.as_ref().map_or(0, Vec::capacity))
             .and_then(|n| n.checked_add(bytes));
-        if requested.is_none_or(|n| n > self.limits.max_allocation_bytes) {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                format!(
-                    "encoding scratch capacity: requested {requested:?}, limit {}",
-                    self.limits.max_allocation_bytes
-                ),
-            ));
-        }
+        self.limits
+            .allocation(requested, "encoding scratch capacity")?;
         Ok(())
     }
     fn unverified_fixture(&self) -> bool {
@@ -70,15 +63,8 @@ impl Writer {
             .records
             .checked_add(records as u64)
             .ok_or_else(|| Error::new(ErrorKind::Limit, "record overflow"))?;
-        if self.capacity > self.limits.max_allocation_bytes {
-            return Err(Error::new(
-                ErrorKind::Limit,
-                format!(
-                    "allocation quota: requested {} bytes, limit {} bytes",
-                    self.capacity, self.limits.max_allocation_bytes
-                ),
-            ));
-        }
+        self.limits
+            .allocation(Some(self.capacity), "allocation quota")?;
         if self.records > self.limits.max_records as u64 {
             return Err(Error::new(
                 ErrorKind::Limit,
@@ -159,6 +145,15 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn check_allocation(&self, bytes: usize, purpose: &str) -> Result<(), Error> {
+        self.limits
+            .allocation(Some(bytes), purpose)
+            .map_err(|mut error| {
+                error.offset = Some(self.pos);
+                error
+            })?;
+        Ok(())
+    }
     fn error(&self, kind: ErrorKind, detail: &str) -> Error {
         let mut e = Error::new(kind, detail);
         e.offset = Some(self.pos);
@@ -201,16 +196,7 @@ impl<'a> Reader<'a> {
                 ),
             ));
         }
-        if self.allocation > self.limits.max_allocation_bytes {
-            return Err(self.error(
-                ErrorKind::Limit,
-                &format!(
-                    "allocation quota: requested {} bytes, limit {} bytes",
-                    self.allocation, self.limits.max_allocation_bytes
-                ),
-            ));
-        }
-        Ok(())
+        self.check_allocation(self.allocation, "allocation quota")
     }
     fn count<T: Wire>(&mut self) -> Result<usize, Error> {
         let count = u32::get(self)?;
@@ -520,13 +506,12 @@ fn put_function(
             .checked_mul(4)
             .ok_or_else(|| Error::new(ErrorKind::Limit, "PC map bytes"))?;
         let output = w.bytes.as_ref().map_or(0, Vec::capacity);
-        if w.retained
-            .checked_add(output)
-            .and_then(|n| n.checked_add(map_bytes))
-            .is_none_or(|n| n > w.limits.max_allocation_bytes)
-        {
-            return Err(Error::new(ErrorKind::Limit, "encoding PC map"));
-        }
+        w.limits.allocation(
+            w.retained
+                .checked_add(output)
+                .and_then(|n| n.checked_add(map_bytes)),
+            "encoding PC map",
+        )?;
         let mut pcs = Vec::new();
         CompactCode::ordinal_pcs(raw, &mut pcs)?;
         let unverified = w.unverified_fixture();
@@ -761,12 +746,10 @@ fn prepare_code_store(
         return Ok(store.clone());
     }
     let layout = CodeLayout::measure(package.functions.iter().map(|f| &f.code))?;
-    if owned
-        .checked_add(layout.capacity_bytes()?)
-        .is_none_or(|n| n > limits.max_allocation_bytes)
-    {
-        return Err(Error::new(ErrorKind::Limit, "code packing capacity"));
-    }
+    limits.allocation(
+        owned.checked_add(layout.capacity_bytes()?),
+        "code packing capacity",
+    )?;
     if u64::from(layout.words) * 4 > limits.max_work {
         return Err(Error::new(ErrorKind::Limit, "code packing work"));
     }
@@ -1126,28 +1109,15 @@ fn encode_fields_impl(
     };
     let len =
         u32::try_from(wire_bytes).map_err(|_| Error::new(ErrorKind::Limit, "package size"))?;
-    if owned
-        .checked_add(wire_bytes)
-        .is_none_or(|n| n > limits.max_allocation_bytes)
-    {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "package/output allocation limit",
-        ));
-    }
+    limits.allocation(owned.checked_add(wire_bytes), "package/output allocation")?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(wire_bytes)
         .map_err(|_| Error::new(ErrorKind::Allocation, "encoded output"))?;
-    if owned
-        .checked_add(bytes.capacity())
-        .is_none_or(|n| n > limits.max_allocation_bytes)
-    {
-        return Err(Error::new(
-            ErrorKind::Limit,
-            "package/output capacity limit",
-        ));
-    }
+    limits.allocation(
+        owned.checked_add(bytes.capacity()),
+        "package/output capacity",
+    )?;
     let mut w = Writer {
         digest: None,
         bytes: Some(bytes),

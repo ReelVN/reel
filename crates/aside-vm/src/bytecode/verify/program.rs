@@ -76,9 +76,9 @@ pub(super) fn validate_program(
     let (encoded, owned, records) =
         super::super::codec::measure_with_source_extent(p, limits, source_extent)?;
     check(
-        records <= limits.max_records as u64 && owned <= limits.max_allocation_bytes,
+        records <= limits.max_records as u64,
         ErrorKind::Limit,
-        "retained capacity/records",
+        "retained records",
     )?;
     let hot = p
         .functions
@@ -88,17 +88,8 @@ pub(super) fn validate_program(
             let s = store.cache_stats();
             s.hot_limit_bytes + s.construction_scratch_bytes
         });
-    let mut b = Budget::new(
-        limits,
-        owned
-            .checked_add(hot)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "execution capacity"))?,
-    );
-    check(
-        b.owned <= limits.max_allocation_bytes,
-        ErrorKind::Limit,
-        "execution cache capacity",
-    )?;
+    let capacity = limits.allocation(owned.checked_add(hot), "execution cache capacity")?;
+    let mut b = Budget::new(limits, capacity);
     b.work(encoded as u64)?;
     validate_symbols(p, &mut b)?;
     let mut slots = ConstantSlots::default();

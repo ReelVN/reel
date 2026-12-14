@@ -324,17 +324,12 @@ pub fn seed(
         for method in &declaration.methods {
             symbol(&mut package, &mut symbols, &method.name);
         }
-        let (path, name) = declaration
-            .name
-            .rsplit_once("::")
-            .ok_or_else(|| bc::Error {
-                kind: bc::ErrorKind::Signature,
-                offset: None,
-                function: None,
-                pc: None,
-                source: None,
-                detail: "host type requires canonical module identity".into(),
-            })?;
+        let (path, name) = declaration.name.rsplit_once("::").ok_or_else(|| {
+            bc::Error::new(
+                bc::ErrorKind::Signature,
+                "host type requires canonical module identity",
+            )
+        })?;
         let path_symbol = symbol(&mut package, &mut symbols, path);
         let module = package
             .modules

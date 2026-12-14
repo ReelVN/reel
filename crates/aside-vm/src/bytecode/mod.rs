@@ -64,6 +64,23 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    fn allocation(&self, bytes: Option<usize>, purpose: &str) -> Result<usize, Error> {
+        let requested =
+            bytes.ok_or_else(|| Error::new(ErrorKind::Limit, format!("{purpose} overflow")))?;
+        let limit = self.max_allocation_bytes;
+        if requested <= limit {
+            return Ok(requested);
+        }
+        let mut error = Error::new(
+            ErrorKind::Limit,
+            format!("{purpose}: requested {requested} bytes, limit {limit} bytes"),
+        );
+        error.allocation_limit_exceeded = true;
+        Err(error)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
@@ -72,6 +89,8 @@ pub struct Error {
     pub pc: Option<Pc>,
     pub source: Option<SourceSpan>,
     pub detail: String,
+    /// Whether this limit error came from the allocation ceiling in [`Limits`].
+    pub allocation_limit_exceeded: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -92,7 +111,8 @@ pub enum ErrorKind {
     Source,
 }
 impl Error {
-    pub(crate) fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
+    /// Create a bytecode diagnostic before attaching an instruction or source location.
+    pub fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
         Self {
             kind,
             offset: None,
@@ -100,6 +120,7 @@ impl Error {
             pc: None,
             source: None,
             detail: detail.into(),
+            allocation_limit_exceeded: false,
         }
     }
 }

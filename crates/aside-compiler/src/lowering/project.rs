@@ -390,22 +390,15 @@ pub fn compile_project_with_progress(
             .sum::<usize>()
             + results.capacity() * size_of::<ProjectModule>()
             + order.capacity() * size_of::<bc::ModuleId>();
-        let mut limits = options.bytecode_limits;
-        limits.max_allocation_bytes = limits.max_allocation_bytes.min(
-            options
-                .limits
-                .max_capacity_bytes
-                .saturating_sub(metadata_bytes)
-                .saturating_add(size_of::<bc::BytecodePackage>()),
-        );
-
         progress(crate::Progress {
             stage: crate::ProgressStage::Verify,
             completed: 0,
             total: 1,
         });
-        let program = bc::verify(state.package, limits)
-            .map_err(|e| state.budget.error(ErrorKind::Bytecode, e.to_string()))?;
+        let program =
+            state
+                .budget
+                .verify(state.package, options.bytecode_limits, metadata_bytes)?;
         let resume = super::resume::build(
             &program,
             &results
@@ -432,15 +425,7 @@ pub fn compile_project_with_progress(
             completed: 1,
             total: 1,
         });
-        let package_stats = program.stats();
-        let capacity_bytes =
-            package_stats.owned_capacity_bytes - size_of::<bc::BytecodePackage>() + metadata_bytes;
-        let peak = capacity_bytes + package_stats.validation_scratch_peak;
-        state
-            .budget
-            .capacity(peak.saturating_sub(state.budget.stats.capacity_bytes))?;
-        let mut stats = state.budget.stats;
-        stats.capacity_bytes = capacity_bytes;
+        let stats = state.budget.verified_stats(&program, metadata_bytes)?;
         Ok(ProjectCompilation {
             program,
             resume,

@@ -216,9 +216,7 @@ impl Wire for SourceFile {
             .allocation
             .checked_add(INFLATE_WORKSPACE_BYTES)
             .ok_or_else(|| r.error(ErrorKind::Limit, "source inflation capacity"))?;
-        if allocation > r.limits.max_allocation_bytes {
-            return Err(r.error(ErrorKind::Limit, "source inflation capacity"));
-        }
+        r.check_allocation(allocation, "source inflation capacity")?;
         if materialize {
             r.work = r
                 .work
