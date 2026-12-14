@@ -111,7 +111,11 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
                 ._glyphs
                 .entries
                 .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
+                .flat_map(|(key, run)| {
+                    run.glyphs
+                        .iter()
+                        .map(move |(&id, glyph)| (key.clone(), id, glyph.clone()))
+                })
         })
         .collect();
     assert!(!glyphs.is_empty());
@@ -132,9 +136,9 @@ fn retained_text_preparation_publishes_glyphs_for_the_following_draw() {
             })
     );
     let prepared = subject.prepare(&transitioning).unwrap();
-    for (key, glyph) in &glyphs {
+    for (key, id, glyph) in &glyphs {
         assert!(
-            Arc::ptr_eq(prepared.glyphs.entries.get(key).unwrap(), glyph),
+            Arc::ptr_eq(&prepared.glyphs.entries[key].glyphs[id], glyph),
             "the final drawing must reuse glyphs uploaded with the retained input"
         );
     }

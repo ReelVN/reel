@@ -28,23 +28,14 @@ fn run() -> FrameGlyphRun {
 
 #[test]
 fn hash_collisions_preserve_full_raster_identity() {
-    use std::collections::HashMap;
     let original = run();
     let first = RunKey::new(&original, 1.);
     let mut changed = original.clone();
     changed.normalized_coords[15] += 1;
     let mut second = RunKey::new(&changed, 1.);
     second.hash = first.hash;
-    let first = Key {
-        run: Arc::new(first),
-        glyph: 42,
-    };
-    let second = Key {
-        run: Arc::new(second),
-        glyph: 42,
-    };
     assert!(first != second);
-    let cache = HashMap::from([(first.clone(), 1), (second.clone(), 2)]);
+    let cache = HashMap::<_, _>::from([(first.clone(), 1), (second.clone(), 2)]);
     assert_eq!(cache.len(), 2);
     assert_eq!(cache[&first], 1);
     assert_eq!(cache[&second], 2);

@@ -1,32 +1,50 @@
+use super::resources::ResourceSource;
+use hashbrown::HashMap;
 use reel_ui::{frame::FrameGlyphRun, resources::ResourceHandle};
+use smallvec::SmallVec;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::Arc,
 };
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Key {
-    run: Arc<RunKey>,
-    glyph: u32,
+
+/// A raster configuration uses one immutable font lease for all glyph IDs.
+pub(crate) struct CachedRun<G> {
+    pub source: ResourceSource,
+    pub glyphs: HashMap<u32, G>,
 }
-#[derive(PartialEq, Eq)]
+
+impl<G> CachedRun<G> {
+    pub fn new(source: ResourceSource) -> Self {
+        Self {
+            source,
+            glyphs: HashMap::new(),
+        }
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&G) -> bool) -> bool {
+        self.glyphs.retain(|_, glyph| keep(glyph));
+        !self.glyphs.is_empty()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RunKey {
     hash: u64,
     fields: RunFields,
 }
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct RunFields {
     font: ResourceHandle,
     index: u32,
     size: u32,
     density: u64,
     hint: bool,
-    coords: Vec<i16>,
+    coords: SmallVec<[i16; 4]>,
     transform: Option<[u64; 6]>,
     embolden: [u64; 2],
     style: StyleKey,
 }
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum StyleKey {
     Fill(bool),
     Stroke {
@@ -35,7 +53,7 @@ enum StyleKey {
         miter: u64,
         caps: [u8; 2],
         offset: u64,
-        dashes: Vec<u64>,
+        dashes: SmallVec<[u64; 2]>,
     },
 }
 impl RunKey {
@@ -46,7 +64,7 @@ impl RunKey {
             size: run.font_size.to_bits(),
             density: density.to_bits(),
             hint: run.hint,
-            coords: run.normalized_coords.to_vec(),
+            coords: SmallVec::from_slice(&run.normalized_coords),
             transform: run.glyph_transform.map(|t| t.as_coeffs().map(f64::to_bits)),
             embolden: [run.font_embolden.x.to_bits(), run.font_embolden.y.to_bits()],
             style: match &run.style {
@@ -73,22 +91,8 @@ impl RunKey {
 }
 impl Hash for RunKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Each glyph shares this digest; equality still compares every raster field.
+        // Reuse the digest across batches. Equality still compares every raster field.
         state.write_u64(self.hash);
-    }
-}
-impl Key {
-    pub fn for_run(run: &FrameGlyphRun, density: f64) -> Self {
-        Self {
-            run: Arc::new(RunKey::new(run, density)),
-            glyph: 0,
-        }
-    }
-
-    /// Reuse the run's owned key for lookups. Clone only when storing a key.
-    pub fn lookup(&mut self, glyph: u32) -> &Self {
-        self.glyph = glyph;
-        self
     }
 }
 

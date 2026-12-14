@@ -168,7 +168,12 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
                 assert!(runs(&full).any(|run| run.glyph_transform != first));
             }
             let prepared = renderer.prepare(&full).unwrap();
-            let cached = prepared.glyphs.entries.clone();
+            let cached: Vec<_> = prepared
+                .glyphs
+                .entries
+                .iter()
+                .map(|(key, run)| (key.clone(), run.glyphs.clone()))
+                .collect();
             assert!(!cached.is_empty());
             let opaque = renderer.readback(prepared).unwrap();
             let residency = renderer.usage().resources;
@@ -182,11 +187,12 @@ fn label_gradients_render_transformed_color_opacity_and_reuse_glyph_atlas() {
                 let frame = make_frame(0.5, reverse);
                 let prepared = renderer.prepare(&frame).unwrap();
                 assert_eq!(prepared.glyphs.entries.len(), cached.len());
-                for (key, glyph) in &cached {
-                    assert!(Arc::ptr_eq(
-                        glyph,
-                        prepared.glyphs.entries.get(key).unwrap()
-                    ));
+                for (key, glyphs) in &cached {
+                    let current = &prepared.glyphs.entries[key].glyphs;
+                    assert_eq!(current.len(), glyphs.len());
+                    for (id, glyph) in glyphs {
+                        assert!(Arc::ptr_eq(glyph, &current[id]));
+                    }
                 }
                 let pixels = renderer.readback(prepared).unwrap();
                 assert_eq!(renderer.usage().resources, residency);

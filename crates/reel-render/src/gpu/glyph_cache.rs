@@ -4,21 +4,18 @@ use super::{
     Gpu, GpuError, glyph,
     renderer::{Budgets, Reservation, reserve},
 };
-use crate::common::resources::ResourceSource;
+use crate::common::{glyph_key::CachedRun, resources::ResourceSource};
 use guillotiere::{AllocId, AtlasAllocator, size2};
+use hashbrown::{HashMap, HashSet};
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
     resources::ResourceVersion,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, Weak},
-};
+use std::sync::{Arc, Mutex, Weak};
+
 mod upload;
 
-pub(super) use crate::common::glyph_key::Key;
-#[cfg(test)]
 pub(super) use crate::common::glyph_key::RunKey;
 pub(super) struct Page {
     pub view: wgpu::TextureView,
@@ -29,22 +26,14 @@ pub(super) struct Page {
     residency: BudgetTicket,
 }
 pub(super) enum Glyph {
-    Empty(ResourceSource),
+    Empty,
     Image {
         page: Arc<Page>,
         allocation: AllocId,
         origin: [u32; 2],
         size: [u32; 2],
         offset: [f64; 2],
-        source: ResourceSource,
     },
-}
-impl Glyph {
-    fn source(&self) -> &ResourceSource {
-        match self {
-            Self::Empty(source) | Self::Image { source, .. } => source,
-        }
-    }
 }
 impl Drop for Glyph {
     fn drop(&mut self) {
@@ -58,14 +47,26 @@ impl Drop for Glyph {
 }
 #[derive(Default)]
 pub(super) struct GlyphCache {
-    entries: Mutex<HashMap<Key, Arc<Glyph>>>,
+    entries: Mutex<HashMap<RunKey, CachedRun<Arc<Glyph>>>>,
     pages: Mutex<Vec<Weak<Page>>>,
     raster: glyph::Rasterizers,
 }
 #[derive(Default)]
 pub(super) struct FrameGlyphs {
-    pub entries: HashMap<Key, Arc<Glyph>>,
+    pub entries: HashMap<RunKey, FrameRun>,
     pages: HashSet<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct FrameRun {
+    pub glyphs: HashMap<u32, Arc<Glyph>>,
+    // Only newly rasterized glyphs need publishing after the encoder is submitted.
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    source: ResourceSource,
+    ids: Vec<u32>,
 }
 
 /// Glyph resource preparation needs no quality tier, pipelines or render target.
@@ -113,20 +114,35 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
         at: RecordLocation,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
-        let mut key = Key::for_run(run, density);
+        let key = RunKey::new(run, density);
         let mut raster = None;
         let mut ink = InkBounds::Empty;
+        let mut frame = self.frame.entries.entry_ref(&key).or_default();
         for (chunk_index, positions) in run.glyphs.chunks(32).enumerate() {
-            let mut missing: smallvec::SmallVec<[(Key, usize); 32]> = Default::default();
-            for (offset, position) in positions.iter().enumerate() {
-                let lookup = key.lookup(position.id);
-                if self.frame.entries.contains_key(lookup) {
-                    continue;
-                }
-                if let Some(glyph) = self.cache.get(lookup) {
-                    self.insert(lookup.clone(), glyph)?;
-                } else if !missing.iter().any(|(pending, _)| pending == lookup) {
-                    missing.push((lookup.clone(), chunk_index * 32 + offset));
+            let mut missing = smallvec::SmallVec::<[(u32, usize); 32]>::new();
+            if let Some(first) = positions
+                .iter()
+                .position(|p| !frame.glyphs.contains_key(&p.id))
+            {
+                let entries = self.cache.entries.lock().unwrap();
+                let cached = entries.get(&key);
+                for (offset, position) in positions.iter().enumerate().skip(first) {
+                    let id = position.id;
+                    if frame.glyphs.contains_key(&id) {
+                        continue;
+                    }
+                    if let Some(glyph) = cached.and_then(|run| run.glyphs.get(&id)) {
+                        GlyphCache::charge(
+                            &mut self.frame.pages,
+                            glyph,
+                            &self.local.resources,
+                            self.gpu.limits.resource_bytes,
+                            self.tickets,
+                        )?;
+                        frame.glyphs.insert(id, glyph.clone());
+                    } else if !missing.iter().any(|(pending, _)| *pending == id) {
+                        missing.push((id, chunk_index * 32 + offset));
+                    }
                 }
             }
             if !missing.is_empty() {
@@ -134,13 +150,14 @@ impl crate::common::glyph_plan::Prepare for Preparation<'_> {
                     Some(raster) => raster,
                     None => raster.insert(glyph::RasterRun::new(drawing, run, density, at)?),
                 };
-                self.prepare_missing(raster, &missing)?;
+                self.prepare_missing(raster, &key, &missing)?;
+                frame = self.frame.entries.get_mut(&key).unwrap();
             }
             if !measure_ink {
                 continue;
             }
             for position in positions {
-                let glyph = &self.frame.entries[key.lookup(position.id)];
+                let glyph = &frame.glyphs[&position.id];
                 if let Glyph::Image { offset, size, .. } = glyph.as_ref() {
                     ink = crate::common::glyph_plan::union(
                         ink,
@@ -162,7 +179,8 @@ impl Preparation<'_> {
     fn prepare_missing(
         &mut self,
         raster: &glyph::RasterRun<'_>,
-        missing: &[(Key, usize)],
+        key: &RunKey,
+        missing: &[(u32, usize)],
     ) -> Result<(), GpuError> {
         let indices: smallvec::SmallVec<[usize; 32]> =
             missing.iter().map(|(_, index)| *index).collect();
@@ -207,14 +225,18 @@ impl Preparation<'_> {
             drop(bitmaps);
             crate::common::glyph_plan::Prepare::finish(self)?;
             let (left, right) = missing.split_at(missing.len() / 2);
-            self.prepare_missing(raster, left)?;
-            return self.prepare_missing(raster, right);
+            self.prepare_missing(raster, key, left)?;
+            return self.prepare_missing(raster, key, right);
         }
-        for ((key, _), bitmap) in missing.iter().zip(bitmaps) {
+        let frame = self.frame.entries.get_mut(key).unwrap();
+        let pending = frame.pending.get_or_insert_with(|| Pending {
+            source: ResourceSource::new(raster.source),
+            ids: Vec::with_capacity(missing.len()),
+        });
+        for (&(id, _), bitmap) in missing.iter().zip(bitmaps) {
             let glyph = self.cache.upload(
                 self.gpu,
                 self.encoder,
-                raster.source,
                 bitmap?,
                 self.budgets,
                 self.local,
@@ -222,20 +244,16 @@ impl Preparation<'_> {
                 self.images,
                 &mut self.uploads,
             )?;
-            self.insert(key.clone(), glyph)?;
+            GlyphCache::charge(
+                &mut self.frame.pages,
+                &glyph,
+                &self.local.resources,
+                self.gpu.limits.resource_bytes,
+                self.tickets,
+            )?;
+            frame.glyphs.insert(id, glyph);
+            pending.ids.push(id);
         }
-        Ok(())
-    }
-
-    fn insert(&mut self, key: Key, glyph: Arc<Glyph>) -> Result<(), GpuError> {
-        GlyphCache::charge(
-            self.frame,
-            &glyph,
-            &self.local.resources,
-            self.gpu.limits.resource_bytes,
-            self.tickets,
-        )?;
-        self.frame.entries.insert(key, glyph);
         Ok(())
     }
 }
@@ -245,16 +263,21 @@ impl GlyphCache {
         self.entries
             .lock()
             .unwrap()
-            .retain(|_, glyph| Arc::strong_count(glyph) > 1);
+            .retain(|_, run| run.retain(|glyph| Arc::strong_count(glyph) > 1));
     }
-    pub fn get(&self, key: &Key) -> Option<Arc<Glyph>> {
-        self.entries.lock().unwrap().get(key).cloned()
-    }
-    pub fn publish(&self, frame: &FrameGlyphs) {
-        let mut entries = self.entries.lock().unwrap();
-        for (key, glyph) in &frame.entries {
-            if glyph.source().retained(&[]) {
-                entries.insert(key.clone(), glyph.clone());
+    pub fn publish(&self, frame: &mut FrameGlyphs) {
+        for (key, run) in &mut frame.entries {
+            let Some(pending) = run.pending.take() else {
+                continue;
+            };
+            let mut entries = self.entries.lock().unwrap();
+            if pending.source.retained(&[]) {
+                let cached = entries
+                    .entry_ref(key)
+                    .or_insert_with(|| CachedRun::new(pending.source));
+                for id in pending.ids {
+                    cached.glyphs.insert(id, run.glyphs[&id].clone());
+                }
             }
         }
     }
@@ -262,17 +285,19 @@ impl GlyphCache {
         self.entries
             .lock()
             .unwrap()
-            .retain(|_, glyph| glyph.source().retained(versions));
+            .retain(|_, run| run.source.retained(versions));
     }
     pub fn make_room(&self, pool: &BudgetPool, cost: u64, limit: u64) {
         if cost > limit.saturating_sub(pool.usage().bytes) {
-            self.entries.lock().unwrap().retain(|_, glyph| {
-                cost <= limit.saturating_sub(pool.usage().bytes) || Arc::strong_count(glyph) > 1
+            self.entries.lock().unwrap().retain(|_, run| {
+                run.retain(|glyph| {
+                    cost <= limit.saturating_sub(pool.usage().bytes) || Arc::strong_count(glyph) > 1
+                })
             });
         }
     }
     pub fn charge(
-        frame: &mut FrameGlyphs,
+        pages: &mut HashSet<usize>,
         glyph: &Arc<Glyph>,
         local: &BudgetPool,
         limit: u64,
@@ -282,13 +307,13 @@ impl GlyphCache {
             return Ok(());
         };
         let id = Arc::as_ptr(page) as usize;
-        if !frame.pages.contains(&id) {
+        if !pages.contains(&id) {
             let ticket = super::image_cache::reserve_local(local, page.residency.bytes(), limit)?;
             tickets.push(Reservation {
                 _shared: None,
                 _local: ticket,
             });
-            frame.pages.insert(id);
+            pages.insert(id);
         }
         Ok(())
     }
@@ -297,7 +322,6 @@ impl GlyphCache {
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
-        font: &reel_ui::resources::ResourceLease,
         bitmap: Option<glyph::GlyphBitmap>,
         budgets: &Budgets,
         local: &Budgets,
@@ -305,10 +329,9 @@ impl GlyphCache {
         images: &super::image_cache::ImageCache,
         uploads: &mut crate::common::glyph_upload::Batch<Arc<Glyph>>,
     ) -> Result<Arc<Glyph>, GpuError> {
-        let source = ResourceSource::new(font);
         let max = gpu.device.limits().max_texture_dimension_2d;
         let Some(bitmap) = bitmap else {
-            return Ok(Arc::new(Glyph::Empty(source)));
+            return Ok(Arc::new(Glyph::Empty));
         };
         let requested = size2(bitmap.size[0] as i32 + 2, bitmap.size[1] as i32 + 2);
         let mut pages = self.pages.lock().unwrap();
@@ -388,7 +411,6 @@ impl GlyphCache {
             ],
             size: bitmap.size,
             offset: [bitmap.x, bitmap.y],
-            source,
         });
         let Glyph::Image { origin, .. } = glyph.as_ref() else {
             unreachable!()

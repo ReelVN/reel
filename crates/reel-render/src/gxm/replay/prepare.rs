@@ -35,7 +35,6 @@ pub(in crate::gxm) fn prepare(
         geometry: geometry_cache,
         retained: retained_cache,
     } = caches;
-    glyph_cache.begin_preparation();
     geometry_cache.begin_replay();
     let mut context = Context {
         capture,
@@ -225,6 +224,11 @@ pub(in crate::gxm) fn prepare(
     drop(std::mem::take(&mut context.effect_replacements));
     // Keep the compatible high-water pool across effect endpoints. Residency
     // pressure and output-size changes retire it at the admission boundary.
+    // A failed preparation can leave unflushed atlas entries. Work still pins
+    // their allocations through the outstanding uploads.
+    if output.is_err() {
+        context.glyph_cache.discard_unready();
+    }
     context.glyphs.extend(context.glyph_cache.take_uploads());
     let work = Work {
         stream_started,

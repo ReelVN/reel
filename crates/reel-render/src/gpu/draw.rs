@@ -534,7 +534,8 @@ impl Context<'_> {
         let mut page: Option<Arc<super::glyph_cache::Page>> = None;
         let mut batch = mesh::Mesh::new(self.mesh_allocation());
         let density = super::glyph::raster_density(outer * run.transform);
-        let mut key = super::glyph_cache::Key::for_run(run, density);
+        let key = super::glyph_cache::RunKey::new(run, density);
+        let mut glyphs = self.glyphs.entries.get(&key);
         let dependency = crate::common::recording_cache::GlyphDependency {
             transform: outer * run.transform,
             size: self.size,
@@ -549,9 +550,8 @@ impl Context<'_> {
             .get(frame, origin, &dependency);
         if let Some(cached) = cached
             && cached.value().leases.iter().all(|(id, lease)| {
-                self.glyphs
-                    .entries
-                    .get(key.lookup(*id))
+                glyphs
+                    .and_then(|run| run.glyphs.get(id))
                     .is_some_and(|current| Arc::ptr_eq(current, lease))
             })
         {
@@ -585,14 +585,12 @@ impl Context<'_> {
         };
 
         for position in &run.glyphs {
-            let glyph =
-                self.glyphs
-                    .entries
-                    .get(key.lookup(position.id))
-                    .ok_or(GpuError::Unsupported {
-                        at,
-                        record: "glyph missing from preparation",
-                    })?;
+            let glyph = glyphs.and_then(|run| run.glyphs.get(&position.id)).ok_or(
+                GpuError::Unsupported {
+                    at,
+                    record: "glyph missing from preparation",
+                },
+            )?;
             crate::common::recording_cache::Glyphs::lease(
                 &mut captured,
                 position.id,
@@ -634,6 +632,7 @@ impl Context<'_> {
                     paint,
                 )?;
                 batch = mesh::Mesh::new(self.mesh_allocation());
+                glyphs = self.glyphs.entries.get(&key);
             }
             let bounds = crate::common::glyph_plan::bitmap_bounds(
                 [position.x, position.y],

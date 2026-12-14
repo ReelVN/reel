@@ -5,7 +5,13 @@ use super::{
 };
 #[cfg(feature = "profiling")]
 use crate::common::scissor::Scissor;
-use crate::common::{appearance::appearance_uniform, glyph, glyph_key::Key, mesh};
+use crate::common::{
+    appearance::appearance_uniform,
+    glyph,
+    glyph_key::{CachedRun, RunKey},
+    mesh,
+    resources::ResourceSource,
+};
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use reel_ui::{
     frame::{
@@ -76,7 +82,6 @@ struct GlyphImage {
     offset: [f64; 2],
 }
 pub(super) struct Glyph {
-    source: crate::common::resources::ResourceSource,
     image: Option<GlyphImage>,
     ready: std::cell::Cell<bool>,
 }
@@ -93,15 +98,16 @@ impl Drop for Glyph {
 }
 #[derive(Default)]
 pub(super) struct GlyphCache {
-    entries: HashMap<Key, Rc<Glyph>>,
+    entries: hashbrown::HashMap<RunKey, CachedRun<Rc<Glyph>>>,
     pages: Vec<Weak<Page>>,
     raster: glyph::Rasterizer,
     pending_glyphs: Vec<Rc<Glyph>>,
     failures: Vec<super::ownership::NativeTicket>,
 }
 impl GlyphCache {
-    pub fn begin_preparation(&mut self) {
-        self.entries.retain(|_, glyph| glyph.ready.get());
+    pub fn discard_unready(&mut self) {
+        self.entries
+            .retain(|_, run| run.retain(|glyph| glyph.ready.get()));
     }
     pub fn flush_uploads(
         &mut self,
@@ -141,12 +147,12 @@ impl GlyphCache {
         )
     }
     pub fn prune_idle(&mut self) {
-        self.entries.retain(|_, glyph| Rc::strong_count(glyph) > 1);
+        self.entries
+            .retain(|_, run| run.retain(|glyph| Rc::strong_count(glyph) > 1));
         self.pages.retain(|page| page.strong_count() != 0);
     }
     pub fn prune(&mut self, versions: &[ResourceVersion]) {
-        self.entries
-            .retain(|_, glyph| glyph.source.retained(versions));
+        self.entries.retain(|_, run| run.source.retained(versions));
         self.pages.retain(|page| page.strong_count() != 0);
     }
     pub fn take_uploads(&mut self) -> Vec<Rc<Glyph>> {
@@ -159,7 +165,6 @@ impl GlyphCache {
     fn upload(
         &mut self,
         device: DeviceResources<'_>,
-        font: &reel_ui::resources::ResourceLease,
         bitmap: Option<glyph::GlyphBitmap>,
         uploads: &mut crate::common::glyph_upload::Batch<Rc<Glyph>>,
     ) -> Result<Rc<Glyph>, GpuError> {
@@ -168,11 +173,9 @@ impl GlyphCache {
             budgets,
             limits,
         } = device;
-        let source = crate::common::resources::ResourceSource::new(font);
         let max = gpu.capabilities().max_texture_size;
         let Some(bitmap) = bitmap else {
             return Ok(Rc::new(Glyph {
-                source,
                 image: None,
                 ready: std::cell::Cell::new(true),
             }));
@@ -200,7 +203,7 @@ impl GlyphCache {
                     .resource_bytes
                     .saturating_sub(budgets.resources.usage().bytes)
             {
-                self.entries.retain(|_, glyph| Rc::strong_count(glyph) > 1);
+                self.prune_idle();
             }
             let storage = resources::reserve(
                 &budgets.resources,
@@ -240,7 +243,6 @@ impl GlyphCache {
             allocation.rectangle.min.y as u32 + 1,
         ];
         let glyph = Rc::new(Glyph {
-            source,
             ready: std::cell::Cell::new(false),
             image: Some(GlyphImage {
                 page: page.clone(),
@@ -295,12 +297,13 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
         at: RecordLocation,
         measure_ink: bool,
     ) -> Result<InkBounds, GpuError> {
-        let mut key = Key::for_run(run, density);
+        let key = RunKey::new(run, density);
+        let mut cached_run = self.glyph_cache.entries.get(&key);
         let mut raster = None;
         let mut ink = InkBounds::Empty;
         for (index, position) in run.glyphs.iter().enumerate() {
-            let lookup = key.lookup(position.id);
-            let glyph = if let Some(glyph) = self.glyph_cache.entries.get(lookup) {
+            let glyph = if let Some(glyph) = cached_run.and_then(|run| run.glyphs.get(&position.id))
+            {
                 glyph.clone()
             } else {
                 let raster = match &mut raster {
@@ -325,13 +328,16 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
                         budgets: self.budgets,
                         limits: self.limits,
                     },
-                    raster.source,
                     bitmap,
                     &mut self.glyph_uploads,
                 )?;
-                self.glyph_cache
+                let entry = self
+                    .glyph_cache
                     .entries
-                    .insert(lookup.clone(), glyph.clone());
+                    .entry_ref(&key)
+                    .or_insert_with(|| CachedRun::new(ResourceSource::new(raster.source)));
+                entry.glyphs.insert(position.id, glyph.clone());
+                cached_run = Some(entry);
                 glyph
             };
             if measure_ink && let Some(image) = &glyph.image {
@@ -874,7 +880,8 @@ impl Context<'_> {
             }
         };
         let density = glyph::raster_density(outer * run.transform);
-        let mut key = Key::for_run(run, density);
+        let key = RunKey::new(run, density);
+        let mut cached_run = self.glyph_cache.entries.get(&key);
         let dependency = crate::common::recording_cache::GlyphDependency {
             transform: outer * run.transform,
             size: self.size,
@@ -884,9 +891,8 @@ impl Context<'_> {
         let cached = self.geometry_cache.glyphs.get(frame, origin, &dependency);
         if let Some(cached) = cached
             && cached.value().leases.iter().all(|(id, lease)| {
-                self.glyph_cache
-                    .entries
-                    .get(key.lookup(*id))
+                cached_run
+                    .and_then(|run| run.glyphs.get(id))
                     .is_some_and(|current| Rc::ptr_eq(current, lease))
             })
         {
@@ -913,10 +919,8 @@ impl Context<'_> {
         let mut page: Option<Rc<Page>> = None;
         let mut batch = mesh::Mesh::new(self.mesh_allocation());
         for position in &run.glyphs {
-            let glyph = self
-                .glyph_cache
-                .entries
-                .get(key.lookup(position.id))
+            let glyph = cached_run
+                .and_then(|run| run.glyphs.get(&position.id))
                 .ok_or(GpuError::Unsupported {
                     at,
                     record: "glyph missing from preparation",
@@ -960,6 +964,7 @@ impl Context<'_> {
                 );
                 self.paint_glyph_mesh(target, batch, &previous, paint)?;
                 batch = mesh::Mesh::new(self.mesh_allocation());
+                cached_run = self.glyph_cache.entries.get(&key);
             }
             batch.quad(bounds, uv)?;
         }

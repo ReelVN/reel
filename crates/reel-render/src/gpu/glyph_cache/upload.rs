@@ -16,7 +16,7 @@ pub(super) fn flush(
 ) -> Result<(), GpuError> {
     let page = |glyph: &Arc<Glyph>| match glyph.as_ref() {
         Glyph::Image { page, .. } => Arc::as_ptr(page),
-        Glyph::Empty(_) => unreachable!(),
+        Glyph::Empty => unreachable!(),
     };
     uploads.flush(
         |a, b| page(a) == page(b),

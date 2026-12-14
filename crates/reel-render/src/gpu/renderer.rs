@@ -1187,7 +1187,7 @@ impl Renderer {
             self.effect_results
                 .publish(pending, &self.budgets.transient);
         }
-        self.glyphs.publish(&prepared.glyphs);
+        self.glyphs.publish(&mut prepared.glyphs);
         let pending_fence = Arc::new(AtomicBool::new(false));
         let signal = pending_fence.clone();
         self.gpu
