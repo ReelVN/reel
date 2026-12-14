@@ -162,16 +162,6 @@ pub(crate) struct RenderRootState {
     /// The cursor area last sent to the platform.
     pub(crate) last_sent_ime_area: Rect,
 
-    /// Scene cache for the widget tree.
-    pub(crate) scene_cache: HashMap<
-        WidgetId,
-        (
-            crate::core::recorded_paint::CachedPaint,
-            crate::core::recorded_paint::CachedPaint,
-            crate::core::recorded_paint::CachedPaint,
-        ),
-    >,
-
     /// Map of layers attached to widgets, keyed by the attached widget id, then the type of the layer root.
     pub(crate) attached_layers: HashMap<WidgetId, HashMap<TypeId, WidgetId>>,
 
@@ -407,7 +397,6 @@ impl RenderRoot {
                 is_text_input_focused: false,
                 last_sent_ime_area: INVALID_IME_AREA,
                 registered_widgets: 0,
-                scene_cache: HashMap::new(),
                 attached_layers: HashMap::new(),
                 needs_pointer_pass: false,
                 trace: PassTracing::from_env(),
@@ -509,7 +498,7 @@ impl RenderRoot {
     /// Returns the widget ID of each layer, in stack order.
     ///
     /// Index 0 is the base layer; subsequent entries are overlay layers.
-    pub(crate) fn layer_root_ids(&self) -> Vec<WidgetId> {
+    pub(crate) fn layer_root_ids(&self) -> smallvec::SmallVec<[WidgetId; 4]> {
         let node_ref = self
             .widget_arena
             .nodes

@@ -1786,6 +1786,49 @@ fn retained_reusable_mask_copies_all_commands_with_tiny_steps() {
 }
 
 #[test]
+fn hidden_paint_invalidation_restores_decorations_around_empty_content() {
+    let mut parent = RecordWidget::new(Scene::new());
+    parent.clip = false;
+    let mut child = RecordWidget::new(fill(Color::BLACK));
+    child.clip = false;
+    child.pre = fill(Color::WHITE);
+    child.post = fill(Color::BLACK);
+    let id = parent
+        .inner
+        .add(child.prepare(), Point::ZERO, Size::new(30., 30.));
+    let parent = parent.prepare();
+    let parent_id = parent.id();
+    let (mut root, _) = fixture::root(parent);
+    let first = root.redraw().0;
+    assert_eq!(first.body_commands, 3);
+    let reel_ui::app::VisualLayerKind::Scene(content) = &first.layers[1].kind else {
+        panic!()
+    };
+    let old = Arc::downgrade(content);
+
+    let stash = |root: &mut reel_ui::app::RenderRoot, hidden| {
+        root.edit_widget(parent_id, |mut node| {
+            let mut node = node.downcast::<RecordWidget>();
+            node.ctx
+                .set_stashed(&mut node.widget.inner.children[0].0, hidden);
+        });
+    };
+    stash(&mut root, true);
+    root.edit_widget(id, |mut node| {
+        let mut node = node.downcast::<RecordWidget>();
+        node.widget.own = Scene::new();
+        node.ctx.request_paint_only();
+    });
+    assert_eq!(root.redraw().0.body_commands, 0);
+    stash(&mut root, false);
+    assert_eq!(root.redraw().0.body_commands, 2);
+    assert_eq!(root.redraw().0.body_commands, 2);
+    assert!(old.upgrade().is_some());
+    drop(first);
+    assert!(old.upgrade().is_none());
+}
+
+#[test]
 fn retained_empty_siblings_at_one_command_gap_keep_separate_transitions() {
     let pool = pool();
     let mut parent = RecordWidget::new(fill(Color::BLACK));

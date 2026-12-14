@@ -251,7 +251,6 @@ impl_context_method!(
                     global_state.needs_pointer_pass = true;
                 }
 
-                global_state.scene_cache.remove(&state.id);
                 global_state.registered_widgets -= 1;
                 if let Some(index) = global_state
                     .input_layers
@@ -808,6 +807,7 @@ impl RegisterCtx<'_> {
             state,
             properties,
             class_set: ClassSet::default(),
+            paint: Default::default(),
         };
         self.children.insert(id, node);
         self.global_state.registered_widgets += 1;

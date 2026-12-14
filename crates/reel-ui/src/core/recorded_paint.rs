@@ -11,6 +11,16 @@ use crate::{
 };
 use std::{cell::Cell, sync::Arc};
 
+/// Only phases that emitted commands retain a scene. The widget owns them
+/// until invalidation or removal. Recorded frames hold independent Arc leases.
+#[derive(Default)]
+pub(crate) struct WidgetPaint {
+    pub recorded: bool,
+    pub pre: Option<Box<CachedPaint>>,
+    pub content: Option<Box<CachedPaint>>,
+    pub post: Option<Box<CachedPaint>>,
+}
+
 #[derive(Default)]
 pub(crate) struct CachedPaint {
     pub scene: Arc<Scene>,

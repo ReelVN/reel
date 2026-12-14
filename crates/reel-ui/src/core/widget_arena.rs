@@ -14,6 +14,7 @@ pub(crate) struct WidgetArenaNode {
     pub(crate) state: WidgetState,
     pub(crate) properties: PropertySet,
     pub(crate) class_set: ClassSet,
+    pub(crate) paint: super::recorded_paint::WidgetPaint,
 }
 
 impl WidgetArena {

@@ -1,8 +1,6 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
-
 use crate::tree_arena::ArenaMut;
 use kurbo::{Affine, Line, Point, Rect, Stroke};
 use peniko::{Color, Fill};
@@ -32,6 +30,7 @@ struct CursorPaint {
 
 struct LayerCollector {
     current_scene: Scene,
+    empty_paint: Option<Box<CachedPaint>>,
     groups: Vec<GroupMetadata>,
     command_owners: Vec<CommandOwnerRange>,
     layers: Vec<VisualLayer>,
@@ -48,6 +47,7 @@ impl LayerCollector {
     fn new(root_id: WidgetId, transform: Affine) -> Self {
         Self {
             current_scene: Scene::new(),
+            empty_paint: None,
             groups: Vec::new(),
             command_owners: Vec::new(),
             layers: Vec::new(),
@@ -80,14 +80,12 @@ impl LayerCollector {
 
     fn append(
         &mut self,
-        cached: &mut CachedPaint,
+        cached: Option<&mut CachedPaint>,
         transform: Affine,
         owner: WidgetId,
         image: crate::frame::ImagePaint,
     ) {
-        if cached.scene.is_empty() {
-            return;
-        }
+        let Some(cached) = cached else { return };
         self.finish_current_layer(false);
         let end = cached.scene.commands().len();
         let metadata = cached.metadata(owner, image);
@@ -248,13 +246,12 @@ fn paint_viewport(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "recursive paint pass borrows disjoint tree and cache state"
+    reason = "recursive paint pass borrows disjoint widget and layer state"
 )]
 fn paint_widget(
     global_state: &mut RenderRootState,
     default_properties: &DefaultProperties,
     layer_collector: &mut LayerCollector,
-    scene_cache: &mut HashMap<WidgetId, (CachedPaint, CachedPaint, CachedPaint)>,
     cursor_layers: &mut Vec<CursorPaint>,
     in_cursor: bool,
     border_box_to_layer_transform: Affine,
@@ -278,7 +275,6 @@ fn paint_widget(
             global_state,
             default_properties,
             &mut collector,
-            scene_cache,
             cursor_layers,
             true,
             transform,
@@ -338,13 +334,13 @@ fn paint_widget(
     // TODO - Handle damage regions
     // https://github.com/linebender/xilem/issues/789
 
-    if is_stashed && (state.request_pre_paint || state.request_paint || state.request_post_paint) {
+    let paint = &mut node.item.paint;
+    let invalidated = state.request_pre_paint || state.request_paint || state.request_post_paint;
+    if is_stashed && invalidated {
         // Invalidated hidden content must release cached brushes and resources.
         // Already recorded frames retain their own immutable drawing leases.
-        scene_cache.remove(&id);
-    }
-
-    if (state.request_pre_paint || state.request_paint || state.request_post_paint) && !is_stashed {
+        *paint = Default::default();
+    } else if invalidated {
         if trace {
             trace!("Painting widget '{}' {}", widget.short_type_name(), id);
         }
@@ -357,26 +353,27 @@ fn paint_widget(
             class_set,
         };
 
-        // TODO - Reserve scene
-        // https://github.com/linebender/xilem/issues/524
-        let (pre_scene, scene, post_scene) = scene_cache.entry(id).or_insert_with(|| {
-            // Restoring an evicted drawing also rebuilds decorations on either side.
-            state.request_pre_paint = true;
-            state.request_paint = true;
-            state.request_post_paint = true;
-            Default::default()
-        });
-        for (phase, cached) in [pre_scene, scene, post_scene].into_iter().enumerate() {
-            let requested = match phase {
-                0 => state.request_pre_paint,
-                1 => state.request_paint,
-                _ => state.request_post_paint,
-            };
+        // Restoring an evicted drawing also rebuilds decorations on either side.
+        let repaint_all = !paint.recorded;
+        let phases = [&mut paint.pre, &mut paint.content, &mut paint.post];
+        for (phase, slot) in phases.into_iter().enumerate() {
+            let requested = repaint_all
+                || match phase {
+                    0 => state.request_pre_paint,
+                    1 => state.request_paint,
+                    _ => state.request_post_paint,
+                };
             if !requested {
                 continue;
             }
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiPaintRecord);
+            // Reuse a single recorder across empty phases, including container widgets.
+            let mut cached = slot
+                .take()
+                .or_else(|| layer_collector.empty_paint.take())
+                .unwrap_or_default();
             cached.clear();
+
             let cursor = Cell::new(0);
             let mut ctx = PaintCtx {
                 geometry: crate::app::ContextGeometry::Live,
@@ -396,6 +393,11 @@ fn paint_widget(
                 1 => widget.paint(&mut ctx, &props, &mut painter),
                 _ => widget.post_paint(&mut ctx, &props, &mut painter),
             }
+            if cached.scene.is_empty() {
+                layer_collector.empty_paint = Some(cached);
+            } else {
+                *slot = Some(cached);
+            }
             if phase == 0 {
                 // Pre-paint can install or remove an effect in this frame. Its
                 // complete source domain must reach text painting and children.
@@ -411,6 +413,7 @@ fn paint_widget(
                 }
             }
         }
+        paint.recorded = true;
     }
 
     state.request_pre_paint = false;
@@ -473,25 +476,19 @@ fn paint_widget(
     let has_composite_group = !suppress_output
         && layer_collector.push_subtree_composite(state, content_box_to_layer_transform, id);
 
+    let image = crate::frame::ImagePaint {
+        color: state.image_color,
+        appearance: state.image_appearance,
+        resource: None,
+        sampling_transform: state.image_sampling_transform,
+        source_rect: state.image_source_rect,
+    };
     if !suppress_output {
-        let Some((pre_scene, scene, _)) = scene_cache.get_mut(&id) else {
-            debug_panic!(
-                "Error in paint pass: scene should have been cached earlier in this function."
-            );
-            return;
-        };
-
         layer_collector.append(
-            pre_scene,
+            paint.pre.as_deref_mut(),
             content_box_to_layer_transform,
             id,
-            crate::frame::ImagePaint {
-                color: state.image_color,
-                appearance: state.image_appearance,
-                resource: None,
-                sampling_transform: state.image_sampling_transform,
-                source_rect: state.image_source_rect,
-            },
+            image,
         );
 
         if let Some(clip) = state.clip_path.filter(|_| !effect_clip) {
@@ -515,16 +512,10 @@ fn paint_widget(
             );
         } else {
             layer_collector.append(
-                scene,
+                paint.content.as_deref_mut(),
                 content_box_to_layer_transform,
                 id,
-                crate::frame::ImagePaint {
-                    color: state.image_color,
-                    appearance: state.image_appearance,
-                    resource: None,
-                    sampling_transform: state.image_sampling_transform,
-                    source_rect: state.image_source_rect,
-                },
+                image,
             );
         }
     }
@@ -540,7 +531,6 @@ fn paint_widget(
             global_state,
             default_properties,
             layer_collector,
-            scene_cache,
             cursor_layers,
             in_cursor,
             border_box_to_layer_transform * node.item.state.compose_local_transform(),
@@ -585,24 +575,11 @@ fn paint_widget(
             layer_collector.paint(id, |scene| scene.pop_clip());
         }
 
-        let Some((_, _, post_scene)) = scene_cache.get_mut(&id) else {
-            debug_panic!(
-                "Error in paint pass: scene should have been cached earlier in this function."
-            );
-            return;
-        };
-
         layer_collector.append(
-            post_scene,
+            paint.post.as_deref_mut(),
             content_box_to_layer_transform,
             id,
-            crate::frame::ImagePaint {
-                color: state.image_color,
-                appearance: state.image_appearance,
-                resource: None,
-                sampling_transform: state.image_sampling_transform,
-                source_rect: state.image_source_rect,
-            },
+            image,
         );
 
         if global_state.inspector_state.hovered_widget == Some(id) {
@@ -656,53 +633,53 @@ pub(crate) fn run_paint_pass(root: &mut RenderRoot) -> VisualLayerPlan {
     let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiPaint);
     let _span = info_span!("paint").entered();
 
-    // TODO - This is a bit of a hack until we refactor widget tree mutation.
-    // This should be removed once remove_child is exclusive to MutateCtx.
-    let mut scene_cache = std::mem::take(&mut root.global_state.scene_cache);
-
     let root_id = root.root_id();
     let layer_root_ids = root.layer_root_ids();
+    let mut stack = root.widget_arena.get_node_mut(root_id);
+    // LayerStack itself never draws.
+    let state = &mut stack.item.state;
+    state.request_pre_paint = false;
+    state.request_paint = false;
+    state.request_post_paint = false;
+    state.needs_paint = false;
 
-    let mut layers = Vec::new();
-    let mut subtrees = Vec::new();
-    let mut body_commands = 0;
-    let mut capture_exclusions: Vec<std::ops::Range<usize>> = Vec::new();
+    let size = root
+        .global_state
+        .size
+        .to_logical::<f64>(root.global_state.scale_factor);
+    let viewport = Rect::new(0., 0., size.width, size.height);
+    let mut collector = LayerCollector::new(root_id, Affine::IDENTITY);
+    collector
+        .subtrees
+        .reserve_exact(root.global_state.registered_widgets);
     let mut cursor_layers = Vec::new();
 
-    for &layer_widget_id in &layer_root_ids {
-        let transform = root
-            .widget_arena
-            .get_state(layer_widget_id)
-            .window_transform;
-
-        let mut collector = LayerCollector::new(layer_widget_id, transform);
-        paint_layer(
-            root,
+    // Keep absolute command offsets across layer roots. Only cursor drawings
+    // must be appended later, after every ordinary layer.
+    for id in layer_root_ids {
+        let Some(layer) = stack.children.item_mut(id) else {
+            debug_panic!("Error in paint pass: cannot find layer child {id:?} in LayerStack");
+            continue;
+        };
+        let start = collector.layers.len();
+        collector.current_owner_id = id;
+        collector.transform = layer.item.state.window_transform;
+        paint_widget(
+            &mut root.global_state,
+            &root.default_properties,
             &mut collector,
-            &mut scene_cache,
             &mut cursor_layers,
-            root_id,
-            layer_widget_id,
+            false,
+            Affine::IDENTITY,
+            viewport,
+            layer,
         );
-        let offset = body_commands;
-        body_commands += collector.commands_before_layer + collector.current_scene.commands().len();
-        for mut subtree in std::mem::take(&mut collector.subtrees) {
-            subtree.commands.start += offset;
-            subtree.commands.end += offset;
-            subtrees.push(subtree);
-        }
-        for range in std::mem::take(&mut collector.capture_exclusions) {
-            let range = range.start + offset..range.end + offset;
-            if let Some(last) = capture_exclusions.last_mut()
-                && last.end == range.start
-            {
-                last.end = range.end;
-            } else {
-                capture_exclusions.push(range);
-            }
-        }
-        layers.extend(collector.into_layers());
+        collector.finish_current_layer(collector.layers.len() == start);
     }
+    let body_commands = collector.commands_before_layer;
+    let mut layers = collector.layers;
+    let mut subtrees = collector.subtrees;
+    let mut capture_exclusions = collector.capture_exclusions;
     let mut cursor_offset = body_commands;
     for cursor in cursor_layers {
         layers.extend(cursor.layers);
@@ -724,61 +701,10 @@ pub(crate) fn run_paint_pass(root: &mut RenderRoot) -> VisualLayerPlan {
         cursor_offset += cursor.commands;
     }
 
-    root.global_state.scene_cache = scene_cache;
-
     VisualLayerPlan {
         layers,
         subtrees,
         body_commands,
         capture_exclusions,
     }
-}
-
-/// Paint a single layer's widget subtree into `target_scene`.
-///
-/// This is a helper that handles the split borrows needed to access
-/// `global_state`, `default_properties`, and `widget_arena` simultaneously.
-fn paint_layer(
-    root: &mut RenderRoot,
-    layer_collector: &mut LayerCollector,
-    scene_cache: &mut HashMap<WidgetId, (CachedPaint, CachedPaint, CachedPaint)>,
-    cursor_layers: &mut Vec<CursorPaint>,
-    root_id: WidgetId,
-    layer_widget_id: WidgetId,
-) {
-    // Clear the LayerStack's own paint flags (its paint is a no-op).
-    // This is idempotent so safe to call per-layer.
-    {
-        let root_node = root.widget_arena.get_node_mut(root_id);
-        let state = &mut root_node.item.state;
-        state.request_pre_paint = false;
-        state.request_paint = false;
-        state.request_post_paint = false;
-        state.needs_paint = false;
-    }
-
-    // Get the layer child from the arena, then pass split borrows to paint_widget.
-    let root_node = root.widget_arena.get_node_mut(root_id);
-    let Some(layer_node) = root_node.children.into_item_mut(layer_widget_id) else {
-        debug_panic!(
-            "Error in paint pass: cannot find layer child {layer_widget_id:?} in LayerStack"
-        );
-        return;
-    };
-
-    let size = root
-        .global_state
-        .size
-        .to_logical::<f64>(root.global_state.scale_factor);
-    paint_widget(
-        &mut root.global_state,
-        &root.default_properties,
-        layer_collector,
-        scene_cache,
-        cursor_layers,
-        false,
-        Affine::IDENTITY,
-        Rect::new(0., 0., size.width, size.height),
-        layer_node,
-    );
 }
