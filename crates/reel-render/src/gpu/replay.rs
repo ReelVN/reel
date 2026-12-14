@@ -1224,7 +1224,8 @@ impl Context<'_> {
                 source_origin: [0; 2],
                 backdrop_origin: [0; 2],
             },
-        )
+        );
+        Ok(())
     }
     #[expect(
         clippy::too_many_arguments,
@@ -1341,7 +1342,7 @@ impl Context<'_> {
                     backdrop: backdrop.as_ref().map_or(source, |b| &b.view),
                 },
                 params,
-            )?;
+            );
         }
         if let Some(backdrop) = backdrop {
             self.recycle_target(backdrop)?;

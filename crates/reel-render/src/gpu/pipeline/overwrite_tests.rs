@@ -29,7 +29,7 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
         let counts = Arc::<Creations>::default();
         let pipelines = Pipelines::new(&gpu, quality, &counts).unwrap();
         let cold_creations = counts.snapshot()[3];
-        assert_eq!(pipelines.optional_composite_count(), 0);
+        assert_eq!(pipelines.resample_pipeline_count(), 0);
         let source = Target::new(
             &gpu.device,
             [65, 11],
@@ -94,30 +94,28 @@ fn replacement_overwrites_old_pixels_and_preserves_partial_initialization() {
                         a: 1.,
                     },
                 );
-                pipelines
-                    .composite(
-                        &gpu,
-                        &mut encoder,
-                        &target,
-                        CompositeInputs {
-                            source: &source.view,
-                            mask: &mask.view,
-                            backdrop: &source.view,
-                        },
-                        CompositeParams {
-                            clear: true,
-                            scissor,
-                            opacity: 1.,
-                            invert: 0.,
-                            operation: CompositeOperation::Transition(0.5),
-                            blend: 0,
-                            source_origin: [0; 2],
-                            backdrop_origin: [0; 2],
-                        },
-                    )
-                    .unwrap();
+                pipelines.composite(
+                    &gpu,
+                    &mut encoder,
+                    &target,
+                    CompositeInputs {
+                        source: &source.view,
+                        mask: &mask.view,
+                        backdrop: &source.view,
+                    },
+                    CompositeParams {
+                        clear: true,
+                        scissor,
+                        opacity: 1.,
+                        invert: 0.,
+                        operation: CompositeOperation::Transition(0.5),
+                        blend: 0,
+                        source_origin: [0; 2],
+                        backdrop_origin: [0; 2],
+                    },
+                );
                 // A transition must use the pipeline prepared with this quality tier.
-                assert_eq!(pipelines.optional_composite_count(), 0);
+                assert_eq!(pipelines.resample_pipeline_count(), 0);
                 assert_eq!(counts.snapshot()[3], cold_creations);
                 let row = (storage[0] * 4).div_ceil(256) * 256;
                 let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {

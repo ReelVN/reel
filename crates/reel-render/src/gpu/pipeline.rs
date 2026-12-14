@@ -49,14 +49,14 @@ impl PipelineSlots {
             .sum()
     }
     #[cfg(all(test, feature = "gpu-tests"))]
-    pub(super) fn optional_composite_count(&self) -> usize {
+    pub(super) fn resample_pipeline_count(&self) -> usize {
         self.slots
             .iter()
             .map(|slot| {
                 slot.lock()
                     .unwrap()
                     .as_ref()
-                    .map_or(0, |pipelines| pipelines.optional_composite_count())
+                    .map_or(0, |pipelines| pipelines.resample_pipeline_count())
             })
             .sum()
     }
@@ -263,10 +263,9 @@ pub struct Pipelines {
     instances: Mutex<[Option<Arc<wgpu::RenderPipeline>>; 22]>,
     paint_shader: wgpu::ShaderModule,
     bounded_shader: Option<wgpu::ShaderModule>,
-    composite_shader: wgpu::ShaderModule,
-    bounded_composite_shader: Option<wgpu::ShaderModule>,
+    resample_shader: wgpu::ShaderModule,
     quality: Quality,
-    composite_construction: Mutex<()>,
+    resample_construction: Mutex<()>,
     #[cfg(test)]
     creations: Arc<Creations>,
     pub paint: wgpu::RenderPipeline,
@@ -288,8 +287,7 @@ pub struct Pipelines {
     effect_resample: [OnceLock<wgpu::RenderPipeline>; 2],
     pub alpha_mask: wgpu::RenderPipeline,
     transition: wgpu::RenderPipeline,
-    composite_blend: OnceLock<wgpu::RenderPipeline>,
-    extended_blend: OnceLock<wgpu::RenderPipeline>,
+    backdrop_blend: wgpu::RenderPipeline,
     pub paint_layout: wgpu::BindGroupLayout,
     pub composite_layout: wgpu::BindGroupLayout,
     pub samplers: [wgpu::Sampler; 4],
@@ -572,7 +570,14 @@ impl Pipelines {
                 let source_over = composite_pipeline(resample_shader, "source_over", over);
                 let alpha_mask = composite_pipeline(resample_shader, "alpha_mask", over);
                 let transition = composite_pipeline(&composite_shader, "transition", None);
-                (composite, source_over, alpha_mask, transition)
+                let backdrop_blend = composite_pipeline(&composite_shader, "backdrop_blend", None);
+                (
+                    composite,
+                    source_over,
+                    alpha_mask,
+                    transition,
+                    backdrop_blend,
+                )
             })
         };
         let compile_specialized = || {
@@ -640,15 +645,14 @@ impl Pipelines {
         );
         let [paint, coverage] = paint?;
         let (direct, bounded, bounded_opaque, opaque) = specialized?;
-        let (composite, source_over, alpha_mask, transition) = composite?;
+        let (composite, source_over, alpha_mask, transition, backdrop_blend) = composite?;
         Ok(Self {
             instances: Default::default(),
             paint_shader,
             bounded_shader,
-            composite_shader,
-            bounded_composite_shader,
+            resample_shader: bounded_composite_shader.unwrap_or(composite_shader),
             quality,
-            composite_construction: Mutex::default(),
+            resample_construction: Mutex::default(),
             #[cfg(test)]
             creations: counts.clone(),
             paint,
@@ -670,8 +674,7 @@ impl Pipelines {
             effect_resample: Default::default(),
             alpha_mask,
             transition,
-            composite_blend: Default::default(),
-            extended_blend: Default::default(),
+            backdrop_blend,
             paint_layout,
             composite_layout,
             samplers,
@@ -748,18 +751,16 @@ impl Pipelines {
             ],
         })
     }
-    fn optional_composite<'a>(
-        &'a self,
+    pub(super) fn effect_resample(
+        &self,
         gpu: &Gpu,
-        slot: &'a OnceLock<wgpu::RenderPipeline>,
-        shader: &wgpu::ShaderModule,
-        entry: &str,
-        blend: Option<wgpu::BlendState>,
-    ) -> Result<&'a wgpu::RenderPipeline, GpuError> {
+        composite: bool,
+    ) -> Result<&wgpu::RenderPipeline, GpuError> {
+        let slot = &self.effect_resample[usize::from(composite)];
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
-        let _construction = self.composite_construction.lock().unwrap();
+        let _construction = self.resample_construction.lock().unwrap();
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
@@ -768,9 +769,12 @@ impl Pipelines {
                 &gpu.device,
                 self.quality,
                 &self.composite_layout,
-                shader,
+                &self.resample_shader,
                 (VertexInput::None, "vertex"),
-                FragmentOutput { entry, blend },
+                FragmentOutput {
+                    entry: "effect_resample",
+                    blend: composite.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                },
                 #[cfg(test)]
                 Some(&self.creations),
             )
@@ -779,62 +783,27 @@ impl Pipelines {
     }
 
     #[cfg(all(test, feature = "gpu-tests"))]
-    fn optional_composite_count(&self) -> usize {
+    fn resample_pipeline_count(&self) -> usize {
         self.effect_resample
             .iter()
-            .chain([&self.composite_blend, &self.extended_blend])
             .filter(|slot| slot.get().is_some())
             .count()
     }
 
-    pub(super) fn effect_resample(
-        &self,
-        gpu: &Gpu,
-        composite: bool,
-    ) -> Result<&wgpu::RenderPipeline, GpuError> {
-        self.optional_composite(
-            gpu,
-            &self.effect_resample[usize::from(composite)],
-            self.bounded_composite_shader
-                .as_ref()
-                .unwrap_or(&self.composite_shader),
-            "effect_resample",
-            composite.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        )
-    }
-
-    fn composite_pipeline(
-        &self,
-        gpu: &Gpu,
-        params: &CompositeParams,
-    ) -> Result<&wgpu::RenderPipeline, GpuError> {
-        let mode = operation_words(params.operation).0;
-        if mode == 0 && params.invert == 0. && params.blend == 0 {
-            Ok(&self.source_over)
-        } else if mode == 1 && params.invert == 0. && params.blend == 0 {
-            Ok(&self.alpha_mask)
-        } else if params.operation.replaces() {
-            Ok(&self.transition)
-        } else if params.blend == 0 {
-            Ok(&self.composite)
-        } else if params.blend > 4 {
-            self.optional_composite(
-                gpu,
-                &self.extended_blend,
-                &self.composite_shader,
-                "extended_blend",
-                None,
-            )
+    fn composite_pipeline(&self, params: &CompositeParams) -> &wgpu::RenderPipeline {
+        if params.operation.replaces() {
+            &self.transition
+        } else if params.blend != 0 {
+            &self.backdrop_blend
         } else {
-            self.optional_composite(
-                gpu,
-                &self.composite_blend,
-                &self.composite_shader,
-                "fragment",
-                None,
-            )
+            match params.operation {
+                CompositeOperation::SourceOver if params.invert == 0. => &self.source_over,
+                CompositeOperation::AlphaMask if params.invert == 0. => &self.alpha_mask,
+                _ => &self.composite,
+            }
         }
     }
+
     pub(super) fn composite(
         &self,
         gpu: &Gpu,
@@ -842,8 +811,8 @@ impl Pipelines {
         target: &Target,
         inputs: CompositeInputs<'_>,
         params: CompositeParams,
-    ) -> Result<(), GpuError> {
-        let pipeline = self.composite_pipeline(gpu, &params)?;
+    ) {
+        let pipeline = self.composite_pipeline(&params);
         let group = self.composite_group(&gpu.device, target, inputs, &params);
         let full = crate::common::target_writes::FullOverwrite::composite(
             target.size,
@@ -868,7 +837,6 @@ impl Pipelines {
         params.scissor.apply(&mut pass);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
-        Ok(())
     }
     /// Independent sources return to their parent in one ordered render pass.
     pub(super) fn composite_batch<'a>(
@@ -878,7 +846,7 @@ impl Pipelines {
         target: &Target,
         clear: bool,
         inputs: impl Iterator<Item = (CompositeInputs<'a>, CompositeParams)>,
-    ) -> Result<(), GpuError> {
+    ) {
         let groups: smallvec::SmallVec<[(wgpu::BindGroup, CompositeParams); 8]> = inputs
             .filter(|(_, params)| !params.scissor.empty())
             .map(|(inputs, params)| {
@@ -898,12 +866,11 @@ impl Pipelines {
         });
         pass.set_viewport(0., 0., target.size[0] as f32, target.size[1] as f32, 0., 1.);
         for (group, params) in &groups {
-            pass.set_pipeline(self.composite_pipeline(gpu, params)?);
+            pass.set_pipeline(self.composite_pipeline(params));
             params.scissor.apply(&mut pass);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
-        Ok(())
     }
 }
 pub(super) struct FragmentOutput<'a> {

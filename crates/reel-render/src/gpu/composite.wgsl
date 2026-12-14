@@ -116,9 +116,14 @@ fn mask_alpha(v: Varying) -> f32 {
 }
 
 @fragment fn fragment(v: Varying) -> @location(0) vec4<f32> {
+    return covered_source(v);
+}
+
+// All backdrop modes replace the destination with an already blended color.
+@fragment fn backdrop_blend(v: Varying) -> @location(0) vec4<f32> {
     let s = covered_source(v);
-    if params.blend == 0u { return s; }
     let d = textureSample(backdrop, linear_sampler, v.backdrop_uv);
+    if params.blend > 4u { return separable(s, d, params.blend); }
     if params.blend == 1u { return min(s + d, vec4(1.0)); }
     if params.blend == 4u { return subtract(s, d); }
     let alpha = s.a + d.a * (1.0 - s.a);
@@ -126,10 +131,6 @@ fn mask_alpha(v: Varying) -> f32 {
         return vec4(s.rgb * d.rgb + s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a), alpha);
     }
     return vec4(s.rgb + d.rgb - s.rgb * d.rgb, alpha);
-}
-
-@fragment fn extended_blend(v: Varying) -> @location(0) vec4<f32> {
-    return separable(covered_source(v), textureSample(backdrop, linear_sampler, v.backdrop_uv), params.blend);
 }
 
 @fragment fn effect_resample(v: Varying) -> @location(0) vec4<f32> {

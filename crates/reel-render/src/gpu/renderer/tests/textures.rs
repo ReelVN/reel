@@ -238,7 +238,7 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
     }
     assert_eq!(expected, [2, 3, 2, 2, 2, 2, 0, 0]);
     assert_eq!(opaque, [1, 1, 0]);
-    assert_eq!(renderer.pipelines.optional_composite_count(), 0);
+    assert_eq!(renderer.pipelines.resample_pipeline_count(), 0);
     super::pipelines::counts(&renderer, 1);
     renderer.retire(&versions);
     super::empty(&renderer);

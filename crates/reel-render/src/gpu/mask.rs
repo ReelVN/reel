@@ -22,14 +22,12 @@ pub(super) enum Pass {
     Transition,
     SourceOver,
     Blend,
-    ExtendedBlend,
 }
 impl Pass {
     pub(super) fn group(blend: u32) -> Self {
         match blend {
             0 => Self::SourceOver,
-            1..=4 => Self::Blend,
-            _ => Self::ExtendedBlend,
+            _ => Self::Blend,
         }
     }
 }
@@ -249,8 +247,8 @@ impl Cache {
             );
             let entry = match pass {
                 Pass::Transition => "transition",
-                Pass::ExtendedBlend => "extended_blend",
-                Pass::SourceOver | Pass::Blend => "fragment",
+                Pass::SourceOver => "fragment",
+                Pass::Blend => "backdrop_blend",
             };
             let render = pipeline::pipeline_module(
                 &gpu.device,

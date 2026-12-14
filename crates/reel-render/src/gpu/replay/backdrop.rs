@@ -143,7 +143,7 @@ impl Context<'_> {
                     source_origin: view.origin().map(|coordinate| -coordinate),
                     backdrop_origin: [0; 2],
                 },
-            )?;
+            );
         }
         self.ensure_sampled(&source.view);
         self.pipelines.composite(
@@ -165,7 +165,7 @@ impl Context<'_> {
                 source_origin: view.origin(),
                 backdrop_origin: view.origin(),
             },
-        )?;
+        );
         self.recycle_target(backdrop)
     }
 }

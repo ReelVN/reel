@@ -544,7 +544,7 @@ fn long_text_single_channel_atlas_submits_and_reuses_coverage() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    assert_eq!(renderer.pipelines.optional_composite_count(), 0);
+    assert_eq!(renderer.pipelines.resample_pipeline_count(), 0);
     super::pipelines::counts(&renderer, 1);
     let resident = renderer.usage().resources;
     assert!(resident > 0 && resident <= 2 * 512 * 512);

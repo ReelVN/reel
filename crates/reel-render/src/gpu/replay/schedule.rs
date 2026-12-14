@@ -35,7 +35,8 @@ impl Context<'_> {
                 source_origin: view.origin(),
                 backdrop_origin: [0; 2],
             },
-        )
+        );
+        Ok(())
     }
 }
 impl Context<'_> {
@@ -111,7 +112,8 @@ impl Context<'_> {
                     },
                 )
             }),
-        )
+        );
+        Ok(())
     }
 }
 

@@ -59,7 +59,7 @@ pub(super) fn counts(renderer: &Renderer, sets: usize) {
     assert_eq!(renderer.pipelines.initialized_count(), sets);
     let coverage = renderer.pipelines.coverage_count();
     let bounded = renderer.pipelines.bounded_count();
-    let programs = 18 * sets + coverage + bounded + renderer.pipelines.optional_composite_count();
+    let programs = 19 * sets + coverage + bounded + renderer.pipelines.resample_pipeline_count();
     let shaders = 2 * sets + 2 * (bounded / 10);
     assert_eq!(
         renderer.pipelines.creations.snapshot(),
@@ -469,6 +469,7 @@ fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
             (BlendMode::new(Mix::Normal, Compose::PlusLighter), 1),
             (Mix::Multiply.into(), 2),
             (Mix::Screen.into(), 3),
+            (Mix::Difference.into(), 9),
         ] {
             let mut drawing = Scene::new();
             drawing.push_group(Group {
@@ -513,7 +514,9 @@ fn subtree_blend_pixels_preserve_transparency_and_nested_opacity() {
                     0 => s + d * (1. - sa),
                     1 => (s + d).min(1.),
                     2 => s * d + s * (1. - da) + d * (1. - sa),
-                    _ => s + d - s * d,
+                    3 => s + d - s * d,
+                    9 => (s * da - d * sa).abs() + s * (1. - da) + d * (1. - sa),
+                    _ => unreachable!(),
                 }
             });
             for pixel in pixels {
