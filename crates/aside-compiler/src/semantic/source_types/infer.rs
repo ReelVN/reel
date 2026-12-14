@@ -228,9 +228,16 @@ pub(crate) fn analyze(
         engine.external_symbols.push(symbols);
         engine.initializers.push(initializers);
         let mut info = Vec::with_capacity(module.types.len());
-        for id in 0..module.types.len() {
+        for (id, ty) in module.types.iter().enumerate() {
             let hint = engine.hint(index, TypeId(id as u32), 0);
-            info.push(engine.leaf(hint));
+            if matches!(ty, Type::Class(_)) {
+                // A class value constructs instances. Preserve their type on the call result.
+                let mut class = SourceType::new(TypeHint::Named("class".into()));
+                class.call_result = Some(engine.leaf(hint));
+                info.push(Arc::new(class));
+            } else {
+                info.push(engine.leaf(hint));
+            }
             if engine.exhausted {
                 return Err(engine.work);
             }

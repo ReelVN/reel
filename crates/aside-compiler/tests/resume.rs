@@ -730,25 +730,19 @@ fn method_returns_keep_the_receiver_and_member_identity() {
     );
 }
 
-#[test]
-fn one_point_marker_classifies_cross_module_flow_calls() {
+fn compile_chapter(chapter: &str, game: &str) -> lowering::ProjectCompilation {
     let inputs = [
         SourceModule {
             canonical_path: "chapter".into(),
             source_path: None,
             version: "1".into(),
-            source: r#"use std::resume::flow;
-                pub fn child(value:int){flow("child");value+1}"#
-                .into(),
+            source: chapter.into(),
         },
         SourceModule {
             canonical_path: "game".into(),
             source_path: None,
             version: "1".into(),
-            source: r#"use chapter::child as current; use std::resume::{flow,point};
-                let mut calls=0; fn prepare(){calls+=1;7}
-                fn main(){flow("parent");point("child-call");let result=current(prepare());result}"#
-                .into(),
+            source: game.into(),
         },
     ];
     let mut analysis =
@@ -758,7 +752,7 @@ fn one_point_marker_classifies_cross_module_flow_calls() {
     let modules = analysis.into_modules().unwrap();
     let package: bc::BytecodePackage = Default::default();
     let seed = bc::verify(package, Default::default()).unwrap();
-    let compiled = lowering::compile_project(
+    lowering::compile_project(
         modules,
         &plan,
         &seed,
@@ -767,7 +761,57 @@ fn one_point_marker_classifies_cross_module_flow_calls() {
         &[],
         Default::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn flow_constructs_local_and_imported_classes_before_calling_an_instance_method() {
+    let compiled = compile_chapter(
+        r#"use std::resume::flow;
+        pub class Actor {
+            let number: int;
+            fn init(self, number: int) { self.number = number; }
+            fn read(self) -> int { flow("read"); self.number }
+        }"#,
+        r#"use chapter::Actor as Imported;
+        use std::resume::{flow, point};
+        class Local { let number: int = 7; }
+        fn main() {
+            flow("start");
+            let local = Local();
+            let imported = Imported(local.number);
+            let constructors = {actor: Imported};
+            let copy: Imported = constructors.actor(imported.number + 1);
+            point("read"); let result = copy.read();
+            result
+        }"#,
+    );
+    let mut current = vm(&compiled, 1);
+    let task = current
+        .start(
+            function(&current, "main"),
+            &[],
+            RootOwner(2),
+            bc::Context::Ordinary,
+        )
+        .unwrap();
+    let outcome = next(&mut current, task);
+    let RunOutcome::Returned(delivery) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(current.delivery_value(delivery).unwrap().as_int(), Some(8));
+    current.discard_delivery(delivery).unwrap();
+}
+
+#[test]
+fn one_point_marker_classifies_cross_module_flow_calls() {
+    let compiled = compile_chapter(
+        r#"use std::resume::flow;
+        pub fn child(value:int){flow("child");value+1}"#,
+        r#"use chapter::child as current; use std::resume::{flow,point};
+        let mut calls=0; fn prepare(){calls+=1;7}
+        fn main(){flow("parent");point("child-call");let result=current(prepare());result}"#,
+    );
     let parent = compiled
         .resume
         .table()

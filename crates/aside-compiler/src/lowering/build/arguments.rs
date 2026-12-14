@@ -41,6 +41,9 @@ impl FunctionBuilder<'_, '_> {
     ) -> Result<Option<bc::TypeId>, Box<Error>> {
         use crate::semantic::TypeHint;
         match hint {
+            TypeHint::Named(name) if name == "class" => {
+                self.l.builtin(bc::BuiltinType::Class).map(Some)
+            }
             TypeHint::Named(canonical) => {
                 self.l.b.work(self.l.m.types().len() as u64)?;
                 if let Some(index) = self.l.m.types().iter().position(
