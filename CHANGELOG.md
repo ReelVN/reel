@@ -4,10 +4,15 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- Report compiler memory exhaustion as `Limit` even during bytecode verification. Rust embedders can use `bytecode::Error::new(kind, detail)` to construct errors and `allocation_limit_exceeded` to identify the memory ceiling.
+## 0.4.18 — 2026-12-14
+
+- Restore backlog jumps when several audio tracks or queued loops play together. Capturing each dialogue checkpoint also takes less work for large story states.
+- Reduce memory used by resource indexes, especially in games with many small assets. Existing RPK volumes keep the same format.
+- Reduce the cost of updating long lists, animating a few controls in a large scene and redrawing text. Empty widgets no longer retain unused drawing buffers.
+- Prepare built-in backdrop blending with the other WGPU pipelines at startup to avoid a pause the first time a scene uses a blend mode.
 - Preserve the value of a final nested Aside block unless it ends with a semicolon.
 - Fix a type error when constructing local or imported classes inside an Aside `flow`.
-- Fix missing backlog jumps when several audio tracks or queued loops play together.
+- Report the compiler's memory limit correctly during bytecode verification. Rust embedders constructing `bytecode::Error` can use `Error::new(kind, detail)` or supply the new `allocation_limit_exceeded` field.
 
 ## 0.4.17 — 2026-12-13
 
