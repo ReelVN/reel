@@ -318,11 +318,14 @@ impl Paragraph {
     }
 
     fn wrap(&mut self, width: Option<f32>) {
-        {
-            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiTextWrap);
-            self.layout.break_all_lines(width);
-        }
+        self.break_lines_for_measurement(width);
         self.index_paint_lines();
+    }
+
+    /// Trial breaks never need a paint index. Only use on a scratch paragraph.
+    pub(super) fn break_lines_for_measurement(&mut self, width: Option<f32>) {
+        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiTextWrap);
+        self.layout.break_all_lines(width);
     }
 
     fn index_paint_lines(&mut self) {

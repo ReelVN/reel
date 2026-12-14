@@ -99,6 +99,7 @@ Reel 用 Aside 代码表达画面、对白、UI、演出与嵌入式 2D 游戏�
 - **皮肤与原生控件**：`appearance` 将基础外观与交互状态（`highlight`、`hover`、`focus_visible`、`pressed`、`disabled`）合并到稳定节点上。原生复合控件（`page_stack`、`tab_bar`、`slider`、`scrollbar`、`progress_bar`、`tooltip`）由 Rust 内部维护布局、输入与回弹/滚动动画；页面工厂在普通 Task 中同步执行。
 - **反馈与截图**：`feedback_alpha` 与 `feedback_paused` 以 60 Hz 将上一帧已完成输出叠加到当前子树上；只读截图按需租借对应 tick 的已完成输出直到释放。
 - **文字**：`reel-text` 负责字体回退、整形、换行、竖排书写轴、富文本（样式、注音、链接、句内时序）、仅重绘的逐字显现 `reveal` / `reveal_fades`，以及事务性 IME 与文本编辑。见 [Stage](../crates/reel-ui/src/stage)、[作者节点](../crates/reel-engine/src/aside/stage.rs) 与 [reel-text](../crates/reel-text/src/lib.rs)。
+- **整段文字适配** — 各平台共用的标签先排好带样式的完整段落，再按进度显现。优先换行的模式保留硬换行，遵循软换行设置，按书写方向测量每行长度和整段占用，计入行距和注音。段落在行的堆叠方向没有约束时可自然增长。超出可用空间时，统一缩小并重新排版，取不低于下限且能放下全文的最大字号。达到下限仍溢出时保留全文，沿用原有裁剪规则。绘制、链接命中和光标定位共用选定的排版结果。
 
 ## 6. 输入与已呈现画面
 

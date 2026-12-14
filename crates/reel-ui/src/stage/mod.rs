@@ -490,6 +490,7 @@ pub struct NodeProps {
     /// Text-input nodes remain single-line.
     pub text_wrap: bool,
     pub line_height: f64,
+    /// Fit the full caption before applying paint-only reveal.
     pub text_fit: crate::core::TextFit,
     pub text_outline: f64,
     pub text_outline_color: [u8; 4],

@@ -751,7 +751,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
     let (fitted_layout, cache_len) = {
         let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
         let layout = &label.layouts[label.active_layout];
-        assert!(layout.scale < 1.);
+        assert!(layout.layout.scale() < 1.);
         assert!(layout.layout.width() <= 210.01, "{}", layout.layout.width());
         assert_eq!(
             layout.layout.len(),
@@ -807,7 +807,8 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
     let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
     let layout = &label.layouts[label.active_layout];
     assert_eq!(
-        layout.scale, 1.,
+        layout.layout.scale(),
+        1.,
         "minimum size cannot enlarge the author's font"
     );
     assert!(

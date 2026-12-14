@@ -128,10 +128,25 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
     eprintln!("mixed Latin/CJK fallback, live family selection and priority reorder verified");
 }
 
-#[test]
-fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
+fn glyph_runs(
+    source: &RecordedSource,
+) -> impl Iterator<Item = &reel_ui::imaging::record::GlyphRun> {
     use reel_ui::imaging::record::{Command, Draw};
 
+    let scene = source.scene().unwrap();
+    scene.commands().iter().filter_map(move |command| {
+        let Command::Draw(id) = command else {
+            return None;
+        };
+        let Draw::GlyphRun(run) = scene.draw_op(*id) else {
+            return None;
+        };
+        Some(run)
+    })
+}
+
+#[test]
+fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     let font = reel_ui::peniko::Blob::from(crate::TEST_LATIN_FONT.to_vec());
     let mut f = Fixture::new(Some(font));
     f.edit(f.root, |props| {
@@ -157,17 +172,7 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
         )
         .unwrap();
     let glyphs = |source: &RecordedSource| {
-        let scene = source.scene().unwrap();
-        scene
-            .commands()
-            .iter()
-            .filter_map(|command| match command {
-                Command::Draw(id) => match scene.draw_op(*id) {
-                    Draw::GlyphRun(run) => Some(run),
-                    _ => None,
-                },
-                _ => None,
-            })
+        glyph_runs(source)
             .flat_map(|run| run.glyphs.iter().copied())
             .collect::<Vec<_>>()
     };
@@ -292,6 +297,69 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     );
     assert_eq!(label_identity(&f).0, label_id);
     assert!(Arc::ptr_eq(&label_identity(&f).1, &plain));
+}
+
+#[test]
+fn wrap_shrink_grows_without_height_and_reveals_the_final_glyph_positions() {
+    let font = crate::TEST_SHAPING_FONT.to_vec().into();
+    let mut f = Fixture::with_canvas(Some(font), Some([960, 544]));
+    f.edit(f.root, |props| {
+        *props = NodeProps {
+            width: Some(960.),
+            height: Some(544.),
+            ..Default::default()
+        };
+    });
+    f.stage
+        .update(
+            f.blue,
+            NodeKind::Text("星".repeat(90).into()),
+            NodeProps {
+                width: Some(824.),
+                font_size: 36.,
+                line_height: 1.28,
+                text_wrap: true,
+                text_fit: reel_ui::core::TextFit::WrapShrink { min_font_size: 20. },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let glyphs = |source: &RecordedSource| {
+        glyph_runs(source)
+            .flat_map(|run| run.glyphs.iter().map(|g| (run.font_size, *g)))
+            .collect::<Vec<_>>()
+    };
+    let natural = f.record();
+    f.accept(&natural);
+    let id = f.layouts()[&f.blue].0;
+    let height = natural.geometry().get(id).unwrap().size.height;
+    // Placement rounds geometry to pixels after measuring the five full-size lines.
+    assert_eq!(height, (5.0_f64 * 36. * 1.28).round());
+    let full = glyphs(&natural);
+    assert_eq!(full.len(), 90);
+    assert!(full.iter().all(|(size, _)| *size == 36.));
+    drop(natural);
+
+    f.edit(f.blue, |props| props.height = Some(144.));
+    let fixed = f.record();
+    f.accept(&fixed);
+    let fitted = glyphs(&fixed);
+    assert_eq!(fitted.len(), 90);
+    assert!(fitted.iter().all(|(size, _)| (*size - 28.125).abs() < 0.01));
+    drop(fixed);
+    let layouts = f.layouts();
+    for count in [1, 25, 30, 70, 90] {
+        f.edit(f.blue, |props| props.reveal = Some(count * "星".len()));
+        let frame = f.record();
+        f.accept(&frame);
+        assert_eq!(glyphs(&frame), fitted[..count]);
+        assert_eq!(f.layouts(), layouts);
+    }
+
+    f.edit(f.blue, |props| props.height = None);
+    let restored = f.record();
+    f.accept(&restored);
+    assert_eq!(glyphs(&restored), full);
 }
 
 #[test]

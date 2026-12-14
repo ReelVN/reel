@@ -315,3 +315,73 @@ fn vertical_ruby_reveal_links_outline_shadow_and_viewport_share_cached_geometry(
         );
     }
 }
+
+#[test]
+fn wrap_shrink_uses_logical_axes_and_keeps_the_full_paragraph_during_reveal() {
+    for mode in [
+        crate::WritingMode::HorizontalTb,
+        crate::WritingMode::VerticalRl,
+        crate::WritingMode::VerticalLr,
+    ] {
+        let size = |block| {
+            if mode.is_vertical() {
+                PhysicalSize::new(block, 824)
+            } else {
+                PhysicalSize::new(824, block)
+            }
+        };
+        let label = NewWidget::new(
+            Label::new("星".repeat(60))
+                .with_visible_bytes(0..0)
+                .with_writing_mode(mode)
+                .with_text_fit(TextFit::WrapShrink { min_font_size: 20. })
+                .with_style(StyleProperty::FontSize(36.))
+                .with_style(StyleProperty::LineHeight(
+                    reel_text::LineHeight::FontSizeRelative(1.28),
+                )),
+        )
+        .with_props(LineBreaking::WordWrap);
+        let id = label.id();
+        let mut root = root(label, size(144).width, size(144).height);
+        root.redraw();
+        let snapshot = |root: &RenderRoot| {
+            let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+            let paragraph = &label.layouts[label.active_layout].layout;
+            let breaks: Vec<_> = paragraph.lines().map(|line| line.text_range()).collect();
+            (paragraph.scale(), breaks, label.cache_time)
+        };
+        let full = snapshot(&root);
+        assert_eq!(full.0, 1.);
+        assert_eq!(full.1.len(), 3);
+
+        root.handle_window_event(crate::core::WindowEvent::Resize(size(96)));
+        root.redraw();
+        let small = snapshot(&root);
+        assert!(small.0 < 1.);
+        assert_eq!(small.1.last().unwrap().end, 60 * "星".len());
+        for count in [1, 22, 23, 44, 60] {
+            root.edit_widget(id, |mut widget| {
+                Label::set_visible_bytes(&mut widget.downcast::<Label>(), 0..count * "星".len())
+            });
+            root.redraw();
+            assert_eq!(snapshot(&root), small);
+        }
+        root.handle_window_event(crate::core::WindowEvent::Resize(size(144)));
+        root.redraw();
+        assert_eq!(snapshot(&root).0, 1.);
+
+        root.edit_widget(id, |mut widget| {
+            Label::insert_style(
+                &mut widget.downcast::<Label>(),
+                StyleProperty::FontSize(48.),
+            );
+        });
+        root.redraw();
+        assert!(snapshot(&root).0 < 1.);
+        root.edit_widget(id, |mut widget| {
+            Label::set_text(&mut widget.downcast::<Label>(), "空");
+        });
+        root.redraw();
+        assert_eq!(snapshot(&root).0, 1.);
+    }
+}

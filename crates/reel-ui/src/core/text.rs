@@ -107,12 +107,20 @@ pub fn reveal_fade_alpha(
     alpha
 }
 
-/// Width fitting for complete text, independent of its currently revealed prefix.
+/// Fitting for the complete paragraph, independent of its currently revealed prefix.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TextFit {
+    /// Use the authored font sizes and normal line breaking.
     #[default]
     None,
+    /// Fit the longest explicit line along the inline axis without soft wrapping.
     Shrink {
+        /// Lower bound for the base font size in logical pixels.
+        min_font_size: f32,
+    },
+    /// Wrap first, then fit the whole paragraph along both writing axes.
+    WrapShrink {
+        /// Lower bound for the base font size. Rich spans and ruby scale with it.
         min_font_size: f32,
     },
 }

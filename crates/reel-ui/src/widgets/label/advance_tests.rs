@@ -24,10 +24,10 @@ fn overflowing_text_reuses_a_layout_at_the_same_width() {
             reel_text::FontFamily::from(family.as_str()).into_owned(),
         ));
     let width = Some(0.);
-    let first = label.build_and_break(&mut fonts, &mut context, width);
+    let first = label.build_and_break(&mut fonts, &mut context, TextBounds::wrapped(width, None));
     assert!(label.layouts[first].layout.width() > 0.);
     assert_eq!(
-        label.build_and_break(&mut fonts, &mut context, width),
+        label.build_and_break(&mut fonts, &mut context, TextBounds::wrapped(width, None)),
         first
     );
     assert_eq!(label.layouts.len(), 1);
@@ -43,7 +43,8 @@ fn trailing_space_caret_survives_visible_alignment_and_wrapping() {
                 reel_text::FontFamily::from(family.as_str()).into_owned(),
             ));
         for width in [None, Some(50.)] {
-            let index = label.build_and_break(&mut fonts, &mut context, width);
+            let index =
+                label.build_and_break(&mut fonts, &mut context, TextBounds::wrapped(width, None));
             let layout = &mut label.layouts[index];
             assert!(layout.layout.full_width() > layout.layout.width());
             if width.is_some() && source == "Add Add Add  " {
@@ -83,13 +84,18 @@ fn shrink_fits_full_advance_including_space_only_and_explicit_lines() {
                 reel_text::FontFamily::from(family.as_str()).into_owned(),
             ))
             .with_text_fit(TextFit::Shrink { min_font_size: 0. });
-        let natural = label.build_and_break(&mut fonts, &mut context, None);
+        let natural =
+            label.build_and_break(&mut fonts, &mut context, TextBounds::wrapped(None, None));
         let paragraph = &label.layouts[natural].layout;
         let width = (paragraph.width() + paragraph.full_width()) / 2.;
         let lines = paragraph.len();
-        let fitted = label.build_and_break(&mut fonts, &mut context, Some(width));
+        let fitted = label.build_and_break(
+            &mut fonts,
+            &mut context,
+            TextBounds::wrapped(Some(width), None),
+        );
         let layout = &label.layouts[fitted];
-        assert!(layout.scale < 1.);
+        assert!(layout.layout.scale() < 1.);
         assert!(layout.layout.full_width() <= width + 0.01);
         assert_eq!(
             layout.layout.len(),
@@ -97,7 +103,11 @@ fn shrink_fits_full_advance_including_space_only_and_explicit_lines() {
             "shrink preserves explicit lines"
         );
         assert_eq!(
-            label.build_and_break(&mut fonts, &mut context, Some(width)),
+            label.build_and_break(
+                &mut fonts,
+                &mut context,
+                TextBounds::wrapped(Some(width), None)
+            ),
             fitted
         );
     }

@@ -38,7 +38,7 @@ use crate::{TextAlign, TextAlignOptions, theme};
 ///
 /// You can customize the look of this label with the
 /// [`LineBreaking`] and [`ContentColor`] properties.
-/// Natural inline size and shrink fitting include trailing whitespace advances.
+/// Natural inline size and single-line shrink fitting include trailing whitespace advances.
 /// Alignment positions the visible line content; trailing spaces retain their
 /// advance and caret positions beyond the aligned content.
 ///
@@ -85,13 +85,85 @@ pub struct Label {
     accessibility: LayoutAccessibility,
 }
 
+/// Content constraints in writing order. An intrinsic measurement has no block limit.
+#[derive(Clone, Copy)]
+struct TextBounds {
+    inline: Option<f32>,
+    block: Option<f32>,
+    wrap: bool,
+}
+
+impl TextBounds {
+    fn wrapped(inline: Option<f32>, block: Option<f32>) -> Self {
+        Self {
+            inline,
+            block,
+            wrap: true,
+        }
+    }
+
+    fn wrap_width(self) -> Option<f32> {
+        if self.wrap { self.inline } else { None }
+    }
+
+    fn fits(self, paragraph: &Paragraph) -> bool {
+        // Whitespace can hang past a soft break without overflowing visible text.
+        self.inline.is_none_or(|limit| paragraph.width() <= limit)
+            && self.block.is_none_or(|limit| paragraph.height() <= limit)
+    }
+
+    fn fit_paragraph(self, minimum: f32, mut build: impl FnMut(f32) -> Paragraph) -> Paragraph {
+        let mut natural = build(1.);
+        if minimum >= 1. || self.fits(&natural) {
+            return natural;
+        }
+
+        // Scaling all runs, spacing and ruby together is equivalent to changing
+        // the available width. Reuse the shaped runs and line storage for trials.
+        let mut fits_at = |scale: f32| {
+            let trial = Self {
+                inline: self.inline.map(|width| width / scale),
+                block: self.block.map(|height| height / scale),
+                wrap: self.wrap,
+            };
+            if let Some(width) = trial.wrap_width() {
+                natural.break_lines_for_measurement(Some(width));
+            }
+            trial.fits(&natural)
+        };
+        let mut lower = minimum;
+        let mut upper = 1.;
+        if minimum == 0. || fits_at(minimum) {
+            // Twelve bisections resolve a 16 px range to less than 0.004 px.
+            for _ in 0..12 {
+                let scale = (lower + upper) * 0.5;
+                if fits_at(scale) {
+                    lower = scale;
+                } else {
+                    upper = scale;
+                }
+            }
+        }
+        drop(natural);
+
+        // At an exact break, rounding advances at the final font size can push
+        // one cluster onto the next line. Step back by one search interval first.
+        let mut step = upper - lower;
+        let mut fitted = build(lower);
+        while lower > minimum && !self.fits(&fitted) {
+            lower = (lower - step).max(minimum);
+            step *= 2.;
+            fitted = build(lower);
+        }
+        fitted
+    }
+}
+
 /// Text layout computation inputs and output.
 struct TextLayout {
     /// Computed text layout.
     layout: Paragraph,
-    /// Max advance value that was used when calculating this layout.
-    max_advance: Option<f32>,
-    scale: f32,
+    bounds: TextBounds,
     /// Text alignment of this layout.
     alignment: TextAlign,
     /// Text alignment width of this layout.
@@ -104,16 +176,30 @@ impl TextLayout {
     /// Text layout width differences less than 0.01 pixels can be considered equal.
     const EPSILON: f32 = 0.01;
 
-    /// Creates a new [`TextLayout`] with the specified `max_advance` constraint and `timestamp`.
-    fn new(max_advance: Option<f32>, scale: f32, timestamp: u8) -> Self {
+    fn new(layout: Paragraph, bounds: TextBounds, timestamp: u8) -> Self {
         Self {
-            layout: Paragraph::default(),
-            max_advance,
-            scale,
+            layout,
+            bounds,
             alignment: TextAlign::Start,
             alignment_width: -1., // Not aligned yet
             last_used: timestamp,
         }
+    }
+
+    fn matches_fit(&self, bounds: TextBounds) -> bool {
+        if self.bounds.inline != bounds.inline || self.bounds.wrap != bounds.wrap {
+            return false;
+        }
+        if self.bounds.block == bounds.block {
+            return true;
+        }
+        // A natural-height measurement also serves a fixed box if it fits.
+        // Never carry a reduction made for a short box into a taller one.
+        let independent_of_height = self.bounds.block.is_none() || self.layout.scale() == 1.;
+        independent_of_height
+            && bounds
+                .block
+                .is_none_or(|limit| self.layout.height() <= limit)
     }
 
     /// Discards this layout, making it an obvious choice for cache eviction.
@@ -121,7 +207,7 @@ impl TextLayout {
         // Mark it as least recently used.
         self.last_used = 0;
         // Set a fake unlikely-to-be-seen max advance so it won't get any use.
-        self.max_advance = Some(-1.);
+        self.bounds.inline = Some(-1.);
     }
 
     /// Align the text layout.
@@ -152,12 +238,12 @@ impl TextLayout {
     /// This check assumes that Parley does greedy line-breaking,
     /// which it does at the time of writing this.
     fn satisfies(&self, max_advance: Option<f32>) -> bool {
-        if self.max_advance == max_advance {
+        if self.bounds.inline == max_advance {
             return true;
         }
 
         // Check if the specified constraint is compatible with this layout's constraint.
-        self.max_advance.is_none_or(|layout_max_advance| {
+        self.bounds.inline.is_none_or(|layout_max_advance| {
             max_advance.is_some_and(|max_advance| {
                 layout_max_advance - max_advance + Self::EPSILON >= 0.
             })
@@ -170,7 +256,7 @@ impl TextLayout {
 
     /// Returns `true` if this layout was more constrained than `max_advance`.
     fn more_constrained(&self, max_advance: Option<f32>) -> bool {
-        self.max_advance.is_some_and(|layout_max_advance| {
+        self.bounds.inline.is_some_and(|layout_max_advance| {
             max_advance.is_none_or(|max_advance| layout_max_advance < max_advance)
         })
     }
@@ -179,7 +265,7 @@ impl TextLayout {
     ///
     /// That is if they have the same number of line breaks with the same reason at the same places.
     fn equals(&self, other: &Self) -> bool {
-        if self.scale != other.scale || self.layout.len() != other.layout.len() {
+        if self.layout.scale() != other.layout.scale() || self.layout.len() != other.layout.len() {
             return false;
         }
         let mut a = self.layout.lines();
@@ -365,6 +451,7 @@ impl Label {
         self
     }
 
+    /// Select how to fit the entire paragraph into its assigned content box.
     pub fn with_text_fit(mut self, fit: TextFit) -> Self {
         self.text_fit = fit;
         self
@@ -567,6 +654,7 @@ impl Label {
         }
     }
 
+    /// Change the fitting policy, invalidating the previous paragraph sizes.
     pub fn set_text_fit(this: &mut WidgetMut<'_, Self>, fit: TextFit) {
         if this.widget.text_fit != fit {
             this.widget.text_fit = fit;
@@ -640,26 +728,52 @@ impl Label {
         self.cache_time
     }
 
-    /// Builds the text layout and breaks the text into lines.
-    ///
-    /// Backed by a cache layer.
+    /// Keep the active layout intact during speculative measurement.
+    fn cache_layout(&mut self, layout: TextLayout) -> usize {
+        if self.layouts.len() < Self::CACHE_CAPACITY {
+            self.layouts.push(layout);
+            return self.layouts.len() - 1;
+        }
+        let (index, slot) = self
+            .layouts
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, _)| *index != self.active_layout)
+            .min_by_key(|(_, entry)| entry.last_used)
+            .unwrap();
+        *slot = layout;
+        index
+    }
+
     fn build_and_break(
         &mut self,
         font_ctx: &mut FontContext,
         layout_ctx: &mut LayoutContext<BrushIndex>,
-        max_advance: Option<f32>,
+        bounds: TextBounds,
     ) -> usize {
-        let TextFit::Shrink { min_font_size } = self.text_fit else {
-            return self.build_scaled(font_ctx, layout_ctx, max_advance, 1.);
+        let min_font_size = match self.text_fit {
+            TextFit::None => {
+                return self.build_scaled(font_ctx, layout_ctx, bounds.wrap_width(), 1.);
+            }
+            TextFit::WrapShrink { min_font_size } => {
+                return self.wrap_shrink(font_ctx, layout_ctx, bounds, min_font_size);
+            }
+            TextFit::Shrink { min_font_size } => min_font_size,
         };
         let natural = self.build_scaled(font_ctx, layout_ctx, None, 1.);
-        let Some(width) = max_advance else {
+        let Some(width) = bounds.inline else {
             return natural;
         };
         let advance = self.layouts[natural].layout.full_width();
         if advance <= width || advance == 0. {
             return natural;
         }
+        let minimum = self.minimum_scale(min_font_size);
+        let scale = (width / advance).max(minimum).clamp(0., 1.);
+        self.build_scaled(font_ctx, layout_ctx, None, scale)
+    }
+
+    fn minimum_scale(&self, min_font_size: f32) -> f32 {
         let font_size = self
             .styles
             .inner()
@@ -669,13 +783,42 @@ impl Label {
                 _ => None,
             })
             .unwrap_or(theme::TEXT_SIZE_NORMAL);
-        let minimum = if font_size > 0. {
+        if font_size > 0. {
             (min_font_size / font_size).min(1.)
         } else {
             1.
-        };
-        let scale = (width / advance).max(minimum).clamp(0., 1.);
-        self.build_scaled(font_ctx, layout_ctx, None, scale)
+        }
+    }
+
+    fn wrap_shrink(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<BrushIndex>,
+        bounds: TextBounds,
+        min_font_size: f32,
+    ) -> usize {
+        let timestamp = self.cache_time();
+        for (index, entry) in self.layouts.iter_mut().enumerate() {
+            if entry.matches_fit(bounds) {
+                entry.last_used = timestamp;
+                return index;
+            }
+        }
+
+        let minimum = self.minimum_scale(min_font_size);
+        let paragraph = bounds.fit_paragraph(minimum, |scale| {
+            Paragraph::build(
+                font_ctx,
+                layout_ctx,
+                &self.text,
+                &self.styles,
+                bounds.wrap_width(),
+                scale,
+                scale == 1.,
+                self.writing_mode,
+            )
+        });
+        self.cache_layout(TextLayout::new(paragraph, bounds, timestamp))
     }
 
     fn build_scaled(
@@ -691,7 +834,7 @@ impl Label {
         // A suitable entry is one that was calculated with the same or larger constraint,
         // and resulted in a layout that still fits within this newly requested constraint.
         for (idx, layout) in self.layouts.iter_mut().enumerate() {
-            if layout.scale == scale && layout.satisfies(max_advance) {
+            if layout.layout.scale() == scale && layout.satisfies(max_advance) {
                 layout.last_used = timestamp;
                 return idx;
             }
@@ -699,45 +842,27 @@ impl Label {
 
         // Text, styles, fonts and writing mode invalidate this whole cache.
         // Equal-scale entries already own the shaping needed for a new width.
-        let paragraph =
-            if let Some(layout) = self.layouts.iter().find(|layout| layout.scale == scale) {
-                layout.layout.reflow(max_advance)
-            } else {
-                Paragraph::build(
-                    font_ctx,
-                    layout_ctx,
-                    &self.text,
-                    &self.styles,
-                    max_advance,
-                    scale,
-                    self.text_fit == TextFit::None,
-                    self.writing_mode,
-                )
-            };
-
-        // No known compatible cache entry, so need to do text layout.
-        let (mut idx, layout) = if self.layouts.len() < Self::CACHE_CAPACITY {
-            // Create a new cache entry.
-            self.layouts
-                .push(TextLayout::new(max_advance, scale, timestamp));
-            (self.layouts.len() - 1, self.layouts.last_mut().unwrap())
+        let paragraph = if let Some(layout) = self
+            .layouts
+            .iter()
+            .find(|layout| layout.layout.scale() == scale)
+        {
+            layout.layout.reflow(max_advance)
         } else {
-            // Repurpose the least recently used non-active cache entry.
-            let (idx, layout) = self
-                .layouts
-                .iter_mut()
-                .enumerate()
-                .filter(|(idx, _)| *idx != self.active_layout)
-                .min_by(|a, b| a.1.last_used.cmp(&b.1.last_used))
-                .unwrap();
-            layout.max_advance = max_advance;
-            layout.scale = scale;
-            layout.last_used = timestamp;
-            (idx, layout)
+            Paragraph::build(
+                font_ctx,
+                layout_ctx,
+                &self.text,
+                &self.styles,
+                max_advance,
+                scale,
+                self.text_fit == TextFit::None,
+                self.writing_mode,
+            )
         };
 
-        layout.layout = paragraph;
-        layout.alignment_width = -1.;
+        let bounds = TextBounds::wrapped(max_advance, None);
+        let mut idx = self.cache_layout(TextLayout::new(paragraph, bounds, timestamp));
 
         // Check if the layout result matches an existing cache entry.
         // This happens when slightly increasing max_advance, as we can't then safely pre-identify
@@ -754,9 +879,10 @@ impl Label {
             .max_by(|a, b| {
                 // Because we only look at more constrained entries,
                 // these are all guaranteed to be Option::Some.
-                a.1.max_advance
+                a.1.bounds
+                    .inline
                     .unwrap()
-                    .total_cmp(&b.1.max_advance.unwrap())
+                    .total_cmp(&b.1.bounds.inline.unwrap())
             })
             // Make sure that it actually matches the new layout.
             .filter(|(_, layout)| layout.equals(&self.layouts[idx]))
@@ -765,7 +891,7 @@ impl Label {
             // Because the old one might be the currently active layout.
             let equal_layout = &mut self.layouts[equal_idx];
             // Mark the old layout as applicable up to this new constraint.
-            equal_layout.max_advance = max_advance;
+            equal_layout.bounds.inline = max_advance;
             equal_layout.last_used = timestamp;
 
             // Discard the new layout that we just created as it is a duplicate.
@@ -997,58 +1123,27 @@ impl Widget for Label {
         let cache = ctx.property_cache();
         let line_break_mode = props.get::<LineBreaking>(cache);
 
-        // Calculate the max advance for the inline axis, with None indicating unbounded.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Parley layout bounds use f32 while Masonry geometry uses f64"
-        )]
-        let max_advance = match line_break_mode {
-            LineBreaking::WordWrap => {
-                if axis == inline {
-                    // Inline axis measurement ignores cross_length as a performance optimization.
-                    // The search complexity of dealing with it is just too prohibitive.
-                    // This is a common optimization also present on the web.
-                    match len_req {
-                        // Zero space will get us the length of longest unbreakable word
-                        LenReq::MinContent => Some(Length::ZERO),
-                        // Unbounded space will get us the length of the unwrapped string
-                        LenReq::MaxContent => None,
-                        // Attempt to wrap according to the parent's request
-                        LenReq::FitContent(space) => Some(space),
-                    }
-                } else {
-                    // Block axis is dependent on the inline axis, so cross_length dominates.
-                    // If there is no explicit cross_length present, we fall back to inline defaults.
-                    match len_req {
-                        // Fallback is inline axis MinContent
-                        LenReq::MinContent => cross_length.or(Some(Length::ZERO)),
-                        // Fallback is inline axis MaxContent, even for FitContent, because
-                        // as we don't have the inline space bound we'll consider it unbounded.
-                        LenReq::MaxContent | LenReq::FitContent(_) => cross_length,
-                    }
-                }
+        // Intrinsic measurement determines the block size. Its available space
+        // is a suggestion, not a fixed height for shrinking a growing paragraph.
+        let inline_space = if axis == inline {
+            match len_req {
+                LenReq::MinContent => Some(Length::ZERO),
+                LenReq::MaxContent => None,
+                LenReq::FitContent(space) => Some(space),
             }
-            // If we're never wrapping, then there's no max advance.
-            LineBreaking::Clip | LineBreaking::Overflow => None,
-        }
-        .map(|v| v.get() as f32);
-
-        let max_advance = if matches!(self.text_fit, TextFit::Shrink { .. }) {
-            if axis == inline {
-                match len_req {
-                    LenReq::MinContent => Some(0.),
-                    LenReq::FitContent(space) => Some(space.get() as f32),
-                    LenReq::MaxContent => None,
-                }
-            } else {
-                cross_length.map(|length| length.get() as f32)
-            }
+        } else if self.text_fit == TextFit::None && len_req == LenReq::MinContent {
+            cross_length.or(Some(Length::ZERO))
         } else {
-            max_advance
+            cross_length
+        };
+        let bounds = TextBounds {
+            inline: inline_space.map(|length| length.get() as f32),
+            block: None,
+            wrap: *line_break_mode == LineBreaking::WordWrap,
         };
 
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        let layout_idx = self.build_and_break(font_ctx, layout_ctx, bounds);
         let layout = &self.layouts[layout_idx];
 
         let length = if axis == inline {
@@ -1073,18 +1168,14 @@ impl Widget for Label {
         )]
         let inline_space = size.get_coord(inline) as f32;
 
-        let max_advance = match line_break_mode {
-            LineBreaking::WordWrap => Some(inline_space),
-            LineBreaking::Clip | LineBreaking::Overflow => None,
-        };
-        let max_advance = if matches!(self.text_fit, TextFit::Shrink { .. }) {
-            Some(inline_space)
-        } else {
-            max_advance
+        let bounds = TextBounds {
+            inline: Some(inline_space),
+            block: Some(size.get_coord(inline.cross()) as f32),
+            wrap: *line_break_mode == LineBreaking::WordWrap,
         };
 
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        self.active_layout = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        self.active_layout = self.build_and_break(font_ctx, layout_ctx, bounds);
         let layout = &mut self.layouts[self.active_layout];
 
         layout.align(self.text_alignment, inline_space);
