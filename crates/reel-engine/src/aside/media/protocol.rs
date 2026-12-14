@@ -3,7 +3,7 @@
 mod tests;
 use super::*;
 use crate::aside::{
-    NativeBudget, NativeDispatch,
+    NativeBudget,
     data::{LogicalReference, TypedDataError},
     stage::StageBinding,
 };
@@ -21,9 +21,7 @@ struct Sample {
 /// One fixed transport sample. Encoding is admitted before graph traversal.
 pub(in crate::aside) struct MediaCapture {
     samples: BTreeMap<u64, Sample>,
-    after: Option<u64>,
-    minimum: u32,
-    complete: bool,
+    next: Option<(u64, u32)>,
     charge: HeapReservation,
 }
 fn playback_bytes(playback: &MediaPlayback) -> usize {
@@ -129,10 +127,10 @@ impl Media {
             );
         }
         Ok(MediaCapture {
+            next: samples
+                .first_key_value()
+                .map(|(&key, sample)| (key, sample.work)),
             samples,
-            after: None,
-            minimum: 1,
-            complete: false,
             charge,
         })
     }
@@ -141,33 +139,19 @@ impl MediaCapture {
     pub(in crate::aside) fn retained_bytes(&self) -> u64 {
         self.charge.bytes()
     }
-    pub(in crate::aside) fn required_work(&self) -> u32 {
-        self.minimum
+    pub(in crate::aside) fn required_work(&self) -> Option<u32> {
+        self.next.map(|(_, work)| work)
     }
-    /// Encode one already owned description after its atomic work bound is admitted.
-    pub(in crate::aside) fn prepare(
-        &mut self,
-        budget: NativeBudget,
-    ) -> Result<NativeDispatch, AdapterError> {
+    /// Only a slice that started with no pending media may also traverse the graph.
+    pub(in crate::aside) fn prepare(&mut self, budget: NativeBudget) -> Result<bool, AdapterError> {
         use std::ops::Bound::{Excluded, Unbounded};
-        if self.complete {
-            return Ok(NativeDispatch::Ready { work: 0 });
-        }
-        let next = match self.after {
-            Some(after) => self.samples.range((Excluded(after), Unbounded)).next(),
-            None => self.samples.first_key_value(),
+        let Some((key, work)) = self.next else {
+            return Ok(true);
         };
-        let Some((&key, sample)) = next else {
-            self.complete = true;
-            return Ok(NativeDispatch::Ready { work: 0 });
-        };
-        self.minimum = sample.work;
-        if budget.with_minimum(sample.work) < sample.work {
-            return Ok(NativeDispatch::BudgetYield {
-                work: 0,
-                required_work: sample.work,
-            });
+        if budget.with_minimum(work) < work {
+            return Ok(false);
         }
+        let sample = &self.samples[&key];
         let bytes = if let Some(playback) = &sample.playback {
             postcard::to_stdvec(playback)
         } else {
@@ -177,9 +161,12 @@ impl MediaCapture {
         self.charge
             .resize(self.charge.bytes() + bytes.capacity() as u64)?;
         *sample.payload.borrow_mut() = Some(bytes);
-        self.after = Some(key);
-        self.minimum = 1;
-        Ok(NativeDispatch::Decoding { work: sample.work })
+        self.next = self
+            .samples
+            .range((Excluded(key), Unbounded))
+            .next()
+            .map(|(&key, sample)| (key, sample.work));
+        Ok(false)
     }
     pub(in crate::aside) fn resource_header(
         &self,

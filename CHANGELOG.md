@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Fix missing backlog jumps when several audio tracks or queued loops play together.
+
 ## 0.4.17 — 2026-12-13
 
 - Android reads game files directly from the APK or a folder selected on first launch. Updating an existing installation removes previously extracted game files and preserves saves.

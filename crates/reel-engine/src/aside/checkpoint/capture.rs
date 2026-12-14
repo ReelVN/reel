@@ -2,7 +2,7 @@
 use super::context::{ContextSlots, MemberName, Source};
 use super::{CheckpointBinding, CheckpointRecord};
 use crate::aside::{
-    NativeBudget, NativeDispatch, SessionVm,
+    NativeBudget, SessionVm,
     data::{TypedCapture, TypedDataError},
     media::MediaCapture,
     stage::resources::SceneCapture,
@@ -112,7 +112,6 @@ pub struct CheckpointCapture {
     metadata: Option<HeapReservation>,
     complete: bool,
     failed: bool,
-    required_work: u32,
     media: Option<MediaCapture>,
     voices: Value,
     context: Option<ContextSlots>,
@@ -193,7 +192,6 @@ impl SessionVm {
             metadata: Some(metadata),
             complete: false,
             failed: false,
-            required_work: 1,
             media: Some(media),
             voices,
             context: Some(context),
@@ -204,7 +202,12 @@ impl SessionVm {
 impl CheckpointCapture {
     /// Minimum native work required by the current operation descriptor.
     pub fn required_work(&self) -> u32 {
-        self.required_work
+        self.next_media_work().unwrap_or(1)
+    }
+    /// Work needed to encode the next frozen media description, or `None` when
+    /// the next slice can traverse story state. An insufficient grant leaves it pending.
+    pub fn next_media_work(&self) -> Option<u32> {
+        self.media.as_ref().and_then(MediaCapture::required_work)
     }
     /// Detached payload and temporary metadata retained while the source is frozen.
     pub fn retained_bytes(&self) -> u64 {
@@ -245,18 +248,10 @@ impl CheckpointCapture {
         budget: NativeBudget,
         chunk: usize,
     ) -> Result<bool, CheckpointError> {
-        if let Some(media) = &mut self.media {
-            match media.prepare(budget)? {
-                NativeDispatch::Ready { .. } => self.required_work = 1,
-                NativeDispatch::BudgetYield { required_work, .. } => {
-                    self.required_work = required_work;
-                    return Ok(false);
-                }
-                _ => {
-                    self.required_work = media.required_work();
-                    return Ok(false);
-                }
-            }
+        if let Some(media) = &mut self.media
+            && !media.prepare(budget)?
+        {
+            return Ok(false);
         }
         for _ in 0..budget.work() {
             if self.complete {

@@ -350,6 +350,66 @@ fn audio_queue_position_aliases_and_adoption_use_one_typed_graph_source_asb() {
 }
 
 #[test]
+fn history_quotes_each_queued_track_before_charging_for_the_story() {
+    let program = code(
+        r#"
+        state.track = audio.play("theme.ogg", group: "music");
+        audio.queue(state.track, "theme-loop.ogg");
+        state.alias = audio.play("rain.ogg");
+        audio.queue(state.alias, "rain-loop.ogg");
+        point("line");
+        narrator("Storm");
+        42"#,
+    );
+    let (session, mut vm) = start(&program, true, Backend::default());
+    let group = session
+        .view()
+        .history
+        .last()
+        .unwrap()
+        .interaction_id()
+        .generation();
+    let mut capture = vm.capture_history_begin(&session).unwrap();
+    for _ in 0..2 {
+        let work = capture.next_media_work().unwrap();
+        assert_eq!(capture.required_work(), work);
+        assert!(
+            !capture
+                .step(&mut vm, &session, NativeBudget::Exact(work - 1), 1024)
+                .unwrap()
+        );
+        assert_eq!(capture.next_media_work(), Some(work));
+        assert!(
+            !capture
+                .step(&mut vm, &session, NativeBudget::Exact(work), 1024)
+                .unwrap()
+        );
+    }
+    assert_eq!(capture.next_media_work(), None);
+    assert_eq!(capture.required_work(), 1);
+    assert!(
+        capture
+            .step(&mut vm, &session, NativeBudget::Exact(2048), 1024)
+            .unwrap()
+    );
+    let checkpoint = capture.finish(&mut vm).unwrap();
+    let record = checkpoint.record().history_jump(&session, group).unwrap();
+    let backend = Backend::default();
+    let (_session, _vm) = restore(&program, true, record, backend.clone());
+    let state = backend.0.borrow();
+    assert_eq!(state.entries.len(), 2);
+    for track in &state.entries {
+        let MediaPlayback::Audio(audio) = track else {
+            panic!("expected an audio track");
+        };
+        assert_eq!(audio.queue.len(), 1);
+        let stem = audio.request.source.strip_suffix(".ogg").unwrap();
+        assert_eq!(audio.queue[0].source, format!("{stem}-loop.ogg"));
+        assert!(!audio.paused);
+    }
+}
+
+#[test]
 fn overlapping_ducks_restore_owned_levels_and_release_independently() {
     let program = code(
         r#"

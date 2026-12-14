@@ -165,7 +165,7 @@ Story saves record the `Root` and `State` graphs, enum and typed-array contracts
 - **Copy**. The storage worker checks the compressed stream and decompressed size as it stages the copy. A failed check or write leaves the destination intact. Compatibility with the current game code is checked on restore.
 - **Restore**. The player builds an isolated candidate session against current code, reconnects `Root` services through `run_flow`, and rebuilds views, validators, and handles. It switches sessions only when the candidate frame can be presented.
 
-`persistent` saves global settings and unlocks atomically outside story slots. `saves.track_history` keeps a bounded set of in-memory checkpoints for jumps from the backlog.
+`persistent` saves global settings and unlocks atomically outside story slots. `saves.track_history` keeps a bounded set of in-memory checkpoints for jumps from the backlog. History capture budgets media encoding and story traversal separately under one deadline.
 
 ## 11. Projects, packaging, localization, and editors
 

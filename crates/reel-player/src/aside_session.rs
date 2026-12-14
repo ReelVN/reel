@@ -121,18 +121,27 @@ impl AsideSessionUi {
     ) -> Option<reel_engine::aside::checkpoint::CapturedCheckpoint> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HistoryCapture);
         const SLICE_WORK: u32 = 256;
-        const MAX_WORK: u32 = 2048;
+        const MAX_STORY_WORK: u32 = 2048;
+        // Media charges bytes for both sampling and encoding. A queued track
+        // can cost more than a thousand units even for a tiny story graph.
+        const MAX_MEDIA_WORK: u32 = 16 * 1024;
         use reel_ui::util::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_micros(750);
         let mut capture = self.vm.capture_history_begin(self.ui.session()).ok()?;
-        let mut remaining = MAX_WORK;
-        while remaining != 0 && Instant::now() < deadline {
-            let minimum = capture.required_work();
-            if minimum > remaining {
-                break;
-            }
-            let work = minimum.max(SLICE_WORK).min(remaining);
-            remaining -= work;
+        let mut story_left = MAX_STORY_WORK;
+        let mut media_left = MAX_MEDIA_WORK;
+        while story_left != 0 && Instant::now() < deadline {
+            let work = if let Some(work) = capture.next_media_work() {
+                if work > media_left {
+                    break;
+                }
+                media_left -= work;
+                work
+            } else {
+                let work = SLICE_WORK.min(story_left);
+                story_left -= work;
+                work
+            };
             match capture.step(
                 &mut self.vm,
                 self.ui.session(),
