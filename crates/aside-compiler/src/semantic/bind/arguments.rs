@@ -117,8 +117,60 @@ impl Binder<'_> {
         }
     }
 
+    pub(super) fn check_bind_arguments(&mut self, call: NodeId, arguments: Option<NodeId>) {
+        let args = arguments
+            .map(|node| self.children(node))
+            .unwrap_or_default();
+        for &arg in args.iter().skip(1) {
+            if !matches!(
+                self.out.hir.node(arg).form,
+                Form::Argument { name: Some(_), .. }
+            ) {
+                self.error(
+                    D::InvalidCall,
+                    self.span(arg),
+                    "bind expects named arguments after the property, such as scale: 2",
+                );
+            }
+        }
+        let Some(Form::Argument { name: None, value }) =
+            args.first().map(|&arg| self.out.hir.node(arg).form)
+        else {
+            self.error(
+                D::InvalidCall,
+                self.span(call),
+                "bind requires a positional property location",
+            );
+            return;
+        };
+        if !matches!(
+            self.out.hir.node(value).form,
+            Form::Member { .. } | Form::Index { .. }
+        ) {
+            self.error(
+                D::TypeMismatch,
+                self.span(value),
+                "bind requires an observable property location",
+            );
+            return;
+        }
+        // An ordinary table alias can be adopted by a model later.
+        // Observable identity is therefore checked at execution time.
+        self.check(value, RuntimeChecks::PROPERTY);
+        if args.len() > 1
+            && !self.compatible(self.ty(value), INT)
+            && !self.compatible(self.ty(value), FLOAT)
+        {
+            self.error(
+                D::TypeMismatch,
+                self.span(value),
+                "bind with scale or offset requires a numeric property",
+            );
+        }
+    }
+
     /// Resolve registered result metadata with the ordinary cached argument binder.
-    /// Calls without metadata do not enter this path or allocate a binding map.
+    /// Calls without metadata do not allocate a binding map.
     pub(super) fn specialized_call_result(
         &mut self,
         call: &CallSite,
@@ -127,6 +179,9 @@ impl Binder<'_> {
         trailing: Option<NodeId>,
         external: &ExternalSignature,
     ) -> Option<TypeId> {
+        if external.result_cases.is_empty() && external.result_parameter.is_none() {
+            return None;
+        }
         let signature = self.checked_signature(call, callee)?;
         let mut values = HashMap::new();
         let mut position = 0;

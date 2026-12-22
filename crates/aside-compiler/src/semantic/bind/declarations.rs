@@ -27,34 +27,26 @@ impl Binder<'_> {
                 break;
             }
             let d = self.unwrap(member);
-            if !matches!(self.kind(d), HirKind::Function | HirKind::Let) {
-                continue;
-            }
-            let name = if self.kind(d) == HirKind::Let {
-                self.children(d)
-                    .into_iter()
-                    .find(|&c| is_pattern(self.kind(c)))
-                    .and_then(|c| self.name(c))
-            } else {
-                self.name(d)
+            let name = match self.out.hir.node(d).form {
+                Form::Binding { pattern, .. } => self.name(pattern),
+                Form::Function { name, .. } if self.kind(d) == HirKind::Function => name,
+                _ => continue,
             };
+            let static_member = self.modifier(member, K::Static);
             if let Some(name) = name {
-                let static_member = self.modifier(member, K::Static);
                 self.class_members
                     .entry(n)
                     .or_default()
                     .insert((name.name.unwrap(), static_member), d);
-            }
-            if let Some(name) = name
-                && !seen.insert((name.name, self.modifier(member, K::Static)))
-            {
-                self.error(D::DuplicateBinding, name.span, "duplicate class member");
+                if !seen.insert((name.name, static_member)) {
+                    self.error(D::DuplicateBinding, name.span, "duplicate class member");
+                }
             }
             if self.kind(d) == HirKind::Function {
                 self.make_function(
                     d,
                     ctx,
-                    if self.modifier(member, K::Static) {
+                    if static_member {
                         Receiver::Static
                     } else {
                         Receiver::ExplicitSelf
@@ -454,15 +446,8 @@ impl Binder<'_> {
             return;
         };
         let signature = self.checked_signature(call, callee);
-        let mut callable_ty = self.ty(callee);
-        if let Type::Union(types) = &self.out.types[callable_ty.0 as usize] {
-            let mut candidates = types.iter().copied().filter(|&ty| ty != NULL);
-            if let Some(inner) = candidates.next().filter(|_| candidates.next().is_none()) {
-                callable_ty = inner;
-            }
-        }
-        let positional = matches!(self.out.types[callable_ty.0 as usize], Type::Callable(..));
-        if signature.is_none() && !positional {
+        let positional = self.callable_type(self.ty(callee));
+        if signature.is_none() && positional.is_none() {
             return;
         }
         let mut args = Vec::new();
@@ -501,7 +486,7 @@ impl Binder<'_> {
                 _ => (),
             }
         }
-        if positional {
+        if let Some(callable_ty) = positional {
             let Type::Callable(parameters, _) = &self.out.types[callable_ty.0 as usize] else {
                 unreachable!()
             };

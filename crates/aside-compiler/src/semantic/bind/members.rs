@@ -38,8 +38,15 @@ impl Binder<'_> {
         );
     }
 
-    pub(super) fn member(&mut self, n: NodeId, children: &[NodeId], object: TypeId) -> TypeId {
-        if let (Some(&base), Some(token)) = (children.first(), self.name(n)) {
+    pub(super) fn member(&mut self, n: NodeId, object: TypeId) -> TypeId {
+        if let Form::Member {
+            object: base,
+            key: token,
+            optional,
+            chain,
+        } = self.out.hir.node(n).form
+        {
+            let optional_access = optional || chain;
             let ident = token.name.expect("interned member identifier");
             let key = self.out.hir.name(ident);
             let record = crate::hir::record_fields(&self.out.types, object);
@@ -52,11 +59,7 @@ impl Binder<'_> {
                 let (ty, optional) = field_contract(&self.out.types, field);
                 self.member_write_types.insert(n, Some(ty));
                 self.check(n, RuntimeChecks::RECORD_FIELD);
-                return if optional
-                    || matches!(
-                        self.out.hir.node(n).form,
-                        Form::Member { optional: true, .. } | Form::Member { chain: true, .. }
-                    ) {
+                return if optional || optional_access {
                     self.nullable_type(ty)
                 } else {
                     ty
@@ -138,10 +141,7 @@ impl Binder<'_> {
             {
                 if matches!(self.out.types[object.0 as usize], Type::Union(_)) {
                     self.check(n, RuntimeChecks::TYPE);
-                    if matches!(
-                        self.out.hir.node(n).form,
-                        Form::Member { optional: true, .. } | Form::Member { chain: true, .. }
-                    ) {
+                    if optional_access {
                         return self.nullable_type(ty);
                     }
                 }
@@ -310,11 +310,16 @@ impl Binder<'_> {
                 named_callee = Some(name);
             }
         }
-        if let Some(Intrinsic::Derive) = descriptor.as_ref().and_then(|d| d.intrinsic)
+        let optional_call = optional || chain;
+        let intrinsic = descriptor.as_ref().and_then(|symbol| symbol.intrinsic);
+        let signature = descriptor
+            .as_ref()
+            .and_then(|symbol| symbol.signature.as_ref());
+        if intrinsic == Some(Intrinsic::Derive)
             && let Some(args) = arguments
         {
-            for arg in self.children(args) {
-                let mut value = self.children(arg).last().copied().unwrap_or(arg);
+            for arg in self.out.hir.children(args) {
+                let mut value = self.out.hir.children(arg).last().unwrap_or(arg);
                 while let Form::Single { child } = self.out.hir.node(value).form {
                     value = child;
                 }
@@ -323,36 +328,26 @@ impl Binder<'_> {
                 }
             }
         }
-        let bound = matches!(
-            self.out.types[ty.0 as usize],
-            Type::BoundMethod(_) | Type::Class(_)
-        );
-        let constructor = if let Type::Class(class) = self.out.types[ty.0 as usize] {
-            let init = self.intern_name("init");
-            self.find_class_member(class, init, false)
-                .and_then(|n| self.fn_nodes.get(&n).copied())
-        } else {
-            None
+        let (function, bound) = match self.out.types[ty.0 as usize] {
+            Type::Function(function) => (Some(function), false),
+            Type::BoundMethod(function) => (Some(function), true),
+            Type::Class(class) => {
+                let init = self.intern_name("init");
+                let constructor = self
+                    .find_class_member(class, init, false)
+                    .and_then(|node| self.fn_nodes.get(&node).copied());
+                (constructor, true)
+            }
+            _ => (None, false),
         };
-        let function = match self.out.types[ty.0 as usize] {
-            Type::Function(f) | Type::BoundMethod(f) => Some(f),
-            _ => constructor,
-        };
-        let external = descriptor.clone();
-        if let Some(external) = &external
-            && external.intrinsic == Some(Intrinsic::EnumCase)
-            && external.signature.is_none()
-        {
+        if intrinsic == Some(Intrinsic::EnumCase) && signature.is_none() {
             self.error(
                 D::InvalidCall,
                 self.span(n),
                 "this enum case is a value without a payload",
             );
         }
-        let effect = external
-            .as_ref()
-            .and_then(|e| e.signature.as_ref())
-            .map_or(CallEffect::Unknown, |s| s.effect);
+        let effect = signature.map_or(CallEffect::Unknown, |s| s.effect);
         if ctx.no_wait && effect == CallEffect::StartsTask {
             self.error(
                 D::NoWait,
@@ -368,17 +363,14 @@ impl Binder<'_> {
             effect,
             no_wait: ctx.no_wait,
             derived: ctx.derived,
-            derived_forbidden: external
-                .as_ref()
-                .and_then(|symbol| symbol.signature.as_ref())
-                .is_some_and(|signature| signature.derived_safe == Some(false)),
-            conditional: ctx.conditional || optional || chain,
+            derived_forbidden: signature.is_some_and(|s| s.derived_safe == Some(false)),
+            conditional: ctx.conditional || optional_call,
             named_callee,
         };
-        let mut actual_ctx = *ctx;
-        if optional || chain {
-            actual_ctx.conditional = true;
-        }
+        let actual_ctx = Context {
+            conditional: call.conditional,
+            ..*ctx
+        };
         self.contextual_arguments(&call, ty, &actual_ctx);
         if let Some(arguments) = arguments {
             for arg in self.children(arguments) {
@@ -387,60 +379,10 @@ impl Binder<'_> {
                 }
             }
         }
-        if let Some(intrinsic) = descriptor.as_ref().and_then(|d| d.intrinsic) {
+        if let Some(intrinsic) = intrinsic {
             self.out.facts[n.0 as usize].intrinsic = Some(intrinsic);
             if intrinsic == Intrinsic::Bind {
-                let args = arguments
-                    .map(|args| self.children(args))
-                    .unwrap_or_default();
-                let value = args
-                    .first()
-                    .and_then(|&arg| match self.out.hir.node(arg).form {
-                        Form::Argument { name: None, value } => Some(value),
-                        _ => None,
-                    });
-                for &arg in args.iter().skip(1) {
-                    if !matches!(
-                        self.out.hir.node(arg).form,
-                        Form::Argument { name: Some(_), .. }
-                    ) {
-                        self.error(
-                            D::InvalidCall,
-                            self.span(arg),
-                            "bind expects named arguments after the property, such as scale: 2",
-                        );
-                    }
-                }
-                if let Some(value) = value {
-                    if let Form::Member { .. } | Form::Index { .. } = self.out.hir.node(value).form
-                    {
-                        // An ordinary table alias can be adopted by a model later.
-                        // Observable identity is therefore checked at execution time.
-                        self.check(value, RuntimeChecks::PROPERTY);
-                        if args.len() > 1
-                            && !self.compatible(self.ty(value), INT)
-                            && !self.compatible(self.ty(value), FLOAT)
-                        {
-                            self.error(
-                                D::TypeMismatch,
-                                self.span(value),
-                                "bind with scale or offset requires a numeric property",
-                            );
-                        }
-                    } else {
-                        self.error(
-                            D::TypeMismatch,
-                            self.span(value),
-                            "bind requires an observable property location",
-                        );
-                    }
-                } else {
-                    self.error(
-                        D::InvalidCall,
-                        self.span(n),
-                        "bind requires a positional property location",
-                    );
-                }
+                self.check_bind_arguments(n, arguments);
             }
         }
         if ctx.derived {
@@ -449,9 +391,10 @@ impl Binder<'_> {
         if ctx.init {
             self.check(n, RuntimeChecks::INIT_SAFE);
         }
-        if let Some(signature) = descriptor.as_ref().and_then(|d| d.signature.as_ref())
-            && ((ctx.derived && signature.derived_safe == Some(false))
-                || (ctx.init && !ctx.conditional && signature.init_safe == Some(false)))
+        if (ctx.derived && call.derived_forbidden)
+            || (ctx.init
+                && !ctx.conditional
+                && signature.is_some_and(|s| s.init_safe == Some(false)))
         {
             self.error(
                 D::InvalidEffect,
@@ -463,7 +406,7 @@ impl Binder<'_> {
                 },
             );
         }
-        if ty == NULL && (optional || chain) {
+        if ty == NULL && optional_call {
             return NULL;
         }
         self.calls.push(call.clone());
@@ -471,17 +414,12 @@ impl Binder<'_> {
         if ctx.no_wait {
             self.check(n, RuntimeChecks::NO_WAIT);
         }
-        if matches!(
-            descriptor.as_ref().and_then(|symbol| symbol.intrinsic),
-            Some(Intrinsic::Bind | Intrinsic::Derive)
-        ) {
+        if matches!(intrinsic, Some(Intrinsic::Bind | Intrinsic::Derive)) {
             let name = self.intern_name("Binding");
             return self.intern_type(Type::Named(name));
         }
-        if let Some(external) = external
-            && let Some(signature) = &external.signature
-        {
-            if external.intrinsic == Some(Intrinsic::EnumCase) {
+        let result = if let (Some(external), Some(signature)) = (&descriptor, signature) {
+            if intrinsic == Some(Intrinsic::EnumCase) {
                 if trailing.is_some()
                     || arguments.is_some_and(|args| {
                         self.out
@@ -498,17 +436,11 @@ impl Binder<'_> {
                 }
                 return self.hint(&external.ty);
             }
-            if (!signature.result_cases.is_empty() || signature.result_parameter.is_some())
-                && let Some(result) =
-                    self.specialized_call_result(&call, target, arguments, trailing, signature)
+            if let Some(result) =
+                self.specialized_call_result(&call, target, arguments, trailing, signature)
             {
-                return if (optional || chain) && !self.definitely_nonnull(ty) {
-                    self.nullable_type(result)
-                } else {
-                    result
-                };
-            }
-            let result = if signature.result == TypeHint::Array
+                result
+            } else if signature.result == TypeHint::Array
                 && let Form::Member { object, .. } = self.out.hir.node(target).form
                 && let Some((array, _)) = self.contextual_array(self.ty(object))
                 && aside_vm::BuiltinMethod::lookup(aside_vm::ObjectKind::Array, &external.name)
@@ -517,52 +449,35 @@ impl Binder<'_> {
                 array
             } else {
                 self.hint(&signature.result)
-            };
-            return if (optional || chain) && !self.definitely_nonnull(ty) {
-                self.nullable_type(result)
-            } else {
-                result
-            };
-        }
-        if let Type::Class(class) = self.out.types[ty.0 as usize] {
+            }
+        } else if let Type::Class(class) = self.out.types[ty.0 as usize] {
             self.check(n, RuntimeChecks::NO_WAIT);
             return self.intern_type(Type::Instance(class));
-        }
-        if let Some(f) = function {
+        } else if let Some(f) = function {
             return match self.out.functions[f.0 as usize].kind {
                 FunctionKind::Async => FUTURE,
                 FunctionKind::Generator => GENERATOR,
                 FunctionKind::Plain => self.out.functions[f.0 as usize].return_type,
             };
-        }
-        if let Type::Class(class) = self.out.types[ty.0 as usize] {
-            return self.intern_type(Type::Instance(class));
-        }
-        let callable = match &self.out.types[ty.0 as usize] {
-            Type::Callable(_, result) => Some(*result),
-            Type::Union(types) => {
-                let mut candidates = types.iter().filter(|&&ty| ty != NULL);
-                match candidates.next().map(|ty| &self.out.types[ty.0 as usize]) {
-                    Some(Type::Callable(_, result)) if candidates.next().is_none() => Some(*result),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        if let Some(result) = callable {
-            return if (optional || chain) && !self.definitely_nonnull(ty) {
-                self.nullable_type(result)
-            } else {
-                result
+        } else if let Some(callable) = self.callable_type(ty) {
+            let Type::Callable(_, result) = self.out.types[callable.0 as usize] else {
+                unreachable!()
             };
+            result
+        } else {
+            if is_primitive(&self.out.types[ty.0 as usize]) {
+                self.error(
+                    D::InvalidCall,
+                    self.span(n),
+                    "primitive value is not callable",
+                );
+            }
+            return ANY;
+        };
+        if optional_call && !self.definitely_nonnull(ty) {
+            self.nullable_type(result)
+        } else {
+            result
         }
-        if is_primitive(&self.out.types[ty.0 as usize]) {
-            self.error(
-                D::InvalidCall,
-                self.span(n),
-                "primitive value is not callable",
-            );
-        }
-        ANY
     }
 }

@@ -117,28 +117,27 @@ impl Binder<'_> {
             if self.exhausted {
                 break;
             }
-            let Some(token) = self.name(p) else {
-                continue;
-            };
-            let name = token.name.unwrap();
             let Form::Parameter {
+                name: token,
                 annotation,
                 default,
-                ..
+                mutable,
+                rest,
             } = self.out.hir.node(p).form
             else {
                 continue;
             };
+            let name = token.name.unwrap();
             let annotation = annotation.map(|a| self.annotation(a, &inner));
             let mut pty = annotation.unwrap_or(ANY);
-            if self.modifier(p, K::Ellipsis) {
+            if rest {
                 self.require(p, ARRAY, pty, "rest array binding");
             }
             if receiver == Receiver::ExplicitSelf && index == 0 {
                 if let Some((class, _)) = self.class {
                     pty = self.intern_type(Type::Instance(class));
                 }
-                if default.is_some() || self.modifier(p, K::Ellipsis) {
+                if default.is_some() || rest {
                     self.error(
                         D::InvalidReceiver,
                         token.span,
@@ -154,7 +153,7 @@ impl Binder<'_> {
                 } else {
                     SymbolKind::Parameter
                 },
-                mutable: self.modifier(p, K::Mut),
+                mutable,
                 ty: pty,
                 owner: Some(f),
                 iteration: false,
@@ -164,7 +163,6 @@ impl Binder<'_> {
                 if annotation.is_some() {
                     self.annotations.insert(s);
                 }
-                let rest = self.modifier(p, K::Ellipsis);
                 self.out.functions[f.0 as usize].parameters.push(Parameter {
                     symbol: s,
                     annotation,

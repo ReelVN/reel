@@ -99,26 +99,6 @@ fn inferred_label(module: EditorModule<'_>, ty: &TypeHint) -> String {
     ty.to_string()
 }
 
-fn inferred_builtin_members(ty: &TypeHint) -> Option<&'static BuiltinTypeMembers> {
-    if let TypeHint::Union(types) = ty {
-        let mut selected: Option<&BuiltinTypeMembers> = None;
-        for ty in types.iter().filter(|ty| **ty != TypeHint::Null) {
-            let group = inferred_builtin_members(ty)?;
-            if selected.is_some_and(|selected| !std::ptr::eq(selected, group)) {
-                return None;
-            }
-            selected = Some(group);
-        }
-        return selected;
-    }
-    builtin_catalog().types.iter().find(|group| {
-        group.receiver == *ty
-            || matches!((ty, &group.receiver), (TypeHint::TypedArray(_), TypeHint::Array))
-            || matches!((ty, &group.receiver), (TypeHint::StringLiteral(_), TypeHint::String))
-            || matches!((ty, &group.receiver), (TypeHint::Tuple(_), TypeHint::Named(name)) if name == "tuple")
-    })
-}
-
 struct Signature {
     prefix: &'static str,
     label: String,

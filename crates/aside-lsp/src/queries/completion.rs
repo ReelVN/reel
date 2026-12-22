@@ -420,7 +420,7 @@ impl Workspace {
                 module.types(),
                 module.facts()[base.0 as usize].ty,
             )
-            .or_else(|| inferred.and_then(|info| inferred_builtin_members(&info.ty)))
+            .or_else(|| inferred.and_then(|info| builtin_catalog().completion_members(&info.ty)))
             {
                 let mut items: std::collections::BTreeMap<_, _> = group
                     .members

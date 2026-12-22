@@ -10,44 +10,43 @@ impl Binder<'_> {
             return ANY;
         }
         self.out.facts[n.0 as usize].scope = Some(self.scope);
-        let children = self.children(n);
         use HirKind as H;
         let ty = match self.kind(n) {
             H::Module | H::Block => return self.block_expected(n, ctx, true, expected),
-            H::ModifiedDeclaration => children.first().map_or(NULL, |&c| self.visit(c, ctx)),
+            H::ModifiedDeclaration => {
+                let first = self.out.hir.children(n).next();
+                first.map_or(NULL, |child| self.visit(child, ctx))
+            }
             H::Function => return self.function(n, ctx, Receiver::None),
             H::Enum | H::TypeAlias => NULL,
             H::Closure => return self.function_expected(n, ctx, Receiver::None, expected),
             H::Let => {
-                let pattern = children.iter().copied().find(|&c| is_pattern(self.kind(c)));
-                let annotation = children
-                    .iter()
-                    .copied()
-                    .find(|&c| is_type(self.kind(c)))
-                    .map(|c| self.annotation(c, ctx));
-                let init = children
-                    .iter()
-                    .copied()
-                    .find(|&c| !is_pattern(self.kind(c)) && !is_type(self.kind(c)));
-                let value = init.map_or(ANY, |c| {
-                    self.visit_expected(c, ctx, annotation.unwrap_or(ANY))
-                });
-                if let (Some(init), Some(expected)) = (init, annotation) {
-                    self.require(init, value, expected, "let initializer");
-                }
-                if let Some(p) = pattern {
+                if let Form::Binding {
+                    pattern,
+                    annotation,
+                    initializer,
+                    mutable,
+                } = self.out.hir.node(n).form
+                {
+                    let annotation = annotation.map(|node| self.annotation(node, ctx));
+                    let value = initializer.map_or(ANY, |node| {
+                        self.visit_expected(node, ctx, annotation.unwrap_or(ANY))
+                    });
+                    if let (Some(init), Some(expected)) = (initializer, annotation) {
+                        self.require(init, value, expected, "let initializer");
+                    }
                     self.bind_pattern(
-                        p,
+                        pattern,
                         annotation.unwrap_or(value),
                         ctx,
                         PatternUse::Existing,
-                        self.modifier(n, K::Mut),
+                        mutable,
                     );
-                    if !self.modifier(n, K::Mut)
-                        && self.kind(p) == HirKind::NamePattern
-                        && let Some(initializer) = init
-                        && let Some(descriptor) = self.external_nodes.get(&initializer).cloned()
-                        && let Some(symbol) = self.out.facts[p.0 as usize].symbol
+                    if !mutable
+                        && self.kind(pattern) == HirKind::NamePattern
+                        && let Some(init) = initializer
+                        && let Some(descriptor) = self.external_nodes.get(&init).cloned()
+                        && let Some(symbol) = self.out.facts[pattern.0 as usize].symbol
                     {
                         // Keep typing and navigation while execution retains the
                         // alias's own binding, module slot and initialized state.
@@ -59,17 +58,17 @@ impl Binder<'_> {
                             },
                         );
                     }
-                    if let Some(init) = init
+                    if let Some(init) = initializer
                         && self.is_fresh(init)
                     {
-                        for name in self.pattern_names(p) {
+                        for name in self.pattern_names(pattern) {
                             if let Some(s) = self.lookup(name.name) {
                                 self.fresh.insert(s);
                             }
                         }
                     }
                     if annotation.is_some() {
-                        for name in self.pattern_names(p) {
+                        for name in self.pattern_names(pattern) {
                             if let Some(s) = self.lookup(name.name) {
                                 self.annotations.insert(s);
                                 self.out.symbols[s.0 as usize].ty = self.ty(name.node);
@@ -82,18 +81,22 @@ impl Binder<'_> {
             H::Name => return self.name(n).map_or(ANY, |t| self.read(n, t, ctx, false)),
             H::Literal => self.literal(n),
             H::String => {
-                for c in children {
+                for c in self.children(n) {
                     self.visit(c, ctx);
                 }
                 STRING
             }
             H::Tuple => {
-                let ts = children.into_iter().map(|c| self.visit(c, ctx)).collect();
+                let ts = self
+                    .children(n)
+                    .into_iter()
+                    .map(|c| self.visit(c, ctx))
+                    .collect();
                 self.intern_type(Type::Tuple(ts))
             }
             H::Array => {
                 let typed = self.contextual_array(expected);
-                for c in children {
+                for c in self.children(n) {
                     if let Some((_, item)) = typed
                         && self.kind(c) != H::Spread
                     {
@@ -106,16 +109,15 @@ impl Binder<'_> {
                 typed.map_or(ARRAY, |(ty, _)| ty)
             }
             H::Object => {
-                for c in children {
+                for c in self.children(n) {
                     self.visit(c, ctx);
                 }
                 TABLE
             }
             H::Group => {
-                let t = children
-                    .first()
-                    .map_or(ANY, |&c| self.visit_expected(c, ctx, expected));
-                if let Some(&c) = children.first()
+                let child = self.out.hir.children(n).next();
+                let t = child.map_or(ANY, |c| self.visit_expected(c, ctx, expected));
+                if let Some(c) = child
                     && let Some(ext) = self.external_nodes.get(&c)
                 {
                     self.external_nodes.insert(n, ext.clone());
@@ -133,19 +135,19 @@ impl Binder<'_> {
                     self.has_children_spread = true;
                 }
                 let mut result = NULL;
-                for c in children {
+                for c in self.children(n) {
                     result = self.visit_expected(c, ctx, expected);
                 }
                 result
             }
             H::ObjectField => {
                 let mut result = ANY;
-                for c in children {
+                for c in self.children(n) {
                     result = self.visit(c, ctx);
                 }
                 result
             }
-            H::Prefix => self.prefix(n, &children, ctx),
+            H::Prefix => self.prefix(n, ctx),
             H::Binary | H::Range | H::Member | H::Index | H::Call => self.chain(n, ctx),
             H::Assignment => {
                 self.assignment(n, ctx);
@@ -154,7 +156,7 @@ impl Binder<'_> {
             H::Children => {
                 let mut c = *ctx;
                 c.no_wait = true;
-                for child in children {
+                for child in self.children(n) {
                     self.visit(child, &c);
                 }
                 ARRAY
@@ -163,15 +165,16 @@ impl Binder<'_> {
             H::While => self.condition(n, ctx, true, ANY),
             H::For | H::Loop => self.loop_node(n, None, ctx),
             H::Label => {
-                if let Some(&child) = children.first() {
+                let body = self.out.hir.children(n).next();
+                if let Some(child) = body {
                     self.loop_node(child, self.name(n).and_then(|t| t.name), ctx);
                 }
                 NULL
             }
-            H::Match => self.match_node(n, &children, ctx, expected),
-            H::Try => self.try_node(n, &children, ctx),
+            H::Match => self.match_node(n, &self.children(n), ctx, expected),
+            H::Try => self.try_node(n, &self.children(n), ctx),
             H::Return | H::Break | H::Continue | H::Throw => {
-                self.jump(n, &children, ctx);
+                self.jump(n, &self.children(n), ctx);
                 NULL
             }
             H::Yield => {
@@ -189,25 +192,16 @@ impl Binder<'_> {
                         "yield is forbidden in defaults/finally",
                     );
                 }
-                for c in children {
+                for c in self.children(n) {
                     self.visit(c, ctx);
                 }
                 NULL
             }
-            H::Class => self.class_node(n, &children, ctx),
-            H::NamedType
-            | H::ArrayType
-            | H::StringType
-            | H::RecordType
-            | H::TupleType
-            | H::UnionType
-            | H::FunctionType
-            | H::GroupType => {
-                return self.annotation(n, ctx);
-            }
+            H::Class => self.class_node(n, &self.children(n), ctx),
+            kind if is_type(kind) => return self.annotation(n, ctx),
             H::Import => NULL,
             _ => {
-                for c in children {
+                for c in self.children(n) {
                     self.visit(c, ctx);
                 }
                 ANY
@@ -242,32 +236,38 @@ impl Binder<'_> {
         let refinement_mark = self.refinement_undo.len();
         let mut boolean_path: Option<(K, NodeId)> = None;
         for node in chain.into_iter().rev() {
-            let children = self.children(node);
-            ty = match self.kind(node) {
-                HirKind::Binary | HirKind::Range => {
-                    let op = self.tokens(node).first().map(|token| token.kind);
-                    if let Some(op @ (K::AndAnd | K::OrOr)) = op {
+            ty = match self.out.hir.node(node).form {
+                Form::Binary {
+                    left,
+                    operator,
+                    right,
+                } => {
+                    let op = operator.kind;
+                    if matches!(op, K::AndAnd | K::OrOr) {
                         let condition = match boolean_path.take() {
                             Some((previous, last)) if previous == op => last,
                             _ => {
                                 self.restore_refinements(refinement_mark);
-                                children[0]
+                                left
                             }
                         };
                         // A left-associated chain accumulates each guard once.
                         self.refine_condition(condition, op == K::AndAnd);
-                        let result = self.binary(node, &children, ty, ctx);
-                        boolean_path = Some((op, children[1]));
-                        result
+                        boolean_path = Some((op, right));
                     } else {
                         boolean_path = None;
                         self.restore_refinements(refinement_mark);
-                        self.binary(node, &children, ty, ctx)
                     }
+                    self.binary(node, left, op, right, ty, ctx)
                 }
-                HirKind::Member => self.member(node, &children, ty),
-                HirKind::Index => self.index(node, &children, ty, ctx),
-                HirKind::Call => self.call(node, ty, ctx),
+                Form::Member { .. } => self.member(node, ty),
+                Form::Index {
+                    index,
+                    optional,
+                    chain,
+                    ..
+                } => self.index(node, index, optional || chain, ty, ctx),
+                Form::Call { .. } => self.call(node, ty, ctx),
                 _ => unreachable!(),
             };
             self.set_ty(node, ty);
@@ -275,45 +275,36 @@ impl Binder<'_> {
         self.restore_refinements(refinement_mark);
         ty
     }
-    pub(super) fn index(
+    fn index(
         &mut self,
         n: NodeId,
-        children: &[NodeId],
+        index: NodeId,
+        optional: bool,
         object: TypeId,
         ctx: &Context,
     ) -> TypeId {
         let mut index_ctx = *ctx;
-        let optional = matches!(
-            self.out.hir.node(n).form,
-            Form::Index { optional: true, .. } | Form::Index { chain: true, .. }
-        );
         index_ctx.conditional |= optional && !self.definitely_nonnull(object);
-        let index = children.get(1).map_or(ANY, |&c| self.visit(c, &index_ctx));
+        let index_type = self.visit(index, &index_ctx);
         if optional && object == NULL {
             return self.set_ty(n, NULL);
         }
         match self.out.types[object.0 as usize].clone() {
             Type::Tuple(ts) => {
-                if let Some(&c) = children.get(1) {
-                    self.require(c, index, INT, "tuple index");
-                }
+                self.require(index, index_type, INT, "tuple index");
                 ts.into_iter()
                     .reduce(|a, b| if a == b { a } else { ANY })
                     .unwrap_or(ANY)
             }
             Type::Array | Type::TypedArray(_) => {
-                if let Some(&c) = children.get(1) {
-                    self.require(c, index, INT, "array index");
-                }
+                self.require(index, index_type, INT, "array index");
                 match self.out.types[object.0 as usize] {
                     Type::TypedArray(item) => item,
                     _ => ANY,
                 }
             }
             Type::Class(_) | Type::Instance(_) => {
-                if let Some(&c) = children.get(1) {
-                    self.require(c, index, STRING, "class member name");
-                }
+                self.require(index, index_type, STRING, "class member name");
                 self.check(n, RuntimeChecks::TYPE);
                 ANY
             }
@@ -354,11 +345,13 @@ impl Binder<'_> {
         }
         ANY
     }
-    pub(super) fn prefix(&mut self, n: NodeId, children: &[NodeId], ctx: &Context) -> TypeId {
-        let t = children.first().map_or(ANY, |&c| self.visit(c, ctx));
-        let op = self.tokens(n).first().map(|t| t.kind);
-        match op {
-            Some(K::Await) => {
+    fn prefix(&mut self, n: NodeId, ctx: &Context) -> TypeId {
+        let Form::Unary { operator, value } = self.out.hir.node(n).form else {
+            unreachable!("prefix expressions have one operand")
+        };
+        let ty = self.visit(value, ctx);
+        match operator.kind {
+            K::Await => {
                 if ctx.no_wait
                     && (!ctx.conditional || ctx.generator || ctx.cleanup_boundary.is_some())
                 {
@@ -374,15 +367,12 @@ impl Binder<'_> {
                 if let Some(f) = ctx.function {
                     self.out.functions[f.0 as usize].known_wait = true;
                 }
-                if t == ANY
-                    && let Some(&operand) = children.first()
-                    && self.call_result_can_be_inferred(operand)
-                {
+                if ty == ANY && self.call_result_can_be_inferred(value) {
                     self.out.inferred_awaits.push(n);
                 }
                 self.check(n, RuntimeChecks::TYPE);
-                let mut ordinary = is_primitive(&self.out.types[t.0 as usize]);
-                if let Some(name) = self.nullable_named_type(t) {
+                let mut ordinary = is_primitive(&self.out.types[ty.0 as usize]);
+                if let Some(name) = self.nullable_named_type(ty) {
                     if !self.await_types.contains_key(&name) {
                         let hint = self.resolver.resolve_type_await(self.out.hir.name(name));
                         let result = hint.as_ref().map(|hint| self.hint(hint));
@@ -399,22 +389,18 @@ impl Binder<'_> {
                 }
                 ANY
             }
-            Some(K::Bang) => {
-                if let Some(&c) = children.first() {
-                    self.require(c, t, BOOL, "logical negation");
-                }
+            K::Bang => {
+                self.require(value, ty, BOOL, "logical negation");
                 BOOL
             }
-            Some(K::Tilde) => {
-                if let Some(&c) = children.first() {
-                    self.require(c, t, INT, "bitwise negation");
-                }
+            K::Tilde => {
+                self.require(value, ty, INT, "bitwise negation");
                 INT
             }
-            Some(K::Plus | K::Minus) => {
-                if t == INT || t == FLOAT {
-                    t
-                } else if is_primitive(&self.out.types[t.0 as usize]) {
+            K::Plus | K::Minus => {
+                if ty == INT || ty == FLOAT {
+                    ty
+                } else if is_primitive(&self.out.types[ty.0 as usize]) {
                     self.error(
                         D::TypeMismatch,
                         self.span(n),
@@ -449,50 +435,51 @@ impl Binder<'_> {
         })
     }
 
-    pub(super) fn binary(
+    fn binary(
         &mut self,
         n: NodeId,
-        children: &[NodeId],
-        a: TypeId,
+        left: NodeId,
+        op: K,
+        right: NodeId,
+        left_type: TypeId,
         ctx: &Context,
     ) -> TypeId {
-        let op = self.tokens(n).first().map(|t| t.kind);
         let mut right_ctx = *ctx;
         right_ctx.conditional |= match op {
-            Some(K::AndAnd) => children.first().and_then(|&n| self.constant_bool(n)) != Some(true),
-            Some(K::OrOr) => children.first().and_then(|&n| self.constant_bool(n)) != Some(false),
-            Some(K::QuestionQuestion) => a != NULL,
+            K::AndAnd => self.constant_bool(left) != Some(true),
+            K::OrOr => self.constant_bool(left) != Some(false),
+            K::QuestionQuestion => left_type != NULL,
             _ => false,
         };
-        let b = children.get(1).map_or(ANY, |&c| self.visit(c, &right_ctx));
+        let right_type = self.visit(right, &right_ctx);
+        let operands = [(left, left_type), (right, right_type)];
         match op {
-            Some(K::Is) => BOOL,
-            Some(K::EqEq | K::NotEq) => BOOL,
-            Some(K::AndAnd | K::OrOr) => {
-                for (&c, t) in children.iter().zip([a, b]) {
-                    self.require(c, t, BOOL, "logical operand");
+            K::Is | K::EqEq | K::NotEq => BOOL,
+            K::AndAnd | K::OrOr => {
+                for (node, ty) in operands {
+                    self.require(node, ty, BOOL, "logical operand");
                 }
                 BOOL
             }
-            Some(K::QuestionQuestion) => self.coalesced_type(n, a, b),
-            Some(K::Range | K::RangeInclusive) => {
-                for (&c, t) in children.iter().zip([a, b]) {
-                    self.require(c, t, INT, "range bound");
+            K::QuestionQuestion => self.coalesced_type(n, left_type, right_type),
+            K::Range | K::RangeInclusive => {
+                for (node, ty) in operands {
+                    self.require(node, ty, INT, "range bound");
                 }
                 let name = self.intern_name("Range");
                 self.intern_type(Type::Named(name))
             }
-            Some(K::Shl | K::Shr | K::Amp | K::Pipe | K::Caret) => {
-                for (&c, t) in children.iter().zip([a, b]) {
-                    self.require(c, t, INT, "bitwise operand");
+            K::Shl | K::Shr | K::Amp | K::Pipe | K::Caret => {
+                for (node, ty) in operands {
+                    self.require(node, ty, INT, "bitwise operand");
                 }
                 INT
             }
-            Some(K::Lt | K::Le | K::Gt | K::Ge) => {
-                if is_primitive(&self.out.types[a.0 as usize])
-                    && is_primitive(&self.out.types[b.0 as usize])
-                    && !((is_number(a) && is_number(b))
-                        || (self.string_like(a) && self.string_like(b)))
+            K::Lt | K::Le | K::Gt | K::Ge => {
+                if is_primitive(&self.out.types[left_type.0 as usize])
+                    && is_primitive(&self.out.types[right_type.0 as usize])
+                    && !((is_number(left_type) && is_number(right_type))
+                        || (self.string_like(left_type) && self.string_like(right_type)))
                 {
                     self.error(
                         D::TypeMismatch,
@@ -502,13 +489,20 @@ impl Binder<'_> {
                 }
                 BOOL
             }
-            Some(K::Plus | K::Minus | K::Star | K::Slash | K::Percent) => {
-                if is_number(a) && is_number(b) {
-                    if a == FLOAT || b == FLOAT { FLOAT } else { INT }
-                } else if op == Some(K::Plus) && self.string_like(a) && self.string_like(b) {
+            K::Plus | K::Minus | K::Star | K::Slash | K::Percent => {
+                if is_number(left_type) && is_number(right_type) {
+                    if left_type == FLOAT || right_type == FLOAT {
+                        FLOAT
+                    } else {
+                        INT
+                    }
+                } else if op == K::Plus
+                    && self.string_like(left_type)
+                    && self.string_like(right_type)
+                {
                     STRING
-                } else if is_primitive(&self.out.types[a.0 as usize])
-                    && is_primitive(&self.out.types[b.0 as usize])
+                } else if is_primitive(&self.out.types[left_type.0 as usize])
+                    && is_primitive(&self.out.types[right_type.0 as usize])
                 {
                     self.error(
                         D::TypeMismatch,
@@ -524,38 +518,36 @@ impl Binder<'_> {
             _ => ANY,
         }
     }
-    pub(super) fn assignment(&mut self, n: NodeId, ctx: &Context) -> TypeId {
-        let children = self.children(n);
-        let Some((&target, rest)) = children.split_first() else {
-            return ANY;
+    fn assignment(&mut self, n: NodeId, ctx: &Context) -> TypeId {
+        let Form::Binary {
+            left: target,
+            right: rhs,
+            ..
+        } = self.out.hir.node(n).form
+        else {
+            unreachable!("assignment has a target and a right-hand side")
         };
         self.location(target, ctx);
-        let rhs = rest.first().copied();
         let expected = self
             .member_write_types
             .get(&target)
             .copied()
             .flatten()
             .unwrap_or(self.ty(target));
-        let value = rhs.map_or(ANY, |c| {
-            if self.kind(c) == HirKind::Assignment {
-                self.assignment(c, ctx)
-            } else {
-                self.visit_expected(c, ctx, expected)
-            }
-        });
+        let value = if self.kind(rhs) == HirKind::Assignment {
+            self.assignment(rhs, ctx)
+        } else {
+            self.visit_expected(rhs, ctx, expected)
+        };
         if is_pattern(self.kind(target)) {
             self.pattern_names(target);
             self.check(target, RuntimeChecks::PATTERN);
         }
         self.pattern_type(target, value, PatternUse::Assignment);
-        if let Some(Some(expected)) = self.member_write_types.get(&target).copied()
-            && let Some(rhs) = rhs
-        {
+        if let Some(Some(expected)) = self.member_write_types.get(&target).copied() {
             self.require(rhs, value, expected, "property assignment");
         } else if self.kind(target) == HirKind::Name
             && let Some(symbol) = self.out.facts[target.0 as usize].symbol
-            && let Some(rhs) = rhs
         {
             let contract = self.out.symbols[symbol.0 as usize].ty;
             if self.has_value_contract(contract) {

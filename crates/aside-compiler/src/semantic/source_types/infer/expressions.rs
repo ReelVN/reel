@@ -1,5 +1,6 @@
 //! Expression evaluation for source type inference.
 use super::*;
+use crate::semantic::builtin_catalog;
 
 impl Inference<'_> {
     pub(super) fn visit(&mut self, m: usize, n: NodeId, state: &mut State, depth: usize) -> Value {
@@ -133,11 +134,8 @@ impl Inference<'_> {
                     {
                         result.receiver = value.object;
                     }
-                } else if let Some(member) = super::super::super::builtin_catalog()
-                    .types
-                    .iter()
-                    .find(|group| group.receiver == info.ty)
-                    .and_then(|group| {
+                } else if let Some(member) =
+                    builtin_catalog().exact_members(&info.ty).and_then(|group| {
                         group
                             .members
                             .iter()

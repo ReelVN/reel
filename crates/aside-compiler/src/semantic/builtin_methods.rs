@@ -40,6 +40,51 @@ pub fn builtin_catalog() -> &'static BuiltinCatalog {
     CATALOG.get_or_init(build)
 }
 
+impl BuiltinCatalog {
+    fn members_for_kind(&self, kind: ObjectKind) -> Option<&BuiltinTypeMembers> {
+        self.types.iter().find(|group| group.kind == kind)
+    }
+
+    // Source inference requires the declared receiver itself before it can
+    // attribute a method signature to an otherwise unbound member.
+    pub(super) fn exact_members(&self, ty: &TypeHint) -> Option<&BuiltinTypeMembers> {
+        self.types.iter().find(|group| group.receiver == *ty)
+    }
+
+    /// Suggest methods for an inferred receiver when bound facts are incomplete.
+    /// Only completion widens these hints. Binding and source inference retain
+    /// their own rules for attributing a method signature.
+    pub fn completion_members(&self, ty: &TypeHint) -> Option<&BuiltinTypeMembers> {
+        match ty {
+            TypeHint::TypedArray(_) => self.members_for_kind(ObjectKind::Array),
+            TypeHint::StringLiteral(_) => self.members_for_kind(ObjectKind::String),
+            TypeHint::Tuple(_) => self.members_for_kind(ObjectKind::Tuple),
+            TypeHint::Union(types) => common_members(
+                types
+                    .iter()
+                    .filter(|ty| !matches!(ty, TypeHint::Null))
+                    .map(|ty| self.completion_members(ty)),
+            ),
+            _ => self.exact_members(ty),
+        }
+    }
+}
+
+// Every non-null branch must resolve to the same declaration group.
+fn common_members<'a>(
+    groups: impl Iterator<Item = Option<&'a BuiltinTypeMembers>>,
+) -> Option<&'a BuiltinTypeMembers> {
+    let mut selected: Option<&BuiltinTypeMembers> = None;
+    for group in groups {
+        let group = group?;
+        if selected.is_some_and(|selected| !std::ptr::eq(selected, group)) {
+            return None;
+        }
+        selected = Some(group);
+    }
+    selected
+}
+
 /// Resolve builtin methods from semantic receiver facts, retaining useful
 /// members for nullable receivers and recoverable editor analysis.
 pub fn builtin_members(
@@ -56,25 +101,16 @@ pub fn builtin_members(
         Type::Named(name) if hir.name(*name) == "Bytes" => ObjectKind::Bytes,
         Type::Named(name) if hir.name(*name) == "tuple" => ObjectKind::Tuple,
         Type::Union(members) => {
-            let mut selected: Option<&BuiltinTypeMembers> = None;
-            for &member in members {
-                if matches!(types[member.0 as usize], Type::Null) {
-                    continue;
-                }
-                let group = builtin_members(hir, types, member)?;
-                if selected.is_some_and(|selected| !std::ptr::eq(selected, group)) {
-                    return None;
-                }
-                selected = Some(group);
-            }
-            return selected;
+            return common_members(
+                members
+                    .iter()
+                    .filter(|member| !matches!(types[member.0 as usize], Type::Null))
+                    .map(|&member| builtin_members(hir, types, member)),
+            );
         }
         _ => return None,
     };
-    builtin_catalog()
-        .types
-        .iter()
-        .find(|group| group.kind == receiver)
+    builtin_catalog().members_for_kind(receiver)
 }
 
 fn receiver_name(kind: ObjectKind) -> &'static str {
@@ -198,6 +234,22 @@ fn build() -> BuiltinCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_widens_nullable_arrays_only_when_every_branch_agrees() {
+        use TypeHint::{Array, Int, Null, TypedArray, Union};
+
+        let catalog = builtin_catalog();
+        let typed = TypedArray(Box::new(Int));
+        assert!(catalog.exact_members(&typed).is_none());
+        let arrays = Union(vec![Array, Union(vec![typed, Null])]);
+        assert_eq!(catalog.completion_members(&arrays).unwrap().receiver, Array);
+
+        for other in [TypeHint::String, TypeHint::Any, Union(vec![Null])] {
+            let mixed = Union(vec![Array, other]);
+            assert!(catalog.completion_members(&mixed).is_none());
+        }
+    }
 
     #[test]
     fn builtin_projection_preserves_every_runtime_name_default_and_bound_signature() {

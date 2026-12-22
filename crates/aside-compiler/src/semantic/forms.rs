@@ -317,7 +317,7 @@ fn chain(hir: &Hir, n: NodeId) -> bool {
         _ => false,
     }
 }
-fn is_pattern(k: HirKind) -> bool {
+pub(super) fn is_pattern(k: HirKind) -> bool {
     matches!(
         k,
         HirKind::NamePattern
@@ -334,7 +334,7 @@ fn is_pattern(k: HirKind) -> bool {
             | HirKind::EnumPattern
     )
 }
-fn is_type(k: HirKind) -> bool {
+pub(super) fn is_type(k: HirKind) -> bool {
     matches!(
         k,
         HirKind::NamedType

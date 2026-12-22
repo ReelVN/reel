@@ -229,21 +229,3 @@ impl Binder<'_> {
         }
     }
 }
-
-pub(super) fn is_pattern(k: HirKind) -> bool {
-    matches!(
-        k,
-        HirKind::NamePattern
-            | HirKind::WildcardPattern
-            | HirKind::LiteralPattern
-            | HirKind::TuplePattern
-            | HirKind::GroupPattern
-            | HirKind::ArrayPattern
-            | HirKind::ObjectPattern
-            | HirKind::PatternField
-            | HirKind::RestPattern
-            | HirKind::OrPattern
-            | HirKind::TypePattern
-            | HirKind::EnumPattern
-    )
-}

@@ -40,25 +40,25 @@ impl Binder<'_> {
             };
         }
     }
+    // A nullable function has a usable positional signature only when the
+    // union contains exactly one non-null alternative.
+    pub(super) fn callable_type(&self, ty: TypeId) -> Option<TypeId> {
+        let candidate = if let Type::Union(types) = &self.out.types[ty.0 as usize] {
+            let mut candidates = types.iter().copied().filter(|&ty| ty != NULL);
+            candidates.next().filter(|_| candidates.next().is_none())?
+        } else {
+            ty
+        };
+        matches!(self.out.types[candidate.0 as usize], Type::Callable(..)).then_some(candidate)
+    }
+
     fn contextual_callable(&mut self, node: NodeId, ty: TypeId) -> Option<TypeId> {
-        match &self.out.types[ty.0 as usize] {
-            Type::Callable(..) => Some(ty),
-            Type::Union(types) => {
-                let count = types.len();
-                if !self.charge_work(node, count) {
-                    return None;
-                }
-                let Type::Union(types) = &self.out.types[ty.0 as usize] else {
-                    unreachable!()
-                };
-                let mut candidates = types.iter().copied().filter(|&ty| ty != NULL);
-                let candidate = candidates.next()?;
-                (candidates.next().is_none()
-                    && matches!(self.out.types[candidate.0 as usize], Type::Callable(..)))
-                .then_some(candidate)
-            }
-            _ => None,
+        if let Type::Union(types) = &self.out.types[ty.0 as usize]
+            && !self.charge_work(node, types.len())
+        {
+            return None;
         }
+        self.callable_type(ty)
     }
 
     pub(super) fn contextual_signature(

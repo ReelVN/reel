@@ -1,3 +1,4 @@
+use super::forms::{is_pattern, is_type};
 use super::*;
 mod arguments;
 mod effects;
@@ -594,7 +595,6 @@ mod members;
 mod pattern_bindings;
 mod types;
 mod value_contracts;
-use pattern_bindings::is_pattern;
 
 impl Binder<'_> {
     fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
@@ -937,17 +937,16 @@ impl Binder<'_> {
                 }
             }
             HirKind::Let => {
-                if let Some(p) = self
-                    .children(d)
-                    .into_iter()
-                    .find(|&p| is_pattern(self.kind(p)))
+                if let Form::Binding {
+                    pattern, mutable, ..
+                } = self.out.hir.node(d).form
                 {
-                    for name in self.pattern_names(p) {
+                    for name in self.pattern_names(pattern) {
                         if let Some(s) = self.declare(Declaration {
                             name: name.name,
                             span: name.span,
                             kind: SymbolKind::Local,
-                            mutable: self.modifier(d, K::Mut),
+                            mutable,
                             ty: ANY,
                             owner: ctx.function,
                             iteration: ctx.iteration,
@@ -1320,19 +1319,6 @@ impl Binder<'_> {
             ),
         }
     }
-}
-fn is_type(k: HirKind) -> bool {
-    matches!(
-        k,
-        HirKind::NamedType
-            | HirKind::ArrayType
-            | HirKind::StringType
-            | HirKind::RecordType
-            | HirKind::TupleType
-            | HirKind::UnionType
-            | HirKind::FunctionType
-            | HirKind::GroupType
-    )
 }
 fn is_primitive(t: &Type) -> bool {
     matches!(

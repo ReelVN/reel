@@ -507,23 +507,19 @@ impl Api {
     pub fn native(&self, symbol: &str) -> &Declaration {
         self.functions
             .iter()
-            .find(|declaration| canonical(&declaration.symbol) == symbol)
+            .find(|declaration| matches_canonical(&declaration.symbol, symbol))
             .expect("source schema names an actual registered native")
     }
     /// Mutate source metadata for one registered native without replacing its identity.
     pub fn native_mut(&mut self, symbol: &str) -> &mut Declaration {
         self.functions
             .iter_mut()
-            .find(|declaration| canonical(&declaration.symbol) == symbol)
+            .find(|declaration| matches_canonical(&declaration.symbol, symbol))
             .expect("source schema names an actual registered native")
     }
     /// Refine an existing native's source types while preserving its parameter contract.
     pub fn refine(&mut self, symbol: &str, result: TypeHint, parameters: &[(&str, TypeHint)]) {
-        let declaration = self
-            .functions
-            .iter_mut()
-            .find(|declaration| canonical(&declaration.symbol) == symbol)
-            .expect("source schema names an actual registered native");
+        let declaration = self.native_mut(symbol);
         let signature = declaration
             .symbol
             .signature
@@ -822,6 +818,17 @@ pub fn canonical(symbol: &ExternalSymbol) -> String {
     match &reference.export {
         Some(export) => format!("{}::{export}", reference.module),
         None => reference.module.clone(),
+    }
+}
+fn matches_canonical(symbol: &ExternalSymbol, name: &str) -> bool {
+    let reference = symbol.reference.as_ref().expect("registered identity");
+    match &reference.export {
+        Some(export) => {
+            name.strip_prefix(&reference.module)
+                .and_then(|suffix| suffix.strip_prefix("::"))
+                == Some(export.as_str())
+        }
+        None => name == reference.module,
     }
 }
 fn range(start: usize, len: usize) -> TextRange {
