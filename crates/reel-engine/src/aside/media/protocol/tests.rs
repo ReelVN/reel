@@ -1,12 +1,12 @@
 use super::*;
+use crate::aside::tests::scene_driver::{self, advance};
 use crate::audio::{AudioPlayback, AudioQueueItem, AudioRequest};
 use crate::video::VideoPlaybackState;
 use crate::{
-    Epoch, InputAction, Session, SessionId,
+    Epoch, Session, SessionId,
     aside::{
-        RunOutcome, SessionBudget, SessionStep, SliceBudget, VmLimits,
+        RunOutcome, SessionBudget, VmLimits,
         checkpoint::{CheckpointCapture, CheckpointLoad, CheckpointRecord},
-        source,
     },
 };
 use std::{cell::RefCell, rc::Rc};
@@ -174,18 +174,7 @@ fn code(body: &str) -> String {
     )
 }
 fn loaded(code: &str, version: u64, encoded: bool, backend: Backend) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "media_protocol", version, "main").unwrap();
-    if encoded {
-        story.program = aside_vm::bytecode::VerifiedProgram::decode(
-            &story
-                .program
-                .encode(Default::default())
-                .unwrap()
-                .into_bytes(),
-            Default::default(),
-        )
-        .unwrap();
-    }
+    let story = scene_driver::compile_checkpoint_story(code, "media_protocol", version, encoded);
     let initializer = story.initializer;
     let session = Session::new(SessionId(918), Epoch(version)).unwrap();
     let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
@@ -193,25 +182,9 @@ fn loaded(code: &str, version: u64, encoded: bool, backend: Backend) -> (Session
     vm.start(&session, initializer).unwrap();
     (session, vm)
 }
+#[track_caller]
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-            SessionStep::Vm(outcome) => return outcome,
-            other => panic!("unexpected media step {other:?}"),
-        }
-    }
-    panic!("media fixture exhausted work")
+    scene_driver::next_vm_outcome(vm, session, SessionBudget::RetryMinimum, 100_000)
 }
 fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     loop {
@@ -274,37 +247,11 @@ fn restore(
 ) -> (Session, SessionVm) {
     let (mut session, mut vm) = loaded(code, 2, encoded, backend);
     let mut load = CheckpointLoad::new(record, &vm).unwrap();
-    for _ in 0..100_000 {
-        if load
-            .step(
-                &mut vm,
-                &mut session,
-                "en",
-                NativeBudget::RetryMinimum(1),
-                1,
-                SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                },
-                || 0,
-            )
-            .unwrap()
-        {
-            return (session, vm);
-        }
-    }
-    panic!("media load exhausted work")
-}
-fn advance(session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-        if session.completion_pending() {
-            break;
-        }
-    }
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
+        "media load exhausted work"
+    );
+    (session, vm)
 }
 
 #[test]

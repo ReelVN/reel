@@ -8,22 +8,8 @@ impl SessionVm {
         output: Value,
         s: Value,
     ) -> Result<(), AdapterError> {
-        let root = get(self.vm.heap(), s, S::Root)?;
-        self.vm
-            .heap_mut()
-            .observe_read(root, Some(TabField::Value.index() as u32))?;
-        let key = field(self.vm.heap(), root, TabField::Value.index() as u32)?;
-        let selected = if key.tag() == ValueTag::Null {
-            Value::NULL
-        } else {
-            find(
-                self.vm.heap(),
-                get(self.vm.heap(), s, S::Sorted)?,
-                key,
-                self.read_limit,
-            )?
-            .ok_or(AdapterError::Input("unknown tab key"))?
-        };
+        let (root, selected) =
+            self.observe_page_selection(s, TabField::Value.index(), "unknown tab key")?;
         let previous = get(self.vm.heap(), s, S::Selected)?;
         if !selected.same_bits(previous) {
             for (entry, active) in [(previous, false), (selected, true)] {
@@ -36,19 +22,17 @@ impl SessionVm {
             }
             put(self.vm.heap_mut(), s, S::Selected, selected)?;
         }
-        if get(self.vm.heap(), s, S::Initialized)?.as_bool() == Some(true) {
-            self.vm.heap_mut().commit_derived(output, root)?;
-            self.vm.heap_mut().end_derived(output)?;
-            self.vm.respond(t, HostResponse::Ready(root))?;
+        let initialized = get(self.vm.heap(), s, S::Initialized)?.as_bool() == Some(true);
+        self.vm.heap_mut().commit_derived(output, root)?;
+        self.vm.heap_mut().end_derived(output)?;
+        if initialized {
+            self.respond_ready(t, root)
         } else {
             // Factory reads are one-time construction; their nested derivations
             // keep independent captures. This frame retains the no-wait context.
-            self.vm.heap_mut().commit_derived(output, root)?;
-            self.vm.heap_mut().end_derived(output)?;
             self.vm.heap_mut().begin_untracked(output)?;
-            self.page_continue(t, &[output, s, Value::int(0), Value::NULL], TAB_BUILD)?;
+            self.continue_at(t, TAB_BUILD, &[output, s, Value::int(0), Value::NULL])
         }
-        Ok(())
     }
     pub(super) fn tabs_build(
         &mut self,
@@ -75,8 +59,7 @@ impl SessionVm {
                 .sync_tree(self.vm.heap_mut(), id, self.read_limit)?;
             put(self.vm.heap_mut(), s, S::Initialized, Value::bool(true))?;
             self.vm.heap_mut().end_derived(output)?;
-            self.vm.respond(t, HostResponse::Ready(root))?;
-            return Ok(());
+            return self.respond_ready(t, root);
         }
         let e = self.vm.heap().sequence_get(entries, index)?;
         let build = field(self.vm.heap(), root, TabField::Build.index() as u32)?;
@@ -102,28 +85,19 @@ impl SessionVm {
                 ],
                 &[Value::NULL],
             )?;
-            self.stage
-                .types
-                .mark(self.vm.heap_mut(), row, "reel::types::TabItem")?;
+            set_host_type(self.vm.heap_mut(), row, "reel::types::TabItem")?;
             if self.vm.heap().is_property_ref(label) {
                 self.start_tab_label(session, root, row, label)?;
             }
             put(self.vm.heap_mut(), e, E::Row, row)?;
             if build.tag() != ValueTag::Null {
-                self.vm.respond(
+                return self.call_script(
                     t,
-                    HostResponse::CallScript {
-                        closure: build,
-                        arguments: &[row],
-                        continuation: Continuation {
-                            version: 1,
-                            stage: TAB_BUILT,
-                            values: &[output, s, Value::int(i64::from(index)), Value::NULL],
-                            faults: FaultRetention::Preserve,
-                        },
-                    },
-                )?;
-                return Ok(());
+                    build,
+                    &[row],
+                    TAB_BUILT,
+                    &[output, s, Value::int(i64::from(index)), Value::NULL],
+                );
             }
         }
         let content = if returned {
@@ -139,12 +113,11 @@ impl SessionVm {
             self.stage
                 .add_node(self.vm.heap_mut(), option, content, None)?;
         }
-        self.page_continue(
+        self.continue_at(
             t,
-            &[output, s, Value::int(i64::from(index + 1)), Value::NULL],
             TAB_BUILD,
-        )?;
-        Ok(())
+            &[output, s, Value::int(i64::from(index + 1)), Value::NULL],
+        )
     }
     fn tab_option(
         &mut self,
@@ -198,10 +171,10 @@ impl SessionVm {
         } else {
             text::alloc_string(self.vm.heap_mut(), &error.to_string(), self.read_limit)?
         };
-        self.page_continue(
+        self.continue_at(
             t,
-            &[output, s, Value::int(0), details],
             TAB_ABORT_ERROR + kind as u64,
+            &[output, s, Value::int(0), details],
         )
     }
     pub(super) fn tabs_abort(
@@ -221,24 +194,23 @@ impl SessionVm {
                 self.stage.remove_node(self.vm.heap_mut(), option)?;
             }
             let phase = error.map_or(TAB_ABORT, |kind| TAB_ABORT_ERROR + kind as u64);
-            self.page_continue(
+            self.continue_at(
                 t,
-                &[output, s, Value::int(i64::from(index + 1)), value],
                 phase,
-            )?;
+                &[output, s, Value::int(i64::from(index + 1)), value],
+            )
         } else {
             let root = get(self.vm.heap(), s, S::Root)?;
             self.stage.discard_unmounted(self.vm.heap_mut(), root)?;
             if let Some(kind) = error {
-                self.vm.respond_language_error(t, kind, value)?;
+                self.respond_language_error(t, kind, value)
             } else {
-                self.vm.respond(
+                self.respond(
                     t,
                     HostResponse::ForwardFault(self.vm.heap().fault_id(value)?),
-                )?;
+                )
             }
         }
-        Ok(())
     }
     fn start_tab_label(
         &mut self,
@@ -263,19 +235,9 @@ impl SessionVm {
         let root = get(self.vm.heap(), s, 0u32)?;
         if self.stage.id(self.vm.heap(), root).is_err() {
             self.vm.heap_mut().disconnect_derived(output)?;
-            self.vm.respond(t, HostResponse::Ready(Value::NULL))?;
+            self.respond_ready(t, Value::NULL)
         } else if t.input == NativeInput::Entry {
-            self.vm.begin_reactive(
-                t,
-                output,
-                false,
-                Continuation {
-                    version: 1,
-                    stage: 0,
-                    values: &[output],
-                    faults: FaultRetention::Preserve,
-                },
-            )?;
+            self.begin_reactive(t, output, false, 0, &[output])
         } else {
             let row = get(self.vm.heap(), s, 1u32)?;
             let reference = get(self.vm.heap(), s, 2u32)?;
@@ -283,15 +245,11 @@ impl SessionVm {
             self.vm
                 .heap_mut()
                 .observe_read(property.host, Some(property.field))?;
-            let label = self
-                .vm
-                .heap()
-                .property_argument(get(self.vm.heap(), s, 2u32)?)?;
+            let label = self.vm.heap().property_argument(reference)?;
             observable::publish(self.vm.heap_mut(), row, 1, label)?;
             self.vm.heap_mut().commit_derived(output, row)?;
             self.vm.heap_mut().end_derived(output)?;
-            self.vm.respond(t, HostResponse::Ready(row))?;
+            self.respond_ready(t, row)
         }
-        Ok(())
     }
 }

@@ -30,7 +30,7 @@ impl Capture {
     pub(super) fn capture_model_binding(
         &mut self,
         heap: &Heap,
-        context: &typed::Context<'_>,
+        context: &typed::CaptureContext<'_>,
         host: Value,
         owner: usize,
         position: usize,
@@ -66,7 +66,7 @@ impl Capture {
     pub(super) fn capture_binding(
         &mut self,
         heap: &Heap,
-        context: &typed::Context<'_>,
+        context: &typed::CaptureContext<'_>,
     ) -> Result<(), GraphError> {
         let index = self.bindings[self.binding_cursor];
         let source = &self.sources[index];

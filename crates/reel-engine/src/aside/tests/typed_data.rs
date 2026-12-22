@@ -1,6 +1,8 @@
 use super::*;
-use crate::aside::data::{LogicalReference, LogicalReferences, TypedDataError};
-use crate::aside::data::{NoReferences, TypedCapture, TypedDocument, TypedRestore};
+use crate::aside::data::{
+    CaptureReferences, LogicalReference, NoReferences, RestoreReferences, TypedCapture,
+    TypedDataError, TypedDocument, TypedRestore,
+};
 use aside_vm::typed_data::{FieldKey, Identities, Registry, SchemaError, TypeKey};
 use std::sync::Arc;
 
@@ -82,7 +84,7 @@ fn typed_array_contract_survives_rebuild_without_its_source_annotation() {
         .step(
             current.vm.heap_mut(),
             &current_registry,
-            &NoReferences,
+            &mut NoReferences,
             1,
             1,
         )
@@ -185,7 +187,7 @@ fn state_graph_restores_current_renamed_class_fields_defaults_aliases_cycles_and
             .step(
                 current.vm.heap_mut(),
                 &current_registry,
-                &NoReferences,
+                &mut NoReferences,
                 1,
                 1,
             )
@@ -265,7 +267,7 @@ fn state_contract_rejects_changed_types_duplicate_keys_and_impure_new_defaults()
                 Err(e) => e,
                 Ok(mut restore) => {
                     let error = loop {
-                        match restore.step(vm.vm.heap_mut(), &registry, &NoReferences, 1, 1) {
+                        match restore.step(vm.vm.heap_mut(), &registry, &mut NoReferences, 1, 1) {
                             Err(e) => break e,
                             Ok(false) => collect(&mut vm),
                             Ok(true) => panic!("incompatible State accepted"),
@@ -376,7 +378,7 @@ fn cancelling_typed_capture_and_restore_releases_roots_and_scratch() {
     let document = capture(&mut vm, value, &registry);
     let mut restore = TypedRestore::new(vm.vm.heap_mut(), owner, document).unwrap();
     restore
-        .step(vm.vm.heap_mut(), &registry, &NoReferences, 1, 1)
+        .step(vm.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
         .unwrap();
     restore.release(vm.vm.heap_mut()).unwrap();
     registry.release(vm.vm.heap_mut()).unwrap();
@@ -384,16 +386,15 @@ fn cancelling_typed_capture_and_restore_releases_roots_and_scratch() {
     assert_eq!(vm.vm.heap().stats().roots, baseline);
 }
 
-struct References {
-    source: Option<aside_vm::HeapHandle>,
-}
-impl LogicalReferences for References {
+struct NativeObject(aside_vm::HeapHandle);
+
+impl CaptureReferences for NativeObject {
     fn capture(
         &self,
         heap: &aside_vm::Heap,
         value: Value,
     ) -> Option<Result<LogicalReference, TypedDataError>> {
-        (heap.handle(value).ok() == self.source).then(|| {
+        (heap.handle(value).ok() == Some(self.0)).then(|| {
             Ok(LogicalReference {
                 payload: Vec::new(),
                 kind: "test.resource".into(),
@@ -406,12 +407,18 @@ impl LogicalReferences for References {
         &self,
         _: &aside_vm::Heap,
         _: Value,
+        _: &LogicalReference,
         _: u32,
     ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
         unreachable!()
     }
+}
+
+struct RestoreNativeObject;
+
+impl RestoreReferences for RestoreNativeObject {
     fn allocate(
-        &self,
+        &mut self,
         heap: &mut aside_vm::Heap,
         _: u32,
         reference: &LogicalReference,
@@ -421,18 +428,20 @@ impl LogicalReferences for References {
         Ok(heap.alloc_host(fields, &[], None)?)
     }
     fn connect(
-        &self,
+        &mut self,
         _: &mut aside_vm::Heap,
         _: Value,
+        _: &LogicalReference,
         _: &str,
         _: Value,
     ) -> Result<(), TypedDataError> {
         unreachable!()
     }
     fn finish(
-        &self,
+        &mut self,
         _: &mut aside_vm::Heap,
         _: Value,
+        _: &LogicalReference,
         _: &mut u32,
     ) -> Result<bool, TypedDataError> {
         Ok(true)
@@ -449,9 +458,7 @@ fn capture_native_aliases(
     let original = heap.handle(native).unwrap();
     let root = heap.alloc_array(&[native, native]).unwrap();
     heap.array_push(root, root).unwrap();
-    let references = References {
-        source: Some(original),
-    };
+    let references = NativeObject(original);
     let mut capture = TypedCapture::new(heap, owner, root).unwrap();
     while !capture.step(heap, &registry, &references, 1, 1).unwrap().0 {}
     let (document, charge) = capture.finish(heap).unwrap();
@@ -476,9 +483,8 @@ fn restore_distinguishes_heap_exhaustion_in_plain_data_and_native_allocation() {
         let mut current = aside_vm::Heap::new(SessionEpoch(2), limits).unwrap();
         let registry = Registry::new(&mut current, owner, Identities::default()).unwrap();
         let mut restore = TypedRestore::new(&mut current, owner, document.clone()).unwrap();
-        let references = References { source: None };
         let error = restore
-            .step(&mut current, &registry, &references, 2, 1)
+            .step(&mut current, &registry, &mut RestoreNativeObject, 2, 1)
             .unwrap_err();
         restore.release(&mut current).unwrap();
         registry.release(&mut current).unwrap();
@@ -504,11 +510,10 @@ fn logical_reference_adapter_replaces_native_handles_and_preserves_aliases() {
     let (document, original) = capture_native_aliases(&mut heap, owner);
     let mut current = aside_vm::Heap::new(SessionEpoch(2), Default::default()).unwrap();
     let registry = Registry::new(&mut current, owner, Identities::default()).unwrap();
-    let references = References { source: None };
     let mut restore = TypedRestore::new(&mut current, owner, document).unwrap();
     assert!(restore.value_root(&mut current, owner).is_err());
     while !restore
-        .step(&mut current, &registry, &references, 1, 1)
+        .step(&mut current, &registry, &mut RestoreNativeObject, 1, 1)
         .unwrap()
     {}
     let token = restore.value_root(&mut current, owner).unwrap();
@@ -551,7 +556,7 @@ fn literal_defaults_are_fresh_per_instance_and_work_slices_remain_bounded() {
     let before = current.vm.heap().stats().live_objects;
     assert!(
         !restore
-            .step(current.vm.heap_mut(), &registry, &NoReferences, 0, 1)
+            .step(current.vm.heap_mut(), &registry, &mut NoReferences, 0, 1)
             .unwrap()
     );
     assert_eq!(before, current.vm.heap().stats().live_objects);
@@ -560,7 +565,7 @@ fn literal_defaults_are_fresh_per_instance_and_work_slices_remain_bounded() {
     loop {
         let start = std::time::Instant::now();
         let done = restore
-            .step(current.vm.heap_mut(), &registry, &NoReferences, 1, 1)
+            .step(current.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
             .unwrap();
         largest = largest.max(start.elapsed());
         units += 1;
@@ -633,7 +638,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
             .step(
                 current.vm.heap_mut(),
                 &current_registry,
-                &NoReferences,
+                &mut NoReferences,
                 0,
                 1
             )
@@ -647,7 +652,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
                 .step(
                     current.vm.heap_mut(),
                     &current_registry,
-                    &NoReferences,
+                    &mut NoReferences,
                     1,
                     1
                 )
@@ -665,7 +670,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
             .step(
                 current.vm.heap_mut(),
                 &current_registry,
-                &NoReferences,
+                &mut NoReferences,
                 1,
                 1
             )
@@ -677,7 +682,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
             .step(
                 current.vm.heap_mut(),
                 &current_registry,
-                &NoReferences,
+                &mut NoReferences,
                 1,
                 1
             )
@@ -704,7 +709,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
                 .step(
                     changed.vm.heap_mut(),
                     &changed_registry,
-                    &NoReferences,
+                    &mut NoReferences,
                     1,
                     1
                 )
@@ -715,7 +720,7 @@ fn large_schema_matching_yields_per_field_and_defers_the_last_field_error() {
         .step(
             changed.vm.heap_mut(),
             &changed_registry,
-            &NoReferences,
+            &mut NoReferences,
             1,
             1,
         )

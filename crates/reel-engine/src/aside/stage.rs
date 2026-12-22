@@ -191,7 +191,7 @@ use aside_vm::{
 };
 use reel_ui::stage::{NodeId, NodeKind, NodeProps, Stage};
 
-use super::{AdapterError, registry, text};
+use super::{AdapterError, registry, set_host_type, text};
 use aside_host::PropertySchema;
 use aside_host::{CallContext, NativeBinding};
 use aside_vm::bytecode::Effects;
@@ -471,7 +471,6 @@ pub(super) struct StageBinding {
     projection_index: projection::Index,
     /// Immutable UI payloads can outlive the VM node that produced them.
     pub(super) projection_pool: BudgetPool,
-    pub(super) types: super::source::HostTypes,
     pub scene: Stage,
     pub(super) effect_products: Arc<super::source::EffectProducts>,
     effect_projection: super::effects::ProjectionCache,
@@ -584,7 +583,6 @@ impl StageBinding {
                     max_bytes: heap.budget_usage().limit(),
                 },
             ),
-            types: super::source::HostTypes::new(heap)?,
             scene: Stage::default(),
             effect_products: Arc::default(),
             effect_projection: Default::default(),
@@ -825,21 +823,17 @@ impl StageBinding {
             table: fields,
             bindings,
         } = self.node_fields(heap, shape, raw_args)?;
-        let ((mut kind, warp_source), input_declaration) = if shape == shape::Shape::Input {
-            let (kind, declaration) = input::prepare(heap, fields)?;
-            ((kind, None), Some(declaration))
-        } else {
-            (
-                shape.project(
-                    heap,
-                    fields,
-                    appearance_origin.clone(),
-                    read_limit,
-                    &self.projection_pool,
-                )?,
-                None,
-            )
-        };
+        let shape::InitialProjection {
+            mut kind,
+            warp_source,
+            input_declaration,
+        } = shape.project_initial(
+            heap,
+            fields,
+            appearance_origin.as_ref(),
+            read_limit,
+            &self.projection_pool,
+        )?;
         let (mut props, properties) = read_props(
             heap,
             fields,
@@ -916,11 +910,7 @@ impl StageBinding {
         for field in bindings {
             heap.bind_host_property(PropertyId { host: value, field }, raw_args[field as usize])?;
         }
-        let input = if let Some(declaration) = input_declaration {
-            Some(input::initialize(heap, value, fields, declaration)?)
-        } else {
-            None
-        };
+        let input = input::initialize(heap, value, fields, input_declaration)?;
         controls::project_group(heap, value, &mut kind)?;
         text_input::project(heap, value, &mut kind)?;
         self.scene.create(kind, props, children)?;
@@ -1043,6 +1033,20 @@ impl StageBinding {
 
     /// Input has already been routed through accepted geometry. Check current
     /// ownership and script fields before retaining a callback task.
+    fn activation_callback(
+        &self,
+        heap: &Heap,
+        id: NodeId,
+        field: usize,
+    ) -> Result<Option<(Value, Value)>, AdapterError> {
+        let target = self.value(heap, id)?;
+        let callback = heap.table_entry(heap.host_fields(target)?, field as u32)?.1;
+        if callback.tag() == ValueTag::Null {
+            return Ok(None);
+        }
+        Ok(self.permits_input(heap, id)?.then_some((target, callback)))
+    }
+
     pub fn click(&self, heap: &Heap, id: NodeId) -> Result<Option<(Value, Value)>, AdapterError> {
         let Some(node) = self.scene.node(id) else {
             return Ok(None);
@@ -1050,14 +1054,7 @@ impl StageBinding {
         if !matches!(node.kind, NodeKind::Button { .. }) {
             return Ok(None);
         }
-        let target = self.value(heap, id)?;
-        let callback = heap.table_entry(heap.host_fields(target)?, 1)?.1;
-        if callback.tag() == ValueTag::Null {
-            return Ok(None);
-        }
-        Ok(self
-            .mounted_in_scope(heap, id, self.modal_scope(heap)?)?
-            .then_some((target, callback)))
+        self.activation_callback(heap, id, appearance::ButtonField::OnClick.index())
     }
     pub fn text_link(
         &self,
@@ -1110,12 +1107,30 @@ impl StageBinding {
             return Ok(None);
         }
         Ok(self
-            .mounted_in_scope(heap, link.node, self.modal_scope(heap)?)?
+            .permits_input(heap, link.node)?
             .then_some((target, callback)))
     }
 
     pub(super) fn permits_input(&self, heap: &Heap, id: NodeId) -> Result<bool, AdapterError> {
         self.mounted_in_scope(heap, id, self.modal_scope(heap)?)
+    }
+
+    /// Read current script flags and scope overrides, including writes since presentation.
+    fn input_flags(
+        &self,
+        heap: &Heap,
+        id: NodeId,
+    ) -> Result<impl Fn(NodeProperty) -> Result<bool, HeapError>, AdapterError> {
+        let host = self.value(heap, id)?;
+        let fields = heap.host_fields(host)?;
+        let offset = self.property_offset(heap, host)? as usize;
+        let selected = overrides::selection(heap, host)?;
+        Ok(move |property: NodeProperty| {
+            Ok(
+                overrides::get(heap, fields, offset, selected, property.index())?.as_bool()
+                    == Some(true),
+            )
+        })
     }
 
     pub(super) fn mounted_in_scope(
@@ -1133,30 +1148,16 @@ impl StageBinding {
                 return Ok(false);
             }
             in_scope |= modal == Some(id);
-            let value = self.value(heap, id)?;
-            let fields = heap.host_fields(value)?;
-            let offset = self.property_offset(heap, value)?;
-            for property in [NodeProperty::Visible, NodeProperty::Enabled] {
-                if overrides::get(
-                    heap,
-                    fields,
-                    offset as usize,
-                    overrides::selection(heap, value)?,
-                    property.index(),
-                )?
-                .as_bool()
-                    != Some(true)
-                {
-                    return Ok(false);
-                }
+            let flag = self.input_flags(heap, id)?;
+            if !flag(NodeProperty::Visible)? || !flag(NodeProperty::Enabled)? {
+                return Ok(false);
             }
             root = id;
-            current = self.scene.node(id).unwrap().parent;
+            current = node.parent;
         }
         Ok(in_scope && self.scene.root() == Some(root))
     }
 
-    /// Inspect current script flags, including writes not yet projected to the UI.
     /// Reverse paint order stops at the first visible modal; no strings or full
     /// node properties are copied on the activation path.
     pub(super) fn modal_scope(&self, heap: &Heap) -> Result<Option<NodeId>, AdapterError> {
@@ -1172,23 +1173,11 @@ impl StageBinding {
             .into_iter()
             .collect();
         while let Some((id, children_visited)) = pending.pop() {
-            if matches!(self.scene.node(id).unwrap().kind, NodeKind::Popup(_)) {
+            let node = self.scene.node(id).unwrap();
+            if matches!(node.kind, NodeKind::Popup(_)) {
                 continue;
             }
-            let value = self.value(heap, id)?;
-            let fields = heap.host_fields(value)?;
-            let offset = self.property_offset(heap, value)?;
-            let flag = |property: NodeProperty| -> Result<bool, AdapterError> {
-                Ok(overrides::get(
-                    heap,
-                    fields,
-                    offset as usize,
-                    overrides::selection(heap, value)?,
-                    property.index(),
-                )?
-                .as_bool()
-                    == Some(true))
-            };
+            let flag = self.input_flags(heap, id)?;
             if !flag(NodeProperty::Visible)? {
                 continue;
             }
@@ -1198,14 +1187,7 @@ impl StageBinding {
                 }
             } else {
                 pending.push((id, true));
-                pending.extend(
-                    self.scene
-                        .node(id)
-                        .unwrap()
-                        .children
-                        .iter()
-                        .map(|&id| (id, false)),
-                );
+                pending.extend(node.children.iter().map(|&id| (id, false)));
             }
         }
         Ok(None)

@@ -1,6 +1,18 @@
 //! Joint proposals borrow rooted input values; reusable plans retain identities
 //! and unpublished binding edges instead of copying a host or parameter table.
 use super::*;
+use std::cell::Cell;
+
+// Larger proposals are resumed through the caller's rooted PropertyBatch.
+const MAX_WRITES: usize = 8;
+const MAX_PROPERTIES: usize = 32;
+
+fn check_limit(requested: u64, limit: u64) -> Result<u64, HeapError> {
+    if requested > limit {
+        return Err(HeapError::OperationLimit { requested, limit });
+    }
+    Ok(requested)
+}
 
 /// Stable property assignments whose values were evaluated once by the caller.
 pub trait PropertyWrites {
@@ -27,14 +39,21 @@ impl<const N: usize> PropertyWrites for [(PropertyId, Value); N] {
     }
 }
 
+// Binding walks always consult the original assignments. Only value lookups
+// can use a completed index, either in reusable storage or a rooted cursor.
+enum ReadPlan<'a> {
+    Current,
+    Proposed(&'a dyn PropertyWrites),
+    Prepared(&'a dyn PropertyWrites),
+    Cursor(&'a dyn PropertyWrites, Value),
+}
+
 /// A host's final proposed configuration. Cross-field validators use read,
 /// host_property or table_entry; other heap operations retain their usual view.
 pub struct PropertyRead<'a> {
     heap: &'a Heap,
-    writes: Option<&'a dyn PropertyWrites>,
-    prepared: bool,
-    cursor: Option<Value>,
-    work: Option<(&'a std::cell::Cell<u64>, u64)>,
+    plan: ReadPlan<'a>,
+    work: Option<(&'a Cell<u64>, u64)>,
 }
 
 #[cfg(test)]
@@ -49,49 +68,51 @@ impl<'a> PropertyRead<'a> {
     pub fn current(heap: &'a Heap) -> Self {
         Self {
             heap,
-            writes: None,
-            prepared: false,
-            cursor: None,
+            plan: ReadPlan::Current,
             work: None,
         }
     }
     pub(in crate::heap) fn proposed(heap: &'a Heap, writes: &'a dyn PropertyWrites) -> Self {
         Self {
             heap,
-            writes: Some(writes),
-            prepared: false,
-            cursor: None,
+            plan: ReadPlan::Proposed(writes),
             work: None,
         }
     }
     fn prepared(heap: &'a Heap, writes: &'a dyn PropertyWrites) -> Self {
         Self {
             heap,
-            writes: Some(writes),
-            prepared: true,
-            cursor: None,
+            plan: ReadPlan::Prepared(writes),
             work: None,
         }
     }
     pub(super) fn cursor(heap: &'a Heap, writes: &'a dyn PropertyWrites, cursor: Value) -> Self {
         Self {
             heap,
-            writes: Some(writes),
-            prepared: true,
-            cursor: Some(cursor),
+            plan: ReadPlan::Cursor(writes, cursor),
             work: None,
         }
     }
-    fn input(&self, index: usize) -> Result<(PropertyId, Value), HeapError> {
-        self.tick(1)?;
-        self.writes
-            .and_then(|writes| writes.get(index))
-            .ok_or(HeapError::OutOfBounds)
+    fn writes(&self) -> Option<&'a dyn PropertyWrites> {
+        match self.plan {
+            ReadPlan::Current => None,
+            ReadPlan::Proposed(writes)
+            | ReadPlan::Prepared(writes)
+            | ReadPlan::Cursor(writes, _) => Some(writes),
+        }
+    }
+    fn inputs(&self) -> impl Iterator<Item = Result<(PropertyId, Value), HeapError>> {
+        self.writes().into_iter().flat_map(move |writes| {
+            (0..writes.len()).map(move |index| {
+                self.tick(1)?;
+                writes.get(index).ok_or(HeapError::OutOfBounds)
+            })
+        })
     }
     fn limited(
         heap: &'a Heap,
         writes: &'a dyn PropertyWrites,
-        work: &'a std::cell::Cell<u64>,
+        work: &'a Cell<u64>,
         limit: u64,
     ) -> Self {
         let mut view = Self::proposed(heap, writes);
@@ -100,24 +121,14 @@ impl<'a> PropertyRead<'a> {
     }
     fn tick(&self, amount: u64) -> Result<(), HeapError> {
         if let Some((work, limit)) = self.work {
-            let next = work.get() + amount;
-            if next > limit {
-                return Err(HeapError::OperationLimit {
-                    requested: next,
-                    limit,
-                });
-            }
-            work.set(next);
+            work.set(check_limit(work.get() + amount, limit)?);
         }
         Ok(())
     }
     fn replacement(&self, property: PropertyId) -> Result<Option<Value>, HeapError> {
-        let Some(writes) = self.writes else {
-            return Ok(None);
-        };
         let mut result = None;
-        for index in 0..writes.len() {
-            let (target, value) = self.input(index)?;
+        for input in self.inputs() {
+            let (target, value) = input?;
             if target.same(property) {
                 if result.is_some() {
                     return Err(HeapError::PropertyConflict);
@@ -147,13 +158,7 @@ impl<'a> PropertyRead<'a> {
         mut property: PropertyId,
         forbidden: Option<PropertyId>,
     ) -> Result<(PropertyId, bool), HeapError> {
-        let object = self.heap.object(self.heap.key(property.host)?)?;
-        let mut writable = if property.field < object.observable_fields {
-            self.heap.property_access(property)?
-        } else {
-            self.heap.model_position(property)?;
-            true
-        };
+        let mut writable = self.heap.proposal_access(property)?;
         let mut changed_edges = 0;
         loop {
             self.tick(4)?;
@@ -168,7 +173,7 @@ impl<'a> PropertyRead<'a> {
                 changed_edges += 1;
                 // Existing connections are acyclic; a new cycle must revisit
                 // an edge introduced by this finite proposal.
-                if changed_edges > self.writes.map_or(0, |writes| writes.len()) {
+                if changed_edges > self.writes().map_or(0, |writes| writes.len()) {
                     return Err(HeapError::BindingCycle);
                 }
             }
@@ -193,41 +198,51 @@ impl<'a> PropertyRead<'a> {
         }
         Ok(())
     }
+    pub(super) fn validate(&self, property: PropertyId, value: Value) -> Result<(), HeapError> {
+        if self.heap.is_model_cell(property.host)? {
+            self.heap
+                .validate_host_property(property.host, property.field, value)
+        } else if let Some(validate) = self
+            .heap
+            .object(self.heap.key(property.host)?)?
+            .host_validator
+        {
+            validate.validate(self, property.host, property.field, value)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Resolve candidate bindings and scalar writes, rejecting distinct values
     /// that would write the same final binding endpoint.
     pub fn read(&self, property: PropertyId) -> Result<Value, HeapError> {
         self.tick(2)?;
-        if self.prepared {
-            let required = if let Some(cursor) = self.cursor {
-                self.heap.cursor_property_read_work(cursor)?
-            } else {
-                self.heap.property_batch.len() as u64 + 1
-            };
-            self.heap.property_validation_admission(required)?;
-            let before = self.heap.property_index_work.get();
-            let result = if let Some(cursor) = self.cursor {
-                self.heap.cursor_property_read(cursor, property)
-            } else {
-                self.heap.batch_position(property).map_or_else(
-                    || self.heap.host_property(property),
-                    |index| Ok(self.heap.property_batch[index].value),
-                )
-            };
-            // The validator owns this lookup, including a failed read. Restore
-            // the enclosing operation's counter before settling its exact cost.
-            let used = self.heap.property_index_work.get() - before;
-            self.heap.property_index_work.set(before);
-            debug_assert!(used <= required);
-            self.heap.charge_property_validation_work(used)?;
-            return result;
+        match self.plan {
+            ReadPlan::Current => self.heap.host_property(property),
+            ReadPlan::Proposed(_) => self.read_proposed(property),
+            ReadPlan::Prepared(_) => {
+                let required = self.heap.property_batch.len() as u64 + 1;
+                self.read_index(required, || {
+                    self.heap.batch_position(property).map_or_else(
+                        || self.heap.host_property(property),
+                        |index| Ok(self.heap.property_batch[index].value),
+                    )
+                })
+            }
+            ReadPlan::Cursor(_, cursor) => {
+                let required = self.heap.cursor_property_read_work(cursor)?;
+                self.read_index(required, || {
+                    self.heap.cursor_property_read(cursor, property)
+                })
+            }
         }
-        let Some(writes) = self.writes else {
-            return self.heap.host_property(property);
-        };
+    }
+
+    fn read_proposed(&self, property: PropertyId) -> Result<Value, HeapError> {
         let (source, writable) = self.source(property)?;
         let mut result = None;
-        for index in 0..writes.len() {
-            let (target, value) = self.input(index)?;
+        for input in self.inputs() {
+            let (target, value) = input?;
             if !self.heap.is_property_ref(value) && self.source(target)?.0.same(source) {
                 if result.is_some_and(|previous: Value| !previous.same_bits(value)) {
                     return Err(HeapError::PropertyConflict);
@@ -240,6 +255,23 @@ impl<'a> PropertyRead<'a> {
             return Ok(value);
         }
         self.mapped_value(property, source, value)
+    }
+
+    // The validator owns this lookup, including a failed read. Restore the
+    // enclosing operation's counter before settling the exact cost.
+    fn read_index(
+        &self,
+        required: u64,
+        lookup: impl FnOnce() -> Result<Value, HeapError>,
+    ) -> Result<Value, HeapError> {
+        self.heap.property_validation_admission(required)?;
+        let before = self.heap.property_index_work.get();
+        let result = lookup();
+        let used = self.heap.property_index_work.get() - before;
+        self.heap.property_index_work.set(before);
+        debug_assert!(used <= required);
+        self.heap.charge_property_validation_work(used)?;
+        result
     }
 
     // Resolve a new connection against the entire proposal. Apply the innermost
@@ -302,16 +334,6 @@ pub(in crate::heap) struct PreparedProperty {
     rebound: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::heap) struct PreparedBinding {
-    pub(super) target: PropertyId,
-    pub(super) source: PropertyId,
-    pub(super) input: usize,
-    list: Value,
-    weak: Value,
-    position: u32,
-}
-
 impl Heap {
     /// Work observed for the latest synchronous bounded property operation.
     /// Read immediately after it returns; resumable state belongs to each plan.
@@ -322,18 +344,10 @@ impl Heap {
     pub fn begin_property_configuration_work(&self) {
         self.property_work_used.set(0);
     }
-    fn batch_key(property: PropertyId) -> (u64, u32) {
-        let (_, key) = property
-            .host
-            .object_parts()
-            .expect("validated property host");
-        (key, property.field)
-    }
     fn batch_position(&self, property: PropertyId) -> Option<usize> {
-        self.property_index_work
-            .set(self.property_index_work.get() + 1);
+        self.charge_property_index(1);
         self.property_batch_index
-            .get(&Self::batch_key(property))
+            .get(&property.index_key())
             .copied()
     }
     fn reserve_batch_index(&mut self) -> Result<(), HeapError> {
@@ -360,8 +374,7 @@ impl Heap {
         let additional = (allocated - old) as u64;
         self.usage.charge(additional);
         self.reserved += additional;
-        self.property_index_work
-            .set(self.property_index_work.get() + buckets as u64);
+        self.charge_property_index(buckets as u64);
         Ok(())
     }
     fn batch_push(
@@ -403,69 +416,13 @@ impl Heap {
             rebound,
         });
         self.property_batch_index
-            .insert(Self::batch_key(property), self.property_batch.len() - 1);
-        self.property_index_work
-            .set(self.property_index_work.get() + 1);
+            .insert(property.index_key(), self.property_batch.len() - 1);
+        self.charge_property_index(1);
         Ok(())
     }
     fn clear_property_batch(&mut self) {
         self.property_batch_index.clear();
         self.property_batch.clear();
-    }
-    fn reserve_binding_plan(&mut self) -> Result<(), HeapError> {
-        if self.property_bindings.len() == self.property_bindings.capacity() {
-            let old = self.property_bindings.capacity();
-            let new = (old * 2).max(4);
-            self.ensure_bytes(((new - old) * std::mem::size_of::<PreparedBinding>()) as u64)?;
-            self.property_bindings
-                .try_reserve_exact(new - old)
-                .map_err(|_| HeapError::AllocationFailure)?;
-            let bytes = ((self.property_bindings.capacity() - old)
-                * std::mem::size_of::<PreparedBinding>()) as u64;
-            self.usage.charge(bytes);
-            self.reserved += bytes;
-        }
-        Ok(())
-    }
-    pub(super) fn discard_binding_plan(&mut self) -> Result<(), HeapError> {
-        while let Some(prepared) = self.property_bindings.pop() {
-            debug_assert!(
-                self.sequence_get(prepared.list, prepared.position)?
-                    .same_bits(prepared.weak)
-            );
-            self.remove_subscriber(prepared.list, prepared.position)?;
-            self.property_traversal_work
-                .set(self.property_traversal_work.get() + 16);
-        }
-        Ok(())
-    }
-    pub(super) fn prepare_batch_binding(
-        &mut self,
-        target: PropertyId,
-        reference: Value,
-        input: usize,
-    ) -> Result<(), HeapError> {
-        let (source, _) = self.property_ref(reference)?;
-        self.reserve_binding_plan()?;
-        self.ensure_property_metadata(target)?;
-        let source_meta = self.ensure_property_metadata(source)?;
-        let mut list = self.sequence_get(source_meta, Slot::Subscribers as u32)?;
-        if list.same_bits(Value::NULL) {
-            list = self.alloc_array(&[])?;
-            self.set_field(source_meta, Slot::Subscribers as u32, list)?;
-        }
-        let weak = self.alloc_weakref(target.host)?;
-        let position = self.sequence_len(list)?;
-        self.packed_pair_push(list, weak, self.subscriber_field(target.field, reference)?)?;
-        self.property_bindings.push(PreparedBinding {
-            target,
-            source,
-            input,
-            list,
-            weak,
-            position,
-        });
-        Ok(())
     }
     /// Jointly validate and publish a configuration through the shared property
     /// graph. Inputs stay borrowed; plans retain their charged capacity for reuse.
@@ -512,12 +469,9 @@ impl Heap {
         writes: &dyn PropertyWrites,
         script: bool,
         work_budget: u64,
-    ) -> Result<super::cursor::PropertyBatchProgress, HeapError> {
+    ) -> Result<PropertyBatchProgress, HeapError> {
         self.property_work_used.set(0);
         let traversal = self.property_traversal_work.get();
-        use super::cursor::{PropertyBatch, PropertyBatchProgress};
-        const MAX_WRITES: usize = 8;
-        const MAX_PROPERTIES: usize = 32;
         if writes.len() > MAX_WRITES || work_budget < 2048 {
             return Ok(PropertyBatchProgress::Preparing {
                 work: 0,
@@ -527,106 +481,8 @@ impl Heap {
         self.clear_property_batch();
         self.property_bindings.clear();
         self.property_index_work.set(0);
-        let work = std::cell::Cell::new(0u64);
-        let limit = work_budget.saturating_sub(1024).min(2048);
-        let proposal = (|| -> Result<bool, HeapError> {
-            for index in 0..writes.len() {
-                work.set(work.get() + 4);
-                let (target, input) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
-                let (source, writable) =
-                    PropertyRead::limited(self, writes, &work, limit).source(target)?;
-                if self.object(self.key(source.host)?)?.derived {
-                    return Ok(false);
-                }
-                let rebound = self.is_property_ref(input);
-                if rebound {
-                    if !self.property_access(target)? {
-                        return Err(HeapError::ReadOnly);
-                    }
-                    let old = self.property_binding(target)?;
-                    if !old.same_bits(Value::NULL)
-                        && self
-                            .object(self.key(self.property_ref(old)?.0.host)?)?
-                            .derived
-                    {
-                        return Ok(false);
-                    }
-                } else if !writable {
-                    return Err(HeapError::ReadOnly);
-                }
-                let value = PropertyRead::limited(self, writes, &work, limit).read(target)?;
-                if self.object(self.key(source.host)?)?.model && self.model_candidate(value)? {
-                    return Ok(false);
-                }
-                if !rebound {
-                    self.batch_push(source, value, Proposal::Input { rebound: false })?;
-                }
-                self.batch_push(target, value, Proposal::Input { rebound })?;
-            }
-            let mut cursor = 0;
-            while cursor < self.property_batch.len() {
-                let source = self.property_batch[cursor];
-                cursor += 1;
-                work.set(work.get() + 16);
-                let list = self.subscribers(source.property)?;
-                let mut index = 0;
-                while !list.same_bits(Value::NULL) && index < self.sequence_len(list)? {
-                    if work.get() + self.property_index_work.get() + 64 > limit {
-                        return Ok(false);
-                    }
-                    work.set(work.get() + 16);
-                    let weak = self.sequence_get(list, index)?;
-                    let field = self
-                        .sequence_get(list, index + 1)?
-                        .as_int()
-                        .ok_or(HeapError::TypeMismatch)?;
-                    if let Some(host) = self.subscriber_target(weak)?
-                        && self.property_fields(host).is_ok()
-                    {
-                        self.batch_push(
-                            PropertyId {
-                                host,
-                                field: field as u32,
-                            },
-                            source.value,
-                            Proposal::Subscriber { field },
-                        )?;
-                    }
-                    if self.property_batch.len() > MAX_PROPERTIES {
-                        return Ok(false);
-                    }
-                    index += 2;
-                }
-            }
-            for &prepared in &self.property_batch {
-                if self.object(self.key(prepared.property.host)?)?.model
-                    && self.model_candidate(prepared.value)?
-                {
-                    return Ok(false);
-                }
-                let metadata = self.property_metadata(prepared.property)?;
-                let requires_write = !metadata.same_bits(Value::NULL)
-                    && self
-                        .sequence_get(metadata, Slot::RequiresWrite as u32)?
-                        .as_bool()
-                        == Some(true);
-                let worst = if requires_write {
-                    limit + MAX_PROPERTIES as u64 * (MAX_WRITES as u64 + 4) + 256
-                } else {
-                    256
-                };
-                if work.get() + self.property_index_work.get() + worst > work_budget {
-                    return Ok(false);
-                }
-                work.set(work.get() + 16);
-                let (result, validation_work) = self.property_validation_budget(256, || {
-                    self.validate_prepared_property(writes, prepared, Some(&work))
-                });
-                work.set(work.get() + validation_work);
-                result?;
-            }
-            Ok(true)
-        })();
+        let work = Cell::new(0u64);
+        let proposal = self.try_prepare_small_batch(writes, &work, work_budget);
         let used = work.get() + self.property_index_work.get();
         self.property_work_used.set(used);
         let ready = match proposal {
@@ -637,13 +493,145 @@ impl Heap {
                 return Err(error);
             }
         };
-        if !ready {
+        if !ready
+            || work_budget.saturating_sub(used) < self.batch_publication_work(writes, script)?
+        {
             self.clear_property_batch();
             return Ok(PropertyBatchProgress::Preparing {
                 work: used,
                 required_work: PropertyBatch::INITIAL_WORK,
             });
         }
+        if let Err(error) = self.prepare_batch_publication(writes, script, Disconnects::Prepared) {
+            self.discard_binding_plan()?;
+            self.clear_property_batch();
+            self.property_work_used.set(
+                self.property_work_used.get() + self.property_traversal_work.get() - traversal,
+            );
+            return Err(error);
+        }
+        self.commit_prepared_batch(writes, script)?;
+        self.property_work_used
+            .set(self.property_work_used.get() + self.property_traversal_work.get() - traversal);
+        Ok(PropertyBatchProgress::Committed {
+            work: self.property_work_used.get(),
+        })
+    }
+    fn try_prepare_small_batch(
+        &mut self,
+        writes: &dyn PropertyWrites,
+        work: &Cell<u64>,
+        work_budget: u64,
+    ) -> Result<bool, HeapError> {
+        let limit = work_budget.saturating_sub(1024).min(2048);
+        for index in 0..writes.len() {
+            work.set(work.get() + 4);
+            let (target, input) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
+            let view = PropertyRead::limited(self, writes, work, limit);
+            let (source, writable) = view.source(target)?;
+            if self.object(self.key(source.host)?)?.derived {
+                return Ok(false);
+            }
+            let rebound = self.is_property_ref(input);
+            if rebound {
+                if !self.property_access(target)? {
+                    return Err(HeapError::ReadOnly);
+                }
+                let old = self.property_binding(target)?;
+                if !old.same_bits(Value::NULL)
+                    && self
+                        .object(self.key(self.property_ref(old)?.0.host)?)?
+                        .derived
+                {
+                    return Ok(false);
+                }
+            } else if !writable {
+                return Err(HeapError::ReadOnly);
+            }
+            let value = view.read(target)?;
+            if self.object(self.key(source.host)?)?.model && self.model_candidate(value)? {
+                return Ok(false);
+            }
+            self.stage_batch_input(target, source, value, rebound)?;
+        }
+        self.propagate_batch(Some((work, limit)))?;
+        for &prepared in &self.property_batch {
+            if self.object(self.key(prepared.property.host)?)?.model
+                && self.model_candidate(prepared.value)?
+            {
+                return Ok(false);
+            }
+            let requires_write = self.property_requires_write(prepared.property)?;
+            let worst = if requires_write {
+                limit + MAX_PROPERTIES as u64 * (MAX_WRITES as u64 + 4) + 256
+            } else {
+                256
+            };
+            if work.get() + self.property_index_work.get() + worst > work_budget {
+                return Ok(false);
+            }
+            work.set(work.get() + 16);
+            let (result, validation_work) = self.property_validation_budget(256, || {
+                self.validate_prepared_property(writes, prepared, Some(work))
+            });
+            work.set(work.get() + validation_work);
+            result?;
+        }
+        Ok(true)
+    }
+
+    fn stage_batch_input(
+        &mut self,
+        target: PropertyId,
+        source: PropertyId,
+        value: Value,
+        rebound: bool,
+    ) -> Result<(), HeapError> {
+        // Rebinding only seeds the target. A scalar also writes its final source.
+        if !rebound {
+            self.batch_push(source, value, Proposal::Input { rebound: false })?;
+        }
+        self.batch_push(target, value, Proposal::Input { rebound })
+    }
+
+    // Both synchronous paths walk the same growing queue in insertion order.
+    // A bounded attempt defers before inspecting a pair it cannot afford.
+    fn propagate_batch(&mut self, budget: Option<(&Cell<u64>, u64)>) -> Result<(), HeapError> {
+        let mut cursor = 0;
+        while cursor < self.property_batch.len() {
+            let source = self.property_batch[cursor];
+            cursor += 1;
+            if let Some((work, _)) = budget {
+                work.set(work.get() + 16);
+            }
+            let list = self.subscribers(source.property)?;
+            if list.same_bits(Value::NULL) {
+                continue;
+            }
+            // Staging candidates changes only the private batch and its index.
+            for index in (0..self.sequence_len(list)?).step_by(2) {
+                if let Some((work, limit)) = budget {
+                    check_limit(work.get() + self.property_index_work.get() + 64, limit)?;
+                    work.set(work.get() + 16);
+                }
+                if let Some((target, proposal)) =
+                    self.visit_subscriber(list, index, SubscriberVisit::Peek)?
+                {
+                    self.batch_push(target, source.value, proposal)?;
+                }
+                if budget.is_some() {
+                    check_limit(self.property_batch.len() as u64, MAX_PROPERTIES as u64)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn batch_publication_work(
+        &self,
+        writes: &dyn PropertyWrites,
+        script: bool,
+    ) -> Result<u64, HeapError> {
         let mut publication = 32 + (writes.len() as u64) * 16;
         for prepared in &self.property_batch {
             let reactive = self
@@ -673,49 +661,18 @@ impl Heap {
                 }
             }
         }
-        if work_budget.saturating_sub(used) < publication {
-            self.clear_property_batch();
-            return Ok(PropertyBatchProgress::Preparing {
-                work: used,
-                required_work: PropertyBatch::INITIAL_WORK,
-            });
-        }
-        if let Err(error) = self.prepare_prepared_batch(writes, script, true) {
-            self.discard_binding_plan()?;
-            self.clear_property_batch();
-            self.property_work_used.set(
-                self.property_work_used.get() + self.property_traversal_work.get() - traversal,
-            );
-            return Err(error);
-        }
-        self.commit_prepared_batch(writes, script)?;
-        self.property_work_used
-            .set(self.property_work_used.get() + self.property_traversal_work.get() - traversal);
-        Ok(PropertyBatchProgress::Committed {
-            work: self.property_work_used.get(),
-        })
+        Ok(publication)
     }
+
     fn commit_prepared_batch(
         &mut self,
         writes: &dyn PropertyWrites,
         script: bool,
     ) -> Result<(), HeapError> {
-        self.property_work_used
-            .set(self.property_work_used.get() + 16);
-        for index in 0..self.property_bindings.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 32);
-            let prepared = self.property_bindings[index];
-            let reference = writes.get(prepared.input).ok_or(HeapError::OutOfBounds)?.1;
-            self.detach_property(prepared.target)?;
-            self.binding_changed()?;
-            let metadata = self.property_metadata(prepared.target)?;
-            self.set_field(metadata, Slot::Binding as u32, reference)?;
-            self.reconnect_derived(prepared.source.host)?;
-        }
+        self.charge_property_work(16);
+        self.commit_batch_bindings(writes)?;
         for index in 0..self.property_batch.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
+            self.charge_property_work(16);
             let prepared = self.property_batch[index];
             self.commit_property_value(prepared.property, prepared.value, script)?;
         }
@@ -734,7 +691,7 @@ impl Heap {
             let rebound = self.is_property_ref(value);
             self.property_fields(target.host)?;
             let (source, writable) = PropertyRead::proposed(self, writes).source(target)?;
-            if self.is_property_ref(value) {
+            if rebound {
                 if !self.property_access(target)? {
                     return Err(HeapError::ReadOnly);
                 }
@@ -746,40 +703,11 @@ impl Heap {
                 PropertyRead::proposed(self, writes).check_publication_path(target, source)?;
             }
             let value = PropertyRead::proposed(self, writes).read(target)?;
-            if !rebound {
-                self.batch_push(source, value, Proposal::Input { rebound: false })?;
-            }
-            self.batch_push(target, value, Proposal::Input { rebound })?;
+            self.stage_batch_input(target, source, value, rebound)?;
         }
-        let mut cursor = 0;
-        while cursor < self.property_batch.len() {
-            let source = self.property_batch[cursor];
-            cursor += 1;
-            let list = self.subscribers(source.property)?;
-            let mut index = 0;
-            while !list.same_bits(Value::NULL) && index < self.sequence_len(list)? {
-                let weak = self.sequence_get(list, index)?;
-                let field = self
-                    .sequence_get(list, index + 1)?
-                    .as_int()
-                    .ok_or(HeapError::TypeMismatch)?;
-                if let Some(host) = self.subscriber_target(weak)?
-                    && self.property_fields(host).is_ok()
-                {
-                    self.batch_push(
-                        PropertyId {
-                            host,
-                            field: field as u32,
-                        },
-                        source.value,
-                        Proposal::Subscriber { field },
-                    )?;
-                }
-                index += 2;
-            }
-        }
+        self.propagate_batch(None)?;
         self.validate_prepared_batch(writes)?;
-        self.prepare_prepared_batch(writes, script, false)
+        self.prepare_batch_publication(writes, script, Disconnects::Check)
     }
     fn validate_prepared_batch(&self, writes: &dyn PropertyWrites) -> Result<(), HeapError> {
         for &prepared in &self.property_batch {
@@ -791,46 +719,21 @@ impl Heap {
         &self,
         writes: &dyn PropertyWrites,
         prepared: PreparedProperty,
-        work: Option<&std::cell::Cell<u64>>,
+        work: Option<&Cell<u64>>,
     ) -> Result<(), HeapError> {
         let property = prepared.property;
         let mut view = PropertyRead::prepared(self, writes);
         view.work = work.map(|work| (work, u64::MAX));
         let value = prepared.value;
-        self.validate_property_proposal(&view, property, value)?;
-        let metadata = self.property_metadata(property)?;
-        if !metadata.same_bits(Value::NULL)
-            && self
-                .sequence_get(metadata, Slot::RequiresWrite as u32)?
-                .as_bool()
-                == Some(true)
-            && !view.source(property)?.1
-        {
+        view.validate(property, value)?;
+        if self.property_requires_write(property)? && !view.source(property)?.1 {
             return Err(HeapError::ReadOnly);
         }
         Ok(())
     }
-    pub(super) fn validate_property_proposal(
-        &self,
-        view: &PropertyRead<'_>,
-        property: PropertyId,
-        value: Value,
-    ) -> Result<(), HeapError> {
-        if self.is_model_cell(property.host)? {
-            self.validate_host_property(property.host, property.field, value)
-        } else if let Some(validate) = self.object(self.key(property.host)?)?.host_validator {
-            validate.validate(view, property.host, property.field, value)
-        } else {
-            Ok(())
-        }
-    }
     fn property_validation_admission(&self, amount: u64) -> Result<u64, HeapError> {
         let requested = self.property_validation_work.get().saturating_add(amount);
-        let limit = self.property_validation_limit.get();
-        if requested > limit {
-            return Err(HeapError::OperationLimit { requested, limit });
-        }
-        Ok(requested)
+        check_limit(requested, self.property_validation_limit.get())
     }
     /// Charge content inspected by a variable-sized native property validator.
     /// Ordinary property assignment retains its existing unlimited synchronous
@@ -890,46 +793,19 @@ impl Heap {
         let fields = self.host_write_count(property.host)?;
         Ok(u64::from(fields.saturating_sub(self.sequence_len(versions)?)) * 4)
     }
-    fn prepare_prepared_batch(
+    fn prepare_batch_publication(
         &mut self,
         writes: &dyn PropertyWrites,
         script: bool,
-        graphs_prepared: bool,
+        disconnects: Disconnects,
     ) -> Result<(), HeapError> {
         for index in 0..self.property_batch.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
+            self.charge_property_work(16);
             let prepared = self.property_batch[index];
             let property = prepared.property;
             let value = prepared.value;
             self.prepare_property_publication(property, value, script)?;
         }
-        let mut count = 0u64;
-        for index in 0..writes.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 4);
-            let (target, value) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
-            if self.is_property_ref(value) {
-                let previous = self.property_binding(target)?;
-                count += 1 + u64::from(!previous.same_bits(Value::NULL));
-                if !graphs_prepared && !previous.same_bits(Value::NULL) {
-                    self.prepare_derived_disconnect(self.property_ref(previous)?.0.host)?;
-                }
-            }
-        }
-        self.binding_revision
-            .checked_add(count)
-            .ok_or(HeapError::IdentityExhausted)?;
-        for index in 0..writes.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 4);
-            let (target, value) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
-            if self.is_property_ref(value) {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 32);
-                self.prepare_batch_binding(target, value, index)?;
-            }
-        }
-        Ok(())
+        self.prepare_batch_bindings(writes, disconnects)
     }
 }

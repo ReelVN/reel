@@ -59,55 +59,50 @@ pub(super) enum ParticleField {
 pub(super) const PREFIX: &[&str] = <ParticleField as aside_host::PropertySchema>::NAMES;
 
 pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
-    use aside_vm::bytecode::{BuiltinType, Const};
-    let number = |value: f64| Some(Const::FloatBits(value.to_bits()));
-    [
-        ("node", None),
-        ("burst", Some(Const::Int(1))),
-        ("rate", number(0.)),
-        ("duration", Some(Const::Null)),
-        ("lifetime", number(5.)),
-        ("lifetime_spread", number(0.)),
-        ("velocity_x", number(0.)),
-        ("velocity_y", number(80.)),
-        ("spread_x", number(20.)),
-        ("spread_y", number(20.)),
-        ("acceleration_x", number(0.)),
-        ("acceleration_y", number(0.)),
-        ("size", number(12.)),
-        ("size_spread", number(4.)),
-        ("size_end", Some(Const::Null)),
-        ("opacity_start", number(1.)),
-        ("opacity_end", number(0.)),
-        ("spin", number(0.)),
-        ("spin_spread", number(30.)),
-        ("x", number(0.)),
-        ("y", number(0.)),
-        ("owner", Some(Const::Null)),
-        ("size_curve", Some(Const::Null)),
-        ("angle", number(0.)),
-        ("angle_spread", number(0.)),
-        ("radial_speed", number(0.)),
-        ("radial_spread", number(0.)),
-        ("direction", number(0.)),
-        ("direction_spread", number(180.)),
-        ("damping", number(0.)),
-        ("prewarm", number(0.)),
-        ("opacity_curve", Some(Const::Null)),
+    use super::registry::{nullable, optional, required};
+    use aside_vm::bytecode::Const;
+    let number = |name: &str, value: f64| optional(name, Const::FloatBits(value.to_bits()));
+    vec![
+        required("node"),
+        optional("burst", Const::Int(1)),
+        number("rate", 0.),
+        nullable("duration"),
+        number("lifetime", 5.),
+        number("lifetime_spread", 0.),
+        number("velocity_x", 0.),
+        number("velocity_y", 80.),
+        number("spread_x", 20.),
+        number("spread_y", 20.),
+        number("acceleration_x", 0.),
+        number("acceleration_y", 0.),
+        number("size", 12.),
+        number("size_spread", 4.),
+        nullable("size_end"),
+        number("opacity_start", 1.),
+        number("opacity_end", 0.),
+        number("spin", 0.),
+        number("spin_spread", 30.),
+        number("x", 0.),
+        number("y", 0.),
+        nullable("owner"),
+        nullable("size_curve"),
+        number("angle", 0.),
+        number("angle_spread", 0.),
+        number("radial_speed", 0.),
+        number("radial_spread", 0.),
+        number("direction", 0.),
+        number("direction_spread", 180.),
+        number("damping", 0.),
+        number("prewarm", 0.),
+        nullable("opacity_curve"),
     ]
-    .into_iter()
-    .map(|(name, default)| aside_host::NativeParameter {
-        name: name.into(),
-        ty: BuiltinType::Any,
-        default,
-    })
-    .collect()
 }
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{named, nullable, number};
-    let parameters = emission_parameters();
-    let hints = parameters
+    let contract = super::source::contract("reel::emit").expect("emit is registered");
+    let hints = contract
+        .parameters
         .iter()
         .map(|parameter| {
             (

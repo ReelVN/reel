@@ -248,11 +248,7 @@ fn tween_from_unmatched_key_reports_the_authors_call() {
         let id = loop {
             match next(&mut vm, &mut session) {
                 RunOutcome::HostCall(ticket) => {
-                    if let Err(error) =
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                    {
-                        vm.reject_native(&session, ticket, error).unwrap();
-                    }
+                    dispatch_or_reject(&mut vm, &mut session, ticket, NativeBudget::Exact(32));
                 }
                 RunOutcome::Fault(id) => break id,
                 outcome => panic!("expected invalid from fault, got {outcome:?}"),

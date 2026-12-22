@@ -6,6 +6,9 @@ use crate::{BYTE_CHUNK_LEN, FrameSlots, RootRangeToken, VALUE_CHUNK_LEN};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[cfg(test)]
+pub(super) mod test_support;
+
 #[derive(Serialize, Deserialize)]
 struct ObjectMeta {
     kind: ObjectKind,

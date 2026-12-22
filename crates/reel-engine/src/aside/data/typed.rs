@@ -17,9 +17,21 @@ pub struct LogicalReference {
     /// Portable adapter-owned data; graph references remain named field edges.
     pub payload: Vec<u8>,
 }
-/// Adapters translate native values to logical identities and allocate current handles.
-/// Returned values remain rooted by the graph before its next work boundary.
-pub trait LogicalReferences {
+
+impl LogicalReference {
+    /// Version 1 stores these resources entirely as named edges in the graph.
+    pub(in crate::aside) fn v1(kind: impl Into<String>, fields: u32) -> Self {
+        Self {
+            kind: kind.into(),
+            version: 1,
+            fields,
+            payload: Vec::new(),
+        }
+    }
+}
+
+/// Read native identities and their named edges from a frozen session.
+pub trait CaptureReferences {
     /// Translate a public property or a named model field without flattening its binding chain.
     fn property_name(
         &self,
@@ -28,49 +40,58 @@ pub trait LogicalReferences {
     ) -> Result<Option<std::borrow::Cow<'static, str>>, TypedDataError> {
         Ok(None)
     }
-    fn property_index(&self, _: &Heap, _: Value, _: &str) -> Result<u32, TypedDataError> {
-        Err(TypedDataError::Contract(
-            "native property adapter is missing",
-        ))
-    }
+    /// Return the portable identity of a recognized native value.
     fn capture(
         &self,
         heap: &Heap,
         value: Value,
     ) -> Option<Result<LogicalReference, TypedDataError>>;
-    /// Enumerate one named edge in the shared object graph.
+    /// Enumerate one named edge using the descriptor returned by `capture`.
     fn capture_field(
         &self,
         heap: &Heap,
         value: Value,
+        reference: &LogicalReference,
         index: u32,
     ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError>;
+}
+
+/// Rebuild logical references in the candidate session, without mounting them.
+pub trait RestoreReferences {
+    /// Resolve the saved name of a public native property on its new owner.
+    fn property_index(&self, _: &Heap, _: Value, _: &str) -> Result<u32, TypedDataError> {
+        Err(TypedDataError::Contract(
+            "native property adapter is missing",
+        ))
+    }
     /// Allocate a current native identity. The graph roots it before yielding.
     fn allocate(
-        &self,
+        &mut self,
         heap: &mut Heap,
         object: u32,
         reference: &LogicalReference,
     ) -> Result<Value, TypedDataError>;
-    /// Connect one resolved graph edge after ordinary data has been initialized.
+    /// Connect one resolved edge using the same descriptor passed to `allocate`.
     fn connect(
-        &self,
+        &mut self,
         heap: &mut Heap,
         value: Value,
+        reference: &LogicalReference,
         name: &str,
         field: Value,
     ) -> Result<(), TypedDataError>;
-    /// Complete one bounded native reconstruction unit. No resource is mounted here.
+    /// Finish one bounded unit for this descriptor. No resource is mounted here.
     fn finish(
-        &self,
+        &mut self,
         heap: &mut Heap,
         value: Value,
+        reference: &LogicalReference,
         cursor: &mut u32,
     ) -> Result<bool, TypedDataError>;
 }
 /// Reject native values when no logical-resource adapter was provided.
 pub struct NoReferences;
-impl LogicalReferences for NoReferences {
+impl CaptureReferences for NoReferences {
     fn capture(&self, _: &Heap, _: Value) -> Option<Result<LogicalReference, TypedDataError>> {
         None
     }
@@ -78,14 +99,18 @@ impl LogicalReferences for NoReferences {
         &self,
         _: &Heap,
         _: Value,
+        _: &LogicalReference,
         _: u32,
     ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
         Err(TypedDataError::Contract(
             "logical resource adapter is missing",
         ))
     }
+}
+
+impl RestoreReferences for NoReferences {
     fn allocate(
-        &self,
+        &mut self,
         _: &mut Heap,
         _: u32,
         _: &LogicalReference,
@@ -94,12 +119,25 @@ impl LogicalReferences for NoReferences {
             "logical resource adapter is missing",
         ))
     }
-    fn connect(&self, _: &mut Heap, _: Value, _: &str, _: Value) -> Result<(), TypedDataError> {
+    fn connect(
+        &mut self,
+        _: &mut Heap,
+        _: Value,
+        _: &LogicalReference,
+        _: &str,
+        _: Value,
+    ) -> Result<(), TypedDataError> {
         Err(TypedDataError::Contract(
             "logical resource adapter is missing",
         ))
     }
-    fn finish(&self, _: &mut Heap, _: Value, _: &mut u32) -> Result<bool, TypedDataError> {
+    fn finish(
+        &mut self,
+        _: &mut Heap,
+        _: Value,
+        _: &LogicalReference,
+        _: &mut u32,
+    ) -> Result<bool, TypedDataError> {
         Err(TypedDataError::Contract(
             "logical resource adapter is missing",
         ))
@@ -291,9 +329,9 @@ fn metadata_bytes(m: &Metadata) -> usize {
             .map(|r| r.kind.capacity() + r.payload.capacity())
             .sum::<usize>()
 }
-pub(super) struct Context<'a> {
+pub(super) struct CaptureContext<'a> {
     pub registry: &'a Registry,
-    pub references: &'a dyn LogicalReferences,
+    pub references: &'a dyn CaptureReferences,
 }
 #[derive(Default)]
 pub(super) struct CaptureState {
@@ -312,13 +350,13 @@ impl CaptureState {
         Ok(())
     }
 
-    pub(super) fn has_resource(&self, object: u32) -> bool {
-        self.metadata.references.contains_key(&object)
+    pub(super) fn resource(&self, object: u32) -> Option<&LogicalReference> {
+        self.metadata.references.get(&object)
     }
     pub(super) fn binding_source(
         &self,
         heap: &Heap,
-        context: &Context<'_>,
+        context: &CaptureContext<'_>,
         reference: Value,
     ) -> Result<(Value, super::bindings::Property), TypedDataError> {
         use super::bindings::{Address, Property};
@@ -374,7 +412,7 @@ impl CaptureState {
     pub(super) fn record(
         &mut self,
         heap: &Heap,
-        context: &Context<'_>,
+        context: &CaptureContext<'_>,
         source: &Source,
         kind: ObjectKind,
         reference: Option<LogicalReference>,
@@ -430,7 +468,7 @@ impl CaptureState {
     pub fn field(
         &mut self,
         heap: &Heap,
-        context: &Context<'_>,
+        context: &CaptureContext<'_>,
         value: Value,
         index: usize,
         charge: &mut HeapReservation,
@@ -481,16 +519,17 @@ impl TypedCapture {
             done: false,
         })
     }
+    /// Capture at most the granted work from the current graph and its native references.
     pub fn step(
         &mut self,
         heap: &Heap,
         registry: &Registry,
-        references: &dyn LogicalReferences,
+        references: &dyn CaptureReferences,
         work: u32,
         chunk: usize,
     ) -> Result<(bool, u32), TypedDataError> {
         let value = heap.root_value(self.root)?;
-        let context = Context {
+        let context = CaptureContext {
             registry,
             references,
         };
@@ -572,6 +611,12 @@ pub(super) fn reserve_slot<T>(
     charge.resize(before + actual as u64 - released as u64)?;
     Ok(())
 }
+pub(super) struct RestoreContext<'a> {
+    pub registry: &'a Registry,
+    pub references: &'a mut dyn RestoreReferences,
+    pub state: &'a mut RestoreState,
+}
+
 pub(super) struct RestoreState {
     document: Arc<TypedDocument>,
     mappings: Vec<ClassMapping>,
@@ -644,7 +689,7 @@ impl RestoreState {
         values: Value,
         id: u32,
         property: &super::bindings::Property,
-        context: &Context<'_>,
+        references: &dyn RestoreReferences,
     ) -> Result<(), TypedDataError> {
         use super::bindings::Address;
         let Object::Table(entries) = &self.document.data.objects[id as usize] else {
@@ -659,7 +704,7 @@ impl RestoreState {
         let address = match &property.address {
             Address::Native(name) | Address::MappedNative(name, ..) => aside_vm::PropertyId {
                 host: source,
-                field: context.references.property_index(heap, source, name)?,
+                field: references.property_index(heap, source, name)?,
             },
             Address::State(old) | Address::MappedState(old, ..) => {
                 let schema = *self
@@ -736,13 +781,12 @@ impl RestoreState {
         &self,
         heap: &mut Heap,
         id: u32,
-        context: &Context<'_>,
+        registry: &Registry,
+        references: &mut dyn RestoreReferences,
     ) -> Result<Option<Value>, TypedDataError> {
         if let Some(&schema) = self.document.metadata.instances.get(&id) {
             return Ok(Some(
-                context
-                    .registry
-                    .begin_instance(heap, self.mappings[schema as usize].class)?,
+                registry.begin_instance(heap, self.mappings[schema as usize].class)?,
             ));
         }
         if let Some(reference) = self.document.metadata.references.get(&id) {
@@ -761,7 +805,7 @@ impl RestoreState {
                 }
                 return Ok(Some(heap.alloc_property_ref_shell()?));
             }
-            return Ok(Some(context.references.allocate(heap, id, reference)?));
+            return Ok(Some(references.allocate(heap, id, reference)?));
         }
         Ok(None)
     }
@@ -771,7 +815,7 @@ impl RestoreState {
         values: Value,
         id: u32,
         entries: &[(Atom, Atom)],
-        context: &Context<'_>,
+        registry: &Registry,
     ) -> Result<Option<bool>, TypedDataError> {
         let Some(&schema) = self.document.metadata.instances.get(&id) else {
             if self.document.metadata.references.contains_key(&id) {
@@ -781,7 +825,6 @@ impl RestoreState {
         };
         let mapping = &self.mappings[schema as usize];
         let class = mapping.class;
-        let registry = context.registry;
         let count = registry.schema(class)?.fields.len() as u32;
         let instance = heap.sequence_get(values, id)?;
         if !self.connecting {
@@ -850,7 +893,8 @@ impl RestoreState {
         &mut self,
         heap: &mut Heap,
         values: Value,
-        context: &Context<'_>,
+        registry: &Registry,
+        references: &mut dyn RestoreReferences,
     ) -> Result<bool, TypedDataError> {
         self.connecting = true;
         let Some((&id, &schema)) = self
@@ -860,20 +904,20 @@ impl RestoreState {
             .range(self.next_instance..)
             .next()
         else {
-            return self.complete_resources(heap, values, context);
+            return self.complete_resources(heap, values, references);
         };
         if !self.filled {
             let document = self.document.clone();
             let Object::Table(entries) = &document.data.objects[id as usize] else {
                 unreachable!()
             };
-            if self.fill(heap, values, id, entries, context)? == Some(true) {
+            if self.fill(heap, values, id, entries, registry)? == Some(true) {
                 self.filled = true;
             }
             return Ok(false);
         }
         let class = self.mappings[schema as usize].class;
-        if context.registry.finish_instance(
+        if registry.finish_instance(
             heap,
             class,
             heap.sequence_get(values, id)?,
@@ -893,7 +937,7 @@ impl RestoreState {
         &mut self,
         heap: &mut Heap,
         values: Value,
-        context: &Context<'_>,
+        references: &mut dyn RestoreReferences,
     ) -> Result<bool, TypedDataError> {
         if let Some((&id, property)) = self
             .document
@@ -915,12 +959,12 @@ impl RestoreState {
                 }
                 self.resource_field = 0;
             } else {
-                self.connect_property(heap, values, id, property, context)?;
+                self.connect_property(heap, values, id, property, references)?;
             }
             self.next_property = id + 1;
             return Ok(false);
         }
-        let Some((&id, _)) = self
+        let Some((&id, reference)) = self
             .document
             .metadata
             .references
@@ -944,19 +988,20 @@ impl RestoreState {
         };
         let value = heap.sequence_get(values, id)?;
         if self.resources_connected {
-            if context
-                .references
-                .finish(heap, value, &mut self.resource_finish)?
-            {
+            if references.finish(heap, value, reference, &mut self.resource_finish)? {
                 self.next_resource = id + 1;
                 self.resource_finish = 0;
             }
         } else if let Some(&(key, field)) = entries.get(self.resource_field as usize) {
             let key = Restore::value(heap, values, key)?;
             let name = crate::aside::text::read_string(heap, key, 256)?;
-            context
-                .references
-                .connect(heap, value, &name, Restore::value(heap, values, field)?)?;
+            references.connect(
+                heap,
+                value,
+                reference,
+                &name,
+                Restore::value(heap, values, field)?,
+            )?;
             self.resource_field += 1;
         } else {
             self.next_resource = id + 1;
@@ -1022,7 +1067,7 @@ impl TypedRestore {
         &mut self,
         heap: &mut Heap,
         registry: &Registry,
-        references: &dyn LogicalReferences,
+        references: &mut dyn RestoreReferences,
         work: u32,
         chunk: usize,
     ) -> Result<bool, TypedDataError> {
@@ -1037,13 +1082,14 @@ impl TypedRestore {
         if !self.state.prepared {
             return Ok(false);
         }
-        let context = Context {
+        let context = RestoreContext {
+            state: &mut self.state,
             registry,
             references,
         };
-        let done =
-            self.inner
-                .step_inner(heap, remaining, chunk, Some((&mut self.state, &context)))?;
+        let done = self
+            .inner
+            .step_inner(heap, remaining, chunk, Some(context))?;
         self.done = done;
         Ok(done)
     }

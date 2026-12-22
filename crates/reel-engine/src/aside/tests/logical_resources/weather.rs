@@ -204,11 +204,9 @@ fn checkpoint(legacy: bool, encoded: bool) -> Vec<u8> {
 fn restore(bytes: &[u8], encoded: bool) -> (Session, SessionVm) {
     let (mut session, mut vm) = fresh(&fixture(2, false), 2, encoded);
     let mut load = CheckpointLoad::new(CheckpointRecord::decode(bytes).unwrap(), &vm).unwrap();
-    assert!(scene_driver::drive_checkpoint_load(
-        &mut load,
-        &mut vm,
-        &mut session
-    ));
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap()
+    );
     assert!(vm.stage().nodes().any(|node| matches!(&node.kind,
         NodeKind::Particles(value) if value.seed == 217 && value.batches.len() == 1)));
     assert!(matches!(

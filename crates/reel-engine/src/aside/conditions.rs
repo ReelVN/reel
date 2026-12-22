@@ -24,36 +24,36 @@ impl SessionVm {
     pub(super) fn dispatch_when(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         match ticket.input {
             NativeInput::Entry => {
-                let predicate = self.vm.host_arguments(ticket)?[0];
-                let (output, result) = if let Some(output) = self.vm.reactive_output(ticket)? {
-                    let result = self.vm.heap().derived_state(output)?;
-                    if !results::pending(self.vm.heap_mut(), result)? {
-                        self.vm.heap_mut().disconnect_derived(output)?;
-                        return self.respond_ready(ticket, result);
-                    }
-                    (output, result)
-                } else {
-                    if ticket.context.init || ticket.context.no_wait || ticket.context.derived {
-                        return Err(AdapterError::Vm(VmError::Effect));
-                    }
-                    let requested = self.vm.host_arguments(ticket)?[1];
-                    let owner = self.activity_owner(ticket.task, requested)?;
-                    let result =
-                        self.results
-                            .create_condition(&mut self.vm, self.root_owner, owner)?;
-                    let evaluator = self
-                        .natives
-                        .evaluate_when
-                        .ok_or(AdapterError::Input("condition evaluator missing"))?;
-                    let checked = self.vm.bind_native(predicate, evaluator)?;
-                    let output = self.vm.heap_mut().alloc_derived(checked)?;
-                    self.vm.heap_mut().set_derived_state(output, result)?;
-                    results::attach(self.vm.heap_mut(), result, output)?;
-                    (output, result)
-                };
-                let checked = self.vm.heap().derived_closure(output)?;
-                self.vm
-                    .call_reactive(ticket, output, checked, true, &[output, result])?;
+                let args = self.vm.host_arguments(ticket)?;
+                let predicate = args[0];
+                let (output, result, checked) =
+                    if let Some(output) = self.vm.reactive_output(ticket)? {
+                        let result = self.vm.heap().derived_state(output)?;
+                        if !results::pending(self.vm.heap_mut(), result)? {
+                            self.vm.heap_mut().disconnect_derived(output)?;
+                            return self.respond_ready(ticket, result);
+                        }
+                        (output, result, self.vm.heap().derived_closure(output)?)
+                    } else {
+                        if ticket.context.init || ticket.context.no_wait || ticket.context.derived {
+                            return Err(AdapterError::Vm(VmError::Effect));
+                        }
+                        let requested = args[1];
+                        let owner = self.activity_owner(ticket.task, requested)?;
+                        let result =
+                            self.results
+                                .create_condition(&mut self.vm, self.root_owner, owner)?;
+                        let evaluator = self
+                            .natives
+                            .evaluate_when
+                            .ok_or(AdapterError::Input("condition evaluator missing"))?;
+                        let checked = self.vm.bind_native(predicate, evaluator)?;
+                        let output = self.vm.heap_mut().alloc_derived(checked)?;
+                        self.vm.heap_mut().set_derived_state(output, result)?;
+                        results::attach(self.vm.heap_mut(), result, output)?;
+                        (output, result, checked)
+                    };
+                self.call_reactive(ticket, output, checked, true, &[output, result])
             }
             NativeInput::CallbackReturned => {
                 let saved = self.vm.host_continuation(ticket)?;
@@ -70,7 +70,7 @@ impl SessionVm {
                         false,
                     )?;
                 }
-                self.vm.respond(ticket, HostResponse::Ready(result))?;
+                self.respond_ready(ticket, result)
             }
             NativeInput::CallbackFault => {
                 let saved = self.vm.host_continuation(ticket)?;
@@ -83,31 +83,17 @@ impl SessionVm {
                     fault.as_value(),
                     true,
                 )?;
-                self.vm.respond(ticket, HostResponse::Ready(result))?;
+                self.respond_ready(ticket, result)
             }
-            _ => return Err(AdapterError::Input("when continuation")),
+            _ => Err(AdapterError::Input("when continuation")),
         }
-        self.issued = None;
-        Ok(())
     }
 
     pub(super) fn evaluate_condition(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         match ticket.input {
             NativeInput::Entry => {
                 let predicate = self.vm.host_arguments(ticket)?[0];
-                self.vm.respond(
-                    ticket,
-                    HostResponse::CallScript {
-                        closure: predicate,
-                        arguments: &[],
-                        continuation: aside_vm::executor::Continuation {
-                            version: 1,
-                            stage: 0,
-                            values: &[],
-                            faults: aside_vm::executor::FaultRetention::Preserve,
-                        },
-                    },
-                )?;
+                self.call_script(ticket, predicate, &[], 0, &[])
             }
             NativeInput::CallbackReturned => {
                 let value = self.vm.host_resume_value(ticket)?;
@@ -116,20 +102,13 @@ impl SessionVm {
                         .vm
                         .heap_mut()
                         .alloc_string("when predicate must return bool")?;
-                    self.vm
-                        .respond_language_error(ticket, FaultKind::Type, details)?;
+                    self.respond_language_error(ticket, FaultKind::Type, details)
                 } else {
-                    self.vm.respond(ticket, HostResponse::Ready(value))?;
+                    self.respond_ready(ticket, value)
                 }
             }
-            NativeInput::CallbackFault => {
-                let fault = self.vm.host_callback_fault(ticket)?.unwrap();
-                self.vm
-                    .respond(ticket, HostResponse::ForwardFault(fault.id))?;
-            }
-            _ => return Err(AdapterError::Input("condition evaluator continuation")),
+            NativeInput::CallbackFault => self.forward_host_fault(ticket),
+            _ => Err(AdapterError::Input("condition evaluator continuation")),
         }
-        self.issued = None;
-        Ok(())
     }
 }

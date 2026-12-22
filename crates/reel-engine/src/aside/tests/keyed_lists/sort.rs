@@ -75,21 +75,11 @@ fn at_sort(
     virtualized: bool,
     checkpoint: Checkpoint,
 ) -> HostTicket {
+    let budget = SessionBudget::Exact(instructions(32));
     for _ in 0..100000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 32,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                let p = vm.vm.program().package();
-                let list = p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list";
+                let list = native_symbol(vm, t) == "reel::list";
                 // Existing v1 stage IDs stay unchanged; only these new sort IDs
                 // stop at private setup, a string prefix or a partially merged buffer.
                 if list
@@ -225,12 +215,7 @@ fn list_sort_cancellation_and_source_version_reject_before_index_publication() {
                 vm.reject_native(&session, t, error).unwrap();
                 assert!(has_text(&vm, "kept"));
             }
-            stage_driver::revoke_and_drain(
-                &mut vm,
-                &mut session,
-                8,
-                stage_driver::one_instruction(),
-            );
+            stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
             collect(&mut vm);
             assert!(!vm.vm.heap().reactive_evaluating());
             assert!(vm.stage().nodes().next().is_none());

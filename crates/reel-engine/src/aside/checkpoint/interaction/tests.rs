@@ -1,14 +1,13 @@
 //! Real source and ASB loads preserve old reading contents in current views.
 use super::*;
+use crate::aside::tests::scene_driver::{self, advance};
 use crate::{
     Epoch, InputAction, InteractionView, SessionId,
     aside::{
-        RunOutcome, SessionBudget, SessionStep, SliceBudget, VmLimits,
+        RunOutcome, SessionBudget, VmLimits,
         checkpoint::{CheckpointLoad, CheckpointRecord},
-        source,
     },
 };
-use aside_vm::bytecode as bc;
 
 const HEADER: &str = r#"
 use std::resume::{state,root,flow,point};
@@ -31,18 +30,7 @@ fn program(body: &str, boot: &str) -> String {
 }
 
 fn loaded(code: &str, version: u64, encoded: bool) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "reading_resume", version, "main").unwrap();
-    if encoded {
-        story.program = bc::VerifiedProgram::decode(
-            &story
-                .program
-                .encode(Default::default())
-                .unwrap()
-                .into_bytes(),
-            Default::default(),
-        )
-        .unwrap();
-    }
+    let story = scene_driver::compile_checkpoint_story(code, "reading_resume", version, encoded);
     let initializer = story.initializer;
     let session = Session::new(SessionId(632), Epoch(version)).unwrap();
     let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
@@ -50,25 +38,9 @@ fn loaded(code: &str, version: u64, encoded: bool) -> (Session, SessionVm) {
     (session, vm)
 }
 
+#[track_caller]
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-            SessionStep::Vm(outcome) => return outcome,
-            other => panic!("unexpected reading step {other:?}"),
-        }
-    }
-    panic!("reading fixture exceeded its work budget")
+    scene_driver::next_vm_outcome(vm, session, SessionBudget::RetryMinimum, 100_000)
 }
 
 fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
@@ -129,35 +101,11 @@ fn restore(
 ) -> Result<(Session, SessionVm), CheckpointError> {
     let (mut session, mut vm) = loaded(code, 2, encoded);
     let mut load = CheckpointLoad::new(record, &vm)?;
-    for _ in 0..100_000 {
-        if load.step(
-            &mut vm,
-            &mut session,
-            "en",
-            NativeBudget::RetryMinimum(1),
-            1,
-            SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            },
-            || 0,
-        )? {
-            return Ok((session, vm));
-        }
-    }
-    panic!("reading load exceeded its work budget")
-}
-
-fn advance(session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-        if session.completion_pending() {
-            break;
-        }
-    }
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000)?,
+        "reading load exceeded its work budget"
+    );
+    Ok((session, vm))
 }
 
 fn dialogue(session: &Session) -> &crate::DialogueInteraction {

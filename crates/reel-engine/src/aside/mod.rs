@@ -68,11 +68,29 @@ pub use aside_vm::{FaultInfo, GcBudget, GcProgress};
 use aside_vm::{
     HeapError, RootKind, RootOwner, RootToken, SessionEpoch, Value,
     bytecode::{Context, Effects, FunctionId, VerifiedProgram},
-    executor::{Completion as VmCompletion, HostResponse, NativeInput, Vm, WaitId},
+    executor::{
+        Completion as VmCompletion, Continuation, FaultRetention, HostResponse, NativeInput, Vm,
+        WaitId,
+    },
 };
 
 mod error;
 pub use error::AdapterError;
+
+// Reel continuations keep the active fault chain across script calls and work slices.
+fn native_continuation(stage: u64, values: &[Value]) -> Continuation<'_> {
+    Continuation {
+        version: 1,
+        stage,
+        values,
+        faults: FaultRetention::Preserve,
+    }
+}
+
+// Vm::load has already validated and indexed every registered type in this heap.
+fn set_host_type(heap: &mut aside_vm::Heap, value: Value, name: &str) -> Result<(), HeapError> {
+    heap.set_host_type(value, heap.host_type(name)?)
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RetainedKey {
@@ -659,6 +677,75 @@ impl SessionVm {
 
     fn respond_ready(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
         self.respond(ticket, HostResponse::Ready(value))
+    }
+
+    fn respond_language_error(
+        &mut self,
+        ticket: HostTicket,
+        kind: FaultKind,
+        details: Value,
+    ) -> Result<(), AdapterError> {
+        self.vm.respond_language_error(ticket, kind, details)?;
+        self.issued = None;
+        Ok(())
+    }
+
+    fn call_script(
+        &mut self,
+        ticket: HostTicket,
+        closure: Value,
+        arguments: &[Value],
+        stage: u64,
+        values: &[Value],
+    ) -> Result<(), AdapterError> {
+        self.respond(
+            ticket,
+            HostResponse::CallScript {
+                closure,
+                arguments,
+                continuation: native_continuation(stage, values),
+            },
+        )
+    }
+
+    fn call_reactive(
+        &mut self,
+        ticket: HostTicket,
+        output: Value,
+        closure: Value,
+        pure: bool,
+        values: &[Value],
+    ) -> Result<(), AdapterError> {
+        self.vm
+            .call_reactive(ticket, output, closure, pure, values)?;
+        self.issued = None;
+        Ok(())
+    }
+
+    fn begin_reactive(
+        &mut self,
+        ticket: HostTicket,
+        output: Value,
+        pure: bool,
+        stage: u64,
+        values: &[Value],
+    ) -> Result<(), AdapterError> {
+        self.vm
+            .begin_reactive(ticket, output, pure, native_continuation(stage, values))?;
+        self.issued = None;
+        Ok(())
+    }
+
+    fn continue_at(
+        &mut self,
+        ticket: HostTicket,
+        stage: u64,
+        values: &[Value],
+    ) -> Result<(), AdapterError> {
+        self.respond(
+            ticket,
+            HostResponse::Continue(native_continuation(stage, values)),
+        )
     }
 
     fn forward_host_fault(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {

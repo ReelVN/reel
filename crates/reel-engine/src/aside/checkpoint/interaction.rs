@@ -248,7 +248,7 @@ impl SessionVm {
         };
         let return_value = if binding == ReadingWait::Speech {
             let receiver = self.vm.host_arguments(ticket)?[0];
-            if crate::aside::dialogue::speech_resource_header(self.vm.heap(), receiver).is_none()
+            if !crate::aside::dialogue::is_speech(self.vm.heap(), receiver)
                 || self
                     .vm
                     .heap()

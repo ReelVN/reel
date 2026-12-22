@@ -70,26 +70,19 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
         "Immutable common stage paint selected by the node's interaction state. Construct with appearance.", Vec::new()));
 }
 
-pub(in crate::aside) fn contracts() -> Vec<aside_host::NativeContract> {
-    use aside_vm::bytecode::{BuiltinType, Const, Effects};
-    vec![aside_host::NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        symbol: "reel::appearance".into(),
+pub(in crate::aside) fn contract() -> aside_host::NativeContract {
+    use crate::aside::registry::{ALLOCATE, native, nullable};
+
+    let parameters = VisualState::NAMES.iter().copied().map(nullable).collect();
+    aside_host::NativeContract {
         abi_version: 2,
-        parameters: VisualState::NAMES
-            .iter()
-            .map(|&name| aside_host::NativeParameter {
-                name: name.into(),
-                ty: BuiltinType::Any,
-                default: Some(Const::Null),
-            })
-            .collect(),
-        rest: None,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: Vec::new(),
-    }]
+        ..native(
+            "reel::appearance",
+            parameters,
+            aside_vm::bytecode::BuiltinType::Any,
+            ALLOCATE,
+        )
+    }
 }
 
 pub(in crate::aside) fn create(

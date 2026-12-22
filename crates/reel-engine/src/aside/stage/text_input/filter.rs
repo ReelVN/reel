@@ -198,7 +198,7 @@ impl SessionVm {
         let (_, inserted) = replacement(previous, value, edit)?;
         let current = self.vm.heap().host_property(value_property(target))?;
         let proposal = alloc_proposal(self.vm.heap_mut(), current, value, inserted, edit)?;
-        self.stage.types.mark(self.vm.heap_mut(), proposal, TYPE)?;
+        set_host_type(self.vm.heap_mut(), proposal, TYPE)?;
         let function = self
             .natives
             .text_filter

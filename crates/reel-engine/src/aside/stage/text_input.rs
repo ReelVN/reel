@@ -324,7 +324,7 @@ impl StageBinding {
             .scene
             .node(node)
             .is_some_and(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            && self.mounted_in_scope(heap, node, self.modal_scope(heap)?)?)
+            && self.permits_input(heap, node)?)
     }
     pub(in crate::aside) fn text_action(
         &self,
@@ -333,12 +333,7 @@ impl StageBinding {
         value: &str,
         requested: u64,
     ) -> Result<bool, AdapterError> {
-        if !self
-            .scene
-            .node(node)
-            .is_some_and(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            || !self.mounted_in_scope(heap, node, self.modal_scope(heap)?)?
-        {
+        if !self.text_target_current(heap, node)? {
             return Ok(false);
         }
         let target = self.value(heap, node)?;
@@ -357,12 +352,7 @@ impl StageBinding {
         heap: &mut Heap,
         input: &NodeText,
     ) -> Result<Option<(Value, Value, Value)>, AdapterError> {
-        if !self
-            .scene
-            .node(input.node)
-            .is_some_and(|node| matches!(node.kind, NodeKind::TextInput { .. }))
-            || !self.mounted_in_scope(heap, input.node, self.modal_scope(heap)?)?
-        {
+        if !self.text_target_current(heap, input.node)? {
             return Ok(None);
         }
         let target = self.value(heap, input.node)?;

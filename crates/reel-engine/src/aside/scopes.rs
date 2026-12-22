@@ -553,7 +553,7 @@ impl SessionVm {
                 ],
                 Some(&results::READONLY),
             )?;
-            self.stage.types.mark(heap, object, "reel::types::Scope")?;
+            set_host_type(heap, object, "reel::types::Scope")?;
             let root = self
                 .vm
                 .heap_mut()

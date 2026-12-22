@@ -428,10 +428,7 @@ fn particles_stop_during_a_partial_clock_pass_keeps_the_pending_prefix_exact() {
                 .unwrap()
             {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let package = vm.vm.program().package();
-                    if package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                        == "reel::activity::stop"
-                    {
+                    if native_symbol(&vm, ticket) == "reel::activity::stop" {
                         break ticket;
                     }
                     vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
@@ -703,10 +700,7 @@ fn particle_keeps_paint_order_after_emit_during_a_clock_slice() {
                 .unwrap()
             {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let package = vm.vm.program().package();
-                    if package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                        == "reel::emit"
-                    {
+                    if native_symbol(&vm, ticket) == "reel::emit" {
                         emissions += 1;
                         if emissions == 3 {
                             break ticket;

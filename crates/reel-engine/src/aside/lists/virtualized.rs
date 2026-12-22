@@ -13,6 +13,7 @@ mod target;
 mod window;
 use index::*;
 pub(in crate::aside) use target::presentation_current;
+use window::WindowWork;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -53,16 +54,15 @@ const STATE_LEN: usize = S::SourceRevision as usize + 1;
 const HEIGHT: u32 = 4;
 const INDEX: u32 = 5;
 const EPOCH: u32 = 6;
-const SOURCE: u64 = 0;
-const KEY: u64 = 1;
-const INDEX_ROWS: u64 = 2;
+pub(super) const EMPTY_HEIGHT_NODE: [Value; 3] = [Value::int(0), Value::int(0), Value::float(0.)];
+pub(super) const INDEX_ROWS: u64 = 2;
 const INDEX_HEIGHTS: u64 = 3;
 const WINDOW: u64 = 4;
-const BUILT: u64 = 5;
+const WINDOW_BUILT: u64 = 5;
 const PREPARE_WINDOW: u64 = 6;
 const OVERSCAN: f64 = 0.25;
 const REFILL: f64 = OVERSCAN * 0.5;
-const SORT: u64 = 7;
+pub(super) const INDEX_SORT: u64 = 7;
 
 fn get(h: &Heap, s: Value, f: S) -> Result<Value, HeapError> {
     h.sequence_get(s, f as u32)
@@ -85,6 +85,21 @@ fn state(h: &Heap, host: Value) -> Result<Value, HeapError> {
 fn count(h: &Heap, s: Value) -> Result<u32, HeapError> {
     h.sequence_len(get(h, s, S::Order)?)
 }
+
+// Movement can change the request while the current window still covers it.
+// A source rebuild publishes the revision through its own observer.
+fn advance_window_request(heap: &mut Heap, state: Value) -> Result<Value, HeapError> {
+    let request = Value::int(int(heap, state, S::Request)? + 1);
+    put(heap, state, S::Request, request)?;
+    Ok(request)
+}
+
+fn request_window(heap: &mut Heap, state: Value) -> Result<(), AdapterError> {
+    let request = advance_window_request(heap, state)?;
+    let demand = get(heap, state, S::Demand)?;
+    observable::publish(heap, demand, 0, request)
+}
+
 pub(in crate::aside) fn project(h: &Heap, host: Value) -> Result<VirtualListView, AdapterError> {
     let s = state(h, host)?;
     let projection = get(h, s, S::Projection)?;
@@ -176,118 +191,45 @@ fn commit_projection(h: &mut Heap, s: Value, new_window: bool) -> Result<(), Ada
     Ok(())
 }
 
+pub(super) fn new_entry(
+    heap: &mut Heap,
+    key: Value,
+    item: Value,
+    index: u32,
+) -> Result<Value, HeapError> {
+    heap.alloc_array(&[
+        key,
+        item,
+        Value::NULL,
+        Value::NULL,
+        Value::float(0.),
+        Value::int(i64::from(index)),
+        Value::int(-1),
+    ])
+}
+
 impl SessionVm {
-    fn virtual_continue(
-        &mut self,
-        t: HostTicket,
-        w: &Work,
-        phase: u64,
-    ) -> Result<(), AdapterError> {
-        self.vm.respond(
-            t,
-            HostResponse::Continue(Continuation {
-                version: 1,
-                stage: phase,
-                values: &w.values(),
-                faults: FaultRetention::Preserve,
-            }),
-        )?;
-        Ok(())
-    }
-    fn virtual_call(
-        &mut self,
-        t: HostTicket,
-        w: &Work,
-        phase: u64,
-        closure: Value,
-        arg: Value,
-    ) -> Result<(), AdapterError> {
-        self.vm.respond(
-            t,
-            HostResponse::CallScript {
-                closure,
-                arguments: &[arg],
-                continuation: Continuation {
-                    version: 1,
-                    stage: phase,
-                    values: &w.values(),
-                    faults: FaultRetention::Preserve,
-                },
-            },
-        )?;
-        Ok(())
-    }
-    fn virtual_key(&mut self, t: HostTicket, mut w: Work) -> Result<(), AdapterError> {
-        w.check_source(self.vm.heap())?;
-        if w.index < self.vm.heap().sequence_len(w.source)? {
-            self.virtual_call(
-                t,
-                &w,
-                KEY,
-                self.vm.host_arguments(t)?[1],
-                self.vm.heap().sequence_get(w.source, w.index)?,
-            )
-        } else {
-            w.sorted = Value::NULL;
-            self.virtual_continue(t, &w, SORT)
-        }
-    }
     pub(super) fn dispatch_virtual_list(
         &mut self,
         t: HostTicket,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
-        let result = if t.input != NativeInput::Entry && t.continuation.unwrap().stage == SORT {
-            self.virtual_sort(t, budget)
+        let result = if t.input != NativeInput::Entry && t.continuation.unwrap().stage == INDEX_SORT
+        {
+            self.sort_list(t, budget, ListMode::Virtual)
         } else {
             self.dispatch_virtual_list_work(t)
                 .map(|()| NativeDispatch::Ready { work: 1 })
         };
-        if result.is_err() && t.input != NativeInput::Entry {
-            let w = Work::load(self.vm.host_continuation(t)?);
-            if w.output.same_bits(get(self.vm.heap(), w.state, S::Window)?)
-                && w.source.tag() != ValueTag::Null
-            {
-                self.virtual_discard_candidate(&w)?;
-            }
+        if result.is_err()
+            && t.input != NativeInput::Entry
+            && let Some(candidate) =
+                WindowWork::active(self.vm.heap(), self.vm.host_continuation(t)?)?
+            && candidate.rows.tag() != ValueTag::Null
+        {
+            self.virtual_discard_candidate(&candidate)?;
         }
         result
-    }
-
-    fn virtual_sort(
-        &mut self,
-        t: HostTicket,
-        budget: NativeBudget,
-    ) -> Result<NativeDispatch, AdapterError> {
-        let mut w = Work::load(self.vm.host_continuation(t)?);
-        w.check_source(self.vm.heap())?;
-        let used = match sort::advance(
-            self.vm.heap_mut(),
-            w.entries,
-            w.sorted,
-            budget,
-            self.read_limit,
-        )? {
-            sort::Step::Budget { required_work } => {
-                return Ok(NativeDispatch::BudgetYield {
-                    work: 0,
-                    required_work,
-                });
-            }
-            sort::Step::More { state, work } => {
-                w.sorted = state;
-                self.virtual_continue(t, &w, SORT)?;
-                work
-            }
-            sort::Step::Ready { result, work } => {
-                w.sorted = result;
-                w.index = 0;
-                self.virtual_continue(t, &w, INDEX_ROWS)?;
-                work
-            }
-        };
-        self.issued = None;
-        Ok(NativeDispatch::Ready { work: used })
     }
 
     fn dispatch_virtual_list_work(&mut self, t: HostTicket) -> Result<(), AdapterError> {
@@ -304,19 +246,12 @@ impl SessionVm {
                     return self.respond_ready(t, Value::NULL);
                 }
                 if output.same_bits(get(self.vm.heap(), s, S::Window)?) {
-                    self.virtual_window(t, s)?;
-                    self.issued = None;
-                    return Ok(());
+                    return self.virtual_window(t, s);
                 }
                 // A new source must not adopt detached rows from an obsolete
                 // window. Retire that candidate before copying keyed entries.
-                let candidate = get(self.vm.heap(), s, S::Candidate)?;
-                if candidate.tag() != ValueTag::Null {
-                    let mut values = [Value::NULL; 8];
-                    for (i, value) in values.iter_mut().enumerate() {
-                        *value = self.vm.heap().sequence_get(candidate, i as u32)?;
-                    }
-                    self.virtual_discard_candidate(&Work::load(&values))?;
+                if let Some(candidate) = WindowWork::saved(self.vm.heap(), s)? {
+                    self.virtual_discard_candidate(&candidate)?;
                 }
                 (output, s)
             } else {
@@ -334,11 +269,7 @@ impl SessionVm {
                 let demand =
                     observable::record(self.vm.heap_mut(), &[("revision", Value::int(0))], &[])?;
                 let empty = self.vm.heap_mut().alloc_array(&[])?;
-                let tree = self.vm.heap_mut().alloc_array(&[
-                    Value::int(0),
-                    Value::int(0),
-                    Value::float(0.),
-                ])?;
+                let tree = self.vm.heap_mut().alloc_array(&EMPTY_HEIGHT_NODE)?;
                 let projection = self.vm.heap_mut().alloc_array(&[
                     Value::int(0),
                     Value::float(0.),
@@ -387,59 +318,25 @@ impl SessionVm {
                 (output, s)
             };
             self.virtual_target_invalidate(s)?;
-            let w = Work {
-                output,
-                state: s,
-                source: Value::NULL,
-                entries: self.vm.heap_mut().alloc_array(&[])?,
-                sorted: Value::NULL,
-                children: self.vm.heap_mut().alloc_array(&[
-                    Value::int(0),
-                    Value::int(0),
-                    Value::float(0.),
-                ])?,
-                index: 0,
-                version: 0,
-            };
-            self.vm
-                .call_reactive(t, output, source, false, &w.values())?;
+            self.begin_list_index(t, output, s, source, ListMode::Virtual)?;
         } else {
-            let mut w = Work::load(self.vm.host_continuation(t)?);
+            let values = self.vm.host_continuation(t)?;
             if t.input == NativeInput::CallbackFault {
-                if w.output.same_bits(get(self.vm.heap(), w.state, S::Window)?) {
-                    self.virtual_discard_candidate(&w)?;
+                let output = values[0];
+                if let Some(candidate) = WindowWork::active(self.vm.heap(), values)? {
+                    self.virtual_discard_candidate(&candidate)?;
                 }
-                self.vm.heap_mut().end_derived(w.output)?;
+                self.vm.heap_mut().end_derived(output)?;
                 return self.forward_host_fault(t);
             }
-            match t.continuation.unwrap().stage {
-                PREPARE_WINDOW => self.virtual_prepare_window(t, w.state)?,
-                SOURCE => {
-                    w.source = self.vm.host_resume_value(t)?;
-                    if self.vm.heap().info(w.source)?.kind != ObjectKind::Array {
-                        return Err(AdapterError::Input("list source must return an array"));
-                    }
-                    w.version = self.vm.heap().info(w.source)?.content_version;
-                    self.vm.heap_mut().observe_read(w.source, None)?;
-                    self.virtual_key(t, w)?;
-                }
-                KEY => {
-                    w.check_source(self.vm.heap())?;
-                    let key = self.vm.host_resume_value(t)?;
-                    let item = self.vm.heap().sequence_get(w.source, w.index)?;
-                    let e = self.vm.heap_mut().alloc_array(&[
-                        key,
-                        item,
-                        Value::NULL,
-                        Value::NULL,
-                        Value::float(0.),
-                        Value::int(i64::from(w.index)),
-                        Value::int(-1),
-                    ])?;
-                    self.vm.heap_mut().array_push(w.entries, e)?;
-                    w.index += 1;
-                    self.virtual_key(t, w)?;
-                }
+            let phase = t.continuation.unwrap().stage;
+            if matches!(phase, PREPARE_WINDOW | WINDOW | WINDOW_BUILT) {
+                let work = WindowWork::load(values);
+                return self.virtual_build_window(t, work, phase);
+            }
+            let mut w = Work::load(values);
+            match phase {
+                SOURCE | KEY => self.collect_list_keys(t, w, ListMode::Virtual)?,
                 INDEX_ROWS => {
                     w.check_source(self.vm.heap())?;
                     if w.index < self.vm.heap().sequence_len(w.entries)? {
@@ -463,16 +360,14 @@ impl SessionVm {
                                 self.vm.heap_mut().set_field(e, EPOCH, Value::int(-1))?;
                             }
                         }
-                        self.vm.heap_mut().array_push(w.children, Value::int(0))?;
-                        self.vm.heap_mut().array_push(w.children, Value::int(0))?;
-                        self.vm
-                            .heap_mut()
-                            .array_push(w.children, Value::float(0.))?;
+                        for value in EMPTY_HEIGHT_NODE {
+                            self.vm.heap_mut().array_push(w.pending_layout, value)?;
+                        }
                         w.index += 1;
-                        self.virtual_continue(t, &w, INDEX_ROWS)?;
+                        self.continue_at(t, INDEX_ROWS, &w.values())?;
                     } else {
                         w.index = 0;
-                        self.virtual_continue(t, &w, INDEX_HEIGHTS)?;
+                        self.continue_at(t, INDEX_HEIGHTS, &w.values())?;
                     }
                 }
                 INDEX_HEIGHTS => {
@@ -482,10 +377,18 @@ impl SessionVm {
                         let epoch = int(self.vm.heap(), w.state, S::Epoch)?;
                         if self.vm.heap().sequence_get(e, EPOCH)?.as_int() == Some(epoch) {
                             let value = stage::number(self.vm.heap().sequence_get(e, HEIGHT)?)?;
-                            add(self.vm.heap_mut(), w.children, n, w.index, epoch, 1, value)?;
+                            add(
+                                self.vm.heap_mut(),
+                                w.pending_layout,
+                                n,
+                                w.index,
+                                epoch,
+                                1,
+                                value,
+                            )?;
                         }
                         w.index += 1;
-                        self.virtual_continue(t, &w, INDEX_HEIGHTS)?;
+                        self.continue_at(t, INDEX_HEIGHTS, &w.values())?;
                     } else {
                         let source_revision = int(self.vm.heap(), w.state, S::SourceRevision)? + 1;
                         put(
@@ -496,17 +399,14 @@ impl SessionVm {
                         )?;
                         put(self.vm.heap_mut(), w.state, S::Sorted, w.sorted)?;
                         put(self.vm.heap_mut(), w.state, S::Order, w.entries)?;
-                        put(self.vm.heap_mut(), w.state, S::Tree, w.children)?;
+                        put(self.vm.heap_mut(), w.state, S::Tree, w.pending_layout)?;
                         refresh_estimate(self.vm.heap_mut(), w.state)?;
                         self.virtual_target_invalidate(w.state)?;
-                        if !self.virtual_target_position(w.state)? {
+                        if self.virtual_target_position(w.state)?.is_none() {
                             self.virtual_anchor(w.state)?;
                         }
-                        let request = int(self.vm.heap(), w.state, S::Request)? + 1;
-                        put(self.vm.heap_mut(), w.state, S::Request, Value::int(request))?;
-                        self.vm
-                            .heap_mut()
-                            .commit_derived(w.output, Value::int(request))?;
+                        let request = advance_window_request(self.vm.heap_mut(), w.state)?;
+                        self.vm.heap_mut().commit_derived(w.output, request)?;
                         if get(self.vm.heap(), w.state, S::Initialized)?.as_bool() != Some(true) {
                             put(
                                 self.vm.heap_mut(),
@@ -516,16 +416,13 @@ impl SessionVm {
                             )?;
                             self.virtual_window(t, w.state)?;
                         } else {
-                            self.vm
-                                .respond(t, HostResponse::Ready(node(self.vm.heap(), w.state)?))?;
+                            self.respond_ready(t, node(self.vm.heap(), w.state)?)?;
                         }
                     }
                 }
-                WINDOW | BUILT => self.virtual_build_window(t, w, t.continuation.unwrap().stage)?,
                 _ => return Err(AdapterError::Input("virtual list continuation")),
             }
         }
-        self.issued = None;
         Ok(())
     }
 }

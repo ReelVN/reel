@@ -135,7 +135,7 @@ pub(super) fn publication<R>(
     let (phase, mut roots) = continuation;
     let mut plan = (roots[3].tag() != ValueTag::Null).then(|| PropertyBatch::from_value(roots[3]));
     let required = match plan {
-        Some(p) => vm.heap_mut().property_batch_required_work(p, writes)?,
+        Some(p) => vm.heap().property_batch_required_work(p)?,
         None => PropertyBatch::INITIAL_WORK,
     };
     let grant =

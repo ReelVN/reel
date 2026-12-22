@@ -363,12 +363,7 @@ impl StageBinding {
                     geometry.into_kind(heap, &table, selected_source, rect, origin.clone())?
                 }
                 // Stateless controls use the same decoder on construction and updates.
-                _ => {
-                    binding
-                        .shape
-                        .project(heap, fields, None, read_limit, &self.projection_pool)?
-                        .0
-                }
+                _ => binding.shape.project_fields(heap, fields, read_limit)?,
             };
             controls::project_group(heap, value, &mut kind)?;
             let selected = if binding.overrides.is_some() {

@@ -8,15 +8,6 @@ pub(super) fn recognizes(heap: &Heap, value: Value) -> bool {
     aside_std::random_resource_state(heap, value).is_ok()
 }
 
-pub(super) fn header(heap: &Heap, value: Value) -> Option<LogicalReference> {
-    recognizes(heap, value).then(|| LogicalReference {
-        kind: KIND.into(),
-        version: 1,
-        fields: 1,
-        payload: Vec::new(),
-    })
-}
-
 pub(super) fn field(
     state: i64,
     index: u32,

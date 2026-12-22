@@ -85,9 +85,7 @@ impl SessionVm {
                         .vm
                         .heap_mut()
                         .alloc_string("cannot evict the selected page")?;
-                    self.vm
-                        .respond_language_error(t, FaultKind::InvalidState, message)?;
-                    return Ok(());
+                    return self.respond_language_error(t, FaultKind::InvalidState, message);
                 }
                 if node.tag() == ValueTag::Null {
                     Value::bool(false)
@@ -105,8 +103,7 @@ impl SessionVm {
             }
             _ => return Err(AdapterError::Input("page operation")),
         };
-        self.vm.respond(t, HostResponse::Ready(response))?;
-        Ok(())
+        self.respond_ready(t, response)
     }
 
     fn select_page(
@@ -157,29 +154,14 @@ impl SessionVm {
         let s = state(self.vm.heap(), root)?;
         let serial = get(self.vm.heap(), request, 2u32)?;
         if !get(self.vm.heap(), s, S::SelectionRequest)?.same_bits(serial) {
-            self.vm.respond(t, HostResponse::Ready(Value::NULL))?;
+            self.respond_ready(t, Value::NULL)
         } else if t.input == NativeInput::Entry {
             let producer = get(self.vm.heap(), request, 3u32)?;
             let wait = self.page_methods()?.await_task;
             let closure = self.vm.bind_native(producer, wait)?;
-            self.vm.respond(
-                t,
-                HostResponse::CallScript {
-                    closure,
-                    arguments: &[],
-                    continuation: Continuation {
-                        version: 1,
-                        stage: 0,
-                        values: &[],
-                        faults: FaultRetention::Preserve,
-                    },
-                },
-            )?;
+            self.call_script(t, closure, &[], 0, &[])
         } else if t.input == NativeInput::CallbackFault {
-            self.vm.respond(
-                t,
-                HostResponse::ForwardFault(self.vm.host_callback_fault(t)?.unwrap().id),
-            )?;
+            self.forward_host_fault(t)
         } else {
             let node = self.vm.host_resume_value(t)?;
             let key = get(self.vm.heap(), request, 1u32)?;
@@ -191,9 +173,8 @@ impl SessionVm {
                 key,
                 true,
             )?;
-            self.vm.respond(t, HostResponse::Ready(node))?;
+            self.respond_ready(t, node)
         }
-        Ok(())
     }
     fn page_produce(&mut self, t: HostTicket) -> Result<(), AdapterError> {
         let request = self.vm.host_arguments(t)?[0];
@@ -201,24 +182,10 @@ impl SessionVm {
         let e = get(self.vm.heap(), request, 1u32)?;
         self.stage.id(self.vm.heap(), root)?;
         if t.input == NativeInput::Entry {
-            self.vm.respond(
-                t,
-                HostResponse::CallScript {
-                    closure: get(self.vm.heap(), e, E::Build)?,
-                    arguments: &[],
-                    continuation: Continuation {
-                        version: 1,
-                        stage: 0,
-                        values: &[request],
-                        faults: FaultRetention::Preserve,
-                    },
-                },
-            )?;
+            let build = get(self.vm.heap(), e, E::Build)?;
+            self.call_script(t, build, &[], 0, &[request])
         } else if t.input == NativeInput::CallbackFault {
-            self.vm.respond(
-                t,
-                HostResponse::ForwardFault(self.vm.host_callback_fault(t)?.unwrap().id),
-            )?;
+            self.forward_host_fault(t)
         } else {
             let node = self.vm.host_resume_value(t)?;
             let candidate = self.stage.id(self.vm.heap(), node);
@@ -244,9 +211,7 @@ impl SessionVm {
                     |origin| format!("{origin}: page factory must return an unattached live Node"),
                 );
                 let details = text::alloc_string(self.vm.heap_mut(), &message, self.read_limit)?;
-                self.vm
-                    .respond_language_error(t, FaultKind::Type, details)?;
-                return Ok(());
+                return self.respond_language_error(t, FaultKind::Type, details);
             }
             let mut args = layout(self.vm.heap_mut())?;
             args[stage::NodeProperty::Visible.index()] = Value::bool(false);
@@ -266,9 +231,8 @@ impl SessionVm {
                 .add_node(self.vm.heap_mut(), root, wrapper, None)?;
             put(self.vm.heap_mut(), e, E::Node, node)?;
             put(self.vm.heap_mut(), e, E::Wrapper, wrapper)?;
-            self.vm.respond(t, HostResponse::Ready(node))?;
+            self.respond_ready(t, node)
         }
-        Ok(())
     }
     pub(super) fn pages_watch(
         &mut self,
@@ -277,22 +241,8 @@ impl SessionVm {
         output: Value,
         s: Value,
     ) -> Result<(), AdapterError> {
-        let root = get(self.vm.heap(), s, S::Root)?;
-        self.vm
-            .heap_mut()
-            .observe_read(root, Some(PageField::Value.index() as u32))?;
-        let key = field(self.vm.heap(), root, PageField::Value.index() as u32)?;
-        let selected = if key.tag() == ValueTag::Null {
-            Value::NULL
-        } else {
-            find(
-                self.vm.heap(),
-                get(self.vm.heap(), s, S::Sorted)?,
-                key,
-                self.read_limit,
-            )?
-            .ok_or(AdapterError::Input("unknown page key"))?
-        };
+        let (root, selected) =
+            self.observe_page_selection(s, PageField::Value.index(), "unknown page key")?;
         let mut ready = true;
         if selected.tag() != ValueTag::Null {
             self.vm.heap_mut().observe_read(selected, None)?;
@@ -308,8 +258,7 @@ impl SessionVm {
                 if let Some(VmCompletion::Error(error)) =
                     results::response(self.vm.heap_mut(), task)?
                 {
-                    self.vm.respond(t, HostResponse::Error(error))?;
-                    return Ok(());
+                    return self.respond(t, HostResponse::Error(error));
                 }
             }
         }
@@ -335,8 +284,7 @@ impl SessionVm {
         put(self.vm.heap_mut(), s, S::Initialized, Value::bool(true))?;
         self.vm.heap_mut().commit_derived(output, root)?;
         self.vm.heap_mut().end_derived(output)?;
-        self.vm.respond(t, HostResponse::Ready(root))?;
-        Ok(())
+        self.respond_ready(t, root)
     }
 }
 

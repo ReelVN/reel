@@ -93,25 +93,22 @@ pub(super) fn retired(heap: &Heap, result: Value) -> Result<bool, HeapError> {
 }
 fn value(
     heap: &mut Heap,
-    host_types: &crate::aside::source::HostTypes,
     keys: &mut observable::SchemaKeys,
     geometry: NodeGeometry,
 ) -> Result<Value, AdapterError> {
     use types::{Bounds, Geometry, Point, Transform, record};
-    let bounds = record::<Bounds, _>(heap, host_types, keys, geometry.bounds.map(Value::float))?;
-    let transform =
-        record::<Transform, _>(heap, host_types, keys, geometry.transform.map(Value::float))?;
+    let bounds = record::<Bounds, _>(heap, keys, geometry.bounds.map(Value::float))?;
+    let transform = record::<Transform, _>(heap, keys, geometry.transform.map(Value::float))?;
     let text_end = match geometry.text_end {
-        Some(point) => record::<Point, _>(heap, host_types, keys, point.map(Value::float))?,
+        Some(point) => record::<Point, _>(heap, keys, point.map(Value::float))?,
         None => Value::NULL,
     };
     let text_caret = match geometry.text_caret {
-        Some(bounds) => record::<Bounds, _>(heap, host_types, keys, bounds.map(Value::float))?,
+        Some(bounds) => record::<Bounds, _>(heap, keys, bounds.map(Value::float))?,
         None => Value::NULL,
     };
     record::<Geometry, _>(
         heap,
-        host_types,
         keys,
         [
             Value::float(geometry.width),
@@ -297,12 +294,7 @@ impl SessionVm {
                                 .map(Value::float),
                         )?
                     } else {
-                        value(
-                            heap,
-                            &self.stage.types,
-                            &mut self.results.geometry_keys,
-                            geometry,
-                        )?
+                        value(heap, &mut self.results.geometry_keys, geometry)?
                     };
                     heap.set_field(barrier, 1, value)?;
                 }

@@ -180,24 +180,16 @@ impl SessionVm {
             self.virtual_target_invalidate(s)?;
             let positionable = event.scroll_scale.abs() > 1e-9
                 || get(self.vm.heap(), s, S::Target)?.tag() == ValueTag::Null;
-            if positionable && !self.virtual_target_position(s)? {
+            if positionable && self.virtual_target_position(s)?.is_none() {
                 self.virtual_anchor(s)?;
             }
+            request_window(self.vm.heap_mut(), s)?;
+            return Ok(true);
         }
-        if changed || moved {
-            let request = int(self.vm.heap(), s, S::Request)? + 1;
-            put(self.vm.heap_mut(), s, S::Request, Value::int(request))?;
-            if changed {
-                let demand = get(self.vm.heap(), s, S::Demand)?;
-                observable::publish(self.vm.heap_mut(), demand, 0, Value::int(request))?;
-            }
+        if moved {
+            advance_window_request(self.vm.heap_mut(), s)?;
         }
-        let armed = if !changed {
-            self.virtual_target_arm(s)?
-        } else {
-            false
-        };
-        Ok(changed || armed)
+        self.virtual_target_arm(s)
     }
 
     fn apply_window_measurements(

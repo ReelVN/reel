@@ -40,15 +40,6 @@ impl Heap {
         let output = self.property_source(property)?.0.host;
         Ok(self.object(self.key(output)?)?.derived.then_some(output))
     }
-    fn dependency_payload(
-        &self,
-        key: HeapKey,
-    ) -> Result<&crate::dependencies::Dependencies, HeapError> {
-        let Payload::Dependencies(dependencies) = &self.object(key)?.payload else {
-            unreachable!()
-        };
-        Ok(dependencies)
-    }
 
     fn dependency_source(&self, dependencies: Value, index: u32) -> Result<PropertyId, HeapError> {
         let source = PropertyId {

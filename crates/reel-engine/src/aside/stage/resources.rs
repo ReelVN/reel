@@ -1,8 +1,10 @@
 //! Current native identities for the shared logical data graph.
 use super::*;
-use crate::aside::data::{LogicalReference, LogicalReferences, TypedDataError};
+use crate::aside::activity::Activities;
+use crate::aside::data::{CaptureReferences, LogicalReference, RestoreReferences, TypedDataError};
+use crate::aside::{dialogue, rich_text, scopes};
 use crate::reading::ReadingId;
-use std::{borrow::Cow, cell::RefCell};
+use std::borrow::Cow;
 mod connections;
 mod curve;
 mod random;
@@ -11,73 +13,22 @@ pub(super) use connections::Restoring;
 /// A candidate stage adapter. The typed graph owns every allocated native value;
 /// the stage stores weak handles and never mounts a restored node automatically.
 pub(in crate::aside) struct SceneRestore<'a> {
-    stage: RefCell<&'a mut StageBinding>,
-    activities: RefCell<&'a mut crate::aside::activity::Activities>,
-    media: Option<RefCell<&'a mut crate::aside::media::Media>>,
-    owner: RootOwner,
-    limit: usize,
+    pub stage: &'a mut StageBinding,
+    pub activities: &'a mut Activities,
+    pub media: &'a mut crate::aside::media::Media,
+    pub owner: RootOwner,
+    pub limit: usize,
 }
-impl<'a> SceneRestore<'a> {
-    pub(in crate::aside) fn new(
-        stage: &'a mut StageBinding,
-        activities: &'a mut crate::aside::activity::Activities,
-        owner: RootOwner,
-        limit: usize,
-    ) -> Self {
-        Self {
-            stage: RefCell::new(stage),
-            activities: RefCell::new(activities),
-            media: None,
-            owner,
-            limit,
-        }
-    }
-    pub(in crate::aside) fn with_media(
-        mut self,
-        media: &'a mut crate::aside::media::Media,
-    ) -> Self {
-        self.media = Some(RefCell::new(media));
-        self
-    }
-}
+
 /// Read-only capture borrows the stage independently from the VM heap.
 pub(in crate::aside) struct SceneCapture<'a> {
-    stage: &'a StageBinding,
-    activities: &'a crate::aside::activity::Activities,
-    default_owner: Value,
-    reading: ReadingId,
-    media: Option<&'a crate::aside::media::MediaCapture>,
+    pub stage: &'a StageBinding,
+    pub activities: &'a Activities,
+    pub default_owner: Value,
+    pub reading: ReadingId,
+    pub media: &'a crate::aside::media::MediaCapture,
 }
-impl<'a> SceneCapture<'a> {
-    pub(in crate::aside) fn new(
-        stage: &'a StageBinding,
-        activities: &'a crate::aside::activity::Activities,
-        _: usize,
-    ) -> Self {
-        Self {
-            stage,
-            activities,
-            default_owner: Value::NULL,
-            reading: ReadingId::default(),
-            media: None,
-        }
-    }
-    pub(in crate::aside) fn with_default_owner(mut self, owner: Value) -> Self {
-        self.default_owner = owner;
-        self
-    }
-    pub(in crate::aside) fn with_reading(mut self, reading: ReadingId) -> Self {
-        self.reading = reading;
-        self
-    }
-    pub(in crate::aside) fn with_media(
-        mut self,
-        media: &'a crate::aside::media::MediaCapture,
-    ) -> Self {
-        self.media = Some(media);
-        self
-    }
-}
+
 /// Keep author nodes as graph edges and reconnect the current Root's scope on adoption.
 pub(in crate::aside) fn logical_owner(
     heap: &Heap,
@@ -88,7 +39,7 @@ pub(in crate::aside) fn logical_owner(
     if owner.tag() == ValueTag::Null || stage.id(heap, owner).is_ok() {
         return Ok((owner, false));
     }
-    if owner.same_bits(default_owner) && super::super::scopes::is_scope(heap, owner) {
+    if owner.same_bits(default_owner) && scopes::is_scope(heap, owner) {
         return Ok((Value::NULL, true));
     }
     Err(TypedDataError::Contract(
@@ -101,7 +52,35 @@ fn saved_kind(shape: shape::Shape) -> Option<&'static str> {
         .find(|node| node.shape == shape)?
         .saved_kind
 }
-impl LogicalReferences for SceneCapture<'_> {
+// Only capture needs to inspect a live host. Every later step already has
+// its saved identity. Unknown node kinds are rejected during allocation.
+enum Resource {
+    Node,
+    Character,
+    Speech,
+    RichText,
+    Curve,
+    Random,
+    Media,
+    Activity,
+}
+
+fn resource(reference: &LogicalReference) -> Resource {
+    match reference.kind.as_str() {
+        dialogue::CHARACTER_KIND => Resource::Character,
+        dialogue::SPEECH_KIND => Resource::Speech,
+        rich_text::RESOURCE_KIND => Resource::RichText,
+        curve::KIND => Resource::Curve,
+        random::KIND => Resource::Random,
+        kind if kind.starts_with("reel.media.") => Resource::Media,
+        kind if kind.starts_with("reel.action.") || kind.starts_with("reel.activity.") => {
+            Resource::Activity
+        }
+        _ => Resource::Node,
+    }
+}
+
+impl CaptureReferences for SceneCapture<'_> {
     fn property_name(
         &self,
         heap: &Heap,
@@ -110,10 +89,7 @@ impl LogicalReferences for SceneCapture<'_> {
         if let Some(name) = self.stage.resource_property_name(heap, property)? {
             return Ok(Some(name));
         }
-        Ok(
-            crate::aside::activity::Activities::resource_property_name(heap, property)?
-                .map(Cow::Borrowed),
-        )
+        Ok(Activities::resource_property_name(heap, property)?.map(Cow::Borrowed))
     }
     fn capture(
         &self,
@@ -122,26 +98,23 @@ impl LogicalReferences for SceneCapture<'_> {
     ) -> Option<Result<LogicalReference, TypedDataError>> {
         let stage = self.stage;
         let Ok(id) = stage.id(heap, value) else {
-            if let Some(header) = super::super::dialogue::character_resource_header(heap, value) {
-                return Some(Ok(header));
+            if dialogue::is_character(heap, value) {
+                return Some(Ok(LogicalReference::v1(dialogue::CHARACTER_KIND, 2)));
             }
-            if let Some(header) = super::super::rich_text::resource_header(heap, value) {
-                return Some(Ok(header));
+            if rich_text::is_rich(heap, value).unwrap_or(false) {
+                return Some(Ok(LogicalReference::v1(rich_text::RESOURCE_KIND, 2)));
             }
-            if let Some(header) = self
-                .media
-                .and_then(|media| media.resource_header(heap, value))
-            {
+            if let Some(header) = self.media.resource_header(heap, value) {
                 return Some(header);
             }
-            if let Some(header) = super::super::dialogue::speech_resource_header(heap, value) {
-                return Some(Ok(header));
+            if dialogue::is_speech(heap, value) {
+                return Some(Ok(LogicalReference::v1(dialogue::SPEECH_KIND, 1)));
             }
-            if let Some(header) = curve::header(heap, value) {
-                return Some(Ok(header));
+            if curve::recognizes(heap, value) {
+                return Some(Ok(LogicalReference::v1(curve::KIND, 3)));
             }
-            if let Some(header) = random::header(heap, value) {
-                return Some(Ok(header));
+            if random::recognizes(heap, value) {
+                return Some(Ok(LogicalReference::v1(random::KIND, 1)));
             }
             return self.activities.resource_header(heap, value);
         };
@@ -152,11 +125,9 @@ impl LogicalReferences for SceneCapture<'_> {
             )));
         };
         Some(
-            connections::binding_count(heap, value, shape).map(|bindings| LogicalReference {
-                payload: Vec::new(),
-                kind: kind.into(),
-                version: 1,
-                fields: (shape.field_count() + 1) as u32 + bindings,
+            connections::binding_count(heap, value, shape).map(|bindings| {
+                let fields = (shape.field_count() + 1) as u32 + bindings;
+                LogicalReference::v1(kind, fields)
             }),
         )
     }
@@ -164,43 +135,35 @@ impl LogicalReferences for SceneCapture<'_> {
         &self,
         heap: &Heap,
         value: Value,
+        reference: &LogicalReference,
         index: u32,
     ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
         let stage = self.stage;
-        if stage.id(heap, value).is_err() {
-            if super::super::dialogue::character_resource_header(heap, value).is_some() {
-                return super::super::dialogue::character_resource_field(heap, value, index);
+        let id = match resource(reference) {
+            Resource::Node => stage.id(heap, value)?,
+            Resource::Character => return dialogue::character_resource_field(heap, value, index),
+            Resource::Speech => return dialogue::speech_resource_field(heap, value, index),
+            Resource::RichText => return rich_text::resource_field(heap, value, index),
+            Resource::Curve => return curve::field(heap, value, index),
+            Resource::Random => {
+                return random::field(aside_std::random_resource_state(heap, value)?, index);
             }
-            if super::super::rich_text::resource_header(heap, value).is_some() {
-                return super::super::rich_text::resource_field(heap, value, index);
-            }
-            if super::super::media::is_media(heap, value)
-                || super::super::media::is_cue(heap, value)
-            {
+            Resource::Media => {
                 return self
                     .media
-                    .ok_or(TypedDataError::Contract("media capture adapter is missing"))?
                     .resource_field(heap, stage, value, index, self.default_owner);
             }
-            if super::super::dialogue::speech_resource_header(heap, value).is_some() {
-                return super::super::dialogue::speech_resource_field(heap, value, index);
+            Resource::Activity => {
+                return self.activities.resource_field(
+                    heap,
+                    stage,
+                    value,
+                    index,
+                    self.default_owner,
+                    self.reading,
+                );
             }
-            if curve::header(heap, value).is_some() {
-                return curve::field(heap, value, index);
-            }
-            if let Ok(state) = aside_std::random_resource_state(heap, value) {
-                return random::field(state, index);
-            }
-            return self.activities.resource_field(
-                heap,
-                stage,
-                value,
-                index,
-                self.default_owner,
-                self.reading,
-            );
-        }
-        let id = stage.id(heap, value)?;
+        };
         let shape = stage.handles[&id].shape;
         if index as usize == shape.field_count() {
             return Ok((
@@ -251,54 +214,18 @@ impl LogicalReferences for SceneCapture<'_> {
         }
         Ok((name.into(), raw))
     }
-    fn allocate(
-        &self,
-        _: &mut Heap,
-        _: u32,
-        _: &LogicalReference,
-    ) -> Result<Value, TypedDataError> {
-        Err(TypedDataError::Contract(
-            "capture adapter cannot allocate resources",
-        ))
-    }
-    fn connect(&self, _: &mut Heap, _: Value, _: &str, _: Value) -> Result<(), TypedDataError> {
-        Err(TypedDataError::Contract(
-            "capture adapter cannot connect resources",
-        ))
-    }
-    fn finish(&self, _: &mut Heap, _: Value, _: &mut u32) -> Result<bool, TypedDataError> {
-        Err(TypedDataError::Contract(
-            "capture adapter cannot finish resources",
-        ))
-    }
 }
-impl LogicalReferences for SceneRestore<'_> {
+
+impl RestoreReferences for SceneRestore<'_> {
     fn property_index(&self, heap: &Heap, value: Value, name: &str) -> Result<u32, TypedDataError> {
-        let stage = self.stage.borrow();
+        let stage = &self.stage;
         if !heap.is_model_table(value)? && stage.id(heap, value).is_err() {
-            return match name {
-                "ticks" => Ok(0),
-                "elapsed" => Ok(1),
-                _ => Err(TypedDataError::Contract("unknown activity property")),
-            };
+            return Activities::resource_property_index(name);
         }
         Ok(stage.resource_property_index(heap, value, name)?)
     }
-    fn capture(&self, _: &Heap, _: Value) -> Option<Result<LogicalReference, TypedDataError>> {
-        None
-    }
-    fn capture_field(
-        &self,
-        _: &Heap,
-        _: Value,
-        _: u32,
-    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
-        Err(TypedDataError::Contract(
-            "restore adapter cannot capture resources",
-        ))
-    }
     fn allocate(
-        &self,
+        &mut self,
         heap: &mut Heap,
         _: u32,
         reference: &LogicalReference,
@@ -308,38 +235,15 @@ impl LogicalReferences for SceneRestore<'_> {
                 "unsupported scene resource version",
             ));
         }
-        if reference.kind == "std.math.curve" {
-            return Ok(aside_std::allocate_curve_resource(heap)?);
-        }
-        if reference.kind == random::KIND {
-            return random::allocate(heap, reference);
-        }
-        if reference.kind == "reel.speech" {
-            return super::super::dialogue::allocate_speech_resource(heap);
-        }
-        if reference.kind == "reel.character" {
-            return Ok(super::super::dialogue::allocate_character_resource(heap)?);
-        }
-        if reference.kind == super::super::rich_text::RESOURCE_KIND {
-            return super::super::rich_text::allocate_resource(heap);
-        }
-        if reference.kind.starts_with("reel.media.") {
-            return self
-                .media
-                .as_ref()
-                .ok_or(TypedDataError::Contract("media restore adapter is missing"))?
-                .borrow_mut()
-                .resource_allocate(heap, reference);
-        }
-        if reference.kind.starts_with("reel.action.")
-            || reference.kind.starts_with("reel.activity.")
-        {
-            return self.activities.borrow_mut().resource_allocate(
-                heap,
-                &self.stage.borrow(),
-                self.owner,
-                reference,
-            );
+        match resource(reference) {
+            Resource::Node => {}
+            Resource::Character => return Ok(dialogue::allocate_character_resource(heap)?),
+            Resource::Speech => return Ok(dialogue::allocate_speech(heap, Value::NULL)?),
+            Resource::RichText => return rich_text::allocate_resource(heap),
+            Resource::Curve => return Ok(aside_std::allocate_curve_resource(heap)?),
+            Resource::Random => return random::allocate(heap, reference),
+            Resource::Media => return self.media.resource_allocate(heap, reference),
+            Resource::Activity => return self.activities.resource_allocate(heap, reference),
         }
         let constructor = registry::NODE_CONSTRUCTORS
             .iter()
@@ -348,7 +252,6 @@ impl LogicalReferences for SceneRestore<'_> {
                 "unsupported logical scene resource kind",
             ))?;
         self.stage
-            .borrow_mut()
             .resource_shell(heap, constructor)
             .map_err(|error| TypedDataError::Field {
                 path: reference.kind.clone(),
@@ -356,134 +259,107 @@ impl LogicalReferences for SceneRestore<'_> {
             })
     }
     fn connect(
-        &self,
+        &mut self,
         heap: &mut Heap,
         value: Value,
+        reference: &LogicalReference,
         name: &str,
         field: Value,
     ) -> Result<(), TypedDataError> {
-        let stage = self.stage.borrow();
-        if super::super::dialogue::character_resource_header(heap, value).is_some() {
-            return Ok(super::super::dialogue::connect_character_resource(
-                heap, value, name, field,
-            )?);
-        }
-        if super::super::rich_text::resource_header(heap, value).is_some() {
-            return super::super::rich_text::connect_resource(heap, value, name, field);
-        }
-        if super::super::media::is_media(heap, value) || super::super::media::is_cue(heap, value) {
-            return self
-                .media
-                .as_ref()
-                .ok_or(TypedDataError::Contract("media restore adapter is missing"))?
-                .borrow_mut()
-                .resource_connect(heap, &stage, value, name, field);
-        }
-        if super::super::dialogue::speech_resource_header(heap, value).is_some() {
-            return super::super::dialogue::connect_speech_resource(heap, value, name, field);
-        }
-        if curve::header(heap, value).is_some() {
-            return curve::connect(heap, value, name, field);
-        }
-        if random::recognizes(heap, value) {
-            return random::connect(heap, value, name, field);
-        }
-        if stage.id(heap, value).is_err() {
-            return self
-                .activities
-                .borrow_mut()
-                .resource_connect(heap, &stage, value, name, field);
-        }
-        let id = stage.id(heap, value)?;
+        let stage = &self.stage;
+        let id = match resource(reference) {
+            Resource::Node => stage.id(heap, value)?,
+            Resource::Character => {
+                return Ok(dialogue::connect_character_resource(
+                    heap, value, name, field,
+                )?);
+            }
+            Resource::Speech => return dialogue::connect_speech_resource(heap, value, name, field),
+            Resource::RichText => return rich_text::connect_resource(heap, value, name, field),
+            Resource::Curve => return curve::connect(heap, value, name, field),
+            Resource::Random => return random::connect(heap, value, name, field),
+            Resource::Media => return self.media.resource_connect(heap, stage, value, name, field),
+            Resource::Activity => {
+                return self
+                    .activities
+                    .resource_connect(heap, stage, value, name, field);
+            }
+        };
         if name == "children" {
             heap.sequence_len(field)?;
             heap.set_host_payload(value, node_payload::CHILDREN, field)?;
             return Ok(());
         }
+        let shape = stage.handles[&id].shape;
         if let Some(name) = name.strip_prefix("binding.") {
-            let field_index = stage.handles[&id]
-                .shape
-                .names()
-                .position(|n| n == name)
-                .ok_or(TypedDataError::Contract("unknown bound scene property"))?
-                as u32;
+            let field_index = shape
+                .field_index(name)
+                .ok_or(TypedDataError::Contract("unknown bound scene property"))?;
             return connections::connect_binding(heap, value, field_index, field);
         }
-        let index = stage.handles[&id]
-            .shape
-            .names()
-            .position(|n| n == name)
+        let index = shape
+            .field_index(name)
             .ok_or(TypedDataError::Contract("unknown scene resource property"))?;
         let fields = heap.host_fields(value)?;
-        let key = heap.table_entry(fields, index as u32)?.0;
-        heap.table_store(fields, index as u32, key, field)
+        let key = heap.table_entry(fields, index)?.0;
+        heap.table_store(fields, index, key, field)
             .map_err(|error| TypedDataError::Field {
-                path: format!("{}.{name}", saved_kind(stage.handles[&id].shape).unwrap()),
+                path: format!("{}.{name}", reference.kind),
                 reason: error.to_string(),
             })?;
         Ok(())
     }
     fn finish(
-        &self,
+        &mut self,
         heap: &mut Heap,
         value: Value,
+        reference: &LogicalReference,
         cursor: &mut u32,
     ) -> Result<bool, TypedDataError> {
-        let mut stage = self.stage.borrow_mut();
-        let stage = &mut **stage;
+        let stage = &mut *self.stage;
         if !connections::finish_step(heap, stage)? {
             return Ok(false);
         }
-        if super::super::dialogue::character_resource_header(heap, value).is_some() {
-            super::super::dialogue::finish_character_resource(heap, value)?;
-            return Ok(true);
+        match resource(reference) {
+            Resource::Node => return stage.finish_node(heap, value, cursor, self.limit),
+            Resource::Character => dialogue::finish_character_resource(heap, value)?,
+            Resource::Speech => dialogue::finish_speech_resource(heap, value)?,
+            Resource::RichText => rich_text::finish_resource(heap, value)?,
+            Resource::Curve => {
+                return Ok(aside_std::validate_curve_resource_step(
+                    heap, value, cursor,
+                )?);
+            }
+            Resource::Random => {}
+            Resource::Media => return self.media.resource_finish(heap, value),
+            Resource::Activity => {
+                return self
+                    .activities
+                    .resource_finish(heap, stage, self.owner, value, cursor);
+            }
         }
-        if super::super::rich_text::resource_header(heap, value).is_some() {
-            super::super::rich_text::finish_resource(heap, value)?;
-            return Ok(true);
-        }
-        if super::super::media::is_media(heap, value) || super::super::media::is_cue(heap, value) {
-            return self
-                .media
-                .as_ref()
-                .ok_or(TypedDataError::Contract("media restore adapter is missing"))?
-                .borrow_mut()
-                .resource_finish(heap, value);
-        }
-        if super::super::dialogue::speech_resource_header(heap, value).is_some() {
-            super::super::dialogue::finish_speech_resource(heap, value)?;
-            return Ok(true);
-        }
-        if curve::header(heap, value).is_some() {
-            return Ok(aside_std::validate_curve_resource_step(
-                heap, value, cursor,
-            )?);
-        }
-        if random::recognizes(heap, value) {
-            return Ok(true);
-        }
-        if stage.id(heap, value).is_err() {
-            return self
-                .activities
-                .borrow_mut()
-                .resource_finish(heap, stage, self.owner, value, cursor);
-        }
-        let id = stage.id(heap, value)?;
+        Ok(true)
+    }
+}
+
+impl StageBinding {
+    fn finish_node(
+        &mut self,
+        heap: &mut Heap,
+        value: Value,
+        cursor: &mut u32,
+        limit: usize,
+    ) -> Result<bool, TypedDataError> {
+        let id = self.id(heap, value)?;
         if *cursor == 0 {
-            let shape = stage.handles[&id].shape;
+            let shape = self.handles[&id].shape;
             let fields = heap.host_fields(value)?;
-            let ((mut kind, warp_source), input) = if shape == shape::Shape::Input {
-                let (kind, declaration) = input::prepare(heap, fields)?;
-                (
-                    (kind, None),
-                    Some(input::initialize(heap, value, fields, declaration)?),
-                )
-            } else {
-                (
-                    shape.project(heap, fields, None, self.limit, &stage.projection_pool)?,
-                    None,
-                )
-            };
+            let shape::InitialProjection {
+                mut kind,
+                warp_source,
+                input_declaration,
+            } = shape.project_initial(heap, fields, None, limit, &self.projection_pool)?;
+            let input = input::initialize(heap, value, fields, input_declaration)?;
             controls::project_group(heap, value, &mut kind)?;
             text_input::project(heap, value, &mut kind)?;
             let (props, properties) = read_props(
@@ -491,12 +367,12 @@ impl LogicalReferences for SceneRestore<'_> {
                 fields,
                 shape.prefix(),
                 Value::NULL,
-                self.limit,
+                limit,
                 property_values::PropertyContext {
                     previous: None,
                     appearance_origin: None,
-                    effects: &stage.effect_products,
-                    effect_projection: &mut stage.effect_projection,
+                    effects: &self.effect_products,
+                    effect_projection: &mut self.effect_projection,
                 },
             )?;
             validate_text_props(&kind, &props)?;
@@ -509,13 +385,12 @@ impl LogicalReferences for SceneRestore<'_> {
                     ..Default::default()
                 },
             )?;
-            let binding = stage.handles.get_mut(&id).unwrap();
+            let binding = self.handles.get_mut(&id).unwrap();
             binding.input = input;
             binding.properties = properties;
             binding.source = NodeSource::initial(heap, shape, fields)?;
             binding.warp_source = warp_source;
-            stage
-                .scene
+            self.scene
                 .update(id, kind, props)
                 .map_err(AdapterError::from)?;
             *cursor += 1;
@@ -527,17 +402,15 @@ impl LogicalReferences for SceneRestore<'_> {
             return Ok(true);
         }
         let child = heap.sequence_get(children, index)?;
-        let child_id = stage.id(heap, child)?;
-        stage
-            .scene
+        let child_id = self.id(heap, child)?;
+        self.scene
             .add(id, child_id, index as usize)
             .map_err(AdapterError::from)?;
         heap.set_host_payload(child, node_payload::PARENT, value)?;
         *cursor += 1;
         Ok(false)
     }
-}
-impl StageBinding {
+
     pub(in crate::aside) fn resource_property_name(
         &self,
         heap: &Heap,
@@ -586,9 +459,7 @@ impl StageBinding {
         let id = self.id(heap, value)?;
         self.handles[&id]
             .shape
-            .names()
-            .position(|p| p == name)
-            .map(|p| p as u32)
+            .field_index(name)
             .ok_or(AdapterError::Input("unknown public scene property"))
     }
     /// The ordinary constructor and logical restore share the same current native
@@ -607,7 +478,7 @@ impl StageBinding {
         payload[node_payload::CHILDREN as usize] = children;
         payload[node_payload::COUNTER as usize] = Value::int(0);
         let value = heap.alloc_composable_host(fields, &payload, Some(shape.validator()))?;
-        self.types.mark(heap, value, type_name)?;
+        set_host_type(heap, value, type_name)?;
         Ok((id, value))
     }
     pub(super) fn initialize_node_properties(

@@ -26,21 +26,11 @@ pub(super) fn drive_stage(
     native_work: u32,
     gc: StageGc,
 ) {
-    let budget = SessionBudget::RetryMinimum(SliceBudget {
-        instructions: 7,
-        ..Default::default()
-    });
+    let budget = SessionBudget::RetryMinimum(instructions(7));
     for _ in 0..step_limit {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) = vm.dispatch(
-                    session,
-                    ticket,
-                    "en",
-                    NativeBudget::RetryMinimum(native_work),
-                ) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                dispatch_or_reject(vm, session, ticket, NativeBudget::RetryMinimum(native_work));
                 if matches!(gc, StageGc::AfterDispatch) {
                     collect(vm);
                 }
@@ -71,16 +61,9 @@ pub(super) fn drive_stage(
     panic!("stage did not settle within {step_limit} steps");
 }
 
-pub(super) fn one_instruction() -> SliceBudget {
-    SliceBudget {
-        instructions: 1,
-        ..Default::default()
-    }
-}
-
 #[track_caller]
 pub(super) fn step_one_instruction(vm: &mut SessionVm, session: &mut Session) -> SessionStep {
-    vm.step(session, SessionBudget::Exact(one_instruction()), || 0)
+    vm.step(session, SessionBudget::Exact(instructions(1)), || 0)
         .unwrap()
 }
 

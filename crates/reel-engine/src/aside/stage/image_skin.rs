@@ -23,26 +23,16 @@ aside_host::native_documentation! {
 }
 
 pub(in crate::aside) fn contract() -> aside_host::NativeContract {
-    use aside_host::NativeParameter;
-    use aside_vm::bytecode::{BuiltinType, Const, Effects};
+    use registry::{ALLOCATE, nullable, required, stage_command};
+
+    let parameters = [required("control"), required(STATE_NAMES[0])]
+        .into_iter()
+        .chain(STATE_NAMES[1..].iter().copied().map(nullable))
+        .collect();
     aside_host::NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        symbol: "reel::image_skin".into(),
         abi_version: 2,
-        parameters: std::iter::once("control")
-            .chain(STATE_NAMES.iter().copied())
-            .enumerate()
-            .map(|(index, name)| NativeParameter {
-                name: name.into(),
-                ty: BuiltinType::Any,
-                default: (index > 1).then_some(Const::Null),
-            })
-            .collect(),
-        rest: None,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec!["reel.stage".into()],
+        effects: ALLOCATE,
+        ..stage_command("reel::image_skin", parameters)
     }
 }
 
@@ -129,7 +119,7 @@ pub(in crate::aside) fn create(
     }
     let fields = heap.alloc_table()?;
     let skin = heap.alloc_immutable_host(fields, &payload)?;
-    stage.types.mark(heap, skin, TYPE)?;
+    set_host_type(heap, skin, TYPE)?;
     Ok(skin)
 }
 

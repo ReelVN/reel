@@ -40,8 +40,7 @@ impl SessionVm {
                     heap.set_host_payload(node, stage::node_payload::VIEW_OR_INPUT, output)?;
                     (output, node)
                 };
-                self.vm
-                    .call_reactive(ticket, output, build, false, &[output, node])?;
+                self.call_reactive(ticket, output, build, false, &[output, node])
             }
             NativeInput::CallbackReturned => {
                 let retained = self.vm.host_continuation(ticket)?;
@@ -58,22 +57,15 @@ impl SessionVm {
                             .replace_view(self.vm.heap_mut(), node, child, self.read_limit)
                     });
                 self.vm.heap_mut().end_derived(output)?;
-                match result {
-                    Ok(()) => self.vm.respond(ticket, HostResponse::Ready(node))?,
-                    Err(error) => return Err(error),
-                }
+                result?;
+                self.respond_ready(ticket, node)
             }
             NativeInput::CallbackFault => {
                 let output = self.vm.host_continuation(ticket)?[0];
                 self.vm.heap_mut().end_derived(output)?;
-                self.vm.respond(
-                    ticket,
-                    HostResponse::ForwardFault(self.vm.host_callback_fault(ticket)?.unwrap().id),
-                )?;
+                self.forward_host_fault(ticket)
             }
-            _ => return Err(AdapterError::Input("view continuation")),
+            _ => Err(AdapterError::Input("view continuation")),
         }
-        self.issued = None;
-        Ok(())
     }
 }

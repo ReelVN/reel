@@ -327,11 +327,13 @@ impl CheckpointCapture {
             && let Some(media) = &self.media
         {
             let task = source.flow.active.as_ref().unwrap().task;
-            let references =
-                SceneCapture::new(&source.stage, &source.activities, source.read_limit)
-                    .with_default_owner(source.default_activity_owner(task)?)
-                    .with_reading(session.reading_id)
-                    .with_media(media);
+            let references = SceneCapture {
+                stage: &source.stage,
+                activities: &source.activities,
+                media,
+                default_owner: source.default_activity_owner(task)?,
+                reading: session.reading_id,
+            };
             let (done, used) = self.graph.as_mut().unwrap().step(
                 source.vm.heap(),
                 source.flow.registry.as_ref().unwrap(),

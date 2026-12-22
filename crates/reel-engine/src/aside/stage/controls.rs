@@ -284,26 +284,26 @@ impl StageBinding {
         heap: &mut Heap,
         change: &NodeChange,
     ) -> Result<Option<(Value, Value, Value)>, AdapterError> {
-        if self
-            .scene
-            .node(change.node)
-            .is_some_and(|n| matches!(n.kind, NodeKind::ScrollBar(_)))
-        {
-            return self.change_scrollbar(heap, change);
-        }
         let Some(node) = self.scene.node(change.node) else {
             return Ok(None);
         };
         let slider = matches!(node.kind, NodeKind::Slider { .. });
         let radio = matches!(node.kind, NodeKind::Radio { .. });
-        if !slider && !radio && !matches!(node.kind, NodeKind::Toggle { .. }) {
+        if !slider
+            && !radio
+            && !matches!(node.kind, NodeKind::Toggle { .. } | NodeKind::ScrollBar(_))
+        {
             return Ok(None);
         }
-        if !self.mounted_in_scope(heap, change.node, self.modal_scope(heap)?)? {
+        if !self.permits_input(heap, change.node)? {
             return Ok(None);
         }
         let target = self.value(heap, change.node)?;
         let fields = heap.host_fields(target)?;
+        if let NodeKind::ScrollBar(shown) = node.kind {
+            let offset = scrollbar::change(heap, fields, shown, change)?;
+            return Ok(offset.map(|value| (target, Value::NULL, value)));
+        }
         let (index, handler, value) = if slider {
             let (range, _) = slider_values(&aside_vm::PropertyRead::current(heap), fields, None)?;
             let ControlValue::Number(value) = change.value else {
@@ -378,7 +378,6 @@ impl StageBinding {
             }
             Err(error) => return Err(error.into()),
         }
-        let node = self.scene.node(change.node).unwrap();
         let mut kind = node.kind.clone();
         match &mut kind {
             NodeKind::Slider { value: current, .. } => *current = number(value)?,

@@ -1,6 +1,6 @@
 //! Compiled effect identities and observable, typed instance parameters.
 use super::{AdapterError, source, stage, text};
-use aside_vm::bytecode::{BuiltinType, Const, Effects, FunctionId};
+use aside_vm::bytecode::FunctionId;
 use aside_vm::{
     Heap, HeapError, HeapHandle, HeapReservation, ObjectKind, PropertyId, PropertyRead,
     SharedHeapReservation, Value, ValueTag,
@@ -74,74 +74,36 @@ aside_host::native_documentation! {
     }
 }
 
-pub(super) fn contracts() -> Vec<aside_host::NativeContract> {
-    use aside_host::{NativeContract, NativeParameter};
-    let mut declarations = vec![
-        (
-            "reel::texture",
-            vec![("path", BuiltinType::String, None)],
-            BuiltinType::Any,
-            Effects::ALLOCATE,
-        ),
-        (
-            "reel::effect",
-            vec![
-                ("function", BuiltinType::Closure, None),
-                ("params", BuiltinType::Any, Some(Const::Null)),
-            ],
-            BuiltinType::Any,
-            Effects::ALLOCATE,
-        ),
-        (
-            "reel::fragment::sample",
-            vec![
-                ("receiver", BuiltinType::Any, None),
-                ("uv", BuiltinType::Any, Some(Const::Null)),
-            ],
-            BuiltinType::Tuple,
-            Effects::ALLOCATE,
-        ),
-    ];
-    for method in ["sample", "alpha", "gray"] {
-        declarations.push((
-            match method {
-                "sample" => "reel::texture::sample",
-                "alpha" => "reel::texture::alpha",
-                _ => "reel::texture::gray",
-            },
-            vec![
-                ("receiver", BuiltinType::Any, None),
-                ("uv", BuiltinType::Tuple, None),
-            ],
-            if method == "sample" {
-                BuiltinType::Tuple
-            } else {
-                BuiltinType::Float
-            },
-            Effects::ALLOCATE,
-        ));
-    }
-    declarations
-        .into_iter()
-        .map(|(symbol, parameters, result, effects)| NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            symbol: symbol.into(),
-            abi_version: 1,
-            parameters: parameters
-                .into_iter()
-                .map(|(name, ty, default)| NativeParameter {
-                    name: name.into(),
-                    ty,
-                    default,
-                })
-                .collect(),
-            rest: None,
+pub(super) fn contracts() -> [aside_host::NativeContract; 6] {
+    use super::registry::{ALLOCATE, native, nullable, required, typed};
+    use aside_vm::bytecode::BuiltinType::{Any, Closure, Float, String, Tuple};
+
+    let sample = |symbol: &str, result| {
+        native(
+            symbol,
+            vec![required("receiver"), typed("uv", Tuple)],
             result,
-            effects: Effects(effects),
-            required_capabilities: vec![],
-        })
-        .collect()
+            ALLOCATE,
+        )
+    };
+    [
+        native("reel::texture", vec![typed("path", String)], Any, ALLOCATE),
+        native(
+            "reel::effect",
+            vec![typed("function", Closure), nullable("params")],
+            Any,
+            ALLOCATE,
+        ),
+        native(
+            "reel::fragment::sample",
+            vec![required("receiver"), nullable("uv")],
+            Tuple,
+            ALLOCATE,
+        ),
+        sample("reel::texture::sample", Tuple),
+        sample("reel::texture::alpha", Float),
+        sample("reel::texture::gray", Float),
+    ]
 }
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {

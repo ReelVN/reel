@@ -43,10 +43,7 @@ fn dispatch_entry(vm: &mut SessionVm, session: &mut Session, expected: &str) {
             .unwrap()
         {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                let package = vm.vm.program().package();
-                let symbol =
-                    &package.symbols[package.natives[ticket.native.index()].symbol.index()];
-                let reached = symbol == expected
+                let reached = native_symbol(vm, ticket) == expected
                     && matches!(ticket.input, aside_vm::executor::NativeInput::Entry);
                 vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
                     .unwrap();

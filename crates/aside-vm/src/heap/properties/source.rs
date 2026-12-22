@@ -33,6 +33,18 @@ enum Slot {
 pub(in crate::heap) const SOURCE_WORK: u64 = 32;
 
 impl Heap {
+    // A proposal may also target ordinary host fields outside the observable
+    // prefix. Stable model identities still have to resolve to a live slot.
+    pub(super) fn proposal_access(&self, property: PropertyId) -> Result<bool, HeapError> {
+        let receiver = self.read_object(property.host)?;
+        if property.field < receiver.object.observable_fields {
+            self.property_access(property)
+        } else {
+            receiver.model_position(self, property.field)?;
+            Ok(true)
+        }
+    }
+
     fn source_walk_get(&self, walk: Value, slot: Slot) -> Result<Value, HeapError> {
         self.sequence_get(walk, slot as u32)
     }
@@ -54,13 +66,7 @@ impl Heap {
         property: PropertyId,
         forbidden: Option<PropertyId>,
     ) -> Result<(), HeapError> {
-        let object = self.object(self.key(property.host)?)?;
-        let writable = if property.field < object.observable_fields {
-            self.property_access(property)?
-        } else {
-            self.model_position(property)?;
-            true
-        };
+        let writable = self.proposal_access(property)?;
         for (slot, value) in [
             (Slot::Host, property.host),
             (Slot::Field, Value::int(i64::from(property.field))),

@@ -1,10 +1,7 @@
 use super::*;
-use crate::{
-    InputAction,
-    aside::{
-        checkpoint::{CheckpointLoad, CheckpointRecord},
-        data::Capture,
-    },
+use crate::aside::{
+    checkpoint::{CheckpointLoad, CheckpointRecord},
+    data::Capture,
 };
 
 const STORY: &str = r#"
@@ -63,15 +60,7 @@ fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
 }
 
 fn continue_draws(vm: &mut SessionVm, session: &mut Session, version: i64) -> [Vec<u8>; 3] {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-        if session.completion_pending() {
-            break;
-        }
-    }
+    scene_driver::advance(session);
     vm.sync_reading(session).unwrap();
     let outcome = settle(vm, session);
     let RunOutcome::Returned(delivery) = outcome else {
@@ -129,7 +118,7 @@ fn random_stream_resumes_draws_and_shuffle_across_story_versions_source_asb() {
         let (mut session, mut vm) = fresh(&current, 2, encoded);
         let mut load = CheckpointLoad::new(record, &vm).unwrap();
         assert!(
-            scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session),
+            scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
             "random checkpoint exceeded its work budget"
         );
         assert_eq!(continue_draws(&mut vm, &mut session, 2), expected);

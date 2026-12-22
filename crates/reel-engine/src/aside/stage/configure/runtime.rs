@@ -136,7 +136,7 @@ pub(in crate::aside) fn dispatch(
                 ));
             }
             let required = match plan {
-                Some(plan) => heap.property_batch_required_work(plan, &writes)?,
+                Some(plan) => heap.property_batch_required_work(plan)?,
                 None => PropertyBatch::INITIAL_WORK,
             };
             let work_budget = u64::from(

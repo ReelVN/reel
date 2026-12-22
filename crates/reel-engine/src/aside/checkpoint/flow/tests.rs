@@ -1,7 +1,8 @@
 //! Real Root source exercises native budget preparation and callback retirement.
 use super::*;
-use crate::aside::{RunOutcome, SessionBudget, SessionStep, SliceBudget, VmLimits, source};
-use crate::{Epoch, InputAction, SessionId};
+use crate::aside::tests::scene_driver::{self, native_symbol};
+use crate::aside::{RunOutcome, SessionBudget, VmLimits, source};
+use crate::{Epoch, SessionId};
 use aside_vm::{bytecode as bc, executor::FaultKind};
 
 const HEADER: &str = r#"
@@ -44,34 +45,14 @@ fn prepared(code: &str, encoded: bool) -> (Session, SessionVm, bc::FunctionId) {
     vm.start(&session, entry).unwrap();
     (session, vm, entry)
 }
+#[track_caller]
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
-    for _ in 0..50_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-            SessionStep::Vm(outcome) => return outcome,
-            other => panic!("unexpected flow step: {other:?}"),
-        }
-    }
-    panic!("flow fixture exceeded its step budget")
-}
-fn symbol(vm: &SessionVm, ticket: HostTicket) -> &str {
-    let p = vm.vm.program().package();
-    &p.symbols[p.natives[ticket.native.index()].symbol.index()]
+    scene_driver::next_vm_outcome(vm, session, SessionBudget::RetryMinimum, 50_000)
 }
 fn reach_entry(vm: &mut SessionVm, session: &mut Session) -> HostTicket {
     loop {
         match next(vm, session) {
-            RunOutcome::HostCall(ticket) if symbol(vm, ticket) == "reel::run_flow" => {
+            RunOutcome::HostCall(ticket) if native_symbol(vm, ticket) == "reel::run_flow" => {
                 return ticket;
             }
             RunOutcome::HostCall(ticket) => {
@@ -120,15 +101,6 @@ fn reach_wait(vm: &mut SessionVm, session: &mut Session) -> aside_vm::executor::
             other => panic!("expected narrative wait: {other:?}"),
         }
     }
-}
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    vm.sync_reading(session).unwrap();
 }
 fn finish(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     loop {
@@ -183,7 +155,7 @@ fn flow_entry_registers_once_and_returns_in_its_current_reading_task_source_asb(
         assert_eq!(vm.narrative_contexts.frames.len(), 1);
         assert!(vm.flow_root_state().unwrap().unwrap().same_bits(state));
         assert!(vm.vm.wait_is_pending(wait));
-        advance(&mut vm, &mut session);
+        scene_driver::advance_twice_and_sync(&mut vm, &mut session);
         let RunOutcome::Returned(delivery) = finish(&mut vm, &mut session) else {
             panic!()
         };

@@ -1,5 +1,5 @@
 //! Geometry records use one field schema for construction and author declarations.
-use crate::aside::{AdapterError, observable::SchemaKeys, source::HostTypes};
+use crate::aside::{AdapterError, observable::SchemaKeys, set_host_type};
 use aside_host::{
     Properties, PropertyDocumentation, PropertySchema,
     source::{Api, Member, NamedType, named, nullable},
@@ -156,13 +156,12 @@ pub(in crate::aside) fn describe(api: &mut Api) {
 
 pub(super) fn record<T: Record, const N: usize>(
     heap: &mut Heap,
-    types: &HostTypes,
     keys: &mut SchemaKeys,
     values: [Value; N],
 ) -> Result<Value, AdapterError> {
     debug_assert_eq!(N, T::NAMES.len());
     let fields = std::array::from_fn::<_, N, _>(|index| (T::NAMES[index], values[index]));
     let value = keys.record(heap, &fields, &[])?;
-    types.mark(heap, value, T::NAME)?;
+    set_host_type(heap, value, T::NAME)?;
     Ok(value)
 }

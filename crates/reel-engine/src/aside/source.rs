@@ -125,6 +125,24 @@ pub fn contracts() -> &'static [aside_host::NativeContract] {
     CONTRACTS.get_or_init(registry::contracts)
 }
 
+// Declaration order is part of the source API. Sort only the borrowed index.
+fn contracts_by_name() -> &'static [&'static aside_host::NativeContract] {
+    static BY_NAME: OnceLock<Vec<&aside_host::NativeContract>> = OnceLock::new();
+    BY_NAME.get_or_init(|| {
+        let mut entries = contracts().iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|entry| &entry.symbol);
+        entries
+    })
+}
+
+pub(super) fn contract(symbol: &str) -> Option<&'static aside_host::NativeContract> {
+    let entries = contracts_by_name();
+    let index = entries
+        .binary_search_by_key(&symbol, |entry| entry.symbol.as_str())
+        .ok()?;
+    Some(entries[index])
+}
+
 /// Precise source types and English declarations shared by compilation and editors.
 /// The immutable registry is constructed once for the process.
 pub fn api() -> &'static Api {
@@ -140,27 +158,6 @@ pub fn types() -> &'static [bc::HostTypeSupport] {
         Some(api) => api.registrations(),
         None => api_for_target(HOST_BUILD_TARGET).registrations(),
     })
-}
-
-/// Heap-local credentials are shared by the session's real host constructors.
-pub(super) struct HostTypes(std::collections::BTreeMap<&'static str, aside_vm::HostTypeId>);
-impl HostTypes {
-    pub(super) fn new(heap: &aside_vm::Heap) -> Result<Self, aside_vm::HeapError> {
-        Ok(Self(
-            types()
-                .iter()
-                .map(|ty| Ok((ty.name.as_str(), heap.host_type(&ty.name)?)))
-                .collect::<Result<_, aside_vm::HeapError>>()?,
-        ))
-    }
-    pub(super) fn mark(
-        &self,
-        heap: &mut aside_vm::Heap,
-        value: aside_vm::Value,
-        name: &str,
-    ) -> Result<(), aside_vm::HeapError> {
-        heap.set_host_type(value, self.0[name])
-    }
 }
 
 /// Read the current registered signatures and English source documentation.

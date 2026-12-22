@@ -293,8 +293,7 @@ fn grouped_identity_reserves_its_work_before_incremental_decoding_and_exact_retr
             let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
                 panic!("native")
             };
-            let p = vm.vm.program().package();
-            if p.symbols[p.natives[ticket.native.index()].symbol.index()] == "reel::say" {
+            if native_symbol(&vm, ticket) == "reel::say" {
                 break ticket;
             }
             vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))

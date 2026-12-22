@@ -27,12 +27,10 @@ impl Heap {
     /// Worst-case admission for adding one key. Each probe builds at most one
     /// index entry, so neither first use nor snapshot restore walks a whole table.
     pub(crate) fn table_index_bytes(&self, table: Value) -> Result<u64, HeapError> {
-        let Payload::Table(table) = &self.object(self.key(table)?)?.payload else {
-            return Err(HeapError::WrongKind);
-        };
-        Ok(match &table.index {
+        let entries = self.table_read(table)?;
+        Ok(match &entries.data.index {
             None => INDEX_BASE_BYTES + INDEX_ENTRY_BYTES,
-            Some(index) if index.scanned < table.values.len / 2 => INDEX_ENTRY_BYTES,
+            Some(index) if index.scanned < entries.len() => INDEX_ENTRY_BYTES,
             _ => 0,
         })
     }
@@ -49,7 +47,7 @@ impl Heap {
         let Payload::Table(table) = &self.object(object_key)?.payload else {
             return Err(HeapError::WrongKind);
         };
-        let len = table.values.len / 2;
+        let len = table.len();
         let scanned = table.index.as_ref().map_or(0, |index| index.scanned);
         if let Some(index) = &table.index {
             let candidate = index.candidate(hash, from);

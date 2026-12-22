@@ -127,16 +127,8 @@ fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb()
                         assert_eq!(expired, aside_vm::executor::SliceUsage::default());
                         let before = vm.vm.stats();
                         let start = std::time::Instant::now();
-                        let progress = vm
-                            .step(
-                                &mut session,
-                                SessionBudget::RetryMinimum(SliceBudget {
-                                    instructions: 1,
-                                    ..Default::default()
-                                }),
-                                || 0,
-                            )
-                            .unwrap();
+                        let budget = SessionBudget::RetryMinimum(instructions(1));
+                        let progress = vm.step(&mut session, budget, || 0).unwrap();
                         let elapsed = start.elapsed();
                         let after = vm.vm.stats();
                         assert!(matches!(

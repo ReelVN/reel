@@ -107,7 +107,7 @@ fn state_and_root_source_and_bytecode_register_automatically_across_versions() {
         let owner = current.root_owner;
         let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
         while !restore
-            .step(current.vm.heap_mut(), &registry, &NoReferences, 1, 1)
+            .step(current.vm.heap_mut(), &registry, &mut NoReferences, 1, 1)
             .unwrap()
         {
             collect(&mut current);

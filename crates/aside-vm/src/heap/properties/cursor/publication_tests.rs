@@ -52,7 +52,7 @@ fn prepare(
     loop {
         slices += 1;
         assert!(slices < 100_000);
-        let allowance = heap.property_batch_required_work(plan, writes)?.max(32);
+        let allowance = heap.property_batch_required_work(plan)?.max(32);
         match heap.step_property_batch(plan, writes, allowance)? {
             PropertyBatchProgress::Preparing { work, .. } => assert!(work <= allowance),
             PropertyBatchProgress::Prepared {
@@ -226,15 +226,10 @@ fn publication_preserves_validation_and_binding_permissions_across_restarts() {
 
 #[test]
 fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
-    use crate::heap::snapshot as graph;
-    use crate::snapshot::{SnapshotMap, SnapshotRegistry, VmSnapshot};
+    use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+    use crate::snapshot::SnapshotRegistry;
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let limits = crate::FrameSlotsLimits {
-        initial_capacity: 8,
-        max_capacity: 128,
-        max_window_len: 64,
-    };
-    let slots = crate::FrameSlots::new(&mut heap, limits).unwrap();
+    let slots = frame_slots(&mut heap);
     let source = service(&mut heap);
     let follower = super::tests::host(&mut heap, 0);
     let mapped = heap
@@ -255,10 +250,7 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
         .unwrap();
     heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();
     for _ in 0..9 {
-        let allowance = heap
-            .property_batch_required_work(plan, &update)
-            .unwrap()
-            .max(32);
+        let allowance = heap.property_batch_required_work(plan).unwrap().max(32);
         heap.step_property_batch(plan, &update, allowance).unwrap();
         if heap.phase() == GcPhase::Idle {
             heap.begin_collection().unwrap();
@@ -274,39 +266,7 @@ fn publication_permission_and_original_inputs_survive_gc_and_snapshot() {
     }
     let mut registry = SnapshotRegistry::default();
     registry.register_validator(&SELECTION).unwrap();
-    let mut image = VmSnapshot {
-        version: VmSnapshot::FORMAT_VERSION,
-        code: [0; 32],
-        source_heap: heap.id().get(),
-        source_epoch: 1,
-        records: Vec::new(),
-        bytes: 0,
-    };
-    let mut capture = graph::GraphCapture::new(&heap).unwrap();
-    while !capture.step(&heap, &slots, &registry, &mut image).unwrap() {}
-    let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-    let mut restored = Heap::new(SessionEpoch(2), HeapLimits::default()).unwrap();
-    for _ in 0..7 {
-        restored.alloc_array(&[]).unwrap();
-    }
-    let mut restored_slots = crate::FrameSlots::new(&mut restored, limits).unwrap();
-    let mut map = SnapshotMap::new(&restored, &image);
-    for record in &image.records {
-        graph::allocate(
-            &mut restored,
-            &mut restored_slots,
-            &mut map,
-            record,
-            &registry,
-        )
-        .unwrap();
-    }
-    for record in &image.records {
-        graph::connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
-    }
-    for record in &image.records {
-        graph::validate(&restored, &map, record).unwrap();
-    }
+    let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
     let source = map.value(source).unwrap();
     let mapped = map.value(mapped).unwrap();
     let follower = PropertyId {

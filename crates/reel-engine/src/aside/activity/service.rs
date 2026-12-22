@@ -96,7 +96,7 @@ impl Activities {
             slots[RootSlot::PausedAt as usize] = Value::float(self.time);
             slots[RootSlot::Forcing as usize] = Value::bool(false);
             slots[RootSlot::SkipReading as usize] = skip_reading;
-            let activity = alloc_activity_host(heap, stage, fields, &slots, clock)?;
+            let activity = alloc_activity_host(heap, fields, &slots, clock)?;
             let root = heap.add_root(root_owner, RootKind::Host, activity)?;
             if let Err(error) = vm.bind_awaitable(activity, native) {
                 vm.heap_mut().release_root(root)?;

@@ -701,22 +701,13 @@ fn continuous_media_and_clock_settle_the_same_sliced_reactive_batch() {
         models::drive(&mut vm, &mut session, false);
         let mut publications = 0;
         let mut last = 0.;
+        let budget = SessionBudget::Exact(instructions(3));
         for tick in 1..=4000 {
             let time = f64::from(tick) / 1000.;
             host.set(0, time, None);
             vm.maintain_media().unwrap();
             vm.advance_time(&session, time, 1).unwrap();
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 3,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                     vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                         .unwrap();

@@ -1,8 +1,9 @@
 //! Per-call property proposals use ordinary rooted arrays and a byte index.
 //! These containers publish neither host values nor subscription edges.
 use super::*;
-use crate::heap::model::ModelAdoptionProgress;
-use crate::heap::reactive::PropertyGraphProgress;
+mod commit;
+mod index;
+mod prepare;
 
 #[cfg(test)]
 #[path = "cursor/publication_tests.rs"]
@@ -65,6 +66,24 @@ enum State {
     Adoptions,
     Count,
 }
+
+// Snapshot slots store the raw phase. Unknown numbers remain readable until
+// the driver admits an item and checks its cursor, just like other phases.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Phase(u64);
+
+impl Phase {
+    const RESOLVE_SOURCES: Self = Self(0);
+    const DIRECT_VALUES: Self = Self(1);
+    const TARGET_VALUES: Self = Self(2);
+    const SUBSCRIBERS: Self = Self(3);
+    const VALIDATE: Self = Self(4);
+    const PROPERTY_GRAPHS: Self = Self(5);
+    const PREPARED: Self = Self(6);
+    const COMMITTED: Self = Self(7);
+    const MODEL_ADOPTIONS: Self = Self(8);
+}
+
 const FIELDS: u32 = 7;
 const INPUT_FIELDS: u32 = 4;
 const INPUT_ACCESS: u32 = 2;
@@ -82,6 +101,54 @@ const WRITABLE: i64 = 1 << 33;
 const EMPTY: u32 = u32::MAX;
 const ITEM_WORK: u64 = 32;
 
+struct CursorEntry {
+    property: PropertyId,
+    value: Value,
+    writable: bool,
+}
+
+// Preparation and replay store the next grant in different places. Both
+// settle the work already spent before deciding whether validation can retry.
+fn validation_retry(grant: u64, result: Result<(), HeapError>) -> Result<Option<u64>, HeapError> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(HeapError::OperationLimit { requested, .. }) => {
+            Ok(Some(grant.saturating_mul(2).max(requested)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// Resolved inputs and proposed entries share the same address prefix. The
+// high bits of an entry's field word are flags, not part of its field ID.
+impl ObjectRead<'_> {
+    fn cursor_integer(self, offset: u32) -> Result<i64, HeapError> {
+        self.sequence_get(offset)?
+            .as_int()
+            .ok_or(HeapError::TypeMismatch)
+    }
+
+    fn cursor_key(self, offset: u32) -> Result<(PropertyId, i64), HeapError> {
+        let host = self.sequence_get(offset + HOST)?;
+        let flags = self.cursor_integer(offset + FIELD)?;
+        let property = PropertyId {
+            host,
+            field: flags as u32,
+        };
+        Ok((property, flags))
+    }
+
+    fn cursor_entry(self, index: u32) -> Result<CursorEntry, HeapError> {
+        let offset = index * FIELDS;
+        let (property, flags) = self.cursor_key(offset)?;
+        Ok(CursorEntry {
+            property,
+            value: self.sequence_get(offset + VALUE)?,
+            writable: flags & WRITABLE != 0,
+        })
+    }
+}
+
 impl Heap {
     fn cursor_state(&self, plan: Value, state: State) -> Result<Value, HeapError> {
         self.sequence_get(plan, state as u32)
@@ -95,133 +162,40 @@ impl Heap {
     fn cursor_set(&mut self, plan: Value, state: State, value: u64) -> Result<(), HeapError> {
         self.set_field(plan, state as u32, Value::int(value as i64))
     }
+    fn cursor_phase(&self, plan: Value) -> Result<Phase, HeapError> {
+        self.cursor_number(plan, State::Phase).map(Phase)
+    }
+    fn start_property_phase(&mut self, plan: Value, phase: Phase) -> Result<(), HeapError> {
+        self.cursor_set(plan, State::Phase, phase.0)?;
+        self.cursor_set(plan, State::Cursor, 0)
+    }
     fn cursor_entries(&self, plan: Value) -> Result<Value, HeapError> {
         self.cursor_state(plan, State::Entries)
     }
 
-    fn cursor_source(&self, inputs: Value, offset: u32) -> Result<PropertyId, HeapError> {
-        Ok(PropertyId {
-            host: self.sequence_get(inputs, offset)?,
-            field: self
-                .sequence_get(inputs, offset + 1)?
-                .as_int()
-                .ok_or(HeapError::TypeMismatch)? as u32,
-        })
-    }
     fn cursor_len(&self, plan: Value) -> Result<u32, HeapError> {
         Ok(self.sequence_len(self.cursor_entries(plan)?)? / FIELDS)
     }
-    fn cursor_property(&self, plan: Value, index: u32) -> Result<PropertyId, HeapError> {
-        let entries = self.cursor_entries(plan)?;
-        Ok(PropertyId {
-            host: self.sequence_get(entries, index * FIELDS + HOST)?,
-            field: self
-                .sequence_get(entries, index * FIELDS + FIELD)?
-                .as_int()
-                .ok_or(HeapError::TypeMismatch)? as u32,
-        })
+
+    fn cursor_records(&self, plan: Value) -> Result<ObjectRead<'_>, HeapError> {
+        self.read_object(self.cursor_entries(plan)?)
     }
-    fn cursor_value(&self, plan: Value, index: u32) -> Result<Value, HeapError> {
-        self.sequence_get(self.cursor_entries(plan)?, index * FIELDS + VALUE)
-    }
-    fn cursor_flags(&self, entries: Value, index: u32) -> Result<i64, HeapError> {
-        self.sequence_get(entries, index * FIELDS + FIELD)?
-            .as_int()
-            .ok_or(HeapError::TypeMismatch)
-    }
-    fn index_get(&self, index: Value, slot: u32) -> Result<u32, HeapError> {
-        self.property_index_work
-            .set(self.property_index_work.get() + 1);
-        let mut bytes = [0; 4];
-        let Payload::Bytes(storage) = &self.object(self.key(index)?)?.payload else {
-            return Err(HeapError::WrongKind);
-        };
-        if storage.read(
-            slot.checked_mul(4).ok_or(HeapError::OutOfBounds)?,
-            &mut bytes,
-        ) != 4
-        {
-            return Err(HeapError::OutOfBounds);
-        }
-        Ok(u32::from_le_bytes(bytes))
-    }
-    fn index_set(&mut self, index: Value, slot: u32, value: u32) -> Result<(), HeapError> {
-        self.property_index_work
-            .set(self.property_index_work.get() + 1);
-        let key = self.key(index)?;
-        let Payload::Bytes(bytes) = &mut self.objects.get_mut(key).unwrap().payload else {
-            return Err(HeapError::WrongKind);
-        };
-        let offset = slot.checked_mul(4).ok_or(HeapError::OutOfBounds)?;
-        if offset.checked_add(4).is_none_or(|end| end > bytes.len) {
-            return Err(HeapError::OutOfBounds);
-        }
-        bytes.overwrite(offset, &value.to_le_bytes());
-        Ok(())
-    }
-    fn property_bit(property: PropertyId, bit: u32) -> bool {
-        let key = property
-            .host
-            .object_parts()
-            .expect("validated property host")
-            .1;
-        if bit < 64 {
-            (key >> (63 - bit)) & 1 != 0
-        } else {
-            (property.field >> (95 - bit)) & 1 != 0
-        }
-    }
-    fn property_difference(first: PropertyId, second: PropertyId) -> u32 {
-        let first_key = first
-            .host
-            .object_parts()
-            .expect("validated property host")
-            .1;
-        let second_key = second
-            .host
-            .object_parts()
-            .expect("validated property host")
-            .1;
-        if first_key != second_key {
-            (first_key ^ second_key).leading_zeros()
-        } else {
-            64 + (first.field ^ second.field).leading_zeros()
-        }
-    }
-    fn cursor_leaf(&self, plan: Value, property: PropertyId) -> Result<Option<u32>, HeapError> {
-        let mut next = self.cursor_number(plan, State::Root)? as u32;
-        if next == EMPTY {
-            return Ok(None);
-        }
-        let index = self.cursor_state(plan, State::Index)?;
-        // Critical bits strictly increase down the tree: every lookup follows
-        // at most the 96 bits of (object identity, stable field identity).
-        while next & 1 == 0 {
-            let branch = (next / 2) * 3;
-            let bit = self.index_get(index, branch)?;
-            next = self.index_get(
-                index,
-                branch + 1 + u32::from(Self::property_bit(property, bit)),
-            )?;
-        }
-        Ok(Some(next / 2))
-    }
+
     pub(super) fn cursor_property_read(
         &self,
         plan: Value,
         property: PropertyId,
     ) -> Result<Value, HeapError> {
-        match self.cursor_leaf(plan, property)? {
-            Some(index) if self.cursor_property(plan, index)?.same(property) => {
-                self.cursor_value(plan, index)
+        if let Some(index) = self.cursor_leaf(plan, property)? {
+            let entries = self.cursor_records(plan)?;
+            let offset = index * FIELDS;
+            if entries.cursor_key(offset)?.0.same(property) {
+                return entries.sequence_get(offset + VALUE);
             }
-            _ => self.host_property(property),
         }
+        self.host_property(property)
     }
-    pub(super) fn cursor_property_read_work(&self, plan: Value) -> Result<u64, HeapError> {
-        let branches = self.info(self.cursor_state(plan, State::Index)?)?.len / 12;
-        Ok(u64::from(branches.min(96)) * 2)
-    }
+
     fn cursor_push(
         &mut self,
         plan: Value,
@@ -229,34 +203,31 @@ impl Heap {
         value: Value,
         proposal: Proposal,
         writable: bool,
-    ) -> Result<bool, HeapError> {
+    ) -> Result<(), HeapError> {
         let previous = self.cursor_leaf(plan, property)?;
         let entries = self.cursor_entries(plan)?;
-        let existing = match previous {
-            Some(index) if self.cursor_property(plan, index)?.same(property) => Some(index),
-            _ => None,
+        let existing = if let Some(index) = previous {
+            let records = self.read_object(entries)?;
+            let offset = index * FIELDS;
+            let (address, flags) = records.cursor_key(offset)?;
+            address.same(property).then_some((records, offset, flags))
+        } else {
+            None
         };
-        if let Some(index) = existing
-            && self.cursor_flags(entries, index)? & REBOUND != 0
-        {
-            return Ok(true);
+        if existing.is_some_and(|(_, _, flags)| flags & REBOUND != 0) {
+            return Ok(());
         }
         let value = proposal.resolve(self, property, value)?;
         let rebound = proposal.rebound();
-        if let Some(previous) = existing {
-            let old = self.cursor_value(plan, previous)?;
-            let flags = self.cursor_flags(entries, previous)?;
+        if let Some((records, offset, flags)) = existing {
+            let old = records.sequence_get(offset + VALUE)?;
             if !old.same_bits(value) {
                 return Err(HeapError::PropertyConflict);
             }
             if rebound {
-                self.set_field(
-                    entries,
-                    previous * FIELDS + FIELD,
-                    Value::int(flags | REBOUND),
-                )?;
+                self.set_field(entries, offset + FIELD, Value::int(flags | REBOUND))?;
             }
-            return Ok(true);
+            return Ok(());
         }
         let count = self.cursor_len(plan)?;
         let version = self
@@ -283,58 +254,9 @@ impl Heap {
         ] {
             self.array_push(entries, next)?;
         }
-        let leaf = count
-            .checked_mul(2)
-            .and_then(|v| v.checked_add(1))
-            .filter(|&value| value != EMPTY)
-            .ok_or(HeapError::OutOfBounds)?;
-        if let Some(previous) = previous {
-            let bit = Self::property_difference(property, self.cursor_property(plan, previous)?);
-            let index = self.cursor_state(plan, State::Index)?;
-            let mut next = self.cursor_number(plan, State::Root)? as u32;
-            let mut parent = None;
-            while next & 1 == 0 {
-                let branch = (next / 2) * 3;
-                let critical = self.index_get(index, branch)?;
-                if critical >= bit {
-                    break;
-                }
-                let slot = branch + 1 + u32::from(Self::property_bit(property, critical));
-                parent = Some(slot);
-                next = self.index_get(index, slot)?;
-            }
-            let offset = self.info(index)?.len;
-            let reference = offset / 12 * 2;
-            let children = if Self::property_bit(property, bit) {
-                [next, leaf]
-            } else {
-                [leaf, next]
-            };
-            self.property_index_work
-                .set(self.property_index_work.get() + 3);
-            let mut branch = [0; 12];
-            for (bytes, field) in
-                branch
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip([bit, children[0], children[1]])
-            {
-                bytes.copy_from_slice(&field.to_le_bytes());
-            }
-            for chunk in branch.chunks(self.limits.max_mutation_bytes as usize) {
-                self.bytes_append(index, chunk)?;
-            }
-            if let Some(parent) = parent {
-                self.index_set(index, parent, reference)?;
-            } else {
-                self.cursor_set(plan, State::Root, u64::from(reference))?;
-            }
-        } else {
-            self.cursor_set(plan, State::Root, u64::from(leaf))?;
-        }
-        Ok(true)
+        self.insert_cursor_leaf(plan, property, previous, count)
     }
+
     fn reset_property_batch(&mut self, plan: Value) -> Result<(), HeapError> {
         let entries = self.alloc_array(&[])?;
         let index = self.alloc_byte_buffer(&[])?;
@@ -343,9 +265,8 @@ impl Heap {
         let adoptions = self.alloc_array(&[])?;
         self.cursor_set(plan, State::Heap, u64::from(self.id.get()))?;
         self.cursor_set(plan, State::Bindings, self.binding_revision)?;
-        for state in [State::Phase, State::Cursor, State::Subscriber] {
-            self.cursor_set(plan, state, 0)?;
-        }
+        self.start_property_phase(plan, Phase::RESOLVE_SOURCES)?;
+        self.cursor_set(plan, State::Subscriber, 0)?;
         self.set_field(plan, State::Entries as u32, entries)?;
         self.set_field(plan, State::Index as u32, index)?;
         self.set_field(plan, State::Inputs as u32, inputs)?;
@@ -357,6 +278,39 @@ impl Heap {
         self.cursor_set(plan, State::ValidationWork, 64)?;
         self.cursor_set(plan, State::Root, u64::from(EMPTY))
     }
+
+    fn property_batch_is_stale(&self, plan: Value) -> Result<bool, HeapError> {
+        let heap = self.cursor_number(plan, State::Heap)?;
+        Ok(heap != u64::from(self.id.get())
+            || self.cursor_number(plan, State::Bindings)? != self.binding_revision)
+    }
+
+    fn try_restart_property_batch(
+        &mut self,
+        plan: Value,
+        work_budget: u64,
+    ) -> Result<PropertyBatchProgress, HeapError> {
+        if work_budget < PropertyBatch::INITIAL_WORK {
+            return Ok(PropertyBatchProgress::Preparing {
+                work: 0,
+                required_work: PropertyBatch::INITIAL_WORK,
+            });
+        }
+        self.restart_property_batch(plan)
+    }
+
+    // Commit has already admitted a restart if a proof fails. Keep the work
+    // spent checking proofs and charge the reset only after it succeeds.
+    fn restart_property_batch(&mut self, plan: Value) -> Result<PropertyBatchProgress, HeapError> {
+        self.reset_property_batch(plan)?;
+        let work = self.property_work_used.get() + PropertyBatch::INITIAL_WORK;
+        self.property_work_used.set(work);
+        Ok(PropertyBatchProgress::Preparing {
+            work,
+            required_work: ITEM_WORK,
+        })
+    }
+
     /// Begin a private, per-call proposal. Retain value() in a native continuation;
     /// cancellation releases it by dropping that ordinary rooted value.
     pub fn begin_property_batch(&mut self, script: bool) -> Result<PropertyBatch, HeapError> {
@@ -389,34 +343,18 @@ impl Heap {
     ) -> Result<PropertyBatchProgress, HeapError> {
         self.property_work_used.set(0);
         let plan = batch.0;
-        if self.cursor_number(plan, State::Phase)? == 7 {
+        // Publication can itself change the binding revision. Stepping a
+        // committed batch must still report completion.
+        let mut phase = self.cursor_phase(plan)?;
+        if phase == Phase::COMMITTED {
             return Ok(PropertyBatchProgress::Committed { work: 0 });
         }
-        if self.cursor_number(plan, State::Heap)? != u64::from(self.id.get())
-            || self.cursor_number(plan, State::Bindings)? != self.binding_revision
-        {
-            if work_budget < PropertyBatch::INITIAL_WORK {
-                return Ok(PropertyBatchProgress::Preparing {
-                    work: 0,
-                    required_work: PropertyBatch::INITIAL_WORK,
-                });
-            }
-            self.reset_property_batch(plan)?;
-            self.property_work_used.set(PropertyBatch::INITIAL_WORK);
-            return Ok(PropertyBatchProgress::Preparing {
-                work: PropertyBatch::INITIAL_WORK,
-                required_work: ITEM_WORK,
-            });
+        if self.property_batch_is_stale(plan)? {
+            return self.try_restart_property_batch(plan, work_budget);
         }
         let mut work = 0;
-        loop {
-            if self.cursor_number(plan, State::Phase)? == 6 {
-                return Ok(PropertyBatchProgress::Prepared {
-                    work,
-                    required_commit_work: self.property_batch_commit_work(batch, writes)?,
-                });
-            }
-            let required = self.property_batch_step_work(plan)?;
+        while phase != Phase::PREPARED {
+            let required = self.property_batch_step_work(plan, phase)?;
             if work_budget.saturating_sub(work) < required {
                 return Ok(PropertyBatchProgress::Preparing {
                     work,
@@ -424,716 +362,31 @@ impl Heap {
                 });
             }
             self.property_index_work.set(0);
-            work += ITEM_WORK;
-            let result = (|| -> Result<Option<PropertyBatchProgress>, HeapError> {
-                let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-                match self.cursor_number(plan, State::Phase)? {
-                    0 => {
-                        if cursor as usize == writes.len() {
-                            self.cursor_set(plan, State::Phase, 1)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            return Ok(None);
-                        }
-                        let (target, input) =
-                            writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-                        let mut walk = self.cursor_state(plan, State::SourceWalk)?;
-                        if self.cursor_state(plan, State::SourceActive)?.as_bool() != Some(true) {
-                            if self.is_property_ref(input) && !self.property_access(target)? {
-                                return Err(HeapError::ReadOnly);
-                            }
-                            if walk.same_bits(Value::NULL) {
-                                walk = self.begin_property_source_walk(target, None)?;
-                                self.set_field(plan, State::SourceWalk as u32, walk)?;
-                            } else {
-                                self.reset_property_source_walk(walk, target, None)?;
-                            }
-                            self.set_field(plan, State::SourceActive as u32, Value::bool(true))?;
-                            return Ok(None);
-                        }
-                        let resolved =
-                            match self.step_property_source_walk(walk, writes, SOURCE_WORK)? {
-                                SourceWalkProgress::Preparing {
-                                    work: used,
-                                    required_work,
-                                } => {
-                                    debug_assert!(used <= SOURCE_WORK);
-                                    debug_assert_eq!(required_work, SOURCE_WORK);
-                                    work = work - ITEM_WORK + used;
-                                    None
-                                }
-                                SourceWalkProgress::Resolved {
-                                    work: used,
-                                    source,
-                                    access,
-                                } => {
-                                    work = work - ITEM_WORK + used;
-                                    Some((source, access))
-                                }
-                            };
-                        if let Some((source, access)) = resolved {
-                            if !self.is_property_ref(input) && access.as_bool() != Some(true) {
-                                let publication =
-                                    self.cursor_state(plan, State::Publication)?.as_bool()
-                                        == Some(true);
-                                if !publication || access.as_bool().is_none() {
-                                    return Err(HeapError::ReadOnly);
-                                }
-                            }
-                            let resolved = self.cursor_state(plan, State::Inputs)?;
-                            for value in [
-                                source.host,
-                                Value::int(i64::from(source.field)),
-                                access,
-                                Value::NULL,
-                            ] {
-                                self.array_push(resolved, value)?;
-                            }
-                            self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                            self.set_field(plan, State::SourceActive as u32, Value::bool(false))?;
-                        }
-                    }
-                    1 => {
-                        if cursor as usize == writes.len() {
-                            self.cursor_set(plan, State::Phase, 2)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            return Ok(None);
-                        }
-                        let (_, value) =
-                            writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-                        if !self.is_property_ref(value) {
-                            let resolved = self.cursor_state(plan, State::Inputs)?;
-                            let source = self.cursor_source(resolved, cursor * INPUT_FIELDS)?;
-                            if !self.cursor_push(
-                                plan,
-                                source,
-                                value,
-                                Proposal::Input { rebound: false },
-                                self.property_access(source)?,
-                            )? {
-                                return Ok(None);
-                            }
-                        }
-                        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                    }
-                    2 => {
-                        if cursor as usize == writes.len() {
-                            self.cursor_set(plan, State::Phase, 3)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            return Ok(None);
-                        }
-                        let (target, input) =
-                            writes.get(cursor as usize).ok_or(HeapError::OutOfBounds)?;
-                        let resolved = self.cursor_state(plan, State::Inputs)?;
-                        let offset = cursor * INPUT_FIELDS;
-                        let source = self.cursor_source(resolved, offset)?;
-                        let access = self.sequence_get(resolved, offset + INPUT_ACCESS)?;
-                        let mut value = if access.as_bool().is_some() {
-                            Value::NULL
-                        } else {
-                            self.sequence_get(access, 0)?
-                        };
-                        if value.same_bits(Value::NULL) {
-                            value = self.cursor_property_read(plan, source)?;
-                            if self.is_property_ref(input) {
-                                let version = self
-                                    .info(self.property_fields(source.host)?)?
-                                    .content_version;
-                                self.set_field(
-                                    resolved,
-                                    offset + INPUT_VERSION,
-                                    Value::int(version as i64),
-                                )?;
-                            }
-                        }
-                        if access.as_bool().is_none() {
-                            let mappings = access;
-                            let reference =
-                                self.array_pop(mappings)?.ok_or(HeapError::TypeMismatch)?;
-                            value = self.map_property_value(reference, value)?;
-                            if self.sequence_len(mappings)? > 1 {
-                                self.set_field(mappings, 0, value)?;
-                                return Ok(None);
-                            }
-                        }
-                        if !self.cursor_push(
-                            plan,
-                            target,
-                            value,
-                            Proposal::Input {
-                                rebound: self.is_property_ref(input),
-                            },
-                            access.as_bool() == Some(true),
-                        )? {
-                            return Ok(None);
-                        }
-                        if self.is_property_ref(input) {
-                            let graphs = self.cursor_state(plan, State::Graphs)?;
-                            if self.object(self.key(source.host)?)?.derived {
-                                let graph = self.begin_property_cycle(target, source)?;
-                                self.array_push(graphs, graph)?;
-                            }
-                            let previous = self.property_binding(target)?;
-                            let mut binding_work = 128u64;
-                            if !previous.same_bits(Value::NULL) {
-                                let previous_source = self.property_ref(previous)?.0;
-                                let subscribers = self.subscribers(previous_source)?;
-                                if !subscribers.same_bits(Value::NULL) {
-                                    binding_work +=
-                                        u64::from(self.sequence_len(subscribers)? / 2) * 8;
-                                }
-                                if self.object(self.key(previous_source.host)?)?.derived {
-                                    let graph =
-                                        self.begin_property_disconnect(previous_source.host)?;
-                                    self.array_push(graphs, graph)?;
-                                }
-                            }
-                            let direct = self.property_ref(input)?.0;
-                            binding_work += u64::from(self.property_storage_len(target.host)?) * 4;
-                            binding_work += u64::from(self.property_storage_len(direct.host)?) * 4;
-                            self.cursor_set(
-                                plan,
-                                State::CommitWork,
-                                self.cursor_number(plan, State::CommitWork)? + binding_work,
-                            )?;
-                        }
-                        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                    }
-                    3 => {
-                        if cursor == self.cursor_len(plan)? {
-                            self.cursor_set(plan, State::Phase, 4)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            return Ok(None);
-                        }
-                        let source = self.cursor_property(plan, cursor)?;
-                        let list = self.subscribers(source)?;
-                        let subscriber = self.cursor_number(plan, State::Subscriber)? as u32;
-                        if list.same_bits(Value::NULL) || subscriber == self.sequence_len(list)? {
-                            self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                            self.cursor_set(plan, State::Subscriber, 0)?;
-                            return Ok(None);
-                        }
-                        let weak = self.sequence_get(list, subscriber)?;
-                        let field = self
-                            .sequence_get(list, subscriber + 1)?
-                            .as_int()
-                            .ok_or(HeapError::TypeMismatch)?;
-                        if let Some(host) = self.upgrade_weakref(weak)?
-                            && self.property_fields(host).is_ok()
-                        {
-                            let property = PropertyId {
-                                host,
-                                field: field as u32,
-                            };
-                            let permission = self.property_ref(self.property_binding(property)?)?.1;
-                            let writable = self.cursor_flags(self.cursor_entries(plan)?, cursor)?
-                                & WRITABLE
-                                != 0
-                                && permission
-                                && self.property_access(property)?;
-                            if !self.cursor_push(
-                                plan,
-                                property,
-                                self.cursor_value(plan, cursor)?,
-                                Proposal::Subscriber { field },
-                                writable,
-                            )? {
-                                return Ok(None);
-                            }
-                        }
-                        self.cursor_set(plan, State::Subscriber, u64::from(subscriber + 2))?;
-                    }
-                    4 => {
-                        if cursor == self.cursor_len(plan)? {
-                            self.cursor_set(plan, State::Phase, 5)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            return Ok(None);
-                        }
-                        let property = self.cursor_property(plan, cursor)?;
-                        let value = self.cursor_value(plan, cursor)?;
-                        let view = PropertyRead::cursor(self, writes, plan);
-                        let grant = self.cursor_number(plan, State::ValidationWork)?;
-                        let (result, validation_work) = self
-                            .property_validation_budget(grant, || {
-                                self.validate_property_proposal(&view, property, value)
-                            });
-                        work += validation_work;
-                        match result {
-                            Err(HeapError::OperationLimit { requested, .. }) => {
-                                self.cursor_set(
-                                    plan,
-                                    State::ValidationWork,
-                                    grant.saturating_mul(2).max(requested),
-                                )?;
-                                return Ok(None);
-                            }
-                            other => other?,
-                        }
-                        self.cursor_set(plan, State::ValidationWork, 64)?;
-                        if validation_work != 0 {
-                            self.set_field(
-                                self.cursor_entries(plan)?,
-                                cursor * FIELDS + VALIDATION,
-                                Value::int(grant as i64),
-                            )?;
-                            self.cursor_set(
-                                plan,
-                                State::CommitWork,
-                                self.cursor_number(plan, State::CommitWork)? + 16 + grant,
-                            )?;
-                        }
-                        if self.object(self.key(property.host)?)?.model
-                            && self.model_candidate(value)?
-                        {
-                            let adoption = self.begin_model_adoption(value)?;
-                            self.array_push(self.cursor_state(plan, State::Adoptions)?, adoption)?;
-                        }
-                        let metadata = self.property_metadata(property)?;
-                        if !metadata.same_bits(Value::NULL)
-                            && self
-                                .sequence_get(metadata, Slot::RequiresWrite as u32)?
-                                .as_bool()
-                                == Some(true)
-                            && self.cursor_flags(self.cursor_entries(plan)?, cursor)? & WRITABLE
-                                == 0
-                        {
-                            return Err(HeapError::ReadOnly);
-                        }
-                        let reactive = self.object(self.key(property.host)?)?.reactive_subscribers;
-                        let notifications = if reactive.same_bits(Value::NULL) {
-                            0
-                        } else {
-                            u64::from(self.sequence_len(reactive)? / 2)
-                        };
-                        self.cursor_set(
-                            plan,
-                            State::CommitWork,
-                            self.cursor_number(plan, State::CommitWork)?
-                                + 48
-                                + notifications * 8
-                                + self.property_storage_work(
-                                    property,
-                                    self.cursor_state(plan, State::Script)?.as_bool() == Some(true),
-                                )?,
-                        )?;
-                        self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                    }
-                    5 => {
-                        let graphs = self.cursor_state(plan, State::Graphs)?;
-                        if cursor == self.sequence_len(graphs)? {
-                            self.cursor_set(plan, State::Phase, 8)?;
-                            self.cursor_set(plan, State::Cursor, 0)?;
-                            self.cursor_set(
-                                plan,
-                                State::CommitWork,
-                                self.cursor_number(plan, State::CommitWork)?
-                                    + (writes.len() as u64) * 32,
-                            )?;
-                            return Ok(None);
-                        }
-                        let graph = self.sequence_get(graphs, cursor)?;
-                        let before = self.property_graph_work(graph)?;
-                        let progress = self.step_property_graph(
-                            graph,
-                            writes,
-                            self.property_graph_required_work(graph)?,
-                        );
-                        work += self.property_graph_work(graph)?.saturating_sub(before);
-                        match progress? {
-                            PropertyGraphProgress::Preparing {
-                                work: used,
-                                required_work,
-                            } => {
-                                debug_assert!(used <= required);
-                                debug_assert!(required_work != 0);
-                            }
-                            PropertyGraphProgress::Complete {
-                                work: used,
-                                disconnect_work,
-                            } => {
-                                debug_assert!(used <= required);
-                                let proofs = self.property_graph_versions_len(graph)?;
-                                self.cursor_set(
-                                    plan,
-                                    State::CommitWork,
-                                    self.cursor_number(plan, State::CommitWork)?
-                                        + disconnect_work
-                                        + u64::from(proofs) * ITEM_WORK,
-                                )?;
-                                self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                            }
-                        }
-                    }
-                    8 => {
-                        let adoptions = self.cursor_state(plan, State::Adoptions)?;
-                        if cursor == self.sequence_len(adoptions)? {
-                            self.cursor_set(plan, State::Phase, 6)?;
-                            return Ok(None);
-                        }
-                        let adoption = self.sequence_get(adoptions, cursor)?;
-                        let before = self.model_adoption_work(adoption)?;
-                        let progress = self.step_model_adoption(
-                            adoption,
-                            self.model_adoption_required_work(adoption)?,
-                        );
-                        work += self.model_adoption_work(adoption)?.saturating_sub(before);
-                        match progress? {
-                            ModelAdoptionProgress::Preparing {
-                                work: used,
-                                required_work,
-                            } => {
-                                debug_assert!(used <= required);
-                                debug_assert!(required_work != 0);
-                            }
-                            ModelAdoptionProgress::Complete {
-                                work: used,
-                                commit_work,
-                            } => {
-                                debug_assert!(used <= required);
-                                let proofs = self.model_adoption_versions_len(adoption)?;
-                                self.cursor_set(
-                                    plan,
-                                    State::CommitWork,
-                                    self.cursor_number(plan, State::CommitWork)?
-                                        + commit_work
-                                        + u64::from(proofs) * 16,
-                                )?;
-                                self.cursor_set(plan, State::Cursor, u64::from(cursor + 1))?;
-                            }
-                        }
-                    }
-                    6 => {
-                        return Ok(Some(PropertyBatchProgress::Prepared {
-                            work: 0,
-                            required_commit_work: self.property_batch_commit_work(batch, writes)?,
-                        }));
-                    }
-                    7 => return Ok(Some(PropertyBatchProgress::Committed { work: 0 })),
-                    _ => return Err(HeapError::TypeMismatch),
-                }
-                Ok(None)
-            })();
-            work += self.property_index_work.get();
+            let mut item_work = ITEM_WORK;
+            let result = self.prepare_property_item(plan, phase, writes, required, &mut item_work);
+            // Settle all index accesses before propagating a failed item.
+            work += item_work + self.property_index_work.get();
             self.property_work_used.set(work);
-            match result? {
-                Some(PropertyBatchProgress::Prepared {
-                    required_commit_work,
-                    ..
-                }) => {
-                    return Ok(PropertyBatchProgress::Prepared {
-                        work,
-                        required_commit_work,
-                    });
-                }
-                Some(PropertyBatchProgress::Committed { .. }) => {
-                    return Ok(PropertyBatchProgress::Committed { work });
-                }
-                _ => {}
-            }
+            result?;
+            phase = self.cursor_phase(plan)?;
         }
+        Ok(PropertyBatchProgress::Prepared {
+            work,
+            required_commit_work: self.cursor_number(plan, State::CommitWork)?,
+        })
     }
 
-    fn property_batch_commit_work(
-        &self,
-        batch: PropertyBatch,
-        writes: &dyn PropertyWrites,
-    ) -> Result<u64, HeapError> {
-        let _ = writes;
-        self.cursor_number(batch.0, State::CommitWork)
-    }
-    // These bounds admit every controlled index read/write before the item.
-    // Each critical-bit path visits at most 96 branches, with two u32 reads per
-    // branch. Settlement charges actual index accesses, plus fixed bookkeeping.
-    fn property_batch_step_work(&self, plan: Value) -> Result<u64, HeapError> {
-        if self.cursor_number(plan, State::Phase)? == 8 {
-            let adoptions = self.cursor_state(plan, State::Adoptions)?;
-            let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-            return Ok(ITEM_WORK
-                + if cursor < self.sequence_len(adoptions)? {
-                    self.model_adoption_required_work(self.sequence_get(adoptions, cursor)?)?
-                } else {
-                    0
-                });
-        }
-        if self.cursor_number(plan, State::Phase)? == 5 {
-            let graphs = self.cursor_state(plan, State::Graphs)?;
-            let cursor = self.cursor_number(plan, State::Cursor)? as u32;
-            return Ok(ITEM_WORK
-                + if cursor < self.sequence_len(graphs)? {
-                    self.property_graph_required_work(self.sequence_get(graphs, cursor)?)?
-                } else {
-                    0
-                });
-        }
-        let index = match self.cursor_number(plan, State::Phase)? {
-            1 | 3 => 2 * 96 * 2 + 8,
-            2 => 5 * 96 * 2 + 8,
-            _ => 0,
-        };
-        Ok(ITEM_WORK
-            + index
-            + if self.cursor_number(plan, State::Phase)? == 4 {
-                self.cursor_number(plan, State::ValidationWork)?
-            } else {
-                0
-            })
-    }
-    /// The current call's next indivisible step, independent of other tasks.
-    pub fn property_batch_required_work(
-        &self,
-        batch: PropertyBatch,
-        writes: &dyn PropertyWrites,
-    ) -> Result<u64, HeapError> {
+    /// Query the next step's work from the rooted plan and the current heap.
+    /// Only preparation and commit need the original property assignments.
+    pub fn property_batch_required_work(&self, batch: PropertyBatch) -> Result<u64, HeapError> {
         let plan = batch.0;
-        if self.cursor_number(plan, State::Heap)? != u64::from(self.id.get())
-            || self.cursor_number(plan, State::Bindings)? != self.binding_revision
-        {
+        if self.property_batch_is_stale(plan)? {
             return Ok(PropertyBatch::INITIAL_WORK);
         }
-        match self.cursor_number(plan, State::Phase)? {
-            6 => self.property_batch_commit_work(batch, writes),
-            7 => Ok(0),
-            _ => self.property_batch_step_work(plan),
+        match self.cursor_phase(plan)? {
+            Phase::PREPARED => self.cursor_number(plan, State::CommitWork),
+            Phase::COMMITTED => Ok(0),
+            phase => self.property_batch_step_work(plan, phase),
         }
-    }
-    /// Admit one complete publication. Insufficient work preserves the plan and
-    /// every previous value and binding; fallible edge preparation comes first.
-    pub fn commit_property_batch(
-        &mut self,
-        batch: PropertyBatch,
-        writes: &dyn PropertyWrites,
-        work_budget: u64,
-    ) -> Result<PropertyBatchProgress, HeapError> {
-        self.property_work_used.set(0);
-        let plan = batch.0;
-        if self.cursor_number(plan, State::Heap)? != u64::from(self.id.get())
-            || self.cursor_number(plan, State::Bindings)? != self.binding_revision
-        {
-            if work_budget < PropertyBatch::INITIAL_WORK {
-                return Ok(PropertyBatchProgress::Preparing {
-                    work: 0,
-                    required_work: PropertyBatch::INITIAL_WORK,
-                });
-            }
-            self.reset_property_batch(plan)?;
-            self.property_work_used.set(PropertyBatch::INITIAL_WORK);
-            return Ok(PropertyBatchProgress::Preparing {
-                work: PropertyBatch::INITIAL_WORK,
-                required_work: ITEM_WORK,
-            });
-        }
-        if self.cursor_number(plan, State::Phase)? != 6 {
-            return Err(HeapError::WrongKind);
-        }
-        let required = self.property_batch_commit_work(batch, writes)?;
-        if work_budget < required {
-            return Ok(PropertyBatchProgress::Prepared {
-                work: 0,
-                required_commit_work: required,
-            });
-        }
-        self.property_work_used.set(16);
-        let traversal = self.property_traversal_work.get();
-        let inputs = self.cursor_state(plan, State::Inputs)?;
-        for offset in (0..self.sequence_len(inputs)?).step_by(INPUT_FIELDS as usize) {
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
-            if let Some(version) = self.sequence_get(inputs, offset + INPUT_VERSION)?.as_int() {
-                let source = self.cursor_source(inputs, offset)?;
-                if self
-                    .info(self.property_fields(source.host)?)?
-                    .content_version
-                    != version as u64
-                {
-                    self.reset_property_batch(plan)?;
-                    self.property_work_used
-                        .set(self.property_work_used.get() + PropertyBatch::INITIAL_WORK);
-                    return Ok(PropertyBatchProgress::Preparing {
-                        work: self.property_work_used.get(),
-                        required_work: ITEM_WORK,
-                    });
-                }
-            }
-        }
-        let graphs = self.cursor_state(plan, State::Graphs)?;
-        for graph in 0..self.sequence_len(graphs)? {
-            let graph = self.sequence_get(graphs, graph)?;
-            for proof in 0..self.property_graph_versions_len(graph)? {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 16);
-                if !self.property_graph_version_valid(graph, proof)? {
-                    self.reset_property_batch(plan)?;
-                    self.property_work_used
-                        .set(self.property_work_used.get() + PropertyBatch::INITIAL_WORK);
-                    return Ok(PropertyBatchProgress::Preparing {
-                        work: self.property_work_used.get(),
-                        required_work: ITEM_WORK,
-                    });
-                }
-            }
-        }
-        for index in 0..self.cursor_len(plan)? {
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
-            let property = self.cursor_property(plan, index)?;
-            let expected = self
-                .sequence_get(self.cursor_entries(plan)?, index * FIELDS + VERSION)?
-                .as_int()
-                .ok_or(HeapError::TypeMismatch)? as u64;
-            let entries = self.cursor_entries(plan)?;
-            let reactive = self.sequence_get(entries, index * FIELDS + REACTIVE)?;
-            let reactive_version = self
-                .sequence_get(entries, index * FIELDS + REACTIVE_VERSION)?
-                .as_int()
-                .ok_or(HeapError::TypeMismatch)? as u64;
-            let actual_reactive = self.object(self.key(property.host)?)?.reactive_subscribers;
-            if !reactive.same_bits(actual_reactive)
-                || (!reactive.same_bits(Value::NULL)
-                    && self.info(reactive)?.content_version != reactive_version)
-                || self
-                    .info(self.property_fields(property.host)?)?
-                    .content_version
-                    != expected
-            {
-                self.reset_property_batch(plan)?;
-                self.property_work_used
-                    .set(self.property_work_used.get() + PropertyBatch::INITIAL_WORK);
-                return Ok(PropertyBatchProgress::Preparing {
-                    work: self.property_work_used.get(),
-                    required_work: ITEM_WORK,
-                });
-            }
-        }
-        let adoptions = self.cursor_state(plan, State::Adoptions)?;
-        for index in 0..self.sequence_len(adoptions)? {
-            let adoption = self.sequence_get(adoptions, index)?;
-            for proof in 0..self.model_adoption_versions_len(adoption)? {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 16);
-                if !self.model_adoption_version_valid(adoption, proof)? {
-                    self.reset_property_batch(plan)?;
-                    self.property_work_used
-                        .set(self.property_work_used.get() + PropertyBatch::INITIAL_WORK);
-                    return Ok(PropertyBatchProgress::Preparing {
-                        work: self.property_work_used.get(),
-                        required_work: ITEM_WORK,
-                    });
-                }
-            }
-        }
-        for index in 0..self.cursor_len(plan)? {
-            let entries = self.cursor_entries(plan)?;
-            let grant = self
-                .sequence_get(entries, index * FIELDS + VALIDATION)?
-                .as_int()
-                .ok_or(HeapError::TypeMismatch)? as u64;
-            if grant == 0 {
-                continue;
-            }
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
-            self.property_index_work.set(0);
-            let view = PropertyRead::cursor(self, writes, plan);
-            let (result, validation_work) = self.property_validation_budget(grant, || {
-                self.validate_property_proposal(
-                    &view,
-                    self.cursor_property(plan, index)?,
-                    self.cursor_value(plan, index)?,
-                )
-            });
-            self.property_work_used.set(
-                self.property_work_used.get() + validation_work + self.property_index_work.get(),
-            );
-            if let Err(HeapError::OperationLimit { requested, .. }) = result {
-                let next = grant.saturating_mul(2).max(requested);
-                self.set_field(
-                    entries,
-                    index * FIELDS + VALIDATION,
-                    Value::int(next as i64),
-                )?;
-                self.cursor_set(plan, State::CommitWork, required + next - grant)?;
-                return Ok(PropertyBatchProgress::Prepared {
-                    work: self.property_work_used.get(),
-                    required_commit_work: required + next - grant,
-                });
-            }
-            result?;
-        }
-        let script = self.cursor_state(plan, State::Script)?.as_bool() == Some(true);
-        self.property_bindings.clear();
-        let prepared = (|| {
-            for index in 0..self.cursor_len(plan)? {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 16);
-                let property = self.cursor_property(plan, index)?;
-                let value = self.cursor_value(plan, index)?;
-                self.prepare_property_storage(property, value, script)?;
-            }
-            let mut revisions = 0;
-            for index in 0..writes.len() {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 4);
-                let (target, value) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
-                if self.is_property_ref(value) {
-                    let previous = self.property_binding(target)?;
-                    revisions += 1 + u64::from(!previous.same_bits(Value::NULL));
-                }
-            }
-            self.binding_revision
-                .checked_add(revisions)
-                .ok_or(HeapError::IdentityExhausted)?;
-            for index in 0..writes.len() {
-                self.property_work_used
-                    .set(self.property_work_used.get() + 4);
-                let (target, value) = writes.get(index).ok_or(HeapError::OutOfBounds)?;
-                if self.is_property_ref(value) {
-                    self.property_work_used
-                        .set(self.property_work_used.get() + 32);
-                    self.prepare_batch_binding(target, value, index)?;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(error) = prepared {
-            self.discard_binding_plan()?;
-            self.property_work_used.set(
-                self.property_work_used.get() + self.property_traversal_work.get() - traversal,
-            );
-            return Err(error);
-        }
-        for index in 0..self.sequence_len(adoptions)? {
-            self.publish_model_adoption(self.sequence_get(adoptions, index)?)?;
-        }
-        for index in 0..self.property_bindings.len() {
-            self.property_work_used
-                .set(self.property_work_used.get() + 32);
-            let prepared = self.property_bindings[index];
-            let value = writes.get(prepared.input).ok_or(HeapError::OutOfBounds)?.1;
-            self.detach_property(prepared.target)?;
-            self.binding_changed()?;
-            self.set_field(
-                self.property_metadata(prepared.target)?,
-                Slot::Binding as u32,
-                value,
-            )?;
-            self.reconnect_derived(prepared.source.host)?;
-        }
-        for index in 0..self.cursor_len(plan)? {
-            self.property_work_used
-                .set(self.property_work_used.get() + 16);
-            self.commit_property_value(
-                self.cursor_property(plan, index)?,
-                self.cursor_value(plan, index)?,
-                script,
-            )?;
-        }
-        self.property_bindings.clear();
-        self.cursor_set(plan, State::Phase, 7)?;
-        self.property_work_used.set(
-            self.property_work_used.get() + 16 + self.property_traversal_work.get() - traversal,
-        );
-        debug_assert!(self.property_work_used.get() <= required);
-        Ok(PropertyBatchProgress::Committed {
-            work: self.property_work_used.get(),
-        })
     }
 }

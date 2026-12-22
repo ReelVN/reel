@@ -12,26 +12,12 @@ fn has_text(vm: &SessionVm, value: &str) -> bool {
 }
 
 fn drive(vm: &mut SessionVm, session: &mut Session, gc: bool) {
+    let budget = SessionBudget::Exact(instructions(23));
     for _ in 0..200_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 23,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                let list = {
-                    let p = vm.vm.program().package();
-                    p.symbols[p.natives[ticket.native.index()].symbol.index()] == "reel::list"
-                };
-                if let Err(error) = vm.dispatch(session, ticket, "en", NativeBudget::Exact(8)) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                let list = native_symbol(vm, ticket) == "reel::list";
+                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(8));
                 if gc && list {
                     collect(vm);
                 }
@@ -296,7 +282,7 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
         }
     }
     assert!(vm.stage().root().is_none());
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
@@ -331,10 +317,7 @@ fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
             .unwrap()
         {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) = vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                {
-                    vm.reject_native(&session, ticket, error).unwrap();
-                }
+                dispatch_or_reject(&mut vm, &mut session, ticket, NativeBudget::Exact(1));
                 collect(&mut vm);
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {

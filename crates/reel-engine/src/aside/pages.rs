@@ -1,6 +1,7 @@
 //! Native compositions keep their cache, observer and construction cursors in the VM graph.
+use super::keys::{find, sort};
+use super::stage::defaults::layout;
 use super::*;
-use aside_vm::executor::{Continuation, FaultRetention};
 use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};
 use reel_ui::stage::{NodeKind, NodeProps, NodeSemantics};
 
@@ -70,6 +71,8 @@ enum E {
     Wrapper,
     Task,
 }
+const _: () = assert!(E::Key as u32 == keys::ENTRY_KEY);
+
 const COPY: u64 = 0;
 const SORT: u64 = 1;
 const WATCH: u64 = 2;
@@ -103,45 +106,43 @@ fn field(h: &Heap, root: Value, i: u32) -> Result<Value, HeapError> {
         field: i,
     })
 }
-fn find(h: &Heap, entries: Value, key: Value, limit: usize) -> Result<Option<Value>, AdapterError> {
-    let (mut lo, mut hi) = (0, h.sequence_len(entries)?);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let e = h.sequence_get(entries, mid)?;
-        match keys::compare(h, get(h, e, E::Key)?, key, limit)? {
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return Ok(Some(e)),
-        }
-    }
-    Ok(None)
-}
-fn descriptor(h: &Heap, object: Value, name: &str, limit: usize) -> Result<Value, AdapterError> {
-    let table = match h.info(object)?.kind {
+fn descriptor(
+    heap: &Heap,
+    object: Value,
+    field_name: &str,
+    limit: usize,
+) -> Result<(Value, Value), AdapterError> {
+    let table = match heap.info(object)?.kind {
         ObjectKind::Table => object,
-        ObjectKind::Host => h.host_fields(object)?,
+        ObjectKind::Host => heap.host_fields(object)?,
         _ => return Err(AdapterError::Input("page/tab item must be a record")),
     };
-    for i in 0..h.table_len(table)? {
-        let (key, value) = h.table_entry(table, i)?;
-        if text::read_string(h, key, limit)? == name {
-            return Ok(value);
+    let table = heap.table_read(table)?;
+    let mut key = None;
+    let mut detail = None;
+    for index in 0..table.len() {
+        let (name, value) = table.entry(index)?;
+        let name = text::read_string(heap, name, limit)?;
+        if name == "key" && key.is_none() {
+            if value.tag() == ValueTag::Null {
+                return Err(AdapterError::Input("page/tab key must not be null"));
+            }
+            key = Some(value);
+        } else if name == field_name && detail.is_none() {
+            detail = Some(value);
+        }
+        if let (Some(key), Some(detail)) = (key, detail) {
+            return Ok((key, detail));
         }
     }
     Err(AdapterError::Input(
         "page/tab item is missing a required field",
     ))
 }
-fn layout(h: &mut Heap) -> Result<Vec<Value>, HeapError> {
-    stage::defaults::layout(h)
-}
 pub(super) fn tab_kind(h: &Heap, fields: Value, limit: usize) -> Result<NodeKind, AdapterError> {
-    let orientation = h
-        .table_entry(fields, TabField::Orientation.index() as u32)?
-        .1;
-    let activation = h
-        .table_entry(fields, TabField::Activation.index() as u32)?
-        .1;
+    let fields = h.table_read(fields)?;
+    let orientation = fields.value(TabField::Orientation.index() as u32)?;
+    let activation = fields.value(TabField::Activation.index() as u32)?;
     let orientation = text::read_string(h, orientation, limit)?;
     let activation = text::read_string(h, activation, limit)?;
     if !matches!(activation.as_str(), "automatic" | "manual") {
@@ -270,23 +271,40 @@ impl SessionVm {
             .as_ref()
             .ok_or(AdapterError::Input("native page adapter missing"))
     }
-    fn page_continue(
+    fn begin_page_watch(
         &mut self,
-        t: HostTicket,
-        values: &[Value],
-        phase: u64,
+        ticket: HostTicket,
+        output: Value,
+        state: Value,
     ) -> Result<(), AdapterError> {
-        self.vm.respond(
-            t,
-            HostResponse::Continue(Continuation {
-                version: 1,
-                stage: phase,
-                values,
-                faults: FaultRetention::Preserve,
-            }),
-        )?;
-        Ok(())
+        self.begin_reactive(
+            ticket,
+            output,
+            false,
+            WATCH,
+            &[output, state, Value::int(0), Value::NULL],
+        )
     }
+
+    fn observe_page_selection(
+        &mut self,
+        state: Value,
+        index: usize,
+        missing: &'static str,
+    ) -> Result<(Value, Value), AdapterError> {
+        let heap = self.vm.heap_mut();
+        let root = get(heap, state, S::Root)?;
+        heap.observe_read(root, Some(index as u32))?;
+        let key = field(heap, root, index as u32)?;
+        let selected = if key.tag() == ValueTag::Null {
+            Value::NULL
+        } else {
+            let sorted = get(heap, state, S::Sorted)?;
+            find(heap, sorted, key, self.read_limit)?.ok_or(AdapterError::Input(missing))?
+        };
+        Ok((root, selected))
+    }
+
     pub(super) fn dispatch_pages(
         &mut self,
         session: &mut Session,
@@ -307,7 +325,6 @@ impl SessionVm {
         } else {
             self.page_operation(session, t, symbol)?;
         }
-        self.issued = None;
         Ok(NativeDispatch::Ready { work: 1 })
     }
     fn page_composition(
@@ -317,6 +334,11 @@ impl SessionVm {
         tab: bool,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
+        let items_index = if tab {
+            TabField::Items.index()
+        } else {
+            PageField::Items.index()
+        };
         if t.input == NativeInput::Entry {
             let output = if let Some(output) = self.vm.reactive_output(t)? {
                 output
@@ -339,7 +361,7 @@ impl SessionVm {
                 let output = heap.alloc_derived(Value::NULL)?;
                 let entries = heap.alloc_array(&[])?;
                 let items = observable::array(heap)?;
-                let version = heap.info(args[1])?.content_version;
+                let version = heap.info(args[items_index])?.content_version;
                 let s = heap.alloc_array(&[
                     Value::int(if tab { TAB } else { PAGE }),
                     root,
@@ -362,24 +384,14 @@ impl SessionVm {
             let root = get(self.vm.heap(), s, S::Root)?;
             if self.stage.id(self.vm.heap(), root).is_err() {
                 self.vm.heap_mut().disconnect_derived(output)?;
-                self.vm.respond(t, HostResponse::Ready(Value::NULL))?;
+                self.respond_ready(t, Value::NULL)?;
             } else if get(self.vm.heap(), s, S::Initialized)?.as_bool() == Some(true) {
-                self.vm.begin_reactive(
-                    t,
-                    output,
-                    false,
-                    Continuation {
-                        version: 1,
-                        stage: WATCH,
-                        values: &[output, s, Value::int(0), Value::NULL],
-                        faults: FaultRetention::Preserve,
-                    },
-                )?;
+                self.begin_page_watch(t, output, s)?;
             } else {
-                self.page_continue(t, &[output, s, Value::int(0), Value::NULL], COPY)?;
+                self.continue_at(t, COPY, &[output, s, Value::int(0), Value::NULL])?;
             }
         } else {
-            let values = self.vm.host_continuation(t)?.to_vec();
+            let values = self.vm.host_continuation(t)?;
             let (output, s, index, sort) = (
                 values[0],
                 values[1],
@@ -391,21 +403,14 @@ impl SessionVm {
                 if tab {
                     let fault = self.vm.host_callback_fault(t)?.unwrap();
                     self.vm.heap_mut().disconnect_derived(output)?;
-                    self.page_continue(
-                        t,
-                        &[output, s, Value::int(0), fault.as_value()],
-                        TAB_ABORT,
-                    )?;
+                    self.continue_at(t, TAB_ABORT, &[output, s, Value::int(0), fault.as_value()])?;
                 } else {
-                    self.vm.respond(
-                        t,
-                        HostResponse::ForwardFault(self.vm.host_callback_fault(t)?.unwrap().id),
-                    )?;
+                    self.forward_host_fault(t)?;
                 }
             } else {
                 match t.continuation.unwrap().stage {
                     COPY => {
-                        let source = self.vm.host_arguments(t)?[PageField::Items.index()];
+                        let source = self.vm.host_arguments(t)?[items_index];
                         if self.vm.heap().info(source)?.content_version
                             != get(self.vm.heap(), s, S::SourceVersion)?.as_int().unwrap() as u64
                         {
@@ -413,59 +418,43 @@ impl SessionVm {
                         }
                         if index < self.vm.heap().sequence_len(source)? {
                             self.copy_page_item(s, source, index, tab)?;
-                            self.page_continue(
+                            self.continue_at(
                                 t,
-                                &[output, s, Value::int(i64::from(index + 1)), sort],
                                 COPY,
+                                &[output, s, Value::int(i64::from(index + 1)), sort],
                             )?;
                         } else {
-                            self.page_continue(t, &[output, s, Value::int(0), sort], SORT)?;
+                            self.continue_at(t, SORT, &[output, s, Value::int(0), sort])?;
                         }
                     }
                     SORT => {
                         let entries = get(self.vm.heap(), s, S::Entries)?;
-                        match lists::sort::advance(
+                        match sort::advance(
                             self.vm.heap_mut(),
                             entries,
                             sort,
                             budget,
                             self.read_limit,
                         )? {
-                            lists::sort::Step::More { state, work } => {
-                                self.page_continue(t, &[output, s, Value::int(0), state], SORT)?;
-                                self.issued = None;
+                            sort::Step::More { state, work } => {
+                                self.continue_at(t, SORT, &[output, s, Value::int(0), state])?;
                                 return Ok(NativeDispatch::Ready { work });
                             }
-                            lists::sort::Step::Budget { required_work } => {
+                            sort::Step::Budget { required_work } => {
                                 return Ok(NativeDispatch::BudgetYield {
                                     work: 0,
                                     required_work,
                                 });
                             }
-                            lists::sort::Step::Ready { result, work } => {
+                            sort::Step::Ready { result, work } => {
                                 put(self.vm.heap_mut(), s, S::Sorted, result)?;
                                 let root = get(self.vm.heap(), s, S::Root)?;
                                 let items = get(self.vm.heap(), s, S::Items)?;
                                 let fields = self.vm.heap().host_fields(root)?;
-                                let index = if tab {
-                                    TabField::Items.index()
-                                } else {
-                                    PageField::Items.index()
-                                } as u32;
+                                let index = items_index as u32;
                                 let name = self.vm.heap().table_entry(fields, index)?.0;
                                 self.vm.heap_mut().table_store(fields, index, name, items)?;
-                                self.vm.begin_reactive(
-                                    t,
-                                    output,
-                                    false,
-                                    Continuation {
-                                        version: 1,
-                                        stage: WATCH,
-                                        values: &[output, s, Value::int(0), Value::NULL],
-                                        faults: FaultRetention::Preserve,
-                                    },
-                                )?;
-                                self.issued = None;
+                                self.begin_page_watch(t, output, s)?;
                                 return Ok(NativeDispatch::Ready { work });
                             }
                         }
@@ -509,7 +498,6 @@ impl SessionVm {
                 }
             }
         }
-        self.issued = None;
         Ok(NativeDispatch::Ready { work: 1 })
     }
     fn copy_page_item(
@@ -520,34 +508,21 @@ impl SessionVm {
         tab: bool,
     ) -> Result<(), AdapterError> {
         let item = self.vm.heap().sequence_get(source, index)?;
-        let key = descriptor(self.vm.heap(), item, "key", self.read_limit)?;
-        if key.tag() == ValueTag::Null {
-            return Err(AdapterError::Input("page/tab key must not be null"));
-        }
+        let field_name = if tab { "label" } else { "build" };
+        let (key, detail) = descriptor(self.vm.heap(), item, field_name, self.read_limit)?;
         let (build, label) = if tab {
-            (
-                Value::NULL,
-                descriptor(self.vm.heap(), item, "label", self.read_limit)?,
-            )
+            (Value::NULL, detail)
         } else {
-            (
-                descriptor(self.vm.heap(), item, "build", self.read_limit)?,
-                Value::NULL,
-            )
-        };
-        if !tab
-            && !self
+            if !self
                 .vm
                 .heap()
-                .accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, build)?
-        {
-            return Err(AdapterError::Input("page build must be a function"));
-        }
-        let copied_fields = if tab {
-            [("key", key), ("label", label)]
-        } else {
-            [("key", key), ("build", build)]
+                .accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, detail)?
+            {
+                return Err(AdapterError::Input("page build must be a function"));
+            }
+            (detail, Value::NULL)
         };
+        let copied_fields = [("key", key), (field_name, detail)];
         let copied = observable::record(self.vm.heap_mut(), &copied_fields, &[])?;
         let items = get(self.vm.heap(), s, S::Items)?;
         self.vm.heap_mut().array_push(items, copied)?;

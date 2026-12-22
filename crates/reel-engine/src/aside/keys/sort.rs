@@ -1,5 +1,6 @@
 //! Bounded merge index with resumable state in the VM heap.
 use super::*;
+use crate::aside::{AdapterError, NativeBudget};
 
 const MAX_WORK: u32 = 256;
 #[repr(u32)]
@@ -152,7 +153,7 @@ impl<'a> Source<'a> {
         if let Some(key) = head.key {
             return Ok(key);
         }
-        let key = entry(heap, head.value, Entry::Key)?;
+        let key = entry_key(heap, head.value)?;
         head.key = Some(key);
         Ok(key)
     }

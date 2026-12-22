@@ -520,7 +520,6 @@ impl Narrative {
     fn new(
         vm: &mut Vm,
         owner: RootOwner,
-        types: &super::source::HostTypes,
         clear: FunctionId,
         select: FunctionId,
     ) -> Result<Self, AdapterError> {
@@ -579,7 +578,7 @@ impl Narrative {
             (choice, "reel::types::Choice"),
             (reading, "reel::types::Reading"),
         ] {
-            types.mark(heap, value, ty)?;
+            set_host_type(heap, value, ty)?;
         }
         for (object, name, function) in [(dialogue, "clear", clear), (choice, "select", select)] {
             let method = vm.bind_native(object, function)?;
@@ -1041,13 +1040,7 @@ impl SessionVm {
                 else {
                     return Err(AdapterError::Input("narrative callable missing"));
                 };
-                let model = Narrative::new(
-                    &mut self.vm,
-                    self.root_owner,
-                    &self.stage.types,
-                    clear,
-                    select,
-                )?;
+                let model = Narrative::new(&mut self.vm, self.root_owner, clear, select)?;
                 Ok(slot.insert(model))
             }
         }

@@ -14,10 +14,7 @@ pub(super) fn pending_write_version(
     for _ in 0..20_000 {
         match next(&mut vm, &mut session) {
             RunOutcome::HostCall(ticket) => {
-                let package = vm.vm.program().package();
-                if package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                    == "reel::persistent::write"
-                {
+                if native_symbol(&vm, ticket) == "reel::persistent::write" {
                     let value = vm.vm.host_arguments(ticket).unwrap()[1];
                     return (session, vm, ticket, value);
                 }

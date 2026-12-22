@@ -10,8 +10,8 @@ use std::{collections::HashMap, sync::Arc};
 mod bindings;
 mod typed;
 pub use typed::{
-    GraphInspection, LogicalReference, LogicalReferences, NoReferences, TypedCapture,
-    TypedDataError, TypedDocument, TypedRestore,
+    CaptureReferences, GraphInspection, LogicalReference, NoReferences, RestoreReferences,
+    TypedCapture, TypedDataError, TypedDocument, TypedRestore,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -165,7 +165,7 @@ impl Capture {
     fn new_inner(
         heap: &Heap,
         value: Value,
-        context: Option<&typed::Context<'_>>,
+        context: Option<&typed::CaptureContext<'_>>,
     ) -> Result<Self, GraphError> {
         let mut capture = Self {
             document: DataDocument {
@@ -191,7 +191,7 @@ impl Capture {
         &mut self,
         heap: &Heap,
         value: Value,
-        context: Option<&typed::Context<'_>>,
+        context: Option<&typed::CaptureContext<'_>>,
     ) -> Result<Atom, GraphError> {
         Ok(match value.tag() {
             ValueTag::Null => Atom::Null,
@@ -205,12 +205,7 @@ impl Capture {
                 }
                 let info = heap.info(value)?;
                 let reference = if info.kind == ObjectKind::PropertyRef && context.is_some() {
-                    Some(LogicalReference {
-                        kind: "aside.property".into(),
-                        version: 1,
-                        fields: 1,
-                        payload: Vec::new(),
-                    })
+                    Some(LogicalReference::v1("aside.property", 1))
                 } else {
                     context
                         .and_then(|c| c.references.capture(heap, value))
@@ -423,7 +418,7 @@ impl Capture {
         heap: &Heap,
         work: u32,
         chunk: usize,
-        context: Option<&typed::Context<'_>>,
+        context: Option<&typed::CaptureContext<'_>>,
     ) -> Result<(bool, u32), GraphError> {
         for used in 1..=work {
             if self.cursor == self.sources.len() {
@@ -478,14 +473,16 @@ impl Capture {
                     let resource = self
                         .typed
                         .as_ref()
-                        .is_some_and(|state| state.has_resource(source.object));
-                    let (key, value) = if resource {
+                        .and_then(|state| state.resource(source.object));
+                    let (key, value) = if let Some(reference) = resource {
                         let context = context
                             .ok_or(AdapterError::Input("logical resource adapter is missing"))?;
-                        let (name, field) =
-                            context
-                                .references
-                                .capture_field(heap, value, offset as u32)?;
+                        let (name, field) = context.references.capture_field(
+                            heap,
+                            value,
+                            reference,
+                            offset as u32,
+                        )?;
                         (self.resource_name(name)?, field)
                     } else if info.kind == ObjectKind::Instance {
                         let field = heap.instance_field(value, offset as u32)?;
@@ -658,14 +655,19 @@ impl Restore {
         heap: &mut Heap,
         work: u32,
         chunk: usize,
-        mut context: Option<(&mut typed::RestoreState, &typed::Context<'_>)>,
+        mut context: Option<typed::RestoreContext<'_>>,
     ) -> Result<bool, GraphError> {
         let values = heap.root_value(self.root)?;
         for _ in 0..work {
             let len = heap.sequence_len(values)? as usize;
             if len < self.document.objects.len() {
-                let special = if let Some((state, context)) = context.as_mut() {
-                    state.allocate(heap, len as u32, context)?
+                let special = if let Some(context) = context.as_mut() {
+                    context.state.allocate(
+                        heap,
+                        len as u32,
+                        context.registry,
+                        context.references,
+                    )?
                 } else {
                     None
                 };
@@ -677,7 +679,7 @@ impl Restore {
                         Object::Array(_) | Object::Tuple(_) => heap.alloc_array(&[])?,
                         Object::Table(_) => heap.alloc_table()?,
                         Object::TypedArray(array) => {
-                            let registry = context.as_ref().map(|(_, ctx)| ctx.registry);
+                            let registry = context.as_ref().map(|ctx| ctx.registry);
                             let restored = heap
                                 .alloc_restored_array(&array.element, registry)
                                 .map_err(AdapterError::from)?;
@@ -711,8 +713,13 @@ impl Restore {
                         }
                         continue;
                     }
-                    if let Some((state, context)) = context.as_mut()
-                        && !state.complete(heap, values, context)?
+                    if let Some(context) = context.as_mut()
+                        && !context.state.complete(
+                            heap,
+                            values,
+                            context.registry,
+                            context.references,
+                        )?
                     {
                         continue;
                     }
@@ -731,15 +738,20 @@ impl Restore {
                     Object::Tuple(_) => heap.seal_tuple(value)?,
                     _ => {}
                 }
-                if let Some((state, _)) = context.as_mut() {
-                    state.seal(heap, values, self.cursor as u32)?;
+                if let Some(context) = context.as_mut() {
+                    context.state.seal(heap, values, self.cursor as u32)?;
                 }
                 self.cursor += 1;
                 continue;
             }
-            if let (Some((state, context)), Object::Table(entries)) = (context.as_mut(), object)
-                && let Some(done) =
-                    state.fill(heap, values, self.cursor as u32, entries, context)?
+            if let (Some(context), Object::Table(entries)) = (context.as_mut(), object)
+                && let Some(done) = context.state.fill(
+                    heap,
+                    values,
+                    self.cursor as u32,
+                    entries,
+                    context.registry,
+                )?
             {
                 if done {
                     self.cursor += 1;

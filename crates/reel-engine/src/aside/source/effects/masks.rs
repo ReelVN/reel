@@ -1,6 +1,8 @@
 //! Static mask lowering for pure Aside mask functions (dynamic inputs fall back
 //! to runtime mask evaluation).
 use super::*;
+use crate::aside::masks::{self as mask, Constructor};
+use crate::aside::stage::property_values::mask_repeat;
 use aside_compiler::strings::{StringLiteral, StringPart};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};
 use std::collections::HashSet;
@@ -37,7 +39,6 @@ struct Proof<'a> {
     initializers: &'a [HashMap<h::SymbolId, h::NodeId>],
     aliases: HashMap<(usize, h::SymbolId), Static>,
     active: HashSet<(usize, h::SymbolId)>,
-    mask_contracts: Vec<aside_host::NativeContract>,
     work: usize,
 }
 
@@ -75,7 +76,6 @@ pub(super) fn collect(
         initializers: &initializers,
         aliases: HashMap::new(),
         active: HashSet::new(),
-        mask_contracts: super::super::super::masks::contracts(),
         work: 0,
     };
     for (module_index, module) in modules.iter().enumerate() {
@@ -271,30 +271,24 @@ impl Proof<'_> {
                         return None;
                     };
                     arguments_out.push((
-                        name.map(|name| hir.name(name.name.unwrap()).to_string()),
+                        name.map(|name| hir.name(name.name.unwrap())),
                         self.value(module_index, value, env, depth + 1)?,
                     ));
                 }
                 if let Some(name) = mask_name {
-                    return self.mask_call(name, arguments_out);
+                    return Self::mask_call(name, arguments_out);
                 }
                 let target = helper?;
                 let target_module = &self.modules[target.module];
                 let function = &target_module.functions()[target.function.0 as usize];
-                let names: Vec<_> = function
-                    .parameters
-                    .iter()
-                    .map(|p| {
-                        target_module
-                            .hir()
-                            .name(target_module.symbols()[p.symbol.0 as usize].name)
-                            .to_owned()
-                    })
-                    .collect();
-                let values = order(&names, arguments_out)?;
+                let names = function.parameters.iter().map(|parameter| {
+                    let symbol = &target_module.symbols()[parameter.symbol.0 as usize];
+                    target_module.hir().name(symbol.name)
+                });
+                let values = order(names, arguments_out)?;
                 let mut local = Environment::new();
-                for (index, parameter) in function.parameters.iter().enumerate() {
-                    let value = if let Some(value) = values[index].clone() {
+                for (parameter, argument) in function.parameters.iter().zip(values) {
+                    let value = if let Some(value) = argument {
                         value
                     } else {
                         self.value(target.module, parameter.default?, &mut local, depth + 1)?
@@ -365,13 +359,12 @@ impl Proof<'_> {
         }
         None
     }
-    fn mask_call(&self, name: &str, arguments: Vec<(Option<String>, Static)>) -> Option<Static> {
-        let contract = self
-            .mask_contracts
-            .iter()
-            .find(|contract| contract.symbol.strip_prefix("reel::mask::") == Some(name))?;
-        let names: Vec<_> = contract.parameters.iter().map(|p| p.name.clone()).collect();
-        let mut values = order(&names, arguments)?;
+    fn mask_call(name: &str, arguments: Vec<(Option<&str>, Static)>) -> Option<Static> {
+        use Constructor::*;
+        let constructor = Constructor::from_export(name)?;
+        let contract = super::super::contract(constructor.symbol())?;
+        let names = contract.parameters.iter().map(|p| p.name.as_str());
+        let mut values = order(names, arguments)?;
         for (value, parameter) in values.iter_mut().zip(&contract.parameters) {
             if value.is_none() {
                 *value = Some(match parameter.default.as_ref()? {
@@ -399,23 +392,15 @@ impl Proof<'_> {
             })),
             _ => None,
         };
-        let (op, inputs) = match name {
-            "alpha" | "gray" => {
+        let (op, inputs) = match constructor {
+            Alpha | Gray => {
                 let path = text(0)?;
-                if path.is_empty() || path.ends_with(".reel-image") {
-                    return None;
-                }
-                let repeat = match text(5)?.as_ref() {
-                    "none" => 0,
-                    "x" => 1,
-                    "y" => 2,
-                    "both" => 3,
-                    _ => return None,
-                };
+                mask::validate_source(&path).ok()?;
+                let repeat = mask_repeat(&text(5)?)?;
                 (
                     Operation::Sample {
                         path,
-                        channel: if name == "alpha" {
+                        channel: if constructor == Alpha {
                             MaskChannel::Alpha
                         } else {
                             MaskChannel::Gray
@@ -425,36 +410,29 @@ impl Proof<'_> {
                     (1..5).map(input).collect::<Option<_>>()?,
                 )
             }
-            "param" => (
-                Operation::Parameter(match text(0)?.as_ref() {
-                    "progress" => 0,
-                    "softness" => 1,
-                    "x" => 2,
-                    "y" => 3,
-                    _ => return None,
-                }),
+            Parameter => (
+                Operation::Parameter(mask::parameter_index(&text(0)?)?),
                 vec![],
             ),
-            "add" => (Operation::Add, vec![input(0)?, input(1)?]),
-            "subtract" => (Operation::Subtract, vec![input(0)?, input(1)?]),
-            "multiply" => (Operation::Multiply, vec![input(0)?, input(1)?]),
-            "pow" => (Operation::Pow(number(1)?), vec![input(0)?]),
-            "clamp" => (Operation::Clamp(number(1)?, number(2)?), vec![input(0)?]),
-            "smoothstep" => (Operation::Smoothstep, vec![input(0)?, input(1)?, input(2)?]),
-            _ => return None,
+            Add => (Operation::Add, vec![input(0)?, input(1)?]),
+            Subtract => (Operation::Subtract, vec![input(0)?, input(1)?]),
+            Multiply => (Operation::Multiply, vec![input(0)?, input(1)?]),
+            Pow => (Operation::Pow(number(1)?), vec![input(0)?]),
+            Clamp => (Operation::Clamp(number(1)?, number(2)?), vec![input(0)?]),
+            Smoothstep => (Operation::Smoothstep, vec![input(0)?, input(1)?, input(2)?]),
         };
         Some(Static::Mask(Arc::new(Tree { op, inputs })))
     }
 }
-fn order(
-    names: &[String],
-    arguments: Vec<(Option<String>, Static)>,
+fn order<'a>(
+    names: impl ExactSizeIterator<Item = &'a str> + Clone,
+    arguments: Vec<(Option<&str>, Static)>,
 ) -> Option<Vec<Option<Static>>> {
     let mut output = vec![None; names.len()];
     let mut positional = 0;
     for (name, value) in arguments {
         let index = if let Some(name) = name {
-            names.iter().position(|candidate| *candidate == name)?
+            names.clone().position(|candidate| candidate == name)?
         } else {
             let index = positional;
             positional += 1;

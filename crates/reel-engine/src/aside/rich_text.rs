@@ -71,11 +71,15 @@ use aside_vm::{Heap, ObjectKind, Value};
 use reel_core::text::Text;
 const TAG: i64 = super::host_tag::HostTag::RichText as i64;
 pub(in crate::aside) const RESOURCE_KIND: &str = "reel.rich_text";
+pub(in crate::aside) fn is_rich(heap: &Heap, value: Value) -> Result<bool, aside_vm::HeapError> {
+    Ok(heap.host_payload_len(value)? == 3 && heap.host_payload(value, 0)?.as_int() == Some(TAG))
+}
+
 pub(super) fn source(heap: &Heap, value: Value) -> Result<(Value, bool), AdapterError> {
     if heap.info(value)?.kind == ObjectKind::String {
         return Ok((value, false));
     }
-    if heap.host_payload_len(value)? != 3 || heap.host_payload(value, 0)?.as_int() != Some(TAG) {
+    if !is_rich(heap, value)? {
         return Err(AdapterError::Input("expected text or rich text"));
     }
     Ok((heap.host_payload(value, 1)?, true))
@@ -200,23 +204,8 @@ pub(in crate::aside) fn assemble(
     let key = heap.alloc_string("markup")?;
     heap.table_store(fields, 1, key, source)?;
     let value = heap.alloc_immutable_host(fields, &[Value::int(TAG), source, plain])?;
-    let ty = heap.host_type("reel::types::RichText")?;
-    heap.set_host_type(value, ty)?;
+    super::set_host_type(heap, value, "reel::types::RichText")?;
     Ok(value)
-}
-
-pub(in crate::aside) fn resource_header(
-    heap: &Heap,
-    value: Value,
-) -> Option<super::data::LogicalReference> {
-    (heap.host_payload_len(value).ok()? == 3
-        && heap.host_payload(value, 0).ok()?.as_int() == Some(TAG))
-    .then(|| super::data::LogicalReference {
-        kind: RESOURCE_KIND.into(),
-        version: 1,
-        fields: 2,
-        payload: Vec::new(),
-    })
 }
 
 pub(in crate::aside) fn resource_field(

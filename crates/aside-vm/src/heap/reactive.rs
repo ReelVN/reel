@@ -95,6 +95,16 @@ impl Heap {
         ))
     }
 
+    fn dependency_payload(
+        &self,
+        key: HeapKey,
+    ) -> Result<&crate::dependencies::Dependencies, HeapError> {
+        let Payload::Dependencies(dependencies) = &self.object(key)?.payload else {
+            unreachable!()
+        };
+        Ok(dependencies)
+    }
+
     /// Isolate component construction from the enclosing observer. Nested
     /// derivations still collect their own dependencies. The native frame owns
     /// `output` and must end it on return/fault/cancellation, just like derive.
@@ -224,9 +234,7 @@ impl Heap {
     ) -> Result<bool, HeapError> {
         let selector = field.map_or(-1, i64::from);
         let key = self.key(dependencies)?;
-        let Payload::Dependencies(capture) = &self.object(key)?.payload else {
-            unreachable!()
-        };
+        let capture = self.dependency_payload(key)?;
         if capture.contains(source, field) {
             return Ok(false);
         }
@@ -259,11 +267,20 @@ impl Heap {
         if object.property_owner.is_none() && !object.model && object.observable_fields == 0 {
             return Ok(());
         }
-        let Payload::Dependencies(capture) = &self.object(self.key(dependencies)?)?.payload else {
-            unreachable!()
-        };
+        let capture = self.dependency_payload(self.key(dependencies)?)?;
         if capture.overlaps(source, field) {
             return Err(HeapError::BindingCycle);
+        }
+        Ok(())
+    }
+
+    fn unsubscribe_inputs(&mut self, dependencies: Value, weak: Value) -> Result<(), HeapError> {
+        if dependencies.same_bits(Value::NULL) {
+            return Ok(());
+        }
+        let mut inputs = DependencyCursor::new(dependencies);
+        while let Some((source, selector)) = inputs.next(self)? {
+            self.reactive_remove(source, weak, selector)?;
         }
         Ok(())
     }
@@ -420,13 +437,8 @@ impl Heap {
                 self.packed_pair_push(subscribers, weak, selector)?;
                 self.reconnect_derived(source)?;
             }
-            if !old.same_bits(Value::NULL) {
-                let mut inputs = DependencyCursor::new(old);
-                while let Some((source, selector)) = inputs.next(self)? {
-                    // Remove one old occurrence, retaining the new subscription.
-                    self.reactive_remove(source, weak, selector)?;
-                }
-            }
+            // Remove one old occurrence per input, retaining the new subscription.
+            self.unsubscribe_inputs(old, weak)?;
             self.set_host_payload(output, DerivedSlot::Dependencies as u32, dependencies)?;
             self.set_host_payload(output, DerivedSlot::Candidate as u32, old)?;
         }
@@ -444,12 +456,8 @@ impl Heap {
         if old.same_bits(Value::NULL) {
             return Ok(false);
         }
-        let Payload::Dependencies(old) = &self.object(self.key(old)?)?.payload else {
-            unreachable!()
-        };
-        let Payload::Dependencies(candidate) = &self.object(self.key(candidate)?)?.payload else {
-            unreachable!()
-        };
+        let old = self.dependency_payload(self.key(old)?)?;
+        let candidate = self.dependency_payload(self.key(candidate)?)?;
         if old.values.len != candidate.values.len {
             return Ok(false);
         }
@@ -493,10 +501,7 @@ impl Heap {
             let dependencies = self.host_payload(output, DerivedSlot::Candidate as u32)?;
             if !dependencies.same_bits(Value::NULL) {
                 let source_value = Value::object(self.id, source.data().as_ffi());
-                let Payload::Dependencies(capture) = &self.object(self.key(dependencies)?)?.payload
-                else {
-                    unreachable!()
-                };
+                let capture = self.dependency_payload(self.key(dependencies)?)?;
                 if capture.overlaps(source_value, field) {
                     self.enqueue_derived(self.key(output)?);
                 }
@@ -543,12 +548,7 @@ impl Heap {
     pub fn disconnect_derived(&mut self, output: Value) -> Result<(), HeapError> {
         let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
         let weak = self.host_payload(output, DerivedSlot::Weak as u32)?;
-        if !dependencies.same_bits(Value::NULL) {
-            let mut inputs = DependencyCursor::new(dependencies);
-            while let Some((source, selector)) = inputs.next(self)? {
-                self.reactive_remove(source, weak, selector)?;
-            }
-        }
+        self.unsubscribe_inputs(dependencies, weak)?;
         self.set_host_payload(output, DerivedSlot::Dependencies as u32, Value::NULL)?;
         self.set_host_payload(output, DerivedSlot::Suspended as u32, Value::NULL)?;
         let key = self.key(output)?;
@@ -1145,18 +1145,10 @@ mod tests {
 
     #[test]
     fn dependency_snapshot_rebuilds_remapped_indexes_and_nested_captures() {
-        use crate::heap::snapshot as graph;
-        use crate::snapshot::{SnapshotMap, SnapshotRegistry, VmSnapshot};
+        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::snapshot::SnapshotRegistry;
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let slots = crate::FrameSlots::new(
-            &mut heap,
-            crate::FrameSlotsLimits {
-                initial_capacity: 8,
-                max_capacity: 128,
-                max_window_len: 64,
-            },
-        )
-        .unwrap();
+        let slots = frame_slots(&mut heap);
         let source = model_fields(&mut heap, 97);
         let idle = heap.alloc_derived(Value::NULL).unwrap();
         heap.add_root(RootOwner(1), RootKind::Host, idle).unwrap();
@@ -1175,48 +1167,7 @@ mod tests {
         heap.observe_read(source, Some(1)).unwrap();
         let (active, evaluation) = heap.snapshot_reactive_state();
         let registry = SnapshotRegistry::default();
-        let mut image = VmSnapshot {
-            version: VmSnapshot::FORMAT_VERSION,
-            code: [0; 32],
-            source_heap: heap.id().get(),
-            source_epoch: 1,
-            records: Vec::new(),
-            bytes: 0,
-        };
-        let mut capture = graph::GraphCapture::new(&heap).unwrap();
-        while !capture.step(&heap, &slots, &registry, &mut image).unwrap() {}
-        let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-        let mut restored = Heap::new(SessionEpoch(2), HeapLimits::default()).unwrap();
-        // Force a different slot mapping rather than accidentally testing equal raw keys.
-        for _ in 0..7 {
-            restored.alloc_array(&[]).unwrap();
-        }
-        let mut restored_slots = crate::FrameSlots::new(
-            &mut restored,
-            crate::FrameSlotsLimits {
-                initial_capacity: 8,
-                max_capacity: 128,
-                max_window_len: 64,
-            },
-        )
-        .unwrap();
-        let mut map = SnapshotMap::new(&restored, &image);
-        for record in &image.records {
-            graph::allocate(
-                &mut restored,
-                &mut restored_slots,
-                &mut map,
-                record,
-                &registry,
-            )
-            .unwrap();
-        }
-        for record in &image.records {
-            graph::connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
-        }
-        for record in &image.records {
-            graph::validate(&restored, &map, record).unwrap();
-        }
+        let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
         let source2 = map.value(source).unwrap();
         let idle = map.value(idle).unwrap();
         let scratch = restored

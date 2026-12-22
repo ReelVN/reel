@@ -2,12 +2,15 @@
 //! Cached values are committed only after validating the entire affected graph.
 use super::*;
 mod batch;
+mod bindings;
 #[cfg(test)]
 mod cell_reads;
 mod cursor;
 mod source;
-pub(super) use batch::{PreparedBinding, PreparedProperty};
+pub(super) use batch::PreparedProperty;
 pub use batch::{PropertyRead, PropertyWrites};
+use bindings::Disconnects;
+pub(super) use bindings::PreparedBinding;
 pub use cursor::{PropertyBatch, PropertyBatchProgress};
 pub(in crate::heap) use source::{SOURCE_WORK, SourceWalkProgress};
 
@@ -18,6 +21,12 @@ pub struct PropertyId {
 }
 
 impl PropertyId {
+    // Both property indexes use the full object key and stable field identity.
+    fn index_key(self) -> (u64, u32) {
+        let (_, key) = self.host.object_parts().expect("validated property host");
+        (key, self.field)
+    }
+
     fn same(self, other: Self) -> bool {
         self.host.same_bits(other.host) && self.field == other.field
     }
@@ -42,7 +51,16 @@ const MAPPED: i64 = 1 << 32;
 #[derive(Clone, Copy)]
 enum Proposal {
     Input { rebound: bool },
-    Subscriber { field: i64 },
+    Subscriber { mapped: bool },
+}
+
+// Immediate writes can prune dead edges in place. A proposal must leave
+// the published list untouched, and a resumable proposal must keep its
+// targets alive across collections between slices.
+enum SubscriberVisit {
+    Prune,
+    Peek,
+    Upgrade,
 }
 
 impl Proposal {
@@ -52,7 +70,7 @@ impl Proposal {
 
     fn resolve(self, heap: &Heap, property: PropertyId, value: Value) -> Result<Value, HeapError> {
         match self {
-            Self::Subscriber { field } if field & MAPPED != 0 => {
+            Self::Subscriber { mapped: true } => {
                 heap.map_property_value(heap.property_binding(property)?, value)
             }
             _ => Ok(value),
@@ -71,6 +89,16 @@ fn binding_number(value: Value) -> Result<f64, HeapError> {
 }
 
 impl Heap {
+    fn charge_property_work(&self, amount: u64) {
+        self.property_work_used
+            .set(self.property_work_used.get() + amount);
+    }
+
+    fn charge_property_index(&self, amount: u64) {
+        self.property_index_work
+            .set(self.property_index_work.get() + amount);
+    }
+
     /// Identify a reactive producer without exposing its executable closure.
     pub fn is_derived(&self, value: Value) -> Result<bool, HeapError> {
         Ok(self.object(self.key(value)?)?.derived)
@@ -330,6 +358,22 @@ impl Heap {
         metadata.sequence_get(position)
     }
 
+    fn property_metadata_slot(&self, property: PropertyId, slot: Slot) -> Result<Value, HeapError> {
+        let entry = self.property_metadata(property)?;
+        if entry.same_bits(Value::NULL) {
+            Ok(Value::NULL)
+        } else {
+            self.sequence_get(entry, slot as u32)
+        }
+    }
+
+    fn property_requires_write(&self, property: PropertyId) -> Result<bool, HeapError> {
+        Ok(self
+            .property_metadata_slot(property, Slot::RequiresWrite)?
+            .as_bool()
+            == Some(true))
+    }
+
     fn ensure_property_metadata(&mut self, property: PropertyId) -> Result<Value, HeapError> {
         let (_, position) = self.property_location(property)?;
         let mut metadata = self.property_metadata_array(property.host)?;
@@ -358,12 +402,7 @@ impl Heap {
     /// Return the directly stored binding reference, or null. This preserves each
     /// connection in a chain; `property_source` instead resolves its final source.
     pub fn property_binding(&self, property: PropertyId) -> Result<Value, HeapError> {
-        let metadata = self.property_metadata(property)?;
-        if metadata.same_bits(Value::NULL) {
-            Ok(Value::NULL)
-        } else {
-            self.sequence_get(metadata, Slot::Binding as u32)
-        }
+        self.property_metadata_slot(property, Slot::Binding)
     }
 
     pub fn property_source(
@@ -383,12 +422,17 @@ impl Heap {
     }
 
     pub(super) fn subscribers(&self, property: PropertyId) -> Result<Value, HeapError> {
-        let entry = self.property_metadata(property)?;
-        if entry.same_bits(Value::NULL) {
-            Ok(Value::NULL)
-        } else {
-            self.sequence_get(entry, Slot::Subscribers as u32)
+        self.property_metadata_slot(property, Slot::Subscribers)
+    }
+
+    fn ensure_subscriber_list(&mut self, source: PropertyId) -> Result<Value, HeapError> {
+        let source_meta = self.ensure_property_metadata(source)?;
+        let mut list = self.sequence_get(source_meta, Slot::Subscribers as u32)?;
+        if list.same_bits(Value::NULL) {
+            list = self.alloc_array(&[])?;
+            self.set_field(source_meta, Slot::Subscribers as u32, list)?;
         }
+        Ok(list)
     }
 
     pub(super) fn work_push(&mut self, property: PropertyId) -> Result<(), HeapError> {
@@ -425,6 +469,42 @@ impl Heap {
         self.peek_weakref(reference)
     }
 
+    fn visit_subscriber(
+        &mut self,
+        list: Value,
+        index: u32,
+        visit: SubscriberVisit,
+    ) -> Result<Option<(PropertyId, Proposal)>, HeapError> {
+        let entries = self.read_object(list)?;
+        let weak = entries.sequence_get(index)?;
+        let field = entries.sequence_get(index + 1)?.as_int();
+        let (field, target) = match visit {
+            SubscriberVisit::Prune => (field.unwrap(), self.subscriber_target(weak)?),
+            SubscriberVisit::Peek => (
+                field.ok_or(HeapError::TypeMismatch)?,
+                self.subscriber_target(weak)?,
+            ),
+            SubscriberVisit::Upgrade => (
+                field.ok_or(HeapError::TypeMismatch)?,
+                self.upgrade_weakref(weak)?,
+            ),
+        };
+        if let Some(host) = target
+            && self.property_fields(host).is_ok()
+        {
+            let property = PropertyId {
+                host,
+                field: field as u32,
+            };
+            let mapped = field & MAPPED != 0;
+            return Ok(Some((property, Proposal::Subscriber { mapped })));
+        }
+        if matches!(visit, SubscriberVisit::Prune) {
+            self.remove_subscriber(list, index)?;
+        }
+        Ok(None)
+    }
+
     fn collect_properties(&mut self, property: PropertyId, value: Value) -> Result<(), HeapError> {
         self.property_work.clear();
         self.push_property_value(property, value)?;
@@ -438,20 +518,13 @@ impl Heap {
             }
             let mut index = 0;
             while index < self.sequence_len(subscribers)? {
-                let weak = self.sequence_get(subscribers, index)?;
-                let field = self.sequence_get(subscribers, index + 1)?.as_int().unwrap();
-                if let Some(host) = self.subscriber_target(weak)?
-                    && self.property_fields(host).is_ok()
+                // Pruning moves the last pair into this slot. Only live targets advance.
+                if let Some((target, proposal)) =
+                    self.visit_subscriber(subscribers, index, SubscriberVisit::Prune)?
                 {
-                    let target = PropertyId {
-                        host,
-                        field: field as u32,
-                    };
-                    let mapped = Proposal::Subscriber { field }.resolve(self, target, value)?;
+                    let mapped = proposal.resolve(self, target, value)?;
                     self.push_property_value(target, mapped)?;
                     index += 2;
-                } else {
-                    self.remove_subscriber(subscribers, index)?;
                 }
             }
         }
@@ -486,12 +559,8 @@ impl Heap {
         if source.same(property) {
             return Some(value);
         }
-        let metadata = self.property_metadata(property).ok()?;
-        if metadata.same_bits(Value::NULL) {
-            return None;
-        }
         let index = self
-            .sequence_get(metadata, Slot::Proposed as u32)
+            .property_metadata_slot(property, Slot::Proposed)
             .ok()?
             .as_int()?;
         self.property_work
@@ -645,13 +714,7 @@ impl Heap {
         self.collect_properties(target, value)?;
         if !writable {
             for (property, _) in &self.property_work {
-                let metadata = self.property_metadata(*property)?;
-                if !metadata.same_bits(Value::NULL)
-                    && self
-                        .sequence_get(metadata, Slot::RequiresWrite as u32)?
-                        .as_bool()
-                        == Some(true)
-                {
+                if self.property_requires_write(*property)? {
                     return Err(HeapError::ReadOnly);
                 }
             }
@@ -659,12 +722,7 @@ impl Heap {
         self.validate_properties()?;
         self.prepare_properties(true)?;
         let target_meta = self.ensure_property_metadata(target)?;
-        let source_meta = self.ensure_property_metadata(source)?;
-        let mut list = self.sequence_get(source_meta, Slot::Subscribers as u32)?;
-        if list.same_bits(Value::NULL) {
-            list = self.alloc_array(&[])?;
-            self.set_field(source_meta, Slot::Subscribers as u32, list)?;
-        }
+        let list = self.ensure_subscriber_list(source)?;
         let weak = self.alloc_weakref(target.host)?;
         // Append before disconnecting the old edge; all allocations precede
         // publication, so allocation failure cannot destroy the old connection.
@@ -698,12 +756,13 @@ impl Heap {
         for index in (0..self.sequence_len(list)?).step_by(2) {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 8);
-            let weak = self.sequence_get(list, index)?;
+            let entries = self.read_object(list)?;
+            let weak = entries.sequence_get(index)?;
             if self
                 .subscriber_target(weak)?
                 .is_some_and(|host| host.same_bits(target.host))
-                && self
-                    .sequence_get(list, index + 1)?
+                && entries
+                    .sequence_get(index + 1)?
                     .as_int()
                     .map(|field| field as u32)
                     == Some(target.field)
@@ -745,12 +804,7 @@ impl Heap {
     }
 
     pub fn property_claim(&self, property: PropertyId) -> Result<Value, HeapError> {
-        let entry = self.property_metadata(property)?;
-        if entry.same_bits(Value::NULL) {
-            Ok(Value::NULL)
-        } else {
-            self.sequence_get(entry, Slot::Claim as u32)
-        }
+        self.property_metadata_slot(property, Slot::Claim)
     }
 
     pub fn set_property_claim(
@@ -788,14 +842,8 @@ impl Heap {
         self.detach_property(source)?;
         let list = self.subscribers(source)?;
         while !list.same_bits(Value::NULL) && self.sequence_len(list)? != 0 {
-            let weak = self.sequence_get(list, 0)?;
-            let field = self.sequence_get(list, 1)?.as_int().unwrap() as u32;
-            if let Some(host) = self.subscriber_target(weak)?
-                && self.property_fields(host).is_ok()
-            {
-                self.unbind_target(PropertyId { host, field })?;
-            } else {
-                self.remove_subscriber(list, 0)?;
+            if let Some((target, _)) = self.visit_subscriber(list, 0, SubscriberVisit::Prune)? {
+                self.unbind_target(target)?;
             }
         }
         if !self.property_metadata(source)?.same_bits(Value::NULL) {

@@ -1,21 +1,13 @@
 //! Logical speakers retain their data and the current registered native call.
 use super::*;
-use crate::aside::data::{LogicalReference, TypedDataError};
+use crate::aside::data::TypedDataError;
 use std::borrow::Cow;
 
-pub(in crate::aside) fn character_resource_header(
-    heap: &Heap,
-    value: Value,
-) -> Option<LogicalReference> {
-    (heap.host_payload_len(value).ok()? == 3
-        && heap.host_payload(value, 0).ok()?.as_int() == Some(CHARACTER_TAG))
-    .then(|| LogicalReference {
-        kind: "reel.character".into(),
-        version: 1,
-        fields: 2,
-        payload: Vec::new(),
-    })
+pub(in crate::aside) fn is_character(heap: &Heap, value: Value) -> bool {
+    heap.host_payload_len(value).ok() == Some(3)
+        && heap.host_payload(value, 0).ok().and_then(Value::as_int) == Some(CHARACTER_TAG)
 }
+
 pub(in crate::aside) fn character_resource_field(
     heap: &Heap,
     value: Value,
@@ -39,7 +31,7 @@ pub(in crate::aside) fn allocate_character_resource(heap: &mut Heap) -> Result<V
         &[Value::int(CHARACTER_TAG), Value::NULL, Value::NULL],
         Some(&IMMUTABLE),
     )?;
-    heap.set_host_type(value, heap.host_type("reel::types::Character")?)?;
+    set_host_type(heap, value, "reel::types::Character")?;
     Ok(value)
 }
 pub(in crate::aside) fn connect_character_resource(

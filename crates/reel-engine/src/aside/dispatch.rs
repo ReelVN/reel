@@ -130,17 +130,13 @@ impl SessionVm {
             LinearGradient => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = gradients::create(heap, args, self.read_limit)?;
-                self.stage
-                    .types
-                    .mark(heap, value, "reel::types::LinearGradient")?;
+                set_host_type(heap, value, "reel::types::LinearGradient")?;
                 self.respond_ready(ticket, value)?;
             }
             InteractionAppearance => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = stage::interaction_appearance::create(heap, args, self.read_limit)?;
-                self.stage
-                    .types
-                    .mark(heap, value, "reel::types::Appearance")?;
+                set_host_type(heap, value, "reel::types::Appearance")?;
                 self.respond_ready(ticket, value)?;
             }
             ImageSkin => {
@@ -151,9 +147,7 @@ impl SessionVm {
             Texture => {
                 let path = self.vm.host_arguments(ticket)?[0];
                 let value = effects::create_texture(self.vm.heap_mut(), path, self.read_limit)?;
-                self.stage
-                    .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::Texture")?;
+                set_host_type(self.vm.heap_mut(), value, "reel::types::Texture")?;
                 self.respond_ready(ticket, value)?;
             }
             TextureSampling => {
@@ -173,9 +167,7 @@ impl SessionVm {
                             "effect function has no compiled definition",
                         ))?;
                 let value = effects::create(self.vm.heap_mut(), function, definition, parameters)?;
-                self.stage
-                    .types
-                    .mark(self.vm.heap_mut(), value, "reel::types::Effect")?;
+                set_host_type(self.vm.heap_mut(), value, "reel::types::Effect")?;
                 self.respond_ready(ticket, value)?;
             }
             FragmentSampling => {
@@ -183,10 +175,10 @@ impl SessionVm {
                     "fragment sampling is evaluated inside a compiled effect",
                 ));
             }
-            Mask => {
+            Mask(constructor) => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let value = masks::create(heap, &symbol[12..], args, self.read_limit)?;
-                self.stage.types.mark(heap, value, "reel::types::Mask")?;
+                let value = masks::create(heap, constructor, args, self.read_limit)?;
+                set_host_type(heap, value, "reel::types::Mask")?;
                 self.respond_ready(ticket, value)?;
             }
             Rich => {
@@ -277,8 +269,7 @@ impl SessionVm {
                 } else {
                     activity::action::Kind::Parallel
                 };
-                let work =
-                    activity::action::compose(&mut self.vm, &self.stage.types, ticket, kind, work)?;
+                let work = activity::action::compose(&mut self.vm, ticket, kind, work)?;
                 self.issued = None;
                 return Ok(NativeDispatch::Ready { work });
             }
@@ -355,7 +346,7 @@ impl SessionVm {
                     "reel::repeat" => activity::action::repeat(heap, args[0], args[1])?,
                     _ => unreachable!("registered activity constructor"),
                 };
-                self.stage.types.mark(heap, value, "reel::types::Action")?;
+                set_host_type(heap, value, "reel::types::Action")?;
                 self.respond_ready(ticket, value)?;
                 return Ok(NativeDispatch::Ready { work });
             }

@@ -27,6 +27,13 @@ pub(crate) struct Table {
     pub index: Option<Box<TextIndex>>,
 }
 
+impl Table {
+    /// Logical entries in the alternating key/value storage.
+    pub fn len(&self) -> u32 {
+        self.values.len / 2
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TextIndex {
     pub entries: BTreeSet<(u64, u32)>,

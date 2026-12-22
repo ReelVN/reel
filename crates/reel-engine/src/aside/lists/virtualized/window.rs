@@ -1,5 +1,69 @@
 use super::*;
 
+// Window construction has its own continuation layout. Saved candidates use
+// the same slots when row construction yields to other observers.
+pub(super) struct WindowWork {
+    output: Value,
+    state: Value,
+    pub(super) rows: Value,
+    source_revision: Value,
+    constraints: Value,
+    children: Value,
+    index: u32,
+    request: i64,
+}
+
+impl WindowWork {
+    pub(super) fn load(values: &[Value]) -> Self {
+        Self {
+            output: values[0],
+            state: values[1],
+            rows: values[2],
+            source_revision: values[3],
+            constraints: values[4],
+            children: values[5],
+            index: values[6].as_int().unwrap() as u32,
+            request: values[7].as_int().unwrap(),
+        }
+    }
+
+    fn values(&self) -> [Value; 8] {
+        [
+            self.output,
+            self.state,
+            self.rows,
+            self.source_revision,
+            self.constraints,
+            self.children,
+            Value::int(i64::from(self.index)),
+            Value::int(self.request),
+        ]
+    }
+
+    pub(super) fn saved(heap: &Heap, state: Value) -> Result<Option<Self>, HeapError> {
+        let candidate = get(heap, state, S::Candidate)?;
+        if candidate.tag() == ValueTag::Null {
+            return Ok(None);
+        }
+        let mut values = [Value::NULL; 8];
+        for (index, value) in values.iter_mut().enumerate() {
+            *value = heap.sequence_get(candidate, index as u32)?;
+        }
+        Ok(Some(Self::load(&values)))
+    }
+
+    // Index and window failures share the same native entry. Only the window
+    // observer owns detached rows that can be discarded.
+    pub(super) fn active(heap: &Heap, values: &[Value]) -> Result<Option<Self>, HeapError> {
+        let (output, state) = (values[0], values[1]);
+        if output.same_bits(get(heap, state, S::Window)?) {
+            Ok(Some(Self::load(values)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 impl SessionVm {
     fn virtual_window_fault(&self, s: Value) -> Result<(), AdapterError> {
         let fault = get(self.vm.heap(), s, S::Fault)?;
@@ -20,47 +84,26 @@ impl SessionVm {
     }
     pub(super) fn virtual_window(&mut self, t: HostTicket, s: Value) -> Result<(), AdapterError> {
         self.virtual_window_fault(s)?;
-        let candidate = get(self.vm.heap(), s, S::Candidate)?;
-        if candidate.tag() != ValueTag::Null {
-            let mut values = [Value::NULL; 8];
-            for (i, value) in values.iter_mut().enumerate() {
-                *value = self.vm.heap().sequence_get(candidate, i as u32)?;
-            }
-            let w = Work::load(&values);
-            self.vm.heap_mut().begin_untracked(w.output)?;
-            return self.virtual_continue(t, &w, WINDOW);
+        if let Some(candidate) = WindowWork::saved(self.vm.heap(), s)? {
+            self.vm.heap_mut().begin_untracked(candidate.output)?;
+            return self.continue_at(t, WINDOW, &candidate.values());
         }
         let output = get(self.vm.heap(), s, S::Window)?;
-        let w = Work {
+        let work = WindowWork {
             output,
             state: s,
-            source: Value::NULL,
-            entries: Value::NULL,
-            sorted: Value::NULL,
+            rows: Value::NULL,
+            source_revision: Value::NULL,
+            constraints: Value::NULL,
             children: Value::NULL,
             index: 0,
-            version: 0,
+            request: 0,
         };
-        self.vm.begin_reactive(
-            t,
-            output,
-            false,
-            Continuation {
-                version: 1,
-                stage: PREPARE_WINDOW,
-                values: &w.values(),
-                faults: FaultRetention::Preserve,
-            },
-        )?;
-        Ok(())
+        self.begin_reactive(t, output, false, PREPARE_WINDOW, &work.values())
     }
-    pub(super) fn virtual_prepare_window(
-        &mut self,
-        t: HostTicket,
-        s: Value,
-    ) -> Result<(), AdapterError> {
+    fn virtual_prepare_window(&mut self, t: HostTicket, s: Value) -> Result<(), AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::VirtualListPrepare);
-        self.virtual_target_position(s)?;
+        let target_row = self.virtual_target_position(s)?;
         self.virtual_window_fault(s)?;
         let output = get(self.vm.heap(), s, S::Window)?;
         let source = get(self.vm.heap(), s, S::Source)?;
@@ -85,11 +128,12 @@ impl SessionVm {
         let pins = get(self.vm.heap(), s, S::Pinned)?;
         let nav = get(self.vm.heap(), s, S::Navigation)?;
         let visible = end > start || get(self.vm.heap(), s, S::Scroll)?.tag() == ValueTag::Null;
+        let pin_count = self.vm.heap().sequence_len(pins)?;
         let capacity = if visible {
             usize::try_from(last.saturating_sub(first) + 1).unwrap()
         } else {
             0
-        } + self.vm.heap().sequence_len(pins)? as usize
+        } + pin_count as usize
             + 1;
         let _reservation = self
             .vm
@@ -103,7 +147,7 @@ impl SessionVm {
         if n > 0 && visible {
             indices.extend(first..=last.min(n - 1));
         }
-        for i in 0..self.vm.heap().sequence_len(pins)? {
+        for i in 0..pin_count {
             let key = self.vm.heap().sequence_get(pins, i)?;
             if let Some(e) = find(
                 self.vm.heap(),
@@ -120,8 +164,12 @@ impl SessionVm {
                 indices.push(i);
             }
         }
-        if let Some(e) = self.virtual_target_entry(s)? {
-            indices.push(self.vm.heap().sequence_get(e, INDEX)?.as_int().unwrap() as u32);
+        if let Some(row) = target_row {
+            let index = self.vm.heap().sequence_get(row, INDEX)?.as_int().unwrap() as u32;
+            // Navigation normally requested this same row.
+            if indices.last() != Some(&index) {
+                indices.push(index);
+            }
         }
         indices.sort_unstable();
         indices.dedup();
@@ -138,130 +186,122 @@ impl SessionVm {
             nav,
         ];
         let constraints = self.vm.heap_mut().alloc_tuple(&constraints)?;
-        let w = Work {
+        let work = WindowWork {
             output,
             state: s,
-            source: candidates,
+            rows: candidates,
             // Advance only on successful source publication, independently of
             // viewport requests, including edits to the same input array.
-            entries: get(self.vm.heap(), s, S::SourceRevision)?,
-            sorted: constraints,
+            source_revision: get(self.vm.heap(), s, S::SourceRevision)?,
+            constraints,
             children,
             index: 0,
-            version: int(self.vm.heap(), s, S::Request)? as u64,
+            request: int(self.vm.heap(), s, S::Request)?,
         };
-        let saved = self.vm.heap_mut().alloc_array(&w.values())?;
+        let values = work.values();
+        let saved = self.vm.heap_mut().alloc_array(&values)?;
         put(self.vm.heap_mut(), s, S::Candidate, saved)?;
-        self.virtual_continue(t, &w, WINDOW)
+        self.continue_at(t, WINDOW, &values)
     }
-    pub(super) fn virtual_discard_candidate(&mut self, w: &Work) -> Result<(), AdapterError> {
-        for i in 0..self.vm.heap().sequence_len(w.source)? {
-            let e = self.vm.heap().sequence_get(w.source, i)?;
+
+    pub(super) fn virtual_discard_candidate(
+        &mut self,
+        work: &WindowWork,
+    ) -> Result<(), AdapterError> {
+        for i in 0..self.vm.heap().sequence_len(work.rows)? {
+            let e = self.vm.heap().sequence_get(work.rows, i)?;
             let child = entry(self.vm.heap(), e, Entry::Node)?;
             if child.tag() != ValueTag::Null
                 && self.stage.discard_unmounted(self.vm.heap_mut(), child)?
             {
-                self.vm
-                    .heap_mut()
-                    .set_field(e, Entry::Row as u32, Value::NULL)?;
-                self.vm
-                    .heap_mut()
-                    .set_field(e, Entry::Node as u32, Value::NULL)?;
+                clear_row(self.vm.heap_mut(), e)?;
             }
         }
-        put(self.vm.heap_mut(), w.state, S::Candidate, Value::NULL)?;
+        put(self.vm.heap_mut(), work.state, S::Candidate, Value::NULL)?;
         Ok(())
     }
-    fn virtual_candidate_covers(&self, w: &Work) -> Result<bool, AdapterError> {
+    fn refresh_window_request(&self, work: &mut WindowWork) -> Result<bool, AdapterError> {
         let h = self.vm.heap();
-        let s = w.state;
-        if !w.entries.same_bits(get(h, s, S::SourceRevision)?)
+        let s = work.state;
+        if !work
+            .source_revision
+            .same_bits(get(h, s, S::SourceRevision)?)
             || h.derived_is_queued(get(h, s, S::Source)?)?
-            || !h.sequence_get(w.sorted, 0)?.same_bits(get(h, s, S::Width)?)
             || !h
-                .sequence_get(w.sorted, 1)?
+                .sequence_get(work.constraints, 0)?
+                .same_bits(get(h, s, S::Width)?)
+            || !h
+                .sequence_get(work.constraints, 1)?
                 .same_bits(get(h, s, S::Target)?)
             || !h
-                .sequence_get(w.sorted, 4)?
+                .sequence_get(work.constraints, 4)?
                 .same_bits(get(h, s, S::Navigation)?)
         {
             return Ok(false);
         }
-        if w.version == int(h, s, S::Request)? as u64 {
+        let request = int(h, s, S::Request)?;
+        if work.request == request {
             return Ok(true);
         }
-        if num(h, s, S::End)? <= num(h, s, S::Start)?
-            && get(h, s, S::Scroll)?.tag() != ValueTag::Null
-        {
+        let end = num(h, s, S::End)?;
+        let start = num(h, s, S::Start)?;
+        if end <= start && get(h, s, S::Scroll)?.tag() != ValueTag::Null {
             return Ok(false);
         }
-        let includes = |index: u32| -> Result<bool, AdapterError> {
-            let mut lo = 0;
-            let mut hi = h.sequence_len(w.source)?;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let entry = h.sequence_get(w.source, mid)?;
-                let found = h.sequence_get(entry, INDEX)?.as_int().unwrap() as u32;
-                match found.cmp(&index) {
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => return Ok(true),
-                }
-            }
-            Ok(false)
-        };
-        if count(h, s)? > 0 && num(h, s, S::End)? > num(h, s, S::Start)? {
-            let first = locate(h, s, num(h, s, S::Start)?.max(0.))?;
-            let last = locate(h, s, num(h, s, S::End)?.max(0.))?;
-            if i64::from(first) < h.sequence_get(w.sorted, 2)?.as_int().unwrap()
-                || i64::from(last) > h.sequence_get(w.sorted, 3)?.as_int().unwrap()
-                || !includes(first)?
-                || !includes(last)?
+        if count(h, s)? > 0 && end > start {
+            let first = i64::from(locate(h, s, start.max(0.))?);
+            let last = i64::from(locate(h, s, end.max(0.))?);
+            if first < h.sequence_get(work.constraints, 2)?.as_int().unwrap()
+                || last > h.sequence_get(work.constraints, 3)?.as_int().unwrap()
+                || row_at_index(h, work.rows, first)?.is_none()
+                || row_at_index(h, work.rows, last)?.is_none()
             {
                 return Ok(false);
             }
         }
-        for i in 0..h.sequence_len(get(h, s, S::Pinned)?)? {
-            let key = h.sequence_get(get(h, s, S::Pinned)?, i)?;
-            if let Some(entry) = find(h, get(h, s, S::Sorted)?, key, self.read_limit)?
-                && !includes(h.sequence_get(entry, INDEX)?.as_int().unwrap() as u32)?
-            {
-                return Ok(false);
+        let pins = get(h, s, S::Pinned)?;
+        for i in 0..h.sequence_len(pins)? {
+            let key = h.sequence_get(pins, i)?;
+            if let Some(entry) = find(h, get(h, s, S::Sorted)?, key, self.read_limit)? {
+                let index = h.sequence_get(entry, INDEX)?.as_int().unwrap();
+                if row_at_index(h, work.rows, index)?.is_none() {
+                    return Ok(false);
+                }
             }
         }
         // The unchanged target was included at preparation. A replacement or
         // cancellation fails the identity constraint above.
+        work.request = request;
         Ok(true)
     }
     pub(super) fn virtual_build_window(
         &mut self,
         t: HostTicket,
-        mut w: Work,
+        mut work: WindowWork,
         phase: u64,
     ) -> Result<(), AdapterError> {
         match phase {
+            PREPARE_WINDOW => self.virtual_prepare_window(t, work.state)?,
             WINDOW => {
-                if !self.virtual_candidate_covers(&w)? {
-                    self.virtual_discard_candidate(&w)?;
-                    self.vm.heap_mut().end_derived(w.output)?;
-                    if self
-                        .vm
-                        .heap()
-                        .derived_is_queued(get(self.vm.heap(), w.state, S::Source)?)?
-                    {
-                        self.vm
-                            .respond(t, HostResponse::Ready(node(self.vm.heap(), w.state)?))?;
+                if !self.refresh_window_request(&mut work)? {
+                    self.virtual_discard_candidate(&work)?;
+                    self.vm.heap_mut().end_derived(work.output)?;
+                    if self.vm.heap().derived_is_queued(get(
+                        self.vm.heap(),
+                        work.state,
+                        S::Source,
+                    )?)? {
+                        self.respond_ready(t, node(self.vm.heap(), work.state)?)?;
                     } else {
-                        self.virtual_window(t, w.state)?;
+                        self.virtual_window(t, work.state)?;
                     }
-                } else if w.index < self.vm.heap().sequence_len(w.source)? {
-                    w.version = int(self.vm.heap(), w.state, S::Request)? as u64;
-                    let e = self.vm.heap().sequence_get(w.source, w.index)?;
+                } else if work.index < self.vm.heap().sequence_len(work.rows)? {
+                    let e = self.vm.heap().sequence_get(work.rows, work.index)?;
                     let child = entry(self.vm.heap(), e, Entry::Node)?;
                     if child.tag() != ValueTag::Null {
-                        self.vm.heap_mut().array_push(w.children, child)?;
-                        w.index += 1;
-                        self.virtual_continue(t, &w, WINDOW)?;
+                        self.vm.heap_mut().array_push(work.children, child)?;
+                        work.index += 1;
+                        self.continue_at(t, WINDOW, &work.values())?;
                     } else {
                         let _timing = reel_core::profile::Scope::new(
                             reel_core::profile::Phase::VirtualListRow,
@@ -269,32 +309,27 @@ impl SessionVm {
                         let key = entry(self.vm.heap(), e, Entry::Key)?;
                         let item = entry(self.vm.heap(), e, Entry::Item)?;
                         let index = self.vm.heap().sequence_get(e, INDEX)?;
-                        let row = observable::record(
-                            self.vm.heap_mut(),
-                            &[("key", key), ("value", item), ("index", index)],
-                            &[],
-                        )?;
-                        self.vm.heap_mut().set_field(e, Entry::Row as u32, row)?;
-                        self.virtual_call(t, &w, BUILT, self.vm.host_arguments(t)?[2], row)?;
+                        let row = attach_row(self.vm.heap_mut(), e, key, item, index)?;
+                        let build = self.vm.host_arguments(t)?[2];
+                        self.call_script(t, build, &[row], WINDOW_BUILT, &work.values())?;
                     }
                 } else {
                     let mount =
                         reel_core::profile::Scope::new(reel_core::profile::Phase::VirtualListMount);
-                    let old = get(self.vm.heap(), w.state, S::Mounted)?;
-                    for i in 0..self.vm.heap().sequence_len(w.source)? {
-                        let e = self.vm.heap().sequence_get(w.source, i)?;
+                    let old = get(self.vm.heap(), work.state, S::Mounted)?;
+                    for i in 0..self.vm.heap().sequence_len(work.rows)? {
+                        let e = self.vm.heap().sequence_get(work.rows, i)?;
                         let row = entry(self.vm.heap(), e, Entry::Row)?;
                         let item = entry(self.vm.heap(), e, Entry::Item)?;
                         let index = self.vm.heap().sequence_get(e, INDEX)?;
-                        observable::publish(self.vm.heap_mut(), row, 1, item)?;
-                        observable::publish(self.vm.heap_mut(), row, 2, index)?;
+                        publish_row(self.vm.heap_mut(), row, item, index)?;
                     }
-                    self.vm.heap_mut().end_derived(w.output)?;
-                    let host = node(self.vm.heap(), w.state)?;
+                    self.vm.heap_mut().end_derived(work.output)?;
+                    let host = node(self.vm.heap(), work.state)?;
                     self.stage.reconcile_list(
                         self.vm.heap_mut(),
                         host,
-                        w.children,
+                        work.children,
                         self.read_limit,
                     )?;
                     drop(mount);
@@ -303,69 +338,49 @@ impl SessionVm {
                     );
                     for i in 0..self.vm.heap().sequence_len(old)? {
                         let e = self.vm.heap().sequence_get(old, i)?;
-                        let kept = mounted_contains(self.vm.heap(), w.source, e)?;
-                        if !kept {
-                            let key = entry(self.vm.heap(), e, Entry::Key)?;
-                            if let Some(current) = find(
-                                self.vm.heap(),
-                                get(self.vm.heap(), w.state, S::Sorted)?,
-                                key,
-                                self.read_limit,
-                            )? {
-                                let mounted = mounted_contains(self.vm.heap(), w.source, current)?;
-                                if !mounted {
-                                    self.vm.heap_mut().set_field(
-                                        current,
-                                        Entry::Row as u32,
-                                        Value::NULL,
-                                    )?;
-                                    self.vm.heap_mut().set_field(
-                                        current,
-                                        Entry::Node as u32,
-                                        Value::NULL,
-                                    )?;
-                                }
-                            }
-                            self.vm
-                                .heap_mut()
-                                .set_field(e, Entry::Row as u32, Value::NULL)?;
-                            self.vm
-                                .heap_mut()
-                                .set_field(e, Entry::Node as u32, Value::NULL)?;
+                        if mounted_contains(self.vm.heap(), work.rows, e)? {
+                            continue;
                         }
+                        let key = entry(self.vm.heap(), e, Entry::Key)?;
+                        let sorted = get(self.vm.heap(), work.state, S::Sorted)?;
+                        if let Some(current) = find(self.vm.heap(), sorted, key, self.read_limit)?
+                            && !mounted_contains(self.vm.heap(), work.rows, current)?
+                        {
+                            clear_row(self.vm.heap_mut(), current)?;
+                        }
+                        clear_row(self.vm.heap_mut(), e)?;
                     }
                     drop(retire);
-                    put(self.vm.heap_mut(), w.state, S::Mounted, w.source)?;
-                    commit_projection(self.vm.heap_mut(), w.state, true)?;
+                    put(self.vm.heap_mut(), work.state, S::Mounted, work.rows)?;
+                    commit_projection(self.vm.heap_mut(), work.state, true)?;
                     self.stage.publish_virtual(self.vm.heap(), host)?;
-                    put(self.vm.heap_mut(), w.state, S::Candidate, Value::NULL)?;
-                    self.virtual_target_arm(w.state)?;
-                    self.vm.respond(t, HostResponse::Ready(host))?;
+                    put(self.vm.heap_mut(), work.state, S::Candidate, Value::NULL)?;
+                    self.virtual_target_arm(work.state)?;
+                    self.respond_ready(t, host)?;
                 }
             }
-            BUILT => {
+            WINDOW_BUILT => {
                 let child = self.vm.host_resume_value(t)?;
                 if child.tag() == ValueTag::Null {
                     return Err(AdapterError::Input("virtual list build must return a node"));
                 }
                 self.stage.id(self.vm.heap(), child)?;
-                let e = self.vm.heap().sequence_get(w.source, w.index)?;
+                let e = self.vm.heap().sequence_get(work.rows, work.index)?;
                 self.vm.heap_mut().set_field(e, Entry::Node as u32, child)?;
-                self.vm.heap_mut().array_push(w.children, child)?;
-                w.index += 1;
-                if int(self.vm.heap(), w.state, S::Revision)? == 0 {
-                    return self.virtual_continue(t, &w, WINDOW);
+                self.vm.heap_mut().array_push(work.children, child)?;
+                work.index += 1;
+                if int(self.vm.heap(), work.state, S::Revision)? == 0 {
+                    return self.continue_at(t, WINDOW, &work.values());
                 }
-                let saved = get(self.vm.heap(), w.state, S::Candidate)?;
-                for (i, value) in w.values().into_iter().enumerate() {
+                let saved = get(self.vm.heap(), work.state, S::Candidate)?;
+                for (i, value) in work.values().into_iter().enumerate() {
                     self.vm.heap_mut().set_field(saved, i as u32, value)?;
                 }
                 // A whole row factory has returned. Drain ordinary observers
                 // before continuing, without publishing detached candidate rows.
-                self.vm.heap_mut().end_derived(w.output)?;
-                self.vm.heap_mut().schedule_derived(w.output)?;
-                self.vm
-                    .respond(t, HostResponse::Ready(node(self.vm.heap(), w.state)?))?;
+                self.vm.heap_mut().end_derived(work.output)?;
+                self.vm.heap_mut().schedule_derived(work.output)?;
+                self.respond_ready(t, node(self.vm.heap(), work.state)?)?;
             }
             _ => unreachable!("window continuation phase"),
         }
@@ -399,10 +414,8 @@ impl SessionVm {
     }
 }
 
-/// Candidate rows are ordered by their current logical index, including pinned
-/// rows. Identity distinguishes an obsolete entry from its keyed replacement.
-fn mounted_contains(heap: &Heap, rows: Value, needle: Value) -> Result<bool, HeapError> {
-    let wanted = heap.sequence_get(needle, INDEX)?.as_int().unwrap();
+/// Candidate rows are ordered by their current logical index, including pinned rows.
+fn row_at_index(heap: &Heap, rows: Value, wanted: i64) -> Result<Option<Value>, HeapError> {
     let mut lo = 0;
     let mut hi = heap.sequence_len(rows)?;
     while lo < hi {
@@ -416,8 +429,19 @@ fn mounted_contains(heap: &Heap, rows: Value, needle: Value) -> Result<bool, Hea
         {
             std::cmp::Ordering::Less => lo = mid + 1,
             std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return Ok(entry.same_bits(needle)),
+            std::cmp::Ordering::Equal => return Ok(Some(entry)),
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Identity distinguishes an obsolete entry from its keyed replacement.
+fn mounted_contains(heap: &Heap, rows: Value, needle: Value) -> Result<bool, HeapError> {
+    let index = heap.sequence_get(needle, INDEX)?.as_int().unwrap();
+    Ok(row_at_index(heap, rows, index)?.is_some_and(|row| row.same_bits(needle)))
+}
+
+fn clear_row(heap: &mut Heap, entry: Value) -> Result<(), HeapError> {
+    heap.set_field(entry, Entry::Row as u32, Value::NULL)?;
+    heap.set_field(entry, Entry::Node as u32, Value::NULL)
 }

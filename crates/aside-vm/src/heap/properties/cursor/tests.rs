@@ -21,10 +21,7 @@ fn configuration_index_handles_branch_writes_split_at_each_byte_limit() {
         let plan = heap.begin_property_batch(true).unwrap();
         let writes = [(source, Value::int(7))];
         loop {
-            let allowance = heap
-                .property_batch_required_work(plan, &writes)
-                .unwrap()
-                .max(32);
+            let allowance = heap.property_batch_required_work(plan).unwrap().max(32);
             if let PropertyBatchProgress::Prepared {
                 required_commit_work,
                 ..
@@ -138,9 +135,7 @@ fn per_call_plans_interleave_with_unrelated_writes_and_survive_incremental_gc() 
                 .step_property_batch(
                     plan,
                     writes,
-                    heap.property_batch_required_work(plan, writes)
-                        .unwrap()
-                        .max(32),
+                    heap.property_batch_required_work(plan).unwrap().max(32),
                 )
                 .unwrap()
             {
@@ -187,9 +182,7 @@ fn changed_read_host_restarts_before_publication_and_cancellation_leaves_binding
             heap.step_property_batch(
                 plan,
                 &writes,
-                heap.property_batch_required_work(plan, &writes)
-                    .unwrap()
-                    .max(32)
+                heap.property_batch_required_work(plan).unwrap().max(32)
             )
             .unwrap(),
             PropertyBatchProgress::Prepared { .. }

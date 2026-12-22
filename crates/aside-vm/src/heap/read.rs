@@ -16,6 +16,16 @@ impl Heap {
             object: self.object(self.key(value)?)?,
         })
     }
+
+    /// Length of an array, tuple or private dependency sequence, without traversal.
+    pub fn sequence_len(&self, sequence: Value) -> Result<u32, HeapError> {
+        Ok(self.read_object(sequence)?.sequence_payload()?.len())
+    }
+
+    /// One semantic sequence read; the caller owns the budget and retention.
+    pub fn sequence_get(&self, sequence: Value, index: u32) -> Result<Value, HeapError> {
+        self.read_object(sequence)?.sequence_get(index)
+    }
 }
 
 impl ObjectRead<'_> {
@@ -32,7 +42,7 @@ impl ObjectRead<'_> {
     #[inline]
     pub(crate) fn len(self) -> u32 {
         match &self.object.payload {
-            Payload::Table(table) => table.values.len / 2,
+            Payload::Table(table) => table.len(),
             _ => self.object.payload.len(),
         }
     }
@@ -64,15 +74,18 @@ impl ObjectRead<'_> {
     }
 
     #[inline]
-    pub(crate) fn sequence_get(self, index: u32) -> Result<Value, HeapError> {
-        if !matches!(
-            self.kind(),
-            ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Dependencies
-        ) {
-            return Err(HeapError::WrongKind);
+    fn sequence_payload(&self) -> Result<&Payload, HeapError> {
+        match self.kind() {
+            ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Dependencies => {
+                Ok(&self.object.payload)
+            }
+            _ => Err(HeapError::WrongKind),
         }
-        self.object
-            .payload
+    }
+
+    #[inline]
+    pub(crate) fn sequence_get(self, index: u32) -> Result<Value, HeapError> {
+        self.sequence_payload()?
             .edge(index)
             .ok_or(HeapError::OutOfBounds)
     }

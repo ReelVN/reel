@@ -68,7 +68,7 @@ fn field(h: &Heap, fields: Value, index: usize) -> Result<Value, HeapError> {
 pub(in crate::aside::stage) fn target(h: &Heap, fields: Value) -> Result<Value, HeapError> {
     field(h, fields, ScrollBarField::Viewport.index())
 }
-pub(super) fn view(h: &Heap, fields: Value) -> Result<ScrollBarView, AdapterError> {
+fn read_view(h: &Heap, fields: Value) -> Result<(ScrollBarView, PropertyId), AdapterError> {
     let value = |p: ScrollBarField| field(h, fields, p.index());
     let axis = axis(h, value(ScrollBarField::Axis)?)
         .map_err(|_| AdapterError::Input("scrollbar axis must be vertical or horizontal"))?;
@@ -89,13 +89,20 @@ pub(super) fn view(h: &Heap, fields: Value) -> Result<ScrollBarView, AdapterErro
         inset_end: nonnegative(value(ScrollBarField::InsetEnd)?)?,
         ..Default::default()
     };
-    let viewport = target(h, fields)?;
-    let target_fields = match h.host_fields(viewport) {
+    let horizontal = axis == ScrollAxis::Horizontal;
+    let property = PropertyId {
+        host: target(h, fields)?,
+        field: if horizontal {
+            scroll::ScrollField::X.index()
+        } else {
+            scroll::ScrollField::Y.index()
+        } as u32,
+    };
+    let target_fields = match h.host_fields(property.host) {
         Ok(v) => v,
-        Err(HeapError::RetiredHost | HeapError::InvalidHandle) => return Ok(view),
+        Err(HeapError::RetiredHost | HeapError::InvalidHandle) => return Ok((view, property)),
         Err(e) => return Err(e.into()),
     };
-    let horizontal = axis == ScrollAxis::Horizontal;
     if !horizontal {
         view.snap = scroll::snap(field(h, target_fields, scroll::ScrollField::SnapY.index())?)?;
     }
@@ -109,19 +116,45 @@ pub(super) fn view(h: &Heap, fields: Value) -> Result<ScrollBarView, AdapterErro
         metrics + 2 + usize::from(!horizontal),
     )?)?;
     view.live = true;
-    view.value = number(h.host_property(PropertyId {
-        host: viewport,
-        field: if horizontal {
-            scroll::ScrollField::X.index()
-        } else {
-            scroll::ScrollField::Y.index()
-        } as u32,
-    })?)?
-    .clamp(0., view.maximum());
-    Ok(view)
+    view.value = number(h.host_property(property)?)?.clamp(0., view.maximum());
+    Ok((view, property))
 }
 pub(super) fn kind(h: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
-    Ok(NodeKind::ScrollBar(view(h, fields)?))
+    let (view, _) = read_view(h, fields)?;
+    Ok(NodeKind::ScrollBar(view))
+}
+
+fn write_offset(
+    heap: &mut Heap,
+    property: PropertyId,
+    view: ScrollBarView,
+    requested: f64,
+) -> Result<Value, AdapterError> {
+    let offset = view.clamp(requested);
+    scroll::OffsetWrite::TakeOver(property).apply(heap, offset)?;
+    Ok(Value::float(offset))
+}
+
+pub(super) fn change(
+    heap: &mut Heap,
+    fields: Value,
+    shown: ScrollBarView,
+    change: &NodeChange,
+) -> Result<Option<Value>, AdapterError> {
+    let (current, property) = read_view(heap, fields)?;
+    let ControlValue::Number(value) = change.value else {
+        return Ok(None);
+    };
+    if !shown.same_geometry(current) {
+        return Ok(None);
+    }
+    let Some(range) = current.range() else {
+        return Ok(None);
+    };
+    if change.range != Some(range) || !range.contains(value) {
+        return Ok(None);
+    }
+    write_offset(heap, property, current, value).map(Some)
 }
 
 impl StageBinding {
@@ -187,8 +220,8 @@ impl StageBinding {
         Ok(node)
     }
     pub(in crate::aside) fn scrollbar_offset(
-        &mut self,
-        h: &mut Heap,
+        &self,
+        heap: &mut Heap,
         bar: Value,
         amount: f64,
         relative: bool,
@@ -196,58 +229,20 @@ impl StageBinding {
         if !amount.is_finite() {
             return Err(HeapError::TypeMismatch.into());
         }
-        let id = self.id(h, bar)?;
+        let id = self.id(heap, bar)?;
         if self.handles[&id].shape != shape::Shape::ScrollBar {
             return Err(AdapterError::Input("expected ScrollBarNode"));
         }
-        let fields = h.host_fields(bar)?;
-        let view = view(h, fields)?;
+        let (view, property) = read_view(heap, heap.host_fields(bar)?)?;
         if !view.live {
             return Err(HeapError::RetiredHost.into());
         }
-        let offset = view.clamp(if relative {
+        let requested = if relative {
             view.shifted(amount)
         } else {
             amount
-        });
-        let property = PropertyId {
-            host: target(h, fields)?,
-            field: if view.axis == ScrollAxis::Horizontal {
-                scroll::ScrollField::X.index()
-            } else {
-                scroll::ScrollField::Y.index()
-            } as u32,
         };
-        scroll::OffsetWrite::TakeOver(property).apply(h, offset)?;
-        Ok(Value::float(offset))
-    }
-    pub(in crate::aside) fn change_scrollbar(
-        &mut self,
-        h: &mut Heap,
-        change: &NodeChange,
-    ) -> Result<Option<(Value, Value, Value)>, AdapterError> {
-        let Some(node) = self.scene.node(change.node) else {
-            return Ok(None);
-        };
-        let NodeKind::ScrollBar(shown) = node.kind else {
-            return Ok(None);
-        };
-        if !self.mounted_in_scope(h, change.node, self.modal_scope(h)?)? {
-            return Ok(None);
-        }
-        let bar = self.value(h, change.node)?;
-        let current = view(h, h.host_fields(bar)?)?;
-        let ControlValue::Number(value) = change.value else {
-            return Ok(None);
-        };
-        if !shown.same_geometry(current)
-            || current.range() != change.range
-            || !current.range().is_some_and(|r| r.contains(value))
-        {
-            return Ok(None);
-        }
-        let value = self.scrollbar_offset(h, bar, value, false)?;
-        Ok(Some((bar, Value::NULL, value)))
+        write_offset(heap, property, view, requested)
     }
 }
 

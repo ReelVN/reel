@@ -8,12 +8,12 @@ pub(super) const IMAGE_PREFIX: &[&str] = super::stage::appearance::ImageField::N
 mod nodes;
 pub(super) use nodes::{NODE_CONSTRUCTORS, NodeConstructor, is_node_constructor, node_constructor};
 
-const ALLOCATE: Effects = Effects(Effects::ALLOCATE);
+pub(super) const ALLOCATE: Effects = Effects(Effects::ALLOCATE);
 pub(super) const HOST_WRITE: Effects = Effects(Effects::WRITE | Effects::HOST);
 pub(super) const COMMAND: Effects = Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST);
 pub(super) const WAIT_COMMAND: Effects = Effects(COMMAND.0 | Effects::WAIT);
 
-fn native(
+pub(super) fn native(
     symbol: impl Into<String>,
     parameters: Vec<NativeParameter>,
     result: BuiltinType,
@@ -50,7 +50,7 @@ pub(super) fn required(name: &str) -> NativeParameter {
     }
 }
 
-fn optional(name: &str, default: Const) -> NativeParameter {
+pub(super) fn optional(name: &str, default: Const) -> NativeParameter {
     NativeParameter {
         default: Some(default),
         ..required(name)
@@ -854,11 +854,11 @@ pub(super) fn contracts() -> Vec<NativeContract> {
     contracts.extend(aside_std::contracts());
     contracts.extend(super::masks::contracts());
     contracts.extend(super::effects::contracts());
-    contracts.extend(super::gradients::contracts());
+    contracts.push(super::gradients::contract());
     contracts.extend(super::pages::contracts());
-    contracts.extend(super::checkpoint::contracts());
+    contracts.push(super::checkpoint::contract());
     contracts.extend(super::stage::scrollbar::contracts());
-    contracts.extend(super::stage::interaction_appearance::contracts());
+    contracts.push(super::stage::interaction_appearance::contract());
     contracts.push(super::stage::image_skin::contract());
     contracts
 }

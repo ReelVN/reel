@@ -2,11 +2,6 @@ use super::*;
 use aside_vm::PropertyId;
 use std::cell::Cell;
 
-fn native_symbol(vm: &SessionVm, ticket: HostTicket) -> &str {
-    let package = vm.vm.program().package();
-    &package.symbols[package.natives[ticket.native.index()].symbol.index()]
-}
-
 fn run_configuration(
     session: &mut Session,
     vm: &mut SessionVm,
@@ -353,17 +348,9 @@ fn real_with_updates_report_vm_native_and_storage_cost_against_assignments() {
             let mut last_configuration = None;
             let mut finished = false;
             let started = std::time::Instant::now();
+            let budget = SessionBudget::RetryMinimum(instructions(1024));
             for _ in 0..100_000 {
-                let outcome = vm
-                    .step(
-                        &mut session,
-                        SessionBudget::RetryMinimum(SliceBudget {
-                            instructions: 1024,
-                            ..Default::default()
-                        }),
-                        || 0,
-                    )
-                    .unwrap();
+                let outcome = vm.step(&mut session, budget, || 0).unwrap();
                 if let SessionStep::Vm(_) = outcome {
                     vm_work += vm.vm.stats().usage.work;
                 }

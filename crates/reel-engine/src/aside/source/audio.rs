@@ -15,10 +15,7 @@ pub(super) fn check_selected<'a>(
     module: EditorModule<'a>,
     selected: Option<&'a BranchSelection>,
 ) -> impl Iterator<Item = Diagnostic> + 'a {
-    let contract = super::contracts()
-        .iter()
-        .find(|contract| contract.symbol == "reel::audio::play")
-        .expect("audio.play is registered");
+    let contract = super::contract("reel::audio::play").expect("audio.play is registered");
     let hir = module.hir();
     hir.nodes
         .iter()

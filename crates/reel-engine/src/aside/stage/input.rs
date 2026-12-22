@@ -82,13 +82,10 @@ struct Source {
 
 impl Source {
     fn read(heap: &Heap, fields: Value) -> Result<Self, HeapError> {
+        let table = heap.table_read(fields)?;
         Ok(Self {
-            actions: heap
-                .table_entry(fields, InputField::Actions.index() as u32)?
-                .1,
-            back: heap
-                .table_entry(fields, InputField::OnBack.index() as u32)?
-                .1,
+            actions: table.value(InputField::Actions.index() as u32)?,
+            back: table.value(InputField::OnBack.index() as u32)?,
         })
     }
 
@@ -139,6 +136,23 @@ fn with_string<T>(
     }
 }
 
+fn parse_control(name: &str) -> Result<Control, AdapterError> {
+    name.parse()
+        .map_err(|_| AdapterError::Input("unknown physical control"))
+}
+
+fn checked_binding(control: Control, scale: f32, dead_zone: f32) -> Result<Binding, AdapterError> {
+    let binding = Binding {
+        scale,
+        dead_zone,
+        ..Binding::new(control)
+    };
+    if !binding.is_valid() {
+        return Err(AdapterError::Input("invalid binding scale or dead zone"));
+    }
+    Ok(binding)
+}
+
 fn read_control(heap: &Heap, item: Value) -> Result<Binding, AdapterError> {
     heap.charge_property_validation_work(8)?;
     let (name, scale, dead_zone) = if heap
@@ -158,20 +172,7 @@ fn read_control(heap: &Heap, item: Value) -> Result<Binding, AdapterError> {
             number(heap.sequence_get(item, 2)?)? as f32,
         )
     };
-    let control: Control = with_string(heap, name, |name| {
-        name.parse()
-            .map_err(|_| AdapterError::Input("unknown physical control"))
-    })?;
-    let binding = Binding {
-        control,
-        scale,
-        dead_zone,
-        positive_only: false,
-    };
-    if !binding.is_valid() {
-        return Err(AdapterError::Input("invalid binding scale or dead zone"));
-    }
-    Ok(binding)
+    checked_binding(with_string(heap, name, parse_control)?, scale, dead_zone)
 }
 
 fn read_controls(heap: &Heap, values: Value) -> Result<Vec<Binding>, AdapterError> {
@@ -224,7 +225,7 @@ fn read_action(
     Ok(row)
 }
 
-fn read_actions(heap: &Heap, source: Source, capture: bool) -> Result<Declaration, AdapterError> {
+fn read_actions(heap: &Heap, source: Source) -> Result<Declaration, AdapterError> {
     let heap = &aside_vm::PropertyRead::current(heap);
     let mut definitions = Vec::new();
     let mut rows = Vec::new();
@@ -237,9 +238,7 @@ fn read_actions(heap: &Heap, source: Source, capture: bool) -> Result<Declaratio
                 name,
                 bindings: read_controls(heap, row[1])?,
             });
-            if capture {
-                rows.push(row);
-            }
+            rows.push(row);
         }
     }
     if source.back.tag() != ValueTag::Null && !definitions.iter().any(|a| a.name.as_ref() == "back")
@@ -248,27 +247,16 @@ fn read_actions(heap: &Heap, source: Source, capture: bool) -> Result<Declaratio
             name: "back".into(),
             bindings: BACK_CONTROLS
                 .into_iter()
-                .map(|name| Binding {
-                    control: name.parse().expect("registered back control"),
-                    scale: 1.,
-                    dead_zone: 0.,
-                    positive_only: false,
-                })
+                .map(|name| Binding::new(name.parse().expect("registered back control")))
                 .collect(),
         });
-        if capture {
-            let mut row = [Value::NULL; 7];
-            row[5] = source.back;
-            rows.push(row);
-        }
+        let mut row = [Value::NULL; 7];
+        row[5] = source.back;
+        rows.push(row);
     }
     let bindings = InputBindings::new(definitions)
         .map_err(|_| AdapterError::Input("invalid action name, scale or dead zone"))?;
     Ok(Declaration { bindings, rows })
-}
-
-pub(super) fn read_bindings(heap: &Heap, fields: Value) -> Result<InputBindings, AdapterError> {
-    Ok(read_actions(heap, Source::read(heap, fields)?, false)?.bindings)
 }
 
 fn freeze(heap: &mut Heap, rows: Vec<Row>) -> Result<Value, AdapterError> {
@@ -281,27 +269,24 @@ fn freeze(heap: &mut Heap, rows: Vec<Row>) -> Result<Value, AdapterError> {
                 let name = heap.alloc_string(name)?;
                 heap.array_push(controls, name)?;
             }
-            row[1] = controls;
-            let row = heap.alloc_array(&row)?;
-            heap.array_push(snapshot, row)?;
-            continue;
-        }
-        for j in 0..heap.sequence_len(row[1])? {
-            let item = heap.sequence_get(row[1], j)?;
-            let item = if heap
-                .info(item)
-                .is_ok_and(|info| info.kind == ObjectKind::String)
-            {
-                item
-            } else {
-                let fields = [
-                    heap.sequence_get(item, 0)?,
-                    heap.sequence_get(item, 1)?,
-                    heap.sequence_get(item, 2)?,
-                ];
-                heap.alloc_array(&fields)?
-            };
-            heap.array_push(controls, item)?;
+        } else {
+            for index in 0..heap.sequence_len(row[1])? {
+                let item = heap.sequence_get(row[1], index)?;
+                let item = if heap
+                    .info(item)
+                    .is_ok_and(|info| info.kind == ObjectKind::String)
+                {
+                    item
+                } else {
+                    let fields = [
+                        heap.sequence_get(item, 0)?,
+                        heap.sequence_get(item, 1)?,
+                        heap.sequence_get(item, 2)?,
+                    ];
+                    heap.alloc_array(&fields)?
+                };
+                heap.array_push(controls, item)?;
+            }
         }
         row[1] = controls;
         let row = heap.alloc_array(&row)?;
@@ -327,7 +312,7 @@ fn values(bindings: &InputBindings) -> BTreeMap<Arc<str>, ActionValue> {
 }
 
 pub(super) fn prepare(heap: &Heap, fields: Value) -> Result<(NodeKind, Declaration), AdapterError> {
-    let declaration = read_actions(heap, Source::read(heap, fields)?, true)?;
+    let declaration = read_actions(heap, Source::read(heap, fields)?)?;
     Ok((
         kind(heap, fields, declaration.bindings.clone())?,
         declaration,
@@ -338,16 +323,19 @@ pub(super) fn initialize(
     heap: &mut Heap,
     node: Value,
     fields: Value,
-    declaration: Declaration,
-) -> Result<Box<State>, AdapterError> {
+    declaration: Option<Declaration>,
+) -> Result<Option<Box<State>>, AdapterError> {
+    let Some(declaration) = declaration else {
+        return Ok(None);
+    };
     let snapshot = freeze(heap, declaration.rows)?;
     let payload = heap.alloc_array(&[snapshot, Value::NULL])?;
     heap.set_host_payload(node, node_payload::VIEW_OR_INPUT, payload)?;
-    Ok(Box::new(State {
+    Ok(Some(Box::new(State {
         source: Source::read(heap, fields)?,
         values: values(&declaration.bindings),
         retiring: None,
-    }))
+    })))
 }
 
 pub(super) fn kind(
@@ -356,15 +344,22 @@ pub(super) fn kind(
     bindings: InputBindings,
 ) -> Result<NodeKind, AdapterError> {
     let view = aside_vm::PropertyRead::current(heap);
-    for index in 1..InputField::PROPERTIES.len() as u32 {
-        validate(&view, index, view.table_entry(fields, index)?.1)?;
+    let mut listening = [false; InputField::PROPERTIES.len()];
+    for (index, active) in listening
+        .iter_mut()
+        .enumerate()
+        .skip(InputField::OnKey.index())
+    {
+        let value = view.table_entry(fields, index as u32)?.1;
+        validate(&view, index as u32, value)?;
+        *active = value.tag() != ValueTag::Null;
     }
     Ok(NodeKind::Input {
         bindings,
         listening: true,
-        keyboard: heap.table_entry(fields, 1)?.1.tag() != ValueTag::Null,
-        pointer: heap.table_entry(fields, 2)?.1.tag() != ValueTag::Null,
-        wheel: heap.table_entry(fields, 3)?.1.tag() != ValueTag::Null,
+        keyboard: listening[InputField::OnKey.index()],
+        pointer: listening[InputField::OnPointer.index()],
+        wheel: listening[InputField::OnWheel.index()],
     })
 }
 
@@ -379,7 +374,7 @@ pub(super) fn replace(
     if !state.source.changed(source) {
         return Ok(bindings.clone());
     }
-    let declaration = read_actions(heap, source, true)?;
+    let declaration = read_actions(heap, source)?;
     let snapshot = freeze(heap, declaration.rows)?;
     let payload = heap.host_payload(node, node_payload::VIEW_OR_INPUT)?;
     let held: BTreeMap<_, _> = state
@@ -422,6 +417,24 @@ pub(super) fn validate(
 }
 
 impl StageBinding {
+    fn direct_input_callback(
+        &self,
+        heap: &Heap,
+        id: NodeId,
+        field: InputField,
+        terminal: bool,
+    ) -> Result<Option<(Value, Value)>, AdapterError> {
+        // A release or cancellation still belongs to the original gesture.
+        if !terminal && !self.permits_input(heap, id)? {
+            return Ok(None);
+        }
+        let target = self.value(heap, id)?;
+        let callback = heap
+            .table_entry(heap.host_fields(target)?, field.index() as u32)?
+            .1;
+        Ok((callback.tag() != ValueTag::Null).then_some((target, callback)))
+    }
+
     pub(in crate::aside) fn input_wheel(
         &self,
         heap: &Heap,
@@ -431,18 +444,10 @@ impl StageBinding {
             .scene
             .node(event.node)
             .is_some_and(|n| matches!(n.kind, NodeKind::Input { wheel: true, .. }))
-            || !self.mounted_in_scope(heap, event.node, self.modal_scope(heap)?)?
         {
             return Ok(None);
         }
-        let target = self.value(heap, event.node)?;
-        let callback = heap
-            .table_entry(
-                heap.host_fields(target)?,
-                InputField::OnWheel.index() as u32,
-            )?
-            .1;
-        Ok((callback.tag() != ValueTag::Null).then_some((target, callback)))
+        self.direct_input_callback(heap, event.node, InputField::OnWheel, false)
     }
     pub(in crate::aside) fn input_pointer(
         &self,
@@ -461,24 +466,13 @@ impl StageBinding {
             event.phase,
             PointerPhase::Released | PointerPhase::Cancelled
         );
-        if !terminal && !self.mounted_in_scope(heap, event.node, self.modal_scope(heap)?)? {
-            return Ok(None);
-        }
-        let target = self.value(heap, event.node)?;
-        let callback = heap
-            .table_entry(
-                heap.host_fields(target)?,
-                InputField::OnPointer.index() as u32,
-            )?
-            .1;
-        Ok((callback.tag() != ValueTag::Null).then_some((target, callback)))
+        self.direct_input_callback(heap, event.node, InputField::OnPointer, terminal)
     }
     pub(in crate::aside) fn input_key(
         &self,
         heap: &Heap,
         key: &NodeKey,
     ) -> Result<Option<(Value, Value)>, AdapterError> {
-        use reel_ui::input::ActionPhase;
         if !self
             .scene
             .node(key.node)
@@ -487,14 +481,7 @@ impl StageBinding {
             return Ok(None);
         }
         let terminal = matches!(key.phase, ActionPhase::Released | ActionPhase::Cancelled);
-        if !terminal && !self.mounted_in_scope(heap, key.node, self.modal_scope(heap)?)? {
-            return Ok(None);
-        }
-        let target = self.value(heap, key.node)?;
-        let callback = heap
-            .table_entry(heap.host_fields(target)?, InputField::OnKey.index() as u32)?
-            .1;
-        Ok((callback.tag() != ValueTag::Null).then_some((target, callback)))
+        self.direct_input_callback(heap, key.node, InputField::OnKey, terminal)
     }
     pub(in crate::aside) fn input_action(
         &mut self,
@@ -605,27 +592,17 @@ pub(crate) fn binding(
     #[aside(default = 1)] scale: Value,
     #[aside(default = 0)] dead_zone: Value,
 ) -> Result<Value, AdapterError> {
-    let parsed: Control = control
-        .parse()
-        .map_err(|_| AdapterError::Input("unknown physical control"))?;
-    let scale = number(scale)? as f32;
-    let dead_zone = number(dead_zone)? as f32;
-    reel_ui::input::ActionMap::new([(
-        (),
-        vec![Binding {
-            control: parsed,
-            scale,
-            dead_zone,
-            positive_only: false,
-        }],
-    )])
-    .map_err(|_| AdapterError::Input("invalid binding scale or dead zone"))?;
+    let binding = checked_binding(
+        parse_control(&control)?,
+        number(scale)? as f32,
+        number(dead_zone)? as f32,
+    )?;
     let heap = context.vm.heap_mut();
     let control = heap.alloc_string(&control)?;
     Ok(heap.alloc_array(&[
         control,
-        Value::float(scale.into()),
-        Value::float(dead_zone.into()),
+        Value::float(binding.scale.into()),
+        Value::float(binding.dead_zone.into()),
     ])?)
 }
 

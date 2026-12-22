@@ -479,15 +479,10 @@ mod tests {
 
     #[test]
     fn model_table_remove_mapping_and_connections_survive_snapshot_rebinding() {
-        use crate::heap::snapshot as graph;
-        use crate::snapshot::{SnapshotMap, SnapshotRegistry, VmSnapshot};
+        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::snapshot::SnapshotRegistry;
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let limits = crate::FrameSlotsLimits {
-            initial_capacity: 8,
-            max_capacity: 128,
-            max_window_len: 64,
-        };
-        let slots = crate::FrameSlots::new(&mut heap, limits).unwrap();
+        let slots = frame_slots(&mut heap);
         let table = model(&mut heap, &[10, 20, 30]);
         let reference = reference(&mut heap, table, 2);
         let consumer = model(&mut heap, &[0]);
@@ -504,39 +499,7 @@ mod tests {
         heap.add_root(RootOwner(0), RootKind::Host, held).unwrap();
         collect(&mut heap);
         let registry = SnapshotRegistry::default();
-        let mut image = VmSnapshot {
-            version: VmSnapshot::FORMAT_VERSION,
-            code: [0; 32],
-            source_heap: heap.id().get(),
-            source_epoch: 1,
-            records: Vec::new(),
-            bytes: 0,
-        };
-        let mut capture = graph::GraphCapture::new(&heap).unwrap();
-        while !capture.step(&heap, &slots, &registry, &mut image).unwrap() {}
-        let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-        let mut restored = Heap::new(SessionEpoch(2), HeapLimits::default()).unwrap();
-        for _ in 0..7 {
-            restored.alloc_array(&[]).unwrap();
-        }
-        let mut restored_slots = crate::FrameSlots::new(&mut restored, limits).unwrap();
-        let mut map = SnapshotMap::new(&restored, &image);
-        for record in &image.records {
-            graph::allocate(
-                &mut restored,
-                &mut restored_slots,
-                &mut map,
-                record,
-                &registry,
-            )
-            .unwrap();
-        }
-        for record in &image.records {
-            graph::connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
-        }
-        for record in &image.records {
-            graph::validate(&restored, &map, record).unwrap();
-        }
+        let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
         let table = map.value(table).unwrap();
         let consumer = map.value(consumer).unwrap();
         let reference = map.value(reference).unwrap();

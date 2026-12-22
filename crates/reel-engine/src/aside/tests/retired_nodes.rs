@@ -25,29 +25,21 @@ fn repeated_node_removal_is_idempotent_while_retired_fields_and_mutation_still_f
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(source, encoded);
         let mut time = 0.0;
+        let budget = SessionBudget::RetryMinimum(instructions(1));
         for step in 0..10_000 {
             if matches!(session.view().interaction,
                 Some(crate::InteractionView::Dialogue(dialogue)) if dialogue.text()=="removed")
             {
                 break;
             }
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    if let Err(error) =
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8))
-                    {
-                        vm.reject_native(&session, ticket, error).unwrap();
-                    }
+                    dispatch_or_reject(
+                        &mut vm,
+                        &mut session,
+                        ticket,
+                        NativeBudget::RetryMinimum(8),
+                    );
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => {
                     panic!("retired node fault: {:?}", vm.vm.delivery_fault(id))

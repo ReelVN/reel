@@ -42,7 +42,7 @@ fn run(heap: &mut Heap, input: Value, budget: u32) -> (Value, u64, u32) {
 }
 fn values(heap: &Heap, array: Value) -> Vec<Value> {
     (0..heap.sequence_len(array).unwrap())
-        .map(|i| entry(heap, heap.sequence_get(array, i).unwrap(), Entry::Key).unwrap())
+        .map(|i| entry_key(heap, heap.sequence_get(array, i).unwrap()).unwrap())
         .collect()
 }
 fn assert_values(actual: &[Value], expected: &[Value]) {

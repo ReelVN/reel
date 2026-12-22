@@ -1,15 +1,11 @@
 //! Current Root bootstrap and a native business callback share one restored graph.
 use super::*;
+use crate::aside::tests::scene_driver::{self, native_symbol};
 use crate::aside::{
-    NativeBudget, NativeDispatch, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget,
-    VmLimits, source,
+    NativeBudget, NativeDispatch, RunOutcome, SessionBudget, SessionVm, SliceBudget, VmLimits,
 };
 use crate::{Epoch, Session, SessionId};
-use aside_vm::{
-    Value, bytecode as bc,
-    executor::{HostResponse, HostTicket},
-    resume::ResumeProgress,
-};
+use aside_vm::{Value, executor::HostResponse, resume::ResumeProgress};
 
 const A: &str = r#"
 use std::resume::{state,root,flow,point};
@@ -62,37 +58,12 @@ fn child(state:Profile){
     state.score+=1;state.boost()
 }
 "#;
+#[track_caller]
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
-    for _ in 0..50_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-            SessionStep::Vm(outcome) => return outcome,
-            outcome => panic!("unexpected checkpoint step: {outcome:?}"),
-        }
-    }
-    panic!("checkpoint fixture exceeded its work budget")
+    scene_driver::next_vm_outcome(vm, session, SessionBudget::Exact, 50_000)
 }
 fn initialized(code: &str, version: u64) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "checkpoint", version, "main").unwrap();
-    story.program = bc::VerifiedProgram::decode(
-        &story
-            .program
-            .encode(Default::default())
-            .unwrap()
-            .into_bytes(),
-        Default::default(),
-    )
-    .unwrap();
+    let story = scene_driver::compile_checkpoint_story(code, "checkpoint", version, true);
     let initializer = story.initializer;
     let mut session = Session::new(SessionId(333), Epoch(version)).unwrap();
     let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
@@ -103,10 +74,6 @@ fn initialized(code: &str, version: u64) -> (Session, SessionVm) {
     ));
     vm.discard_delivery(&mut session).unwrap();
     (session, vm)
-}
-fn native(vm: &SessionVm, ticket: HostTicket) -> &str {
-    let p = vm.vm.program().package();
-    &p.symbols[p.natives[ticket.native.index()].symbol.index()]
 }
 
 #[test]
@@ -238,7 +205,7 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     current.start_root(&session, Some(state)).unwrap();
     let ticket = loop {
         match next(&mut current, &mut session) {
-            RunOutcome::HostCall(ticket) if native(&current, ticket) == "reel::run_flow" => {
+            RunOutcome::HostCall(ticket) if native_symbol(&current, ticket) == "reel::run_flow" => {
                 break ticket;
             }
             RunOutcome::HostCall(ticket) => {
@@ -281,7 +248,7 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     current.issued = None;
     let point = loop {
         match next(&mut current, &mut session) {
-            RunOutcome::HostCall(ticket) if native(&current, ticket) == "reel::narrator" => {
+            RunOutcome::HostCall(ticket) if native_symbol(&current, ticket) == "reel::narrator" => {
                 break ticket;
             }
             RunOutcome::HostCall(ticket) => {

@@ -1,6 +1,7 @@
 //! Character values and grouped ADV dialogue use the existing session wait.
 use super::{
-    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text, text,
+    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text,
+    set_host_type, text,
 };
 use crate::{DialogueLineInput, HistoryInput, Session};
 use aside_vm::executor::{
@@ -11,8 +12,8 @@ pub(super) mod history_media;
 mod resources;
 mod voice;
 pub(in crate::aside) use resources::{
-    allocate_character_resource, character_resource_field, character_resource_header,
-    connect_character_resource, finish_character_resource,
+    allocate_character_resource, character_resource_field, connect_character_resource,
+    finish_character_resource, is_character,
 };
 pub(super) use voice::voice_input;
 
@@ -153,18 +154,12 @@ pub(super) enum SpeechCommand {
 const SPEECH_TAG: i64 = super::host_tag::HostTag::Speech as i64;
 const CHARACTER_TAG: i64 = super::host_tag::HostTag::Character as i64;
 
-pub(in crate::aside) fn speech_resource_header(
-    heap: &Heap,
-    value: Value,
-) -> Option<super::data::LogicalReference> {
-    (heap.host_payload_len(value).ok() == Some(2)
-        && heap.host_payload(value, 0).ok()?.as_int() == Some(SPEECH_TAG))
-    .then(|| super::data::LogicalReference {
-        payload: Vec::new(),
-        kind: "reel.speech".into(),
-        version: 1,
-        fields: 1,
-    })
+pub(in crate::aside) const SPEECH_KIND: &str = "reel.speech";
+pub(in crate::aside) const CHARACTER_KIND: &str = "reel.character";
+
+pub(in crate::aside) fn is_speech(heap: &Heap, value: Value) -> bool {
+    heap.host_payload_len(value).ok() == Some(2)
+        && heap.host_payload(value, 0).ok().and_then(Value::as_int) == Some(SPEECH_TAG)
 }
 
 pub(in crate::aside) fn speech_resource_field(
@@ -180,17 +175,17 @@ pub(in crate::aside) fn speech_resource_field(
     Ok(("generation".into(), heap.host_payload(value, 1)?))
 }
 
-pub(in crate::aside) fn allocate_speech_resource(
+pub(in crate::aside) fn allocate_speech(
     heap: &mut Heap,
-) -> Result<Value, super::data::TypedDataError> {
+    generation: Value,
+) -> Result<Value, HeapError> {
     let fields = heap.alloc_table()?;
     let value = heap.alloc_host(
         fields,
-        &[Value::int(SPEECH_TAG), Value::NULL],
+        &[Value::int(SPEECH_TAG), generation],
         Some(&IMMUTABLE),
     )?;
-    let kind = heap.host_type("reel::types::Speech")?;
-    heap.set_host_type(value, kind)?;
+    set_host_type(heap, value, "reel::types::Speech")?;
     Ok(value)
 }
 
@@ -234,7 +229,7 @@ pub(super) fn immutable(
 }
 
 fn character_values(heap: &Heap, value: Value) -> Result<[Value; 2], AdapterError> {
-    if character_resource_header(heap, value).is_none() {
+    if !is_character(heap, value) {
         return Err(AdapterError::Input("expected a character"));
     }
     Ok([heap.host_payload(value, 1)?, heap.host_payload(value, 2)?])
@@ -269,15 +264,7 @@ impl SessionVm {
     ) -> Result<Value, AdapterError> {
         #[cfg(test)]
         let objects = self.vm.heap().stats().live_objects;
-        let fields = self.vm.heap_mut().alloc_table()?;
-        let value = self.vm.heap_mut().alloc_host(
-            fields,
-            &[Value::int(SPEECH_TAG), Value::int(id.generation() as i64)],
-            Some(&IMMUTABLE),
-        )?;
-        self.stage
-            .types
-            .mark(self.vm.heap_mut(), value, "reel::types::Speech")?;
+        let value = allocate_speech(self.vm.heap_mut(), Value::int(id.generation() as i64))?;
         #[cfg(test)]
         {
             self.speech_costs[0] += 1;
@@ -321,7 +308,7 @@ impl SessionVm {
         };
         let args = self.vm.host_arguments(ticket)?;
         let heap = self.vm.heap();
-        if speech_resource_header(heap, args[0]).is_none() {
+        if !is_speech(heap, args[0]) {
             return Err(AdapterError::Input("expected a speech handle"));
         }
         let generation = heap
@@ -623,9 +610,7 @@ impl SessionVm {
         let heap = self.vm.heap_mut();
         let fields = heap.alloc_table()?;
         let value = heap.alloc_host(fields, &[id, name, text, history], Some(&IMMUTABLE))?;
-        self.stage
-            .types
-            .mark(heap, value, "reel::types::CharacterLine")?;
+        set_host_type(heap, value, "reel::types::CharacterLine")?;
         self.respond_ready(ticket, value)
     }
 

@@ -32,34 +32,21 @@ pub(super) fn advance_dialogue(vm: &mut SessionVm, session: &mut Session) {
 
 pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: bool) -> usize {
     let mut copies = 0;
+    let budget = SessionBudget::RetryMinimum(instructions(7));
     for _ in 0..100_000 {
         poll_services(vm);
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                let p = vm.vm.program().package();
-                let model =
-                    p.symbols[p.natives[ticket.native.index()].symbol.index()] == "reel::model";
+                let model = native_symbol(vm, ticket) == "reel::model";
                 if model {
                     copies += 1;
                 }
-                if let Err(error) = vm.dispatch(
+                dispatch_or_reject(
+                    vm,
                     session,
                     ticket,
-                    "en",
                     NativeBudget::Exact(if model { 1 } else { 32 }),
-                ) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                );
                 if model && collect_copies {
                     collect(vm);
                 }

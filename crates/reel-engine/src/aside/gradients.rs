@@ -40,35 +40,24 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         "Immutable two-color text paint. Construct with linear_gradient and assign to text_gradient.", Vec::new()));
 }
 
-pub(super) fn contracts() -> Vec<aside_host::NativeContract> {
-    use aside_vm::bytecode::{BuiltinType, Const, Effects};
-    vec![aside_host::NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        symbol: "reel::linear_gradient".into(),
-        abi_version: 1,
-        parameters: [
-            ("from", BuiltinType::String, None),
-            ("to", BuiltinType::String, None),
-            ("angle", BuiltinType::Any, Some(Const::Int(180))),
-            (
-                "space",
-                BuiltinType::String,
-                Some(Const::Utf8("bounds".into())),
-            ),
-        ]
-        .into_iter()
-        .map(|(name, ty, default)| aside_host::NativeParameter {
-            name: name.into(),
-            ty,
-            default,
-        })
-        .collect(),
-        rest: None,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
-    }]
+pub(super) fn contract() -> aside_host::NativeContract {
+    use super::registry::{ALLOCATE, NativeParameter, native, optional, typed};
+    use aside_vm::bytecode::{BuiltinType, Const};
+
+    native(
+        "reel::linear_gradient",
+        vec![
+            typed("from", BuiltinType::String),
+            typed("to", BuiltinType::String),
+            optional("angle", Const::Int(180)),
+            NativeParameter {
+                ty: BuiltinType::String,
+                ..optional("space", Const::Utf8("bounds".into()))
+            },
+        ],
+        BuiltinType::Any,
+        ALLOCATE,
+    )
 }
 
 pub(super) fn create(heap: &mut Heap, args: &[Value], limit: usize) -> Result<Value, AdapterError> {

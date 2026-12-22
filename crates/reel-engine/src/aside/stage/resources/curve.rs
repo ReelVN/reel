@@ -1,22 +1,18 @@
 //! The standard scalar curve is immutable data, sampled by the current library.
 use super::*;
-pub(super) fn header(heap: &Heap, value: Value) -> Option<LogicalReference> {
-    aside_std::curve_key_count(heap, value)
-        .ok()
-        .map(|_| LogicalReference {
-            payload: Vec::new(),
-            kind: "std.math.curve".into(),
-            version: 1,
-            fields: 3,
-        })
+pub(super) const KIND: &str = "std.math.curve";
+const FIELDS: [&str; 3] = ["root", "first", "count"];
+
+pub(super) fn recognizes(heap: &Heap, value: Value) -> bool {
+    aside_std::curve_key_count(heap, value).is_ok()
 }
+
 pub(super) fn field(
     heap: &Heap,
     value: Value,
     index: u32,
 ) -> Result<(std::borrow::Cow<'static, str>, Value), TypedDataError> {
-    let names = ["root", "first", "count"];
-    let name = names
+    let name = FIELDS
         .get(index as usize)
         .ok_or(TypedDataError::Contract("invalid curve field"))?;
     Ok((
@@ -30,7 +26,7 @@ pub(super) fn connect(
     name: &str,
     field: Value,
 ) -> Result<(), TypedDataError> {
-    let index = ["root", "first", "count"]
+    let index = FIELDS
         .iter()
         .position(|n| *n == name)
         .ok_or(TypedDataError::Contract("unknown curve field"))?;

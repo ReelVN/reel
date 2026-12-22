@@ -237,9 +237,10 @@ impl Vm {
         pure: bool,
         retained: &[Value],
     ) -> Result<(), VmError> {
-        self.prepare_reactive(ticket, output)?;
-        if let Err(error) = self.respond(
+        self.start_reactive(
             ticket,
+            output,
+            pure,
             HostResponse::CallScript {
                 closure,
                 arguments: &[],
@@ -250,12 +251,7 @@ impl Vm {
                     faults: FaultRetention::Preserve,
                 },
             },
-        ) {
-            self.heap.end_derived(output)?;
-            return Err(error);
-        }
-        self.enter_reactive_context(output, pure);
-        Ok(())
+        )
     }
 
     /// Start a host-maintained observer in the same native frame. The caller
@@ -268,16 +264,16 @@ impl Vm {
         pure: bool,
         continuation: Continuation<'_>,
     ) -> Result<(), VmError> {
-        self.prepare_reactive(ticket, output)?;
-        if let Err(error) = self.respond(ticket, HostResponse::Continue(continuation)) {
-            self.heap.end_derived(output)?;
-            return Err(error);
-        }
-        self.enter_reactive_context(output, pure);
-        Ok(())
+        self.start_reactive(ticket, output, pure, HostResponse::Continue(continuation))
     }
 
-    fn prepare_reactive(&mut self, ticket: HostTicket, output: Value) -> Result<(), VmError> {
+    fn start_reactive(
+        &mut self,
+        ticket: HostTicket,
+        output: Value,
+        pure: bool,
+        response: HostResponse<'_>,
+    ) -> Result<(), VmError> {
         self.select_task(ticket.task)?;
         let native = self.ticket(ticket)?;
         if self
@@ -286,47 +282,45 @@ impl Vm {
             .same_bits(Value::NULL)
         {
             let arguments = self.heap.alloc_array(&[])?;
-            let count = self.host_arguments(ticket)?.len();
-            for i in 0..count {
-                self.heap
-                    .array_push(arguments, self.host_arguments(ticket)?[i])?;
+            let (bound, heap) = self.host_arguments_and_heap(ticket)?;
+            for &value in bound {
+                heap.array_push(arguments, value)?;
             }
             self.heap
                 .set_host_payload(output, DerivedSlot::Arguments as u32, arguments)?;
             let function = self
                 .program
-                .package()
-                .functions
-                .iter()
-                .position(|f| f.kind == FunctionKind::Native(native.native))
+                .native_function(native.native)
                 .ok_or(VmError::InvalidTicket)?;
             self.heap.set_host_payload(
                 output,
                 DerivedSlot::Function as u32,
-                Value::int(function as i64),
+                Value::int(i64::from(function.0)),
             )?;
             self.heap.set_host_payload(
                 output,
                 DerivedSlot::Origin as u32,
-                Value::int(native.location.code.function.0 as i64),
+                Value::int(i64::from(native.location.code.function.0)),
             )?;
             self.heap.set_host_payload(
                 output,
                 DerivedSlot::CallPc as u32,
-                Value::int(native.location.pc.0 as i64),
+                Value::int(i64::from(native.location.pc.0)),
             )?;
         }
-        self.heap.begin_derived(output)?;
-        Ok(())
-    }
 
-    fn enter_reactive_context(&mut self, output: Value, pure: bool) {
+        self.heap.begin_derived(output)?;
+        if let Err(error) = self.respond(ticket, response) {
+            self.heap.end_derived(output)?;
+            return Err(error);
+        }
         let Frame::Native(frame) = self.active.frames.data.last_mut().unwrap() else {
             unreachable!()
         };
         frame.context.derived |= pure;
         frame.context.no_wait = true;
         frame.derived_output = Some(output);
+        Ok(())
     }
 
     /// Schedule an existing observer, retaining its output before execution begins.

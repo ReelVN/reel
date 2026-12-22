@@ -1,5 +1,5 @@
 //! Observable presentation hints for the host's current input devices.
-use super::{AdapterError, HostTicket, SessionVm, observable};
+use super::{AdapterError, HostTicket, SessionVm, observable, set_host_type};
 use aside_vm::{Heap, RootKind, RootToken, Value};
 use reel_ui::input::{GamepadLayout, InputHints};
 
@@ -143,7 +143,7 @@ impl SessionVm {
             }
             if self.input_hints.current.layout != hints.layout {
                 let labels = buttons(heap, hints.layout)?;
-                self.stage.types.mark(heap, labels, LABELS)?;
+                set_host_type(heap, labels, LABELS)?;
                 observable::publish(heap, value, 2, labels)?;
             }
         }
@@ -158,13 +158,13 @@ impl SessionVm {
             let source = heap.alloc_string(self.input_hints.current.source.as_str())?;
             let layout = heap.alloc_string(self.input_hints.current.layout.as_str())?;
             let labels = buttons(heap, self.input_hints.current.layout)?;
-            self.stage.types.mark(heap, labels, LABELS)?;
+            set_host_type(heap, labels, LABELS)?;
             let value = observable::record(
                 heap,
                 &[("source", source), ("layout", layout), ("buttons", labels)],
                 &[],
             )?;
-            self.stage.types.mark(heap, value, TYPE)?;
+            set_host_type(heap, value, TYPE)?;
             self.input_hints.root = Some(heap.add_root(self.root_owner, RootKind::Host, value)?);
             value
         };

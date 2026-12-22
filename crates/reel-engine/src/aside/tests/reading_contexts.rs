@@ -304,17 +304,7 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
             {
                 break;
             }
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match stage_driver::step_one_instruction(&mut vm, &mut session) {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                     vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
                         .unwrap();
@@ -353,23 +343,13 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         let mut entries = 0;
+        let budget = SessionBudget::RetryMinimum(instructions(1));
         let ticket = loop {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let package = vm.vm.program().package();
-                    let symbol =
-                        &package.symbols[package.natives[ticket.native.index()].symbol.index()];
-                    if symbol == "reel::reading" && ticket.input == NativeInput::Entry {
+                    if native_symbol(&vm, ticket) == "reel::reading"
+                        && ticket.input == NativeInput::Entry
+                    {
                         entries += 1;
                         if entries == 2 {
                             break ticket;
@@ -425,10 +405,9 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
                 let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
                     panic!("reading admission");
                 };
-                let package = vm.vm.program().package();
-                let symbol =
-                    &package.symbols[package.natives[ticket.native.index()].symbol.index()];
-                if symbol == "reel::reading" && ticket.input == NativeInput::Entry {
+                if native_symbol(&vm, ticket) == "reel::reading"
+                    && ticket.input == NativeInput::Entry
+                {
                     entries += 1;
                     if entries == if warm { 2 } else { 1 } {
                         break ticket;
@@ -503,9 +482,7 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
             let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
                 panic!("reading entry");
             };
-            let package = vm.vm.program().package();
-            let symbol = &package.symbols[package.natives[ticket.native.index()].symbol.index()];
-            if symbol == "reel::reading" {
+            if native_symbol(&vm, ticket) == "reel::reading" {
                 break ticket;
             }
             vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))

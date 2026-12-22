@@ -1,6 +1,7 @@
 use super::*;
+use crate::aside::tests::scene_driver;
 use crate::{
-    Epoch, InputAction, SessionId,
+    Epoch, SessionId,
     aside::{VmLimits, source},
 };
 
@@ -80,15 +81,6 @@ fn reach_wait(vm: &mut SessionVm, session: &mut Session) {
     }
     panic!("fixture never waited");
 }
-fn advance(vm: &mut SessionVm, session: &mut Session) {
-    let id = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(id))
-            .unwrap();
-    }
-    vm.sync_reading(session).unwrap();
-}
 
 fn start_root(vm: &mut SessionVm, session: &mut Session) {
     loop {
@@ -109,7 +101,7 @@ fn start_root(vm: &mut SessionVm, session: &mut Session) {
 
 #[test]
 fn restored_clock_resumed_before_adoption_settles_future_rounds() {
-    use crate::aside::data::LogicalReferences;
+    use crate::aside::data::CaptureReferences;
 
     for (saved_paused, root_paused, advance_bootstrap) in [
         (false, false, true),
@@ -160,7 +152,7 @@ fn restored_clock_resumed_before_adoption_settles_future_rounds() {
             }
         }
         assert!(!old.activities_pending());
-        advance(&mut old, &mut session);
+        scene_driver::advance_twice_and_sync(&mut old, &mut session);
         reach_wait(&mut old, &mut session);
         let mut capture = old.capture_checkpoint_begin(&session).unwrap();
         while !capture
@@ -216,14 +208,18 @@ fn restored_clock_resumed_before_adoption_settles_future_rounds() {
                 (field.name == "timer").then(|| heap.cell_read(field.cell).unwrap())
             })
             .unwrap();
-        let references = crate::aside::stage::resources::SceneCapture::new(
-            &current.stage,
-            &current.activities,
-            current.read_limit,
-        );
-        let fields = references.capture(heap, timer).unwrap().unwrap().fields;
-        let state = (0..fields).find_map(|index| {
-            let (name, value) = references.capture_field(heap, timer, index).unwrap();
+        let references = crate::aside::stage::resources::SceneCapture {
+            stage: &current.stage,
+            activities: &current.activities,
+            media: &current.media.capture_logical(current.vm.heap()).unwrap(),
+            default_owner: aside_vm::Value::NULL,
+            reading: Default::default(),
+        };
+        let reference = references.capture(heap, timer).unwrap().unwrap();
+        let state = (0..reference.fields).find_map(|index| {
+            let (name, value) = references
+                .capture_field(heap, timer, &reference, index)
+                .unwrap();
             (name == "state").then(|| value.as_int().unwrap())
         });
         assert_eq!(
@@ -240,7 +236,7 @@ fn restored_clock_resumed_before_adoption_settles_future_rounds() {
             !current.activities_pending(),
             "resumed and adopted clock must not retain a stale due event"
         );
-        advance(&mut current, &mut session);
+        scene_driver::advance_twice_and_sync(&mut current, &mut session);
         reach_wait(&mut current, &mut session);
         assert!(
             !current.continuous_time_pending(),
@@ -254,7 +250,7 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
     let (mut session, mut vm) = fresh(&source_code("A"), 1);
     start_root(&mut vm, &mut session);
     reach_wait(&mut vm, &mut session);
-    advance(&mut vm, &mut session);
+    scene_driver::advance_twice_and_sync(&mut vm, &mut session);
     reach_wait(&mut vm, &mut session);
     let old_wait = vm.pending.as_ref().unwrap().wait;
     let history = session.view().history.len();
@@ -297,29 +293,10 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
 
     let (mut session, mut vm) = fresh(&source_code("B"), 2);
     let mut load = CheckpointLoad::new(record, &vm).unwrap();
-    let budget = SliceBudget {
-        instructions: 1,
-        ..Default::default()
-    };
-    let mut complete = false;
-    for _ in 0..100_000 {
-        if load
-            .step(
-                &mut vm,
-                &mut session,
-                "en",
-                NativeBudget::RetryMinimum(1),
-                1,
-                budget,
-                || 0,
-            )
-            .unwrap()
-        {
-            complete = true;
-            break;
-        }
-    }
-    assert!(complete, "load exceeded bounded turns");
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
+        "load exceeded bounded turns"
+    );
     assert_ne!(vm.pending.as_ref().unwrap().wait, old_wait);
     assert_eq!(session.view().history.len(), history);
     let crate::InteractionView::Dialogue(dialogue) = session.view().interaction.unwrap() else {
@@ -330,7 +307,7 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
         "A second row"
     );
     assert_eq!(dialogue.lines()[0].revealed_count, 3);
-    advance(&mut vm, &mut session);
+    scene_driver::advance_twice_and_sync(&mut vm, &mut session);
     for _ in 0..50_000 {
         match vm
             .step(

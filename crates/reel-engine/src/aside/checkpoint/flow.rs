@@ -359,36 +359,22 @@ impl SessionVm {
     }
 }
 
-pub(in crate::aside) fn contracts() -> Vec<aside_host::NativeContract> {
+pub(in crate::aside) fn contract() -> aside_host::NativeContract {
+    use crate::aside::registry::{native, nullable, required, typed};
     use aside_vm::bytecode::{BuiltinType, Effects};
-    vec![aside_host::NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::run_flow".into(),
-        abi_version: 1,
-        parameters: vec![
-            aside_host::NativeParameter {
-                name: "entry".into(),
-                ty: BuiltinType::Closure,
-                default: None,
-            },
-            aside_host::NativeParameter {
-                name: "state".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            },
-            aside_host::NativeParameter {
-                name: "context".into(),
-                ty: BuiltinType::Any,
-                default: Some(aside_vm::bytecode::Const::Null),
-            },
+
+    native(
+        "reel::run_flow",
+        vec![
+            typed("entry", BuiltinType::Closure),
+            required("state"),
+            nullable("context"),
         ],
-        result: BuiltinType::Any,
-        effects: Effects::ALL,
-        required_capabilities: Vec::new(),
-    }]
+        BuiltinType::Any,
+        Effects::ALL,
+    )
 }
+
 pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     api.refine(

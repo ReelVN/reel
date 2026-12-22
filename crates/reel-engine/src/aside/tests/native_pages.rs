@@ -489,9 +489,7 @@ fn page_factory_continuation_survives_gc() {
     for _ in 0..10_000 {
         match next(&mut vm, &mut s) {
             RunOutcome::HostCall(t) => {
-                let p = vm.vm.program().package();
-                let producer = p.symbols[p.natives[t.native.index()].symbol.index()]
-                    == "reel::page_stack::produce"
+                let producer = native_symbol(&vm, t) == "reel::page_stack::produce"
                     && t.input == NativeInput::Entry;
                 vm.dispatch(&mut s, t, "en", NativeBudget::RetryMinimum(8))
                     .unwrap();
@@ -530,9 +528,7 @@ fn copied_specs_reject_structural_mutation_between_native_slices() {
     for _ in 0..10_000 {
         match next(&mut vm, &mut s) {
             RunOutcome::HostCall(t) => {
-                let p = vm.vm.program().package();
-                let page =
-                    p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::page_stack";
+                let page = native_symbol(&vm, t) == "reel::page_stack";
                 if page && t.continuation.is_some_and(|c| c.stage == 0) {
                     let source = vm.vm.host_arguments(t).unwrap()[1];
                     let item = vm.vm.heap().sequence_get(source, 0).unwrap();

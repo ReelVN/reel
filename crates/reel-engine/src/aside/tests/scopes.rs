@@ -112,9 +112,7 @@ fn measure_scope_return(vm: &mut SessionVm, session: &mut Session) -> (u64, u64)
     for _ in 0..1000 {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                let package = vm.vm.program().package();
-                let symbol = package.natives[ticket.native.index()].symbol;
-                let closing = package.symbols[symbol.index()] == "reel::scope"
+                let closing = native_symbol(vm, ticket) == "reel::scope"
                     && ticket.input == NativeInput::CallbackReturned;
                 let before = vm.vm.heap().stats().chunk_allocations;
                 vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))

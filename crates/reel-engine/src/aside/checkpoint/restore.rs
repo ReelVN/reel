@@ -164,17 +164,17 @@ impl CheckpointDataRestore {
         work: u32,
         chunk: usize,
     ) -> Result<bool, CheckpointError> {
-        let references = SceneRestore::new(
-            &mut candidate.stage,
-            &mut candidate.activities,
-            candidate.root_owner,
-            candidate.read_limit,
-        )
-        .with_media(&mut candidate.media);
+        let mut references = SceneRestore {
+            stage: &mut candidate.stage,
+            activities: &mut candidate.activities,
+            media: &mut candidate.media,
+            owner: candidate.root_owner,
+            limit: candidate.read_limit,
+        };
         self.complete = self.graph.step(
             candidate.vm.heap_mut(),
             candidate.flow.registry.as_ref().unwrap(),
-            &references,
+            &mut references,
             work,
             chunk,
         )?;

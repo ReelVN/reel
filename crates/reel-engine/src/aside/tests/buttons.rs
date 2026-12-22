@@ -275,22 +275,11 @@ fn pump(vm: &mut SessionVm, session: &mut Session) {
     drive(vm, session, true);
 }
 fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
+    let budget = SessionBudget::Exact(instructions(7));
     for _ in 0..50_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) = vm.dispatch(session, ticket, "en", NativeBudget::Exact(8)) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(8));
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => {

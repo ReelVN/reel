@@ -22,12 +22,7 @@ pub(super) fn header(heap: &Heap, value: Value) -> Result<LogicalReference, Type
         action::Kind::Delay => "delay",
         action::Kind::Clock => "clock",
     };
-    Ok(LogicalReference {
-        payload: Vec::new(),
-        kind: format!("reel.action.{name}"),
-        version: 1,
-        fields,
-    })
+    Ok(LogicalReference::v1(format!("reel.action.{name}"), fields))
 }
 pub(super) fn field(
     heap: &Heap,
@@ -89,7 +84,6 @@ pub(super) fn field(
 }
 pub(super) fn allocate(
     heap: &mut Heap,
-    stage: &StageBinding,
     header: &LogicalReference,
 ) -> Result<Value, TypedDataError> {
     let kind = match header.kind.as_str() {
@@ -119,7 +113,7 @@ pub(super) fn allocate(
         ],
         Some(&READONLY),
     )?;
-    stage.types.mark(heap, value, "reel::types::Action")?;
+    set_host_type(heap, value, "reel::types::Action")?;
     Ok(value)
 }
 pub(super) fn connect(

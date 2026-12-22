@@ -408,8 +408,7 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
     for _ in 0..100_000 {
         match stage_driver::step_one_instruction(vm, session) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                let p = vm.vm.program().package();
-                let list = p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list";
+                let list = native_symbol(vm, t) == "reel::list";
                 if list && matches!(pause, Pause::Entry) {
                     return;
                 }

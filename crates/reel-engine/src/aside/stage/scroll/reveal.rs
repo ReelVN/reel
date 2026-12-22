@@ -2,7 +2,7 @@
 use super::*;
 use crate::aside::SessionVm;
 use aside_vm::bytecode::FunctionId;
-use aside_vm::executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput};
+use aside_vm::executor::{HostTicket, NativeInput};
 
 aside_host::native_documentation! {
     pub(in crate::aside) fn documentation {
@@ -52,15 +52,12 @@ impl SessionVm {
                     ));
                 }
                 let request = self.request_geometry(node, viewport, owner, Some(margins))?;
-                self.scroll_reveal_call(ticket, self.results.await_function(), request, &[], 0)?;
+                self.scroll_reveal_call(ticket, self.results.await_function(), request, &[], 0)
             }
-            NativeInput::CallbackFault => self.vm.respond(
-                ticket,
-                HostResponse::ForwardFault(self.vm.host_callback_fault(ticket)?.unwrap().id),
-            )?,
+            NativeInput::CallbackFault => self.forward_host_fault(ticket),
             _ if ticket.continuation.unwrap().stage == 1 => {
                 let activity = self.vm.host_resume_value(ticket)?;
-                self.vm.respond(ticket, HostResponse::Ready(activity))?;
+                self.respond_ready(ticket, activity)
             }
             _ => {
                 let duration = number(args[4])?;
@@ -97,7 +94,7 @@ impl SessionVm {
                     }
                 }
                 if count == 0 {
-                    self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
+                    self.respond_ready(ticket, Value::NULL)
                 } else {
                     let action = super::super::super::activity::action::scroll_tween(
                         heap,
@@ -113,12 +110,10 @@ impl SessionVm {
                         action,
                         &[owner, Value::bool(false)],
                         1,
-                    )?;
+                    )
                 }
             }
         }
-        self.issued = None;
-        Ok(())
     }
 
     fn scroll_reveal_call(
@@ -131,19 +126,6 @@ impl SessionVm {
     ) -> Result<(), AdapterError> {
         let function = function.ok_or(AdapterError::Input("scroll reveal adapter missing"))?;
         let closure = self.vm.bind_native(receiver, function)?;
-        self.vm.respond(
-            ticket,
-            HostResponse::CallScript {
-                closure,
-                arguments,
-                continuation: Continuation {
-                    version: 1,
-                    stage,
-                    values: &[],
-                    faults: FaultRetention::Preserve,
-                },
-            },
-        )?;
-        Ok(())
+        self.call_script(ticket, closure, arguments, stage, &[])
     }
 }

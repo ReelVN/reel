@@ -174,18 +174,9 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
 
         // Stop between the ordinary text write and its queued derived-range update.
         let mut reached_pending_text = false;
+        let budget = SessionBudget::RetryMinimum(instructions(1));
         for _ in 0..1000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                     vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
                         .unwrap();
@@ -275,15 +266,9 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
         // Enabling the original range over an empty final text must still fail.
         assert!(vm.click(&mut session, control).unwrap());
         let mut rejected_final_range = false;
+        let budget = SessionBudget::RetryMinimum(instructions(1));
         for _ in 0..1000 {
-            match vm.step(
-                &mut session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            ) {
+            match vm.step(&mut session, budget, || 0) {
                 Err(error) => {
                     assert!(error.to_string().contains(
                         "reveal_fades bounds must be UTF-8 byte boundaries within the plain text"

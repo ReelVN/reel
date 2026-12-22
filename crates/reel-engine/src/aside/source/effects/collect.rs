@@ -104,10 +104,7 @@ pub(in crate::aside::source) fn collect_registered(
     modules: &[h::AnalyzedModule],
     selected: &[lowering::BranchSelection],
 ) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
-    let Some(contract) = super::super::contracts()
-        .iter()
-        .find(|contract| contract.symbol == "reel::effect")
-    else {
+    let Some(contract) = super::super::contract("reel::effect") else {
         return Ok(Vec::new());
     };
     let mut entries = collect_selected(

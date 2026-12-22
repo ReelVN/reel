@@ -245,18 +245,9 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         // Stop after the first actual undo native slice, with its builder rooted.
+        let budget = SessionBudget::RetryMinimum(instructions(7));
         for _ in 0..1000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        instructions: 7,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                     vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(64))
                         .unwrap();
@@ -644,16 +635,9 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         let host = vm.stage.value(vm.vm.heap(), node).unwrap();
         vm.click(&mut session, button(&vm, "replace")).unwrap();
         let mut found = false;
+        let budget = SessionBudget::RetryMinimum(instructions(1));
         for _ in 0..1000 {
-            vm.step(
-                &mut session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap();
+            vm.step(&mut session, budget, || 0).unwrap();
             let current = vm
                 .vm
                 .heap()
@@ -927,18 +911,9 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
                 .ui
                 .handle_text_event(TextEvent::key_down(Key::Character("q".into())));
             editor.send(&mut vm, &mut session);
+            let budget = SessionBudget::RetryMinimum(instructions(7));
             for _ in 0..3000 {
-                match vm
-                    .step(
-                        &mut session,
-                        SessionBudget::RetryMinimum(SliceBudget {
-                            instructions: 7,
-                            ..Default::default()
-                        }),
-                        || 0,
-                    )
-                    .unwrap()
-                {
+                match vm.step(&mut session, budget, || 0).unwrap() {
                     SessionStep::Vm(RunOutcome::HostCall(t)) => {
                         vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(64))
                             .unwrap();
@@ -1027,18 +1002,9 @@ fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
             .unwrap()
         );
         let mut faulted = false;
+        let budget = SessionBudget::RetryMinimum(instructions(7));
         for _ in 0..3000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::RetryMinimum(SliceBudget {
-                        instructions: 7,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
+            match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(t)) => {
                     vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(64))
                         .unwrap();

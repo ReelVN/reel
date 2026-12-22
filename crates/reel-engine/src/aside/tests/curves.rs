@@ -112,21 +112,11 @@ fn scalar_curves_budgeted_construction_detects_source_change() {
         }"#;
         let (mut session, mut vm) = models::prepared(source, encoded);
         let mut calls = 0;
+        let budget = SessionBudget::Exact(instructions(3));
         for _ in 0..100_000 {
-            let outcome = vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 3,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap();
+            let outcome = vm.step(&mut session, budget, || 0).unwrap();
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = outcome {
-                let package = vm.vm.program().package();
-                let curve = package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                    == "std::math::curve";
+                let curve = native_symbol(&vm, ticket) == "std::math::curve";
                 if curve {
                     calls += 1;
                 }
@@ -173,21 +163,11 @@ fn scalar_curves_cancel_releases_capture_and_tree_workspaces() {
         collect(&mut vm);
         let before = vm.vm.heap().stats().live_objects;
         let mut calls = 0;
+        let budget = SessionBudget::Exact(instructions(3));
         while calls < cutoff {
-            let outcome = vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 3,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap();
+            let outcome = vm.step(&mut session, budget, || 0).unwrap();
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = outcome {
-                let package = vm.vm.program().package();
-                let curve = package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                    == "std::math::curve";
+                let curve = native_symbol(&vm, ticket) == "std::math::curve";
                 vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                     .unwrap();
                 if curve {

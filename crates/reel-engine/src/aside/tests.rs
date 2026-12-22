@@ -45,7 +45,7 @@ mod result_use;
 mod results;
 mod retired_nodes;
 mod rich_text;
-mod scene_driver;
+pub(super) mod scene_driver;
 mod scheduler;
 mod scopes;
 mod source_inline;
@@ -62,6 +62,7 @@ mod video;
 mod virtual_lists;
 mod window;
 
+use scene_driver::{dispatch_or_reject, instructions, native_symbol};
 use stage_driver::{StageGc, drive_stage};
 
 const STORY: &str = "use reel::*; pub fn opening() { narrator(\"你好\"); narrator(\"again\"); }";
@@ -86,16 +87,7 @@ fn reveal_and_advance(session: &mut Session) {
 fn next(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     for _ in 0..10_000 {
         poll_services(vm);
-        let outcome = vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap();
+        let outcome = stage_driver::step_one_instruction(vm, session);
         let SessionStep::Vm(outcome) = outcome else {
             continue;
         };
@@ -664,16 +656,8 @@ fn revoked_wait_never_resumes_and_cleanup_only_is_not_a_result() {
         if s.owner_lifecycle(s.root_owner()) == Some(OwnerLifecycle::Retired) {
             return;
         }
-        vm.cleanup_step(
-            &mut s,
-            1,
-            SessionBudget::Exact(SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            }),
-            || 0,
-        )
-        .unwrap();
+        vm.cleanup_step(&mut s, 1, SessionBudget::Exact(instructions(1)), || 0)
+            .unwrap();
     }
     panic!("cleanup did not retire")
 }
@@ -762,10 +746,7 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
         match outcome {
             RunOutcome::BudgetYield(_) => {}
             RunOutcome::HostCall(ticket) => {
-                let p = vm.vm.program().package();
-                if p.symbols[p.natives[ticket.native.index()].symbol.index()] == "reel::choose"
-                    && choice_roots.is_none()
-                {
+                if native_symbol(&vm, ticket) == "reel::choose" && choice_roots.is_none() {
                     choice_roots = Some(vm.vm.heap().stats().roots);
                 }
                 match vm
@@ -902,9 +883,7 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
             panic!("expected the first stage replacement")
         };
-        let package = vm.vm.program().package();
-        let symbol = package.natives[ticket.native.index()].symbol;
-        let handles = if package.symbols[symbol.index()] == "reel::stage::replace" {
+        let handles = if native_symbol(&vm, ticket) == "reel::stage::replace" {
             let root = vm.vm.host_arguments(ticket).unwrap()[0];
             let children = vm.vm.heap().host_payload(root, 1).unwrap();
             let card = vm.vm.heap().sequence_get(children, 0).unwrap();

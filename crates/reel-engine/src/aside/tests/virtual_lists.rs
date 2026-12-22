@@ -7,22 +7,11 @@ mod nested;
 mod scroll_activity;
 
 fn drive(vm: &mut SessionVm, session: &mut Session) {
+    let budget = SessionBudget::Exact(instructions(1000));
     for _ in 0..2_000_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1000,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) = vm.dispatch(session, ticket, "en", NativeBudget::Exact(32)) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(32));
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
@@ -154,18 +143,9 @@ fn queue_feedback(
 }
 fn next_row_boundary(vm: &mut SessionVm, session: &mut Session) {
     let nodes = vm.stage().nodes().count();
+    let budget = SessionBudget::Exact(instructions(100));
     for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 100,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
                 vm.dispatch(session, t, "en", NativeBudget::Exact(32))
                     .unwrap();
@@ -257,21 +237,13 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
     // Deliver the source-changing scroll after another factory returns but
     // before its native BUILT continuation requeues Window at the FIFO tail.
     let mut delivered = false;
+    let budget = SessionBudget::Exact(instructions(100));
     for _ in 0..100_000 {
-        if let SessionStep::Vm(RunOutcome::HostCall(t)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 100,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(t)) =
+            vm.step(&mut session, budget, || 0).unwrap()
         {
-            let p = vm.vm.program().package();
-            let built = t.input == NativeInput::CallbackReturned
-                && p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list";
+            let built =
+                t.input == NativeInput::CallbackReturned && native_symbol(&vm, t) == "reel::list";
             if built {
                 // Layout feedback still refers to the last published offset.
                 // A physical scroll can update the VM while this row is pending.
@@ -391,7 +363,7 @@ fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
             .count(),
         1
     );
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
@@ -586,7 +558,7 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     };
     assert!(view.rows.iter().all(|r| r.index < 20));
     assert!(vm.stage().nodes().count() < 70);
-    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
     assert!(vm.derived_task.is_none());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
@@ -613,9 +585,7 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     loop {
         match stage_driver::step_one_instruction(&mut vm, &mut session) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                if let Err(error) = vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1)) {
-                    vm.reject_native(&session, t, error).unwrap();
-                }
+                dispatch_or_reject(&mut vm, &mut session, t, NativeBudget::Exact(1));
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 assert!(

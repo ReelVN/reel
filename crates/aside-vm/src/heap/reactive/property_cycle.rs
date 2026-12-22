@@ -151,14 +151,15 @@ impl Heap {
         let offset = index
             .checked_mul(PROOF_FIELDS)
             .ok_or(HeapError::OutOfBounds)?;
-        let owner = self.sequence_get(versions, offset)?;
-        let kind = self
-            .sequence_get(versions, offset + 1)?
+        let versions = self.read_object(versions)?;
+        let owner = versions.sequence_get(offset)?;
+        let kind = versions
+            .sequence_get(offset + 1)?
             .as_int()
             .ok_or(HeapError::TypeMismatch)? as u32;
-        let reference = self.sequence_get(versions, offset + 2)?;
-        let expected = self
-            .sequence_get(versions, offset + 3)?
+        let reference = versions.sequence_get(offset + 2)?;
+        let expected = versions
+            .sequence_get(offset + 3)?
             .as_int()
             .ok_or(HeapError::TypeMismatch)? as u64;
         if kind == HOST_VERSION {
@@ -554,16 +555,11 @@ mod tests {
 
     #[test]
     fn graph_cursor_snapshot_remaps_visited_indexes_and_pending_source_resolution() {
-        use crate::heap::snapshot as graph;
-        use crate::snapshot::{SnapshotMap, SnapshotRegistry, VmSnapshot};
+        use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+        use crate::snapshot::SnapshotRegistry;
         for disconnect in [false, true] {
             let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-            let limits = crate::FrameSlotsLimits {
-                initial_capacity: 8,
-                max_capacity: 128,
-                max_window_len: 64,
-            };
-            let slots = crate::FrameSlots::new(&mut heap, limits).unwrap();
+            let slots = frame_slots(&mut heap);
             let input = host(&mut heap);
             let target = host(&mut heap);
             let mut output = input.host;
@@ -588,39 +584,7 @@ mod tests {
             }
             assert!(heap.property_graph_versions_len(cursor).unwrap() > 0);
             let registry = SnapshotRegistry::default();
-            let mut image = VmSnapshot {
-                version: VmSnapshot::FORMAT_VERSION,
-                code: [0; 32],
-                source_heap: heap.id().get(),
-                source_epoch: 1,
-                records: Vec::new(),
-                bytes: 0,
-            };
-            let mut capture = graph::GraphCapture::new(&heap).unwrap();
-            while !capture.step(&heap, &slots, &registry, &mut image).unwrap() {}
-            let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-            let mut restored = Heap::new(SessionEpoch(2), HeapLimits::default()).unwrap();
-            for _ in 0..7 {
-                restored.alloc_array(&[]).unwrap();
-            }
-            let mut restored_slots = crate::FrameSlots::new(&mut restored, limits).unwrap();
-            let mut map = SnapshotMap::new(&restored, &image);
-            for record in &image.records {
-                graph::allocate(
-                    &mut restored,
-                    &mut restored_slots,
-                    &mut map,
-                    record,
-                    &registry,
-                )
-                .unwrap();
-            }
-            for record in &image.records {
-                graph::connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
-            }
-            for record in &image.records {
-                graph::validate(&restored, &map, record).unwrap();
-            }
+            let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
             let cursor2 = map.value(cursor).unwrap();
             assert_ne!(
                 cursor.object_parts().unwrap().1,

@@ -278,18 +278,10 @@ fn freshness_cache_admission_failure_retries_and_gc_releases_capacity_within_bud
 
 #[test]
 fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
-    use crate::heap::snapshot as graph;
-    use crate::snapshot::{SnapshotMap, SnapshotRegistry, VmSnapshot};
+    use crate::heap::snapshot::test_support::{frame_slots, roundtrip_heap};
+    use crate::snapshot::SnapshotRegistry;
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let slots = crate::FrameSlots::new(
-        &mut heap,
-        crate::FrameSlotsLimits {
-            initial_capacity: 8,
-            max_capacity: 128,
-            max_window_len: 64,
-        },
-    )
-    .unwrap();
+    let slots = frame_slots(&mut heap);
     let source = model(&mut heap);
     let upstream = derived(&mut heap, source, 1);
     let reference = heap
@@ -314,47 +306,7 @@ fn freshness_snapshot_rebuilds_cached_aliases_from_remapped_sources() {
     assert!(heap.derived_is_current(output, None).unwrap());
     assert_eq!(inputs(&heap, output).ancestors.len(), 1);
     let registry = SnapshotRegistry::default();
-    let mut image = VmSnapshot {
-        version: VmSnapshot::FORMAT_VERSION,
-        code: [0; 32],
-        source_heap: heap.id().get(),
-        source_epoch: 1,
-        records: Vec::new(),
-        bytes: 0,
-    };
-    let mut capture = graph::GraphCapture::new(&heap).unwrap();
-    while !capture.step(&heap, &slots, &registry, &mut image).unwrap() {}
-    let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
-    let mut restored = Heap::new(SessionEpoch(2), HeapLimits::default()).unwrap();
-    for _ in 0..7 {
-        restored.alloc_array(&[]).unwrap();
-    }
-    let mut restored_slots = crate::FrameSlots::new(
-        &mut restored,
-        crate::FrameSlotsLimits {
-            initial_capacity: 8,
-            max_capacity: 128,
-            max_window_len: 64,
-        },
-    )
-    .unwrap();
-    let mut map = SnapshotMap::new(&restored, &image);
-    for record in &image.records {
-        graph::allocate(
-            &mut restored,
-            &mut restored_slots,
-            &mut map,
-            record,
-            &registry,
-        )
-        .unwrap();
-    }
-    for record in &image.records {
-        graph::connect(&mut restored, &mut restored_slots, &mut map, record).unwrap();
-    }
-    for record in &image.records {
-        graph::validate(&restored, &map, record).unwrap();
-    }
+    let (mut restored, _restored_slots, map) = roundtrip_heap(&heap, &slots, &registry);
     let source2 = map.value(source).unwrap();
     assert_ne!(
         source.object_parts().unwrap().1,

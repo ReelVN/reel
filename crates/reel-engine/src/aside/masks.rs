@@ -1,12 +1,100 @@
 //! Immutable scalar mask expressions; the VM owns the complete shared graph.
 use super::{AdapterError, stage, text};
 
+// The source compiler and the VM share these constructor names and payload opcodes.
+macro_rules! constructors {
+    ($($variant:ident => ($name:literal, $opcode:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub(super) enum Constructor { $($variant = $opcode),+ }
+
+        impl Constructor {
+            const ALL: &[Self] = &[$(Self::$variant),+];
+
+            pub(super) fn from_export(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            pub(super) fn symbol(self) -> &'static str {
+                match self {
+                    $(Self::$variant => concat!("reel::mask::", $name),)+
+                }
+            }
+
+            fn from_opcode(opcode: i64) -> Self {
+                match opcode {
+                    $($opcode => Self::$variant,)+
+                    _ => unreachable!("validated mask expression"),
+                }
+            }
+        }
+    };
+}
+
+constructors! {
+    Alpha => ("alpha", 0),
+    Gray => ("gray", 1),
+    Parameter => ("param", 2),
+    Add => ("add", 3),
+    Subtract => ("subtract", 4),
+    Multiply => ("multiply", 5),
+    Pow => ("pow", 6),
+    Clamp => ("clamp", 7),
+    Smoothstep => ("smoothstep", 8),
+}
+
+impl Constructor {
+    fn parameters(self) -> Vec<aside_host::NativeParameter> {
+        use super::registry::{optional, required};
+        use aside_vm::bytecode::Const;
+
+        match self {
+            Self::Alpha | Self::Gray => vec![
+                required("source"),
+                optional("x", Const::Int(0)),
+                optional("y", Const::Int(0)),
+                optional("scale_x", Const::Int(1)),
+                optional("scale_y", Const::Int(1)),
+                optional("repeat", Const::Utf8("none".into())),
+            ],
+            Self::Parameter => vec![required("name")],
+            Self::Add | Self::Subtract | Self::Multiply => vec![required("a"), required("b")],
+            Self::Pow => vec![required("value"), required("power")],
+            Self::Clamp => vec![
+                required("value"),
+                optional("min", Const::Int(0)),
+                optional("max", Const::Int(1)),
+            ],
+            Self::Smoothstep => vec![required("edge0"), required("edge1"), required("value")],
+        }
+    }
+}
+
+pub(super) fn contracts() -> impl Iterator<Item = aside_host::NativeContract> {
+    use super::registry::{ALLOCATE, native};
+    use aside_vm::bytecode::BuiltinType::Any;
+
+    Constructor::ALL.iter().map(|&constructor| {
+        native(
+            constructor.symbol(),
+            constructor.parameters(),
+            Any,
+            ALLOCATE,
+        )
+    })
+}
+
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{NamedType, named, number};
     let mask = named("reel::types::Mask");
     let scalar = TypeHint::Union(vec![mask.clone(), number()]);
-    for contract in contracts() {
+    for constructor in Constructor::ALL {
+        let contract =
+            super::source::contract(constructor.symbol()).expect("registered mask constructor");
         let hints = contract
             .parameters
             .iter()
@@ -59,9 +147,31 @@ aside_host::native_documentation! {
 }
 use aside_vm::{Heap, HeapError, HeapHandle, ObjectKind, Value};
 use reel_ui::stage::{MaskChannel, MaskOp, MaskProgram};
+use smallvec::{SmallVec, smallvec};
 use std::{collections::HashMap, sync::Arc};
 
 const TAG: i64 = super::host_tag::HostTag::Mask as i64;
+// A sample has the most arguments, with its source, four coordinates and repeat mode.
+const SAMPLE_ARGUMENTS: usize = 6;
+
+pub(super) fn validate_source(path: &str) -> Result<(), AdapterError> {
+    if path.is_empty() || path.ends_with(".reel-image") {
+        return Err(AdapterError::Input(
+            "mask source must be a whole image or prepared texture",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn parameter_index(name: &str) -> Option<u8> {
+    match name {
+        "progress" => Some(0),
+        "softness" => Some(1),
+        "x" => Some(2),
+        "y" => Some(3),
+        _ => None,
+    }
+}
 
 fn scalar(value: Value) -> Result<f32, AdapterError> {
     let number = stage::number(value)? as f32;
@@ -88,86 +198,54 @@ pub(super) fn validate(heap: &Heap, value: Value) -> Result<(), HeapError> {
 
 pub(super) fn create(
     heap: &mut Heap,
-    name: &str,
+    constructor: Constructor,
     args: &[Value],
     limit: usize,
 ) -> Result<Value, AdapterError> {
-    let mut values = args.to_vec();
-    let opcode = match name {
-        "alpha" | "gray" => {
+    use Constructor::*;
+    let mut payload: SmallVec<[Value; 2 + SAMPLE_ARGUMENTS]> =
+        smallvec![Value::int(TAG), Value::int(constructor as i64)];
+    payload.extend_from_slice(args);
+    let values = &mut payload[2..];
+    match constructor {
+        Alpha | Gray => {
             let source = text::read_string(heap, args[0], limit)?;
-            if source.is_empty() || source.ends_with(".reel-image") {
-                return Err(AdapterError::Input(
-                    "mask source must be a whole image or prepared texture",
-                ));
-            }
+            validate_source(&source)?;
             for &value in &args[1..5] {
                 validate(heap, value)?;
             }
-            let repeat = match text::read_string(heap, args[5], limit)?.as_str() {
-                "none" => 0,
-                "x" => 1,
-                "y" => 2,
-                "both" => 3,
-                _ => {
-                    return Err(AdapterError::Input(
+            let repeat =
+                stage::property_values::mask_repeat(&text::read_string(heap, args[5], limit)?)
+                    .ok_or(AdapterError::Input(
                         "mask repeat must be none, x, y or both",
-                    ));
-                }
-            };
-            values[5] = Value::int(repeat);
-            if name == "alpha" { 0 } else { 1 }
+                    ))?;
+            values[5] = Value::int(i64::from(repeat));
         }
-        "param" => {
-            let index = match text::read_string(heap, args[0], limit)?.as_str() {
-                "progress" => 0,
-                "softness" => 1,
-                "x" => 2,
-                "y" => 3,
-                _ => {
-                    return Err(AdapterError::Input(
-                        "mask parameter must be progress, softness, x or y",
-                    ));
-                }
-            };
-            values[0] = Value::int(index);
-            2
+        Parameter => {
+            let index = parameter_index(&text::read_string(heap, args[0], limit)?).ok_or(
+                AdapterError::Input("mask parameter must be progress, softness, x or y"),
+            )?;
+            values[0] = Value::int(i64::from(index));
         }
-        "add" | "subtract" | "multiply" => {
+        Add | Subtract | Multiply | Smoothstep => {
             for &value in args {
                 validate(heap, value)?;
             }
-            match name {
-                "add" => 3,
-                "subtract" => 4,
-                _ => 5,
-            }
         }
-        "pow" => {
+        Pow => {
             validate(heap, args[0])?;
             if scalar(args[1])? < 0. {
                 return Err(AdapterError::Input("mask power must be nonnegative"));
             }
-            6
         }
-        "clamp" => {
+        Clamp => {
             validate(heap, args[0])?;
             if scalar(args[1])? > scalar(args[2])? {
                 return Err(AdapterError::Input("mask clamp minimum exceeds maximum"));
             }
-            7
         }
-        "smoothstep" => {
-            for &value in args {
-                validate(heap, value)?;
-            }
-            8
-        }
-        _ => unreachable!("registered mask constructor"),
-    };
+    }
     let fields = heap.alloc_table()?;
-    let mut payload = vec![Value::int(TAG), Value::int(opcode)];
-    payload.extend(values);
     Ok(heap.alloc_immutable_host(fields, &payload)?)
 }
 
@@ -183,11 +261,7 @@ pub(super) fn project(
                     as u64,
         )?;
         let source = text::read_string(heap, root, limit)?;
-        if source.is_empty() || source.ends_with(".reel-image") {
-            return Err(AdapterError::Input(
-                "mask source must be a whole image or prepared texture",
-            ));
-        }
+        validate_source(&source)?;
         return Ok(MaskProgram::image(Arc::from(source)));
     }
     let mut charge = heap.budget_usage().reserve(
@@ -198,6 +272,7 @@ pub(super) fn project(
             + size_of::<Vec<(Value, bool)>>()
             + size_of::<(Value, bool)>()) as u64,
     )?;
+    use Constructor::*;
     let mut operations = Vec::new();
     let mut sources = Vec::<Arc<str>>::new();
     let mut nodes = HashMap::<HeapHandle, u32>::new();
@@ -222,16 +297,16 @@ pub(super) fn project(
         if nodes.contains_key(&handle) {
             continue;
         }
-        let opcode = heap.host_payload(value, 1)?.as_int().unwrap();
+        let constructor = Constructor::from_opcode(heap.host_payload(value, 1)?.as_int().unwrap());
         let count = heap.host_payload_len(value)?;
         let args = (2..count)
             .map(|i| heap.host_payload(value, i))
-            .collect::<Result<Vec<_>, _>>()?;
-        let children = match opcode {
-            0 | 1 => &args[1..5],
-            2 => &[],
-            6 | 7 => &args[..1],
-            _ => &args[..],
+            .collect::<Result<SmallVec<[_; SAMPLE_ARGUMENTS]>, _>>()?;
+        let children = match constructor {
+            Alpha | Gray => &args[1..5],
+            Parameter => &[],
+            Pow | Clamp => &args[..1],
+            Add | Subtract | Multiply | Smoothstep => &args[..],
         };
         if !ready {
             // Charge vector growth, old allocations during growth, hash buckets and
@@ -254,8 +329,8 @@ pub(super) fn project(
                 nodes[&heap.handle(value)?]
             })
         };
-        let operation = match opcode {
-            0 | 1 => {
+        let operation = match constructor {
+            Alpha | Gray => {
                 charge.resize(charge.bytes() + heap.info(args[0])?.len as u64)?;
                 let source: Arc<str> = text::read_string(heap, args[0], limit)?.into();
                 let image = if let Some(index) = sources.iter().position(|s| *s == source) {
@@ -266,7 +341,7 @@ pub(super) fn project(
                 } as u32;
                 MaskOp::Sample {
                     image,
-                    channel: if opcode == 0 {
+                    channel: if constructor == Alpha {
                         MaskChannel::Alpha
                     } else {
                         MaskChannel::Gray
@@ -280,76 +355,20 @@ pub(super) fn project(
                     repeat: args[5].as_int().unwrap() as u8,
                 }
             }
-            2 => MaskOp::Parameter(args[0].as_int().unwrap() as u8),
-            3 => MaskOp::Add(index(args[0])?, index(args[1])?),
-            4 => MaskOp::Subtract(index(args[0])?, index(args[1])?),
-            5 => MaskOp::Multiply(index(args[0])?, index(args[1])?),
-            6 => MaskOp::Pow(index(args[0])?, scalar(args[1])?.to_bits()),
-            7 => MaskOp::Clamp(
+            Parameter => MaskOp::Parameter(args[0].as_int().unwrap() as u8),
+            Add => MaskOp::Add(index(args[0])?, index(args[1])?),
+            Subtract => MaskOp::Subtract(index(args[0])?, index(args[1])?),
+            Multiply => MaskOp::Multiply(index(args[0])?, index(args[1])?),
+            Pow => MaskOp::Pow(index(args[0])?, scalar(args[1])?.to_bits()),
+            Clamp => MaskOp::Clamp(
                 index(args[0])?,
                 scalar(args[1])?.to_bits(),
                 scalar(args[2])?.to_bits(),
             ),
-            8 => MaskOp::Smoothstep(index(args[0])?, index(args[1])?, index(args[2])?),
-            _ => unreachable!("validated mask expression"),
+            Smoothstep => MaskOp::Smoothstep(index(args[0])?, index(args[1])?, index(args[2])?),
         };
         nodes.insert(handle, operations.len() as u32);
         operations.push(operation);
     }
     MaskProgram::new(operations, sources).map_err(AdapterError::Input)
-}
-
-pub(super) fn contracts() -> Vec<aside_host::NativeContract> {
-    use aside_vm::bytecode::{BuiltinType, Const, Effects};
-    let mut result = Vec::new();
-    for name in [
-        "alpha",
-        "gray",
-        "param",
-        "add",
-        "subtract",
-        "multiply",
-        "pow",
-        "clamp",
-        "smoothstep",
-    ] {
-        let fields: Vec<(&str, Option<Const>)> = match name {
-            "alpha" | "gray" => vec![
-                ("source", None),
-                ("x", Some(Const::Int(0))),
-                ("y", Some(Const::Int(0))),
-                ("scale_x", Some(Const::Int(1))),
-                ("scale_y", Some(Const::Int(1))),
-                ("repeat", Some(Const::Utf8("none".into()))),
-            ],
-            "param" => vec![("name", None)],
-            "pow" => vec![("value", None), ("power", None)],
-            "clamp" => vec![
-                ("value", None),
-                ("min", Some(Const::Int(0))),
-                ("max", Some(Const::Int(1))),
-            ],
-            "smoothstep" => vec![("edge0", None), ("edge1", None), ("value", None)],
-            _ => vec![("a", None), ("b", None)],
-        };
-        result.push(aside_host::NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            symbol: format!("reel::mask::{name}"),
-            abi_version: 1,
-            parameters: fields
-                .into_iter()
-                .map(|(name, default)| aside_host::NativeParameter {
-                    name: name.into(),
-                    ty: BuiltinType::Any,
-                    default,
-                })
-                .collect(),
-            rest: None,
-            result: BuiltinType::Any,
-            effects: Effects(Effects::ALLOCATE),
-            required_capabilities: vec![],
-        });
-    }
-    result
 }

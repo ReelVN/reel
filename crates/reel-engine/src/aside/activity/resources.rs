@@ -74,6 +74,14 @@ impl Activities {
         }
         Ok(None)
     }
+    pub(in crate::aside) fn resource_property_index(name: &str) -> Result<u32, TypedDataError> {
+        CLOCK_FIELDS
+            .iter()
+            .position(|&(field, _)| field == name)
+            .map(|index| index as u32)
+            .ok_or(TypedDataError::Contract("unknown activity property"))
+    }
+
     pub(in crate::aside) fn resource_header(
         &self,
         heap: &Heap,
@@ -82,12 +90,7 @@ impl Activities {
         if progress::source(heap, value) {
             return Some(
                 progress::count(heap, value)
-                    .map(|fields| LogicalReference {
-                        payload: Vec::new(),
-                        kind: "reel.activity.progress".into(),
-                        version: 1,
-                        fields,
-                    })
+                    .map(|fields| LogicalReference::v1("reel.activity.progress", fields))
                     .map_err(Into::into),
             );
         }
@@ -195,8 +198,6 @@ impl Activities {
     pub(in crate::aside) fn resource_allocate(
         &mut self,
         heap: &mut Heap,
-        stage: &StageBinding,
-        _owner: RootOwner,
         header: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
         if header.kind == "reel.activity.progress" {
@@ -206,7 +207,7 @@ impl Activities {
             return progress::allocate(heap);
         }
         if header.kind.starts_with("reel.action.") {
-            return descriptions::allocate(heap, stage, header);
+            return descriptions::allocate(heap, header);
         }
         let clock = match header.kind.as_str() {
             "reel.activity.running" | "reel.activity.terminal" => false,
@@ -241,7 +242,7 @@ impl Activities {
         slots[RootSlot::Results as usize] = results;
         slots[RootSlot::PausedAt as usize] = Value::float(self.time);
         slots[RootSlot::Forcing as usize] = Value::bool(false);
-        let value = alloc_activity_host(heap, stage, fields, &slots, clock)?;
+        let value = alloc_activity_host(heap, fields, &slots, clock)?;
         self.charge_restoring(heap, size_of::<Pending>() as u64 + 512 + 128)?;
         let handle = heap.handle(value)?;
         self.logical

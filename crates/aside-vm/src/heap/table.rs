@@ -7,33 +7,30 @@ pub(crate) mod index;
 pub struct TableRead<'a> {
     heap: &'a Heap,
     table: Value,
-    values: &'a Values,
-    index: Option<&'a crate::payload::table::TextIndex>,
+    data: &'a Table,
+    content_version: u64,
 }
 
 impl TableRead<'_> {
+    #[inline]
     fn key(&self, position: u32) -> Result<Value, HeapError> {
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        self.values.get(index).ok_or(HeapError::OutOfBounds)
+        self.data.values.get(index).ok_or(HeapError::OutOfBounds)
     }
     /// Number of key/value pairs in the table.
     pub fn len(&self) -> u32 {
-        self.values.len / 2
+        self.data.len()
     }
 
     /// Whether the table has no entries.
     pub fn is_empty(&self) -> bool {
-        self.values.len == 0
+        self.data.values.len == 0
     }
 
     /// Read an entry in insertion order, or return [`HeapError::OutOfBounds`].
     #[inline]
     pub fn entry(&self, position: u32) -> Result<(Value, Value), HeapError> {
-        let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        Ok((
-            self.values.get(index).ok_or(HeapError::OutOfBounds)?,
-            self.value(position)?,
-        ))
+        Ok((self.key(position)?, self.value(position)?))
     }
 
     /// Read only the value at an insertion-order position, retaining proposals
@@ -41,7 +38,11 @@ impl TableRead<'_> {
     #[inline]
     pub fn value(&self, position: u32) -> Result<Value, HeapError> {
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
-        let stored = self.values.get(index + 1).ok_or(HeapError::OutOfBounds)?;
+        let stored = self
+            .data
+            .values
+            .get(index + 1)
+            .ok_or(HeapError::OutOfBounds)?;
         Ok(self
             .heap
             .proposed_property(self.table, position)
@@ -171,10 +172,7 @@ impl Heap {
         Ok(())
     }
     pub fn table_len(&self, table: Value) -> Result<u32, HeapError> {
-        let Payload::Table(Table { values, .. }) = &self.object(self.key(table)?)?.payload else {
-            return Err(HeapError::WrongKind);
-        };
-        Ok(values.len / 2)
+        Ok(self.table_read(table)?.len())
     }
     pub fn alloc_table(&mut self) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
@@ -226,16 +224,17 @@ impl Heap {
     }
     /// Validate a table once and borrow its entries for repeated indexed reads.
     /// Allocation, mutation and GC require the shared borrow to end first.
+    #[inline]
     pub fn table_read(&self, table: Value) -> Result<TableRead<'_>, HeapError> {
-        let Payload::Table(Table { values, index }) = &self.object(self.key(table)?)?.payload
-        else {
+        let object = self.object(self.key(table)?)?;
+        let Payload::Table(data) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
         Ok(TableRead {
             heap: self,
             table,
-            values,
-            index: index.as_deref(),
+            data,
+            content_version: object.content_version,
         })
     }
     /// Store at a position already resolved by the caller. Appended keys must
@@ -406,34 +405,15 @@ pub struct TableLookupProgress {
     pub status: TableLookupStatus,
 }
 impl Heap {
-    /// Length of an array, tuple or private dependency sequence, without traversal.
-    pub fn sequence_len(&self, sequence: Value) -> Result<u32, HeapError> {
-        let read = self.read_object(sequence)?;
-        if !matches!(
-            read.kind(),
-            ObjectKind::Array | ObjectKind::Tuple | ObjectKind::Dependencies
-        ) {
-            return Err(HeapError::WrongKind);
-        }
-        Ok(read.len())
-    }
-    /// One semantic sequence read; the caller owns the budget and retention.
-    pub fn sequence_get(&self, sequence: Value, index: u32) -> Result<Value, HeapError> {
-        self.read_object(sequence)?.sequence_get(index)
-    }
     pub fn table_own_string_lookup<'a>(
         &self,
         table: Value,
         key: &'a str,
     ) -> Result<TableStringLookup<'a>, HeapError> {
-        let object = self.object(self.key(table)?)?;
-        if !matches!(object.payload, Payload::Table(_)) {
-            return Err(HeapError::WrongKind);
-        }
         Ok(TableStringLookup {
             table,
             key,
-            version: object.content_version,
+            version: self.table_read(table)?.content_version,
             entry: 0,
             offset: None,
             result: None,
@@ -451,16 +431,16 @@ impl Heap {
         cursor: &mut TableStringLookup<'_>,
         budget: u32,
     ) -> Result<TableLookupProgress, HeapError> {
-        let info = self.info(cursor.table)?;
-        if info.content_version != cursor.version {
+        let entries = self.table_read(cursor.table)?;
+        if entries.content_version != cursor.version {
             return Err(HeapError::ConcurrentModification);
         }
-        let entries = self.table_read(cursor.table)?;
+        let len = entries.len();
         let mut work = 0;
         while work < budget && cursor.result.is_none() {
             if cursor.offset.is_none()
                 && cursor.key.len() <= crate::payload::table::KEY_BYTES
-                && let Some(index) = entries.index
+                && let Some(index) = &entries.data.index
                 && cursor.entry < index.scanned
             {
                 let hash_work = if cursor.fingerprint.is_none() {
@@ -468,7 +448,7 @@ impl Heap {
                 } else {
                     0
                 };
-                let probe_work = crate::payload::table::search_work(info.len) as u32;
+                let probe_work = crate::payload::table::search_work(len) as u32;
                 if hash_work + probe_work < budget - work {
                     let hash = *cursor.fingerprint.get_or_insert_with(|| {
                         crate::payload::table::text_hash(true, cursor.key.as_bytes())
@@ -478,7 +458,7 @@ impl Heap {
                 }
             }
             work += 1;
-            if cursor.entry == info.len {
+            if cursor.entry == len {
                 cursor.result = Some(None);
                 break;
             }

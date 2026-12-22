@@ -293,7 +293,13 @@ fn durable_derived_property_reports_its_path_and_capture_cancel_releases_root() 
     let old_registry = registry(&mut old);
     let owner = old.root_owner;
     let baseline = old.vm.heap().stats().roots;
-    let adapter = stage::resources::SceneCapture::new(&old.stage, &old.activities, old.read_limit);
+    let adapter = stage::resources::SceneCapture {
+        stage: &old.stage,
+        activities: &old.activities,
+        media: &old.media.capture_logical(old.vm.heap()).unwrap(),
+        default_owner: Value::NULL,
+        reading: Default::default(),
+    };
     let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
     let error = loop {
         match capture.step(old.vm.heap(), &old_registry, &adapter, 1, 1) {

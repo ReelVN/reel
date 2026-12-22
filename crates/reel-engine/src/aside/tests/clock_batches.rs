@@ -1,17 +1,8 @@
 use super::*;
 
 fn one_step(vm: &mut SessionVm, session: &mut Session) {
-    match vm
-        .step(
-            session,
-            SessionBudget::Exact(SliceBudget {
-                instructions: 3,
-                ..Default::default()
-            }),
-            || 0,
-        )
-        .unwrap()
-    {
+    let budget = SessionBudget::Exact(instructions(3));
+    match vm.step(session, budget, || 0).unwrap() {
         SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
             vm.dispatch(session, ticket, "en", NativeBudget::Exact(1))
                 .unwrap();

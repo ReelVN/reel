@@ -1,8 +1,7 @@
 use super::*;
 use crate::aside::checkpoint::{CheckpointBinding, CheckpointLoad, CheckpointRecord};
-use crate::aside::{
-    NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits, source,
-};
+use crate::aside::tests::scene_driver::{self, instructions};
+use crate::aside::{NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, VmLimits};
 use crate::{Epoch, Session, SessionId};
 use reel_ui::stage::NodeKind;
 
@@ -44,18 +43,7 @@ fn fixture(version: &str, slot: &str, update: &str, prefix: u32, reward: u32) ->
 }
 
 fn fresh(code: &str, epoch: u64, encoded: bool) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "context_slots", epoch, "main").unwrap();
-    if encoded {
-        story.program = aside_vm::bytecode::VerifiedProgram::decode(
-            &story
-                .program
-                .encode(Default::default())
-                .unwrap()
-                .into_bytes(),
-            Default::default(),
-        )
-        .unwrap();
-    }
+    let story = scene_driver::compile_checkpoint_story(code, "context_slots", epoch, encoded);
     let initializer = story.initializer;
     let session = Session::new(SessionId(919), Epoch(epoch)).unwrap();
     let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
@@ -64,18 +52,9 @@ fn fresh(code: &str, epoch: u64, encoded: bool) -> (Session, SessionVm) {
 }
 
 fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
+    let budget = SessionBudget::RetryMinimum(instructions(1));
     for _ in 0..50_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(64))
                     .unwrap();
@@ -148,23 +127,11 @@ fn restore(
 ) -> Result<(Session, SessionVm), CheckpointError> {
     let (mut session, mut vm) = fresh(code, 2, encoded);
     let mut load = CheckpointLoad::new(CheckpointRecord::decode(bytes).unwrap(), &vm)?;
-    for _ in 0..50_000 {
-        if load.step(
-            &mut vm,
-            &mut session,
-            "en",
-            NativeBudget::RetryMinimum(1),
-            1,
-            SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            },
-            || 0,
-        )? {
-            return Ok((session, vm));
-        }
-    }
-    panic!("context load exceeded its work budget")
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 50_000)?,
+        "context load exceeded its work budget"
+    );
+    Ok((session, vm))
 }
 
 #[test]

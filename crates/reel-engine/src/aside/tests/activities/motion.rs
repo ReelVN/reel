@@ -19,10 +19,7 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
         let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
             panic!("expected a keyframe constructor");
         };
-        let package = vm.vm.program().package();
-        if package.symbols[package.natives[ticket.native.index()].symbol.index()]
-            == "reel::keyframes"
-        {
+        if native_symbol(&vm, ticket) == "reel::keyframes" {
             assert!(matches!(
                 vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                     .unwrap(),

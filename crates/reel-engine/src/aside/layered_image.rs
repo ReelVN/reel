@@ -32,7 +32,6 @@ aside_host::native_documentation! {
 }
 use aside_host::PropertySchema;
 use aside_vm::bytecode::Const;
-use aside_vm::executor::{Continuation, FaultRetention};
 use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};
 use stage::{NodeProperty, appearance::ImageField};
 
@@ -243,24 +242,6 @@ fn image_field(heap: &Heap, key: Value) -> Result<(usize, u32), AdapterError> {
 }
 
 impl SessionVm {
-    fn layered_continue(
-        &mut self,
-        ticket: HostTicket,
-        work: &Work,
-        phase: Phase,
-    ) -> Result<(), AdapterError> {
-        self.vm.respond(
-            ticket,
-            HostResponse::Continue(Continuation {
-                version: 1,
-                stage: phase as u64,
-                values: &work.values(),
-                faults: FaultRetention::Preserve,
-            }),
-        )?;
-        Ok(())
-    }
-
     pub(super) fn dispatch_layered_image(
         &mut self,
         ticket: HostTicket,
@@ -269,9 +250,6 @@ impl SessionVm {
         if result.is_err() && ticket.input != NativeInput::Entry {
             let output = self.vm.host_continuation(ticket)?[0];
             self.vm.heap_mut().end_derived(output)?;
-        }
-        if result.is_ok() {
-            self.issued = None;
         }
         result
     }
@@ -283,7 +261,7 @@ impl SessionVm {
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
                 if self.stage.id(self.vm.heap(), node).is_err() {
                     self.vm.heap_mut().disconnect_derived(output)?;
-                    self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
+                    self.respond_ready(ticket, Value::NULL)?;
                     return Ok(1);
                 }
                 (output, state)
@@ -324,17 +302,7 @@ impl SessionVm {
                 index: 0,
                 version: 0,
             };
-            self.vm.begin_reactive(
-                ticket,
-                output,
-                true,
-                Continuation {
-                    version: 1,
-                    stage: Phase::Source as u64,
-                    values: &work.values(),
-                    faults: FaultRetention::Preserve,
-                },
-            )?;
+            self.begin_reactive(ticket, output, true, Phase::Source as u64, &work.values())?;
             return Ok((NodeProperty::PROPERTIES.len() + ImageField::COLOR_COUNT) as u32);
         }
 
@@ -351,7 +319,7 @@ impl SessionVm {
                 }
                 work.version = self.vm.heap().info(work.source)?.content_version;
                 self.vm.heap_mut().observe_read(work.source, None)?;
-                self.layered_continue(ticket, &work, Phase::Read)?;
+                self.continue_at(ticket, Phase::Read as u64, &work.values())?;
             }
             phase if phase == Phase::Read as u64 => {
                 if self.vm.heap().info(work.source)?.content_version != work.version {
@@ -369,20 +337,20 @@ impl SessionVm {
                     cost += work_cost;
                     self.vm.heap_mut().array_push(work.descriptions, args)?;
                     work.index += 1;
-                    self.layered_continue(ticket, &work, Phase::Read)?;
+                    self.continue_at(ticket, Phase::Read as u64, &work.values())?;
                 } else {
                     let node = work.state(self.vm.heap(), State::Node)?;
                     self.vm.heap_mut().commit_derived(work.output, node)?;
                     self.vm.heap_mut().begin_untracked(work.output)?;
                     work.index = 0;
-                    self.layered_continue(ticket, &work, Phase::Apply)?;
+                    self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
                 }
             }
             phase if phase == Phase::Apply as u64 => {
                 if work.index < self.vm.heap().sequence_len(work.descriptions)? {
                     cost += self.apply_image_slot(ticket, &work)?;
                     work.index += 1;
-                    self.layered_continue(ticket, &work, Phase::Apply)?;
+                    self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
                 } else {
                     let node = work.state(self.vm.heap(), State::Node)?;
                     cost += self.vm.heap().sequence_len(work.children)?;
@@ -401,7 +369,7 @@ impl SessionVm {
                         work.descriptions,
                     )?;
                     self.vm.heap_mut().end_derived(work.output)?;
-                    self.vm.respond(ticket, HostResponse::Ready(node))?;
+                    self.respond_ready(ticket, node)?;
                 }
             }
             _ => return Err(AdapterError::Input("layered image continuation")),

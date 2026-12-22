@@ -1,6 +1,34 @@
-//! Shared identity for author list keys and selection values.
+//! Shared identity and ordering for keyed list rows, pages and tabs.
 use aside_vm::{Heap, HeapError, ObjectKind, Value, ValueTag};
 use std::cmp::Ordering;
+
+pub(super) mod sort;
+
+// The index stores whole records. Only their leading key is shared.
+pub(super) const ENTRY_KEY: u32 = 0;
+
+fn entry_key(heap: &Heap, entry: Value) -> Result<Value, HeapError> {
+    heap.sequence_get(entry, ENTRY_KEY)
+}
+
+pub(super) fn find(
+    heap: &Heap,
+    entries: Value,
+    key: Value,
+    chunk: usize,
+) -> Result<Option<Value>, HeapError> {
+    let (mut low, mut high) = (0, heap.sequence_len(entries)?);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let candidate = heap.sequence_get(entries, mid)?;
+        match compare(heap, entry_key(heap, candidate)?, key, chunk)? {
+            Ordering::Less => low = mid + 1,
+            Ordering::Greater => high = mid,
+            Ordering::Equal => return Ok(Some(candidate)),
+        }
+    }
+    Ok(None)
+}
 
 /// Scalars retain their type, strings compare by content and other objects by
 /// identity. Opaque engine IDs and author-owned records need no surrogate key.

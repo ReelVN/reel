@@ -259,6 +259,12 @@ text::word_options! {
         b"both" => [true, true],
     }
 }
+/// Mask samplers encode the same image axes in the two low bits.
+pub(in crate::aside) fn mask_repeat(word: &str) -> Option<u8> {
+    let [x, y] = repeat_word(word.as_bytes())?;
+    Some(u8::from(x) | (u8::from(y) << 1))
+}
+
 pub(in crate::aside) fn read_repeat(heap: &Heap, value: Value) -> Result<[bool; 2], AdapterError> {
     let info = heap.info(value)?;
     if info.kind != ObjectKind::String || info.len > 4 {

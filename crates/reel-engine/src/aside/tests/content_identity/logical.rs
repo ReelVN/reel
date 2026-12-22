@@ -55,9 +55,8 @@ fn line_ticket(vm: &mut SessionVm, session: &mut Session) -> HostTicket {
         let RunOutcome::HostCall(ticket) = next(vm, session) else {
             panic!("expected a dialogue call")
         };
-        let p = vm.vm.program().package();
         if matches!(
-            p.symbols[p.natives[ticket.native.index()].symbol.index()].as_str(),
+            native_symbol(vm, ticket),
             "reel::narrator" | "reel::character::speak"
         ) {
             return ticket;

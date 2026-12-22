@@ -1,4 +1,4 @@
-use super::{AdapterError, HostTicket, SessionVm, observable, stage, text};
+use super::{AdapterError, HostTicket, SessionVm, observable, set_host_type, stage, text};
 use crate::media::{
     MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult,
 };
@@ -888,9 +888,7 @@ impl SessionVm {
             ],
             Some(&READONLY),
         )?;
-        self.stage
-            .types
-            .mark(heap, value, "reel::types::MediaCue")?;
+        set_host_type(heap, value, "reel::types::MediaCue")?;
         let root = heap.add_root(self.root_owner, RootKind::Host, value)?;
         if let Err(error) = self.vm.bind_awaitable(value, native) {
             self.vm.heap_mut().release_root(root)?;
@@ -942,7 +940,7 @@ impl SessionVm {
         } else {
             "reel::types::Playback"
         };
-        self.stage.types.mark(heap, value, playback_type)?;
+        set_host_type(heap, value, playback_type)?;
         self.vm.bind_awaitable(value, native)?;
         Ok(value)
     }

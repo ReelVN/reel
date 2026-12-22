@@ -142,16 +142,7 @@ impl StageBinding {
             if matches!(node.kind, NodeKind::Cursor) {
                 continue;
             }
-            let host = self.value(heap, id)?;
-            let fields = heap.host_fields(host)?;
-            let offset = self.property_offset(heap, host)? as usize;
-            let selection = overrides::selection(heap, host)?;
-            let flag = |property: NodeProperty| -> Result<bool, AdapterError> {
-                Ok(
-                    overrides::get(heap, fields, offset, selection, property.index())?.as_bool()
-                        == Some(true),
-                )
-            };
+            let flag = self.input_flags(heap, id)?;
             if !flag(NodeProperty::Visible)? {
                 continue;
             }
@@ -193,18 +184,6 @@ impl StageBinding {
         if !matches!(node.kind, NodeKind::Popup(view) if view.hint.is_none()) {
             return Ok(None);
         }
-        let target = self.value(heap, id)?;
-        let callback = heap
-            .table_entry(
-                heap.host_fields(target)?,
-                PopupField::OnDismiss.index() as u32,
-            )?
-            .1;
-        if callback.tag() == ValueTag::Null {
-            return Ok(None);
-        }
-        Ok(self
-            .mounted_in_scope(heap, id, self.modal_scope(heap)?)?
-            .then_some((target, callback)))
+        self.activation_callback(heap, id, PopupField::OnDismiss.index())
     }
 }

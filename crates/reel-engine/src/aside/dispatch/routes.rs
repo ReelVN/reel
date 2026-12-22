@@ -2,6 +2,7 @@
 use super::super::{
     activity,
     dialogue::SpeechCommand,
+    masks,
     media::PlaybackCall,
     pages, registry,
     results::{self, Command as ResultCommand},
@@ -13,7 +14,6 @@ use aside_vm::{
     bytecode::{FunctionId, NativeId, VerifiedProgram},
     executor::HostTicket,
 };
-use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(in crate::aside) enum Route {
@@ -77,7 +77,7 @@ pub(in crate::aside) enum Kind {
     TextureSampling,
     Effect,
     FragmentSampling,
-    Mask,
+    Mask(masks::Constructor),
     Rich,
     RichEscape,
     Log,
@@ -175,10 +175,6 @@ impl Bindings {
 }
 
 pub(in crate::aside) fn resolve(program: &VerifiedProgram) -> (Bindings, results::Methods) {
-    let contracts: HashMap<_, _> = source::contracts()
-        .iter()
-        .map(|contract| (contract.symbol.as_str(), contract))
-        .collect();
     let package = program.package();
     let mut bindings = Bindings::default();
     let mut methods = results::Methods::default();
@@ -188,7 +184,7 @@ pub(in crate::aside) fn resolve(program: &VerifiedProgram) -> (Bindings, results
         .enumerate()
         .map(|(index, native)| {
             let symbol = package.symbols[native.symbol.index()].as_str();
-            if let Some(&contract) = contracts.get(symbol) {
+            if let Some(contract) = source::contract(symbol) {
                 if let Some(kind) = classify(symbol) {
                     let id = NativeId(index as u32);
                     if let Kind::Result(command) = kind {
@@ -233,6 +229,9 @@ fn classify(symbol: &str) -> Option<Kind> {
     if let Some(kind) = story_call(symbol) {
         return Some(kind);
     }
+    if let Some(name) = symbol.strip_prefix("reel::mask::") {
+        return masks::Constructor::from_export(name).map(Kind::Mask);
+    }
     use Kind::*;
     Some(match symbol {
         "reel::run_flow" => RunFlow,
@@ -268,7 +267,6 @@ fn classify(symbol: &str) -> Option<Kind> {
         name if name.starts_with("reel::texture::") => TextureSampling,
         "reel::effect" => Effect,
         "reel::fragment::sample" => FragmentSampling,
-        name if name.starts_with("reel::mask::") => Mask,
         "reel::rich" | "reel::rich_concat" => Rich,
         "reel::rich_escape" => RichEscape,
         "reel::log" => Log,

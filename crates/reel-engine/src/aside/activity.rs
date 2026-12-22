@@ -319,7 +319,7 @@ pub(in crate::aside) mod resources;
 mod runner;
 mod service;
 use super::{
-    AdapterError, FaultKind, HostTicket, observable,
+    AdapterError, FaultKind, HostTicket, observable, set_host_type,
     stage::{self, NodeProperty, StageBinding},
 };
 use crate::reading::ReadingId;
@@ -353,7 +353,6 @@ fn init_clock_fields(heap: &mut Heap, fields: Value) -> Result<(), HeapError> {
 
 fn alloc_activity_host(
     heap: &mut Heap,
-    stage: &StageBinding,
     fields: Value,
     slots: &[Value],
     clock: bool,
@@ -364,7 +363,7 @@ fn alloc_activity_host(
         (Some(&READONLY), "reel::types::Activity")
     };
     let activity = heap.alloc_host(fields, slots, validator)?;
-    stage.types.mark(heap, activity, type_name)?;
+    set_host_type(heap, activity, type_name)?;
     if clock {
         heap.observe_host_properties(activity, 0, CLOCK_FIELD_COUNT)?;
     }

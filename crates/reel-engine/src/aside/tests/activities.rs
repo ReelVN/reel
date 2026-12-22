@@ -357,9 +357,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     loop {
         match next(vm, session) {
             RunOutcome::HostCall(ticket) => {
-                if let Err(error) = vm.dispatch(session, ticket, "en", NativeBudget::Exact(256)) {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
+                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(256));
             }
             RunOutcome::Fault(id) => {
                 let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
