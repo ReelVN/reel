@@ -2,8 +2,22 @@
 #[path = "support/author.rs"]
 pub mod support;
 use reel_player::aside_session::AsideSessionUi;
-use reel_ui::{input::GamepadButton, stage::NodeKind};
+use reel_ui::{bridge::PresentationBridge, core::WidgetId, input::GamepadButton, stage::NodeKind};
 use support::*;
+
+fn frame_batches(
+    root: WidgetId,
+    frames_per_batch: u64,
+) -> impl FnMut(&mut AsideSessionUi, &mut PresentationBridge) {
+    let mut frame = 0;
+    move |driver, bridge| {
+        for _ in 0..frames_per_batch {
+            frame += 1;
+            present(driver, bridge, root, frame);
+            settle(driver);
+        }
+    }
+}
 
 #[test]
 fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
@@ -34,15 +48,7 @@ fn virtual_list_source_and_asb_layout_navigation_and_filter_share_one_stage() {
     for story in project_and_asb(source, "virtual.aside") {
         let mut driver = settled_ui(story);
         let (mut bridge, root) = bridge(&driver);
-        let mut frame = 0;
-        let mut flush = |driver: &mut AsideSessionUi,
-                         bridge: &mut reel_ui::bridge::PresentationBridge| {
-            for _ in 0..5 {
-                frame += 1;
-                present(driver, bridge, root, frame);
-                settle(driver);
-            }
-        };
+        let mut flush = frame_batches(root, 5);
         flush(&mut driver, &mut bridge);
         assert!(driver.adapter().stage().nodes().count() < 80);
         click_at(&mut driver, &mut bridge, 20., 15.);
@@ -402,7 +408,7 @@ fn natural_gallery_example_source_and_asb_measure_only_the_window() {
 
 mod author_radio_navigation {
     //! Radio keyboard semantics execute through real source/ASB sessions and accepted frames.
-    use super::support;
+    use super::{frame_batches, support};
     use reel_player::aside_session::AsideSessionUi;
     use reel_ui::{bridge::PresentationBridge, core::*, stage::NodeKind};
     use support::*;
@@ -578,6 +584,28 @@ fn main() {
         }
     }
 
+    #[track_caller]
+    fn down_to_virtual_gap(
+        driver: &mut AsideSessionUi,
+        bridge: &mut PresentationBridge,
+        start: usize,
+    ) -> usize {
+        // Do not accept new frames until navigation reaches an unmounted row.
+        for selected in start..start + 30 {
+            let before = format!("state:{selected}:{selected}");
+            assert_eq!(text(driver, "state:"), before, "one change per mounted row");
+            press(driver, bridge, keyboard::NamedKey::ArrowDown, false);
+            if text(driver, "state:") == before {
+                return selected;
+            }
+        }
+        panic!(
+            "expected a deferred selection at a virtual gap: {} focus={:?}",
+            text(driver, "state:"),
+            bridge.root().focused_widget()
+        );
+    }
+
     #[test]
     fn virtual_radio_tab_does_not_build_rows_and_direction_resumes_after_acceptance() {
         use keyboard::NamedKey::*;
@@ -595,89 +623,56 @@ fn main() {
         });narrator("ready");
     }"#;
         for total in [1000, 10000] {
-            for mut d in drivers(&source.replace("0..10000", &format!("0..{total}"))) {
-                let (mut b, root) = bridge(&d);
-                let mut frame = 0;
-                let flush =
-                    |d: &mut AsideSessionUi, b: &mut PresentationBridge, frame: &mut u64| {
-                        for _ in 0..6 {
-                            *frame += 1;
-                            present(d, b, root, *frame);
-                            settle(d);
-                        }
-                    };
-                flush(&mut d, &mut b, &mut frame);
-                let constructed = d.adapter().stage().next_identity().unwrap();
-                let mounted = d.adapter().stage().nodes().count();
+            for mut driver in drivers(&source.replace("0..10000", &format!("0..{total}"))) {
+                let (mut bridge, root) = bridge(&driver);
+                let mut flush = frame_batches(root, 6);
+                flush(&mut driver, &mut bridge);
+                let constructed = driver.adapter().stage().next_identity().unwrap();
+                let mounted = driver.adapter().stage().nodes().count();
                 assert!(mounted < 30);
-                press(&mut d, &mut b, Tab, false);
+                press(&mut driver, &mut bridge, Tab, false);
                 let start = std::time::Instant::now();
-                press(&mut d, &mut b, Tab, false);
+                press(&mut driver, &mut bridge, Tab, false);
                 let elapsed = start.elapsed();
-                assert_eq!(text(&d, "focus:"), "focus:after");
-                flush(&mut d, &mut b, &mut frame);
+                assert_eq!(text(&driver, "focus:"), "focus:after");
+                flush(&mut driver, &mut bridge);
                 assert_eq!(
-                    d.adapter().stage().next_identity().unwrap(),
+                    driver.adapter().stage().next_identity().unwrap(),
                     constructed,
                     "Tab must not call the row factory to search for an exit"
                 );
                 eprintln!(
                     "{total} radio items: mounted={mounted}, Tab input and VM drain={elapsed:?}, added nodes=0"
                 );
-                press(&mut d, &mut b, Tab, true);
-                assert_eq!(text(&d, "focus:"), "focus:list");
-                // Reach the accepted mounted edge without accepting a new frame.
-                let mut waiting = None;
-                for _ in 0..30 {
-                    let before = text(&d, "state:");
-                    press(&mut d, &mut b, ArrowDown, false);
-                    if text(&d, "state:") == before {
-                        assert_eq!(
-                            text(&d, "state:"),
-                            before,
-                            "unpresented target must not select"
-                        );
-                        waiting = Some(before);
-                        break;
-                    }
-                }
-                let waiting = waiting.unwrap_or_else(|| {
-                    panic!(
-                        "navigation reaches a virtual gap: {} focus={:?}",
-                        text(&d, "state:"),
-                        b.root().focused_widget()
-                    )
-                });
-                let selected: usize = waiting.split(':').nth(1).unwrap().parse().unwrap();
-                flush(&mut d, &mut b, &mut frame);
+                press(&mut driver, &mut bridge, Tab, true);
+                assert_eq!(text(&driver, "focus:"), "focus:list");
+                let mut selected = down_to_virtual_gap(&mut driver, &mut bridge, 0);
+                flush(&mut driver, &mut bridge);
+                selected += 1;
                 assert_eq!(
-                    text(&d, "state:"),
-                    format!("state:{}:{}", selected + 1, selected + 1)
+                    text(&driver, "state:"),
+                    format!("state:{selected}:{selected}"),
+                    "the deferred selection commits once after presentation"
                 );
-                for expected in selected + 2..=25 {
-                    press(&mut d, &mut b, ArrowDown, false);
-                    flush(&mut d, &mut b, &mut frame);
-                    assert_eq!(text(&d, "state:"), format!("state:{expected}:{expected}"));
+                while selected < 25 {
+                    press(&mut driver, &mut bridge, ArrowDown, false);
+                    flush(&mut driver, &mut bridge);
+                    selected += 1;
+                    assert_eq!(
+                        text(&driver, "state:"),
+                        format!("state:{selected}:{selected}")
+                    );
                 }
-                assert!(d.adapter().stage().nodes().count() < 40);
-                let mut waiting = None;
-                for _ in 0..30 {
-                    let before = text(&d, "state:");
-                    press(&mut d, &mut b, ArrowDown, false);
-                    if text(&d, "state:") == before {
-                        waiting = Some(before);
-                        break;
-                    }
-                }
-                let waiting = waiting.expect("second deferred boundary");
-                press(&mut d, &mut b, Tab, false);
-                flush(&mut d, &mut b, &mut frame);
+                assert!(driver.adapter().stage().nodes().count() < 40);
+                let waiting = down_to_virtual_gap(&mut driver, &mut bridge, selected);
+                press(&mut driver, &mut bridge, Tab, false);
+                flush(&mut driver, &mut bridge);
                 assert_eq!(
-                    text(&d, "state:"),
-                    waiting,
+                    text(&driver, "state:"),
+                    format!("state:{waiting}:{waiting}"),
                     "Tab cancels the pending selection"
                 );
-                assert_eq!(text(&d, "focus:"), "focus:after");
+                assert_eq!(text(&driver, "focus:"), "focus:after");
             }
         }
     }
@@ -700,49 +695,42 @@ fn main() {
             text(derive(||if jump.focused {"focus:jump"} else {"focus:list"}),y:380);
         });narrator("ready");
     }"#;
-        for mut d in drivers(source) {
-            let (mut b, root) = bridge(&d);
-            let mut frame = 0;
-            let flush = |d: &mut AsideSessionUi, b: &mut PresentationBridge, frame: &mut u64| {
-                for _ in 0..12 {
-                    *frame += 1;
-                    present(d, b, root, *frame);
-                    settle(d);
-                }
-            };
-            flush(&mut d, &mut b, &mut frame);
-            let initial = d.adapter().stage().next_identity().unwrap();
-            click_at(&mut d, &mut b, 60., 195.);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:9999:0:true");
-            press(&mut d, &mut b, Tab, false);
-            assert_eq!(text(&d, "focus:"), "focus:list");
-            press(&mut d, &mut b, ArrowDown, false);
+        for mut driver in drivers(source) {
+            let (mut bridge, root) = bridge(&driver);
+            let mut flush = frame_batches(root, 12);
+            flush(&mut driver, &mut bridge);
+            let initial = driver.adapter().stage().next_identity().unwrap();
+            click_at(&mut driver, &mut bridge, 60., 195.);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:9999:0:true");
+            press(&mut driver, &mut bridge, Tab, false);
+            assert_eq!(text(&driver, "focus:"), "focus:list");
+            press(&mut driver, &mut bridge, ArrowDown, false);
             assert_eq!(
-                text(&d, "state:"),
+                text(&driver, "state:"),
                 "state:9999:0:true",
                 "wrap waits for the opposite accepted window"
             );
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:0:1:true");
-            press(&mut d, &mut b, ArrowUp, false);
-            assert_eq!(text(&d, "state:"), "state:0:1:true");
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:9999:2:true");
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:0:1:true");
+            press(&mut driver, &mut bridge, ArrowUp, false);
+            assert_eq!(text(&driver, "state:"), "state:0:1:true");
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:9999:2:true");
             assert!(
-                d.adapter().stage().next_identity().unwrap().0 - initial.0 < 80,
+                driver.adapter().stage().next_identity().unwrap().0 - initial.0 < 80,
                 "only endpoint windows are constructed"
             );
-            assert!(d.adapter().stage().nodes().count() < 40);
-            press(&mut d, &mut b, ArrowDown, false);
-            press(&mut d, &mut b, Tab, false);
-            flush(&mut d, &mut b, &mut frame);
+            assert!(driver.adapter().stage().nodes().count() < 40);
+            press(&mut driver, &mut bridge, ArrowDown, false);
+            press(&mut driver, &mut bridge, Tab, false);
+            flush(&mut driver, &mut bridge);
             assert_eq!(
-                text(&d, "state:"),
+                text(&driver, "state:"),
                 "state:9999:2:true",
                 "leaving cancels an opposite-end request"
             );
-            assert_eq!(text(&d, "focus:"), "focus:jump");
+            assert_eq!(text(&driver, "focus:"), "focus:jump");
         }
     }
 
@@ -770,45 +758,42 @@ fn main() {
             prepare;last;text(derive(||f"state:{state.selected}:{state.changes}"),y:340);
         });narrator("ready");
     }"#;
-        for mut d in drivers(source) {
-            let (mut b, root) = bridge(&d);
-            let mut frame = 0;
-            let flush = |d: &mut AsideSessionUi, b: &mut PresentationBridge, frame: &mut u64| {
-                for _ in 0..16 {
-                    *frame += 1;
-                    present(d, b, root, *frame);
-                    settle(d);
-                }
-            };
-            flush(&mut d, &mut b, &mut frame);
-            let initial = d.adapter().stage().next_identity().unwrap().0;
-            click_at(&mut d, &mut b, 60., 195.);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:999:0");
-            press(&mut d, &mut b, Tab, true);
-            press(&mut d, &mut b, ArrowDown, false);
-            assert_eq!(text(&d, "state:"), "state:999:0");
-            flush(&mut d, &mut b, &mut frame);
+        for mut driver in drivers(source) {
+            let (mut bridge, root) = bridge(&driver);
+            let mut flush = frame_batches(root, 16);
+            flush(&mut driver, &mut bridge);
+            let initial = driver.adapter().stage().next_identity().unwrap().0;
+            click_at(&mut driver, &mut bridge, 60., 195.);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:999:0");
+            press(&mut driver, &mut bridge, Tab, true);
+            press(&mut driver, &mut bridge, ArrowDown, false);
+            assert_eq!(text(&driver, "state:"), "state:999:0");
+            flush(&mut driver, &mut bridge);
             assert_eq!(
-                text(&d, "state:"),
+                text(&driver, "state:"),
                 "state:1000:1",
                 "enter the next list at its logical first row"
             );
-            press(&mut d, &mut b, ArrowUp, false);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:999:2");
-            click_at(&mut d, &mut b, 60., 235.);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:1999:2");
-            press(&mut d, &mut b, Tab, false);
-            press(&mut d, &mut b, ArrowDown, false);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:0:3", "wrap across both lists");
-            press(&mut d, &mut b, ArrowUp, false);
-            flush(&mut d, &mut b, &mut frame);
-            assert_eq!(text(&d, "state:"), "state:1999:4");
-            assert!(d.adapter().stage().next_identity().unwrap().0 - initial < 150);
-            assert!(d.adapter().stage().nodes().count() < 60);
+            press(&mut driver, &mut bridge, ArrowUp, false);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:999:2");
+            click_at(&mut driver, &mut bridge, 60., 235.);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:1999:2");
+            press(&mut driver, &mut bridge, Tab, false);
+            press(&mut driver, &mut bridge, ArrowDown, false);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(
+                text(&driver, "state:"),
+                "state:0:3",
+                "wrap across both lists"
+            );
+            press(&mut driver, &mut bridge, ArrowUp, false);
+            flush(&mut driver, &mut bridge);
+            assert_eq!(text(&driver, "state:"), "state:1999:4");
+            assert!(driver.adapter().stage().next_identity().unwrap().0 - initial < 150);
+            assert!(driver.adapter().stage().nodes().count() < 60);
         }
     }
 

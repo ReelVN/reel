@@ -1,7 +1,7 @@
 //! Locate Reel projects for the native Aside language server.
 
 use aside_lsp::ServerOptions;
-use reel_engine::aside::source::{api, resource_literals};
+use reel_engine::aside::source::{api_for_target, resource_literals};
 use reel_package::resource_target::ResourceTarget;
 use std::{collections::HashMap, sync::Arc};
 
@@ -14,32 +14,7 @@ pub fn options() -> ServerOptions {
 
 /// Analyze the same target constants and resource overlays as `reel check`.
 pub fn options_for_target(target: ResourceTarget) -> ServerOptions {
-    let mut api = api().clone();
-    let value = Some(Arc::new(aside_compiler::semantic::CompileConstant::Utf8(
-        target.as_str().into(),
-    )));
-    api.modules
-        .iter_mut()
-        .find(|module| module.canonical_path == "reel::build")
-        .expect("registered build module")
-        .exports[0]
-        .constant = value.clone();
-    api.constants
-        .iter_mut()
-        .find(|declaration| {
-            declaration
-                .symbol
-                .reference
-                .as_ref()
-                .is_some_and(|reference| {
-                    reference.module == "reel::build"
-                        && reference.export.as_deref() == Some("target")
-                })
-        })
-        .expect("registered build target declaration")
-        .symbol
-        .constant = value;
-    let mut options = reel_editor::options_with_api(&api);
+    let mut options = reel_editor::options_with_api(&api_for_target(target.as_str()));
     options.project_prefix = Some("game".into());
     options.source_root = Some(|directory, exists| {
         crate::project::locate_with(directory, exists)

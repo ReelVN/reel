@@ -1,9 +1,9 @@
 //! These processes only invoke the static author CLI; no VM or script runs.
-use serde_json::Value;
-use std::{
-    fs,
-    process::{Command, Output},
-};
+#[path = "support/cli.rs"]
+mod cli;
+
+use cli::{command, json_report, success, write};
+use std::{fs, process::Output};
 
 struct Case {
     dir: tempfile::TempDir,
@@ -16,11 +16,7 @@ impl Case {
     }
     fn run(&self, source: &[u8], format: &str) -> Output {
         fs::write(self.dir.path().join("src/main.aside"), source).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_reel"))
-            .current_dir(self.dir.path())
-            .args(["check", "--format", format])
-            .output()
-            .unwrap()
+        command(self.dir.path(), &["check", "--format", format])
     }
 }
 
@@ -28,13 +24,8 @@ impl Case {
 fn check_never_executes_an_infinite_loop_and_writes_no_artifacts() {
     let case = Case::new();
     let output = case.run(b"fn main() { loop {} }", "json");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(output.stderr.is_empty());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report = success(output);
     assert_eq!(report["status"], "verified");
     assert_eq!(report["executed"], false);
     assert_eq!(report["runtime_admitted"], false);
@@ -49,11 +40,9 @@ fn check_rejects_unknown_distribution_sections() {
     let config = case.dir.path().join("distribution.toml");
     let source = b"fn main() {}";
     fs::write(&config, "[desktop]\n[vita]\n[web]\n[android]\n").unwrap();
-    assert!(case.run(source, "json").status.success());
+    success(case.run(source, "json"));
     fs::write(config, "[deskop]\n").unwrap();
-    let output = case.run(source, "json");
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(source, "json"), 1);
     assert_eq!(report["stage"], "distribution");
     assert!(
         report["diagnostics"][0]["message"]
@@ -99,21 +88,12 @@ fn main() {
 "#,
         ),
     ] {
-        let path = case.dir.path().join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        write(case.dir.path(), file, bytes);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(case.dir.path())
-        .args(["check", "-t", "vita", "--format", "json"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = success(command(
+        case.dir.path(),
+        &["check", "-t", "vita", "--format", "json"],
+    ));
     assert_eq!(report["status"], "verified");
     let warnings = report["diagnostics"].as_array().unwrap();
     let mut messages = warnings
@@ -145,9 +125,7 @@ fn main() {
 fn machine_and_human_failures_locate_the_original_source() {
     let case = Case::new();
     let source = "let 中文 = 1;\r\nmissing();";
-    let output = case.run(source.as_bytes(), "json");
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(source.as_bytes(), "json"), 1);
     assert_eq!(report["stage"], "analyze");
     assert_eq!(report["source"], "src/main.aside");
     assert_eq!(report["diagnostics"][0]["code"], "ASS002");
@@ -168,10 +146,8 @@ fn imports_natives_and_unsupported_lowering_fail_honestly() {
         ("narrator(\"hello\");", "analyze"),
         ("fn main() { let [a]=[1]; a }", "lower"),
     ] {
-        let output = case.run(source.as_bytes(), "json");
-        assert_eq!(output.status.code(), Some(1));
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["stage"], stage);
+        let report = json_report(case.run(source.as_bytes(), "json"), 1);
+        assert_eq!(report["stage"], stage, "{source}");
         assert!(report["diagnostics"][0]["range"].is_object());
     }
 }
@@ -179,9 +155,7 @@ fn imports_natives_and_unsupported_lowering_fail_honestly() {
 #[test]
 fn usage_io_and_invalid_utf8_are_machine_readable() {
     let case = Case::new();
-    let output = case.run(&[0xff], "json");
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(&[0xff], "json"), 1);
     assert_eq!(report["stage"], "input");
     assert_eq!(report["diagnostics"][0]["range"]["byte_start"], 0);
     assert_eq!(report["diagnostics"][0]["range"]["byte_end"], 1);
@@ -198,13 +172,8 @@ fn usage_io_and_invalid_utf8_are_machine_readable() {
         vec!["check", "--bad", "--format=json"],
         vec!["check", "src/main.aside", "extra.aside", "--format", "json"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-            .current_dir(case.dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["diagnostics"].is_array());
+        let report = json_report(command(case.dir.path(), &args), 2);
+        assert!(report["diagnostics"].is_array(), "{args:?}");
     }
 }
 
@@ -220,16 +189,12 @@ fn source_input_rejects_directories() {
 #[test]
 fn compiler_related_locations_and_fixes_survive_json_rendering() {
     let case = Case::new();
-    let output = case.run(b"let a = 1; let a = 2;", "json");
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(b"let a = 1; let a = 2;", "json"), 1);
     let related = &report["diagnostics"][0]["related"];
     assert!(!related.as_array().unwrap().is_empty());
     assert!(related[0]["range"]["start"]["byte_column"].is_number());
 
-    let output = case.run(b"let a = 1", "json");
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(b"let a = 1", "json"), 1);
     assert!(
         report["diagnostics"]
             .as_array()
@@ -243,21 +208,13 @@ fn compiler_related_locations_and_fixes_survive_json_rendering() {
 fn option_terminator_help_and_duplicate_options() {
     let case = Case::new();
     fs::write(case.dir.path().join("-source.aside"), "let value = 1;").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(case.dir.path())
-        .args(["check", "--help"])
-        .output()
-        .unwrap();
+    let output = command(case.dir.path(), &["check", "--help"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(case.dir.path())
-        .args(["check", ".", "--", "--format", "json"])
-        .output()
-        .unwrap();
+    let output = command(case.dir.path(), &["check", ".", "--", "--format", "json"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(
@@ -265,13 +222,11 @@ fn option_terminator_help_and_duplicate_options() {
             .unwrap()
             .contains("unexpected argument '--format'")
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(case.dir.path())
-        .args(["check", "--format", "json", "--format", "human"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    let output = command(
+        case.dir.path(),
+        &["check", "--format", "json", "--format", "human"],
+    );
+    let report = json_report(output, 2);
     assert_eq!(report["stage"], "usage");
     assert!(
         report["diagnostics"][0]["message"]
@@ -292,13 +247,7 @@ fn source_larger_than_old_cli_and_string_caps_passes_the_shared_pipeline() {
         "column() {".repeat(24),
         "};".repeat(23) + "}"
     );
-    let output = case.run(source.as_bytes(), "json");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = success(case.run(source.as_bytes(), "json"));
     assert_eq!(report["status"], "verified");
 }
 

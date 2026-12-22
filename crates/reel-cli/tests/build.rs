@@ -1,6 +1,9 @@
 //! Author CLI build processes only compile and validate; no Aside runs.
+#[path = "support/cli.rs"]
+mod cli;
+
+use cli::{command, json_report, success, write};
 use reel_package as rp;
-use serde_json::Value;
 use std::{
     fs,
     process::{Command, Output},
@@ -12,8 +15,7 @@ struct Case {
 impl Case {
     fn new(source: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/main.aside"), source).unwrap();
+        write(dir.path(), "src/main.aside", source);
         Self { dir }
     }
     fn run(&self, extra: &[&str]) -> Output {
@@ -40,14 +42,9 @@ impl Case {
 
 #[test]
 fn builds_fixed_project_entry_and_library_private_entry_reproducibly() {
-    let case = Case::new("fn main() { 1 } fn hidden(a = 1) { loop {} }");
-    let output = case.run(&[]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let source = "fn main() { 1 } fn hidden(a = 1) { loop {} }";
+    let case = Case::new(source);
+    let report = success(case.run(&[]));
     assert_eq!(report["status"], "built");
     assert_eq!(report["artifact"]["module_only"], false);
     assert_eq!(report["artifact"]["profile"], "debug");
@@ -66,8 +63,7 @@ fn builds_fixed_project_entry_and_library_private_entry_reproducibly() {
         package.symbols[package.sources[0].path.index()],
         "src/main.aside"
     );
-    let checked =
-        reel_cli::check("fn main() { 1 } fn hidden(a = 1) { loop {} }", "unit.aside").unwrap();
+    let checked = reel_cli::check(source, "unit.aside").unwrap();
     let private = reel_cli::build(&checked, Some("main::hidden")).unwrap();
     let story = reel_player::distribution::decode_story(&private.bytes).unwrap();
     let package = story.program.package();
@@ -82,12 +78,7 @@ fn builds_fixed_project_entry_and_library_private_entry_reproducibly() {
         private.bytes
     );
     let before = case.bytes();
-    let output = case.run(&["--overwrite"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    success(case.run(&["--overwrite"]));
     assert_eq!(case.bytes(), before);
     case.assert_no_staging();
 }
@@ -95,13 +86,7 @@ fn builds_fixed_project_entry_and_library_private_entry_reproducibly() {
 #[test]
 fn release_build_strips_debug_data_and_check_dev_reject_release() {
     let case = Case::new("// private author note\nfn main() { \"正文不能删除\" }");
-    let output = case.run(&["--release"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = success(case.run(&["--release"]));
     assert_eq!(report["artifact"]["profile"], "release");
     assert_eq!(report["artifact"]["source_included"], false);
     let story = reel_player::distribution::decode_story(&case.bytes()).unwrap();
@@ -126,8 +111,7 @@ fn release_build_strips_debug_data_and_check_dev_reject_release() {
             .args([command, "--release", "--format", "json"])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = json_report(output, 2);
         assert_eq!(report["stage"], "usage");
         assert!(
             report["diagnostics"][0]["message"]
@@ -161,12 +145,7 @@ fn author_example(source: &str, coordinates: &[(f64, f64)]) -> Vec<String> {
     use reel_engine::{Epoch, InputAction, Session, SessionId};
 
     let case = Case::new(source);
-    let output = case.run(&[]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    success(case.run(&[]));
     let story = reel_player::distribution::decode_story(&case.bytes()).unwrap();
     let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
     let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
@@ -281,9 +260,7 @@ fn explicit_output_survives_no_overwrite_and_all_source_failures() {
 #[test]
 fn bad_entry_has_source_location_and_never_publishes() {
     let case = Case::new("fn main(required) { required }");
-    let output = case.run(&[]);
-    assert_eq!(output.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = json_report(case.run(&[]), 1);
     assert_eq!(report["stage"], "entry");
     assert!(report["diagnostics"][0]["range"]["start"]["line"].is_number());
     assert!(!case.dir.path().join("result.asb").exists());
@@ -299,12 +276,8 @@ fn explicit_output_rules_and_source_protection() {
         vec!["build", "--output", "missing/out.asb", "--format", "json"],
         vec!["build", "--entry", "main::main", "--format", "json"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-            .current_dir(case.dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
+        let output = command(case.dir.path(), &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
     let source = "fn main() { 1 }";
     fs::write(case.dir.path().join("self.asb"), source).unwrap();
@@ -368,7 +341,6 @@ mod build_profiles {
     };
     use reel_engine::{Epoch, InputAction, InteractionId, Session, SessionId};
     use reel_player::distribution::decode_story;
-    use std::fs;
 
     #[test]
     fn release_keeps_runtime_data_and_faults_but_drops_resident_debug_data() {
@@ -541,9 +513,7 @@ mod build_profiles {
             "resources/@other/other-target.png",
             "mount/@vita/mounted.png",
         ] {
-            let file = root.join(path);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, []).unwrap();
+            super::write(root, path, []);
         }
         let project = project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
         let vita = reel_package::resource_target::ResourceTarget::parse("vita").unwrap();

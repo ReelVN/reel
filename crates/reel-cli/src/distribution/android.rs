@@ -1,7 +1,9 @@
 //! Package a NativeActivity release for direct installation or Google Play.
 mod play;
 
-use super::{ANDROID_APK, ANDROID_BUNDLE, Exported, MAIN_PACKAGE, read_manifest, volume_name};
+use super::{
+    ANDROID_APK, ANDROID_BUNDLE, ExportKind, Exported, MAIN_PACKAGE, read_manifest, volume_name,
+};
 use serde::Deserialize;
 use std::{
     env,
@@ -150,20 +152,24 @@ pub(super) fn package(
     let data = root.join("game");
     let mut result = stage(&data, bundletool.as_ref().map(|_| play::PACK_BYTES))?;
     let resources = read_manifest(&data.join(MAIN_PACKAGE))?.resources;
-    let external = stage_assets(config.delivery, &data, root, output, &libraries, &resources)?;
+    let external_bytes =
+        stage_assets(config.delivery, &data, root, output, &libraries, &resources)?;
+    let external_data = external_bytes.is_some();
     fs::write(
         root.join("AndroidManifest.xml"),
-        config.manifest(external.is_some())?,
+        config.manifest(external_data)?,
     )?;
     let name = if let Some(jar) = bundletool {
         play::build(root, &config.id, &resources, &tools, &platform, &jar)?;
+        result.kind = ExportKind::AndroidBundle;
         ANDROID_BUNDLE
     } else {
-        build_apk(root, &tools, &platform, &libraries, external.is_some())?;
+        build_apk(root, &tools, &platform, &libraries, external_data)?;
+        result.kind = ExportKind::AndroidApk { external_data };
         ANDROID_APK
     };
     let artifact = root.join(name);
-    result.bytes = fs::metadata(&artifact)?.len() + external.unwrap_or_default();
+    result.bytes = fs::metadata(&artifact)?.len() + external_bytes.unwrap_or_default();
     fs::rename(artifact, output.join(name))?;
     work.close()?;
     Ok(result)

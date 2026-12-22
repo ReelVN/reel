@@ -1,42 +1,17 @@
 //! Exercise the author workflow from project directories without starting a window.
+#[path = "support/cli.rs"]
+mod cli;
+
+use cli::{command, json_report, success, write};
 use reel_cli::{BuildProfile, build_export, distribution, project};
 use reel_package::resource_target::ResourceTarget;
-use serde_json::Value;
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
-
-fn write(root: &Path, path: &str, value: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, value).unwrap();
-}
-
-fn command(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_reel"))
-        .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
-}
+use std::{fs, path::Path, process::Command};
 
 fn temporary() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("reel-project-workflow-")
         .tempdir()
         .unwrap()
-}
-
-fn success(output: Output) -> Value {
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 #[test]
@@ -173,9 +148,7 @@ fn root_main_is_not_a_project_and_check_validates_the_fixed_main() {
     assert!(!root.join("build").exists());
     for source in ["fn other() { 1 }", "fn main(required) { required }"] {
         write(root, "src/main.aside", source);
-        let output = command(root, &["check", "--format", "json"]);
-        assert_eq!(output.status.code(), Some(1));
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = json_report(command(root, &["check", "--format", "json"]), 1);
         assert_eq!(report["stage"], "entry");
         assert!(!root.join("build").exists());
     }
@@ -230,9 +203,7 @@ fn dev_entry_executes_and_logs_headlessly() {
     assert_eq!(report["story_entry"], entry);
     assert_eq!(report["modules"].as_array().unwrap().len(), 3);
     assert_eq!(report["executed"], false);
-    let missing = check("preview::chapters::missing");
-    assert_eq!(missing.status.code(), Some(1));
-    let failure: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    let failure = json_report(check("preview::chapters::missing"), 1);
     assert_eq!(failure["stage"], "entry");
     assert_eq!(
         failure["diagnostics"][0]["source"],
@@ -733,7 +704,7 @@ fn project_commands_prepare_inline_languages_and_preserve_older_builds() {
     let script = |body: &str| {
         format!(r#"fn main() {{localization.set_locale("en");tr("source",{{en:"{body}"}})}}"#)
     };
-    write(root, "src/main.aside", &script("First translation"));
+    write(root, "src/main.aside", script("First translation"));
     success(command(root, &["check", "--format", "json"]));
     assert!(!root.join("build").exists());
     let report = success(command(root, &["build", "--format", "json"]));
@@ -750,7 +721,7 @@ fn project_commands_prepare_inline_languages_and_preserve_older_builds() {
     assert!(first_archive.is_file());
     let old = package.with_file_name("old.asb");
     fs::write(&old, &first).unwrap();
-    write(root, "src/main.aside", &script("Second translation"));
+    write(root, "src/main.aside", script("Second translation"));
     let report = success(command(root, &["build", "--format", "json"]));
     let second = fs::read(&package).unwrap();
     assert_eq!(report["artifact"]["blake3"], reel_package::digest(&second));
@@ -779,9 +750,7 @@ fn project_commands_prepare_inline_languages_and_preserve_older_builds() {
         r#"fn main(){tr("source",{en:42});}"#,
     );
     for action in ["check", "build"] {
-        let result = command(root, &[action, "--format", "json"]);
-        assert!(!result.status.success());
-        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let report = json_report(command(root, &[action, "--format", "json"]), 1);
         assert!(!report["diagnostics"].as_array().unwrap().is_empty());
         assert_eq!(fs::read(&package).unwrap(), second);
         assert_eq!(fs::read(&old).unwrap(), first);
@@ -790,12 +759,11 @@ fn project_commands_prepare_inline_languages_and_preserve_older_builds() {
 
 mod projects {
     //! Real filesystem projects share compilation, ASB execution and source diagnostics.
-    use super::{command, temporary, write};
+    use super::{command, json_report, success, temporary, write};
     use reel_engine::{
         Epoch, Session, SessionId,
         aside::{RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits},
     };
-    use serde_json::Value;
     use std::fs;
 
     fn execute(
@@ -885,15 +853,10 @@ fn main() {
         assert_eq!(settings.title, "窗边");
         assert_eq!(settings.canvas_size, Some([800, 600]));
         assert_eq!(settings.fonts, ["body.ttf", "cjk.ttf"]);
-        let output = command(
+        success(command(
             root,
             &["build", "--output", "project.asb", "--format", "json"],
-        );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        ));
         let destination = root.join("moved");
         fs::create_dir_all(&destination).unwrap();
         fs::rename(root.join("project.asb"), destination.join("story.asb")).unwrap();
@@ -942,6 +905,7 @@ fn main() {
     fn project_diagnostics_locate_imported_source_and_missing_import_without_executing() {
         let project = temporary();
         let root = project.path();
+        let failed_check = || json_report(command(root, &["check", "--format", "json"]), 1);
         write(
             root,
             "src/main.aside",
@@ -952,9 +916,7 @@ fn main() {
             "src/ui.aside",
             "pub fn panel(){\n let text=\"字\";\n missing;\n}",
         );
-        let output = command(root, &["check", "--format", "json"]);
-        assert!(!output.status.success());
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = failed_check();
         assert_eq!(report["executed"], false);
         let diagnostics = report["diagnostics"].as_array().unwrap();
         let diagnostic = diagnostics
@@ -963,14 +925,12 @@ fn main() {
             .unwrap_or_else(|| panic!("imported source diagnostic: {report}"));
         assert_eq!(diagnostic["range"]["start"]["line"], 2);
         write(root, "src/ui.aside", "use game::missing;\npub fn panel( {");
-        let output = command(root, &["check", "--format", "json"]);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = failed_check();
         assert_eq!(report["stage"], "parse");
         assert_eq!(report["diagnostics"][0]["source"], "src/ui.aside");
         assert_eq!(report["diagnostics"][0]["range"]["start"]["line"], 1);
         fs::remove_file(root.join("src/ui.aside")).unwrap();
-        let output = command(root, &["check", "--format", "json"]);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = failed_check();
         assert_eq!(report["stage"], "resolve");
         assert_eq!(report["diagnostics"][0]["source"], "src/main.aside");
         write(
@@ -979,8 +939,7 @@ fn main() {
             "use game::answer; fn main(){answer()}",
         );
         write(root, "src/mod.aside", "pub fn answer(){missing_value}");
-        let output = command(root, &["check", "--format", "json"]);
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let report = failed_check();
         assert_eq!(report["diagnostics"][0]["source"], "src/mod.aside");
         write(
             root,

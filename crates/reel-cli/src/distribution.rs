@@ -253,8 +253,31 @@ fn resource_volumes(
     Ok((names, bytes))
 }
 
+/// The layout published in a successful export's output directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    /// Game files, optionally accompanied by a player or desktop application.
+    Directory,
+    /// A browser-ready site including the Web player.
+    Website,
+    /// An Android APK that must be signed before installation.
+    AndroidApk {
+        /// Resource volumes are shipped alongside the APK in the data directory.
+        external_data: bool,
+    },
+    /// An unsigned Android App Bundle for Google Play.
+    AndroidBundle,
+    /// A Vita installer with game data under the title ID.
+    VitaVpk,
+}
+
+/// Output layout and payload accounting for a completed export.
 pub struct Exported {
+    /// The layout actually produced by the packager.
+    pub kind: ExportKind,
+    /// Number of selected resources, text files and language catalogs.
     pub files: usize,
+    /// Payload size reported by the packager, including any bundled runtime.
     pub bytes: u64,
 }
 
@@ -350,26 +373,39 @@ fn validate_previous_export(output: &Path, manifest: &Path) -> io::Result<()> {
     read_manifest(&output.join(manifest)).map(|_| ())
 }
 
+#[derive(Clone, Copy)]
+enum Application {
+    Web,
+    Android,
+}
+
+/// Export game data, optionally packaging a supplied runtime in release builds.
+/// Use [`export_vita`] to create a Vita installer instead of copying the runtime.
 pub fn export(
     loaded: &Loaded,
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
 ) -> io::Result<(PathBuf, Exported)> {
-    if artifact.profile == BuildProfile::Release
-        && let Some(runtime) = &options.runtime
-        && matches!(options.resource_target.as_str(), "web" | "android")
-    {
-        return export_application(loaded, artifact, options, runtime.path());
+    let target = &options.resource_target;
+    let runtime = options
+        .runtime
+        .as_ref()
+        .filter(|_| artifact.profile == BuildProfile::Release);
+    let application = match target.as_str() {
+        "web" => Some(Application::Web),
+        "android" => Some(Application::Android),
+        _ => None,
+    };
+    if let (Some(application), Some(runtime)) = (application, runtime) {
+        return export_application(loaded, artifact, options, application, runtime.path());
     }
-    let vita_script_memory_mib = if options.resource_target.as_str() == "vita" {
+    let vita_script_memory_mib = if target.as_str() == "vita" {
         vita::script_memory_mib(&loaded.project_root)?
     } else {
         None
     };
-    let release = if artifact.profile == BuildProfile::Release
-        && options.runtime.is_some()
-        && let Some(target) = desktop::Target::resolve(&options.resource_target)
-    {
+    let desktop = runtime.and_then(|_| desktop::Target::resolve(target));
+    let release = if let Some(target) = desktop {
         desktop::Release::read(&loaded.project_root, target)?
     } else {
         None
@@ -397,6 +433,27 @@ pub fn export(
             .as_ref()
             .map_or(Path::new(""), desktop::Release::runtime_path),
     );
+    let mut runtime_files = BTreeMap::new();
+    match runtime {
+        Some(Runtime::Executable(path)) => {
+            let executable =
+                desktop.map_or_else(exported_player_name, |target| target.executable().into());
+            runtime_files.insert(executable, path.clone());
+        }
+        Some(Runtime::Directory(path)) => {
+            let root = path.canonicalize()?;
+            if root.starts_with(&output) || output.starts_with(&root) {
+                return Err(io::Error::other(
+                    "export output overlaps the runtime directory",
+                ));
+            }
+            resource_files::mount(&root, ".", None, &mut runtime_files)?;
+            if runtime_files.is_empty() {
+                return Err(io::Error::other("runtime directory contains no files"));
+            }
+        }
+        None => {}
+    }
     let mut result = stage_export(
         loaded,
         artifact,
@@ -404,14 +461,15 @@ pub fn export(
         &output,
         &staging.join(data),
         StageOptions {
-            runtime: options
-                .runtime
-                .as_ref()
-                .map(|runtime| (runtime, runtime_dir.as_path())),
+            // A data-only Web release still needs range-addressable resources.
+            web_resources: matches!(application, Some(Application::Web)),
             vita_script_memory_mib,
             ..Default::default()
         },
     )?;
+    for (name, file) in runtime_files {
+        result.bytes += copy(&file, &runtime_dir.join(name))?;
+    }
     if let Some(release) = release {
         release.write(staging, icon, &mut result)?;
     }
@@ -423,10 +481,13 @@ fn export_application(
     loaded: &Loaded,
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
+    application: Application,
     runtime: &Path,
 ) -> io::Result<(PathBuf, Exported)> {
-    let android = options.resource_target.as_str() == "android";
-    let manifest = Path::new(if android { ANDROID_APK } else { MAIN_PACKAGE });
+    let manifest = Path::new(match application {
+        Application::Android => ANDROID_APK,
+        Application::Web => MAIN_PACKAGE,
+    });
     let output = export_directory(loaded, &options.output, manifest, options.overwrite)?;
     let runtime = runtime.canonicalize()?;
     if runtime.starts_with(&output) || output.starts_with(&runtime) {
@@ -437,47 +498,54 @@ fn export_application(
         .tempdir_in(output.parent().unwrap())?;
     let staging = candidate.path().join("release");
     let project = &loaded.project_root;
-    let result = if android {
-        let config = read_section::<android::Config>(project, "android")?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "distribution.toml [android] is required for an Android application export",
-            )
-        })?;
-        fs::create_dir(&staging)?;
-        android::package(&config, &runtime, &staging, |data, volume_cap| {
-            stage_export(
+    let result = match application {
+        Application::Android => {
+            let config = read_section::<android::Config>(project, "android")?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "distribution.toml [android] is required for an Android application export",
+                )
+            })?;
+            fs::create_dir(&staging)?;
+            android::package(&config, &runtime, &staging, |data, volume_cap| {
+                stage_export(
+                    loaded,
+                    artifact,
+                    options,
+                    &output,
+                    data,
+                    StageOptions {
+                        volume_cap,
+                        ..Default::default()
+                    },
+                )
+            })?
+        }
+        Application::Web => {
+            let config = read_section::<web::Config>(project, "web")?.unwrap_or_default();
+            let mut result = stage_export(
                 loaded,
                 artifact,
                 options,
                 &output,
-                data,
+                &staging,
                 StageOptions {
-                    volume_cap,
+                    web_resources: true,
                     ..Default::default()
                 },
-            )
-        })?
-    } else {
-        let config = read_section::<web::Config>(project, "web")?.unwrap_or_default();
-        let mut result = stage_export(
-            loaded,
-            artifact,
-            options,
-            &output,
-            &staging,
-            StageOptions::default(),
-        )?;
-        web::package(&config, &runtime, &staging, &mut result)?;
-        result
+            )?;
+            web::package(&config, &runtime, &staging, &mut result)?;
+            result.kind = ExportKind::Website;
+            result
+        }
     };
     publish_directory(&staging, &output, manifest, options.overwrite)?;
     Ok((options.output.clone(), result))
 }
 
 #[derive(Default)]
-struct StageOptions<'a> {
-    runtime: Option<(&'a Runtime, &'a Path)>,
+struct StageOptions {
+    web_resources: bool,
     vita_script_memory_mib: Option<NonZeroU32>,
     volume_cap: Option<u64>,
 }
@@ -488,38 +556,14 @@ fn stage_export(
     options: &ExportOptions,
     output: &Path,
     staging: &Path,
-    stage: StageOptions<'_>,
+    stage: StageOptions,
 ) -> io::Result<Exported> {
     let StageOptions {
-        runtime,
+        web_resources,
         vita_script_memory_mib,
         volume_cap,
     } = stage;
     let target = &options.resource_target;
-    let mut runtime_files = BTreeMap::new();
-    if artifact.profile == BuildProfile::Release
-        && let Some((runtime, _)) = runtime
-    {
-        match runtime {
-            Runtime::Executable(path) => {
-                let executable = desktop::Target::resolve(target)
-                    .map_or_else(exported_player_name, |target| target.executable().into());
-                runtime_files.insert(executable, path.clone());
-            }
-            Runtime::Directory(path) => {
-                let root = path.canonicalize()?;
-                if root.starts_with(output) || output.starts_with(&root) {
-                    return Err(io::Error::other(
-                        "export output overlaps the runtime directory",
-                    ));
-                }
-                resource_files::mount(&root, ".", None, &mut runtime_files)?;
-                if runtime_files.is_empty() {
-                    return Err(io::Error::other("runtime directory contains no files"));
-                }
-            }
-        }
-    }
     let mut resources = BTreeMap::new();
     let mut text = BTreeMap::new();
     for (mounts, files, variants) in [
@@ -603,7 +647,7 @@ fn stage_export(
                 &resources,
                 staging,
                 options.pack_bytes.get().min(volume_cap.unwrap_or(u64::MAX)),
-                target.as_str() == "web",
+                web_resources,
             )?;
             manifest.resources = volumes;
             asset_bytes += bytes;
@@ -621,19 +665,13 @@ fn stage_export(
             })
             .map_err(io::Error::other)?;
         File::create_new(staging.join(MAIN_PACKAGE))?.write_all(&encoded)?;
-        if release && target.as_str() == "web" {
+        if release && web_resources {
             web::check_startup(staging)?;
         }
-        let runtime_bytes = if let Some((_, destination)) = runtime {
-            runtime_files.iter().try_fold(0u64, |total, (name, file)| {
-                copy(file, &destination.join(name)).map(|bytes| total + bytes)
-            })?
-        } else {
-            0
-        };
         Exported {
+            kind: ExportKind::Directory,
             files: resources.len() + text.len() + catalogs.files.len(),
-            bytes: encoded.len() as u64 + runtime_bytes + asset_bytes,
+            bytes: encoded.len() as u64 + asset_bytes,
         }
     };
     Ok(result)

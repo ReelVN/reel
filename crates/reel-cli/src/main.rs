@@ -8,6 +8,7 @@ use aside_compiler::{SourceMap, semantic::SourceModule};
 use clap::Parser;
 use codespan_reporting::{files::SimpleFiles, term};
 use commands::{Cli, Command, SourceCommand};
+use reel_cli::distribution::{ANDROID_BUNDLE, ExportKind};
 use reel_cli::{BuildProfile, diagnostic_json_with, package_limits_json, prepare_build};
 use serde_json::{Value, json};
 use std::{
@@ -381,8 +382,6 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 }
             };
             let default_output = args.output.is_none();
-            let vita_vpk =
-                args.settings.release && args.resource_target.as_str() == "vita" && !args.data_only;
             let resources = if args.resources.is_empty()
                 && args.text.is_empty()
                 && loaded.project_root.join("resources").is_dir()
@@ -412,6 +411,7 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                 runtime,
             };
             progress.phase("Packing resources");
+            let vita_vpk = options.runtime.is_some() && options.resource_target.as_str() == "vita";
             let result = if vita_vpk {
                 reel_cli::distribution::export_vita(
                     &loaded,
@@ -440,28 +440,27 @@ fn source_command(command: SourceCommand) -> io::Result<u8> {
                             result.files,
                             result.bytes
                         )?;
-                        if options.runtime.is_some() && options.resource_target.as_str() == "web" {
-                            writeln!(
+                        match result.kind {
+                            ExportKind::Website => writeln!(
                                 io::stdout().lock(),
                                 "Preview locally with reel serve \"{}\"",
                                 output_label(&output)
-                            )?;
-                        }
-                        if options.runtime.is_some()
-                            && options.resource_target.as_str() == "android"
-                        {
-                            let bundle = reel_cli::distribution::ANDROID_BUNDLE;
-                            if output.join(bundle).is_file() {
-                                writeln!(
-                                    io::stdout().lock(),
-                                    "Sign {bundle} with jarsigner before uploading it to Google Play."
-                                )?;
-                            } else if output.join("data").is_dir() {
-                                writeln!(
-                                    io::stdout().lock(),
-                                    "Distribute the signed APK with the data folder. Select that folder on first launch."
-                                )?;
-                            }
+                            )?,
+                            ExportKind::AndroidBundle => writeln!(
+                                io::stdout().lock(),
+                                "Sign {ANDROID_BUNDLE} with jarsigner before uploading it to Google Play."
+                            )?,
+                            ExportKind::AndroidApk {
+                                external_data: true,
+                            } => writeln!(
+                                io::stdout().lock(),
+                                "Distribute the signed APK with the data folder. Select that folder on first launch."
+                            )?,
+                            ExportKind::Directory
+                            | ExportKind::VitaVpk
+                            | ExportKind::AndroidApk {
+                                external_data: false,
+                            } => {}
                         }
                     }
                     Ok(0)
