@@ -6,6 +6,11 @@ use std::sync::{
 	atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+// A seek can move the entire history back into the prefetched deque.
+pub(super) const HISTORY_SLOTS: usize = 3;
+// The renderer can retire the sounding segment as well as the incoming ones.
+const EXTRA_RETIRE_SLOT: usize = 1;
+
 /// An already prepared segment and the reservation that owns its PCM.
 pub struct QueuedStaticSound {
 	/// Monotonically increasing segment identity, starting at one.
@@ -48,7 +53,7 @@ pub(super) struct QueueRenderer {
 
 pub(super) fn channel(capacity: usize) -> (StaticSoundQueue, QueueRenderer) {
 	let (incoming, consume) = RingBuffer::new(capacity);
-	let (retire, retired) = RingBuffer::new(capacity + 1);
+	let (retire, retired) = RingBuffer::new(capacity + EXTRA_RETIRE_SLOT);
 	let tail = Arc::new(AtomicU64::new(0));
 	let finished = Arc::new(AtomicBool::new(false));
 	let started = Arc::new(AtomicBool::new(false));
@@ -71,6 +76,17 @@ pub(super) fn channel(capacity: usize) -> (StaticSoundQueue, QueueRenderer) {
 }
 
 impl StaticSoundQueue {
+	/// Bytes reserved for segment entries in both rings and the renderer's
+	/// history and prefetch buffers at the given incoming capacity.
+	/// Excludes PCM and control endpoints. Unrepresentable sizes saturate at `u64::MAX`.
+	pub const fn segment_storage_bytes(capacity: usize) -> u64 {
+		let extra_slots = EXTRA_RETIRE_SLOT + 2 * HISTORY_SLOTS;
+		(capacity as u64)
+			.saturating_mul(2)
+			.saturating_add(extra_slots as u64)
+			.saturating_mul(size_of::<QueuedStaticSound>() as u64)
+	}
+
 	/// Release the finite initial preparation batch before the first PCM frame.
 	pub fn start(&self) {
 		self.started.store(true, Ordering::Release);

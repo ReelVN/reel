@@ -345,6 +345,12 @@ impl Sound for ObservedSound {
     }
 }
 
+/// Segment slots per playback. Bounds cover both the current and incoming segments.
+struct PlaybackSlots {
+    incoming: usize,
+    bounds: usize,
+}
+
 /// Kira native handles stay private to this adapter. Capacity and all control
 /// allocations are established before real-time consumption starts.
 pub(crate) struct MixerControl {
@@ -370,6 +376,14 @@ pub struct ReclaimProgress {
     pub needs_maintenance: bool,
 }
 impl KiraMixer {
+    fn playback_slots(&self) -> PlaybackSlots {
+        let incoming = self.max_sounds;
+        PlaybackSlots {
+            incoming,
+            bounds: incoming + 1,
+        }
+    }
+
     fn has_sound_capacity(&self) -> bool {
         self.signal.shared.accepting()
             && self.manager.manager.as_ref().is_some_and(|control| {
@@ -627,6 +641,7 @@ impl KiraMixer {
             return Err(reject(sound));
         };
         let bounds = PlaybackBounds::new(&sound);
+        let slots = self.playback_slots();
         let control = self.manager.manager.as_mut().expect("owned manager");
         let Some(queue_slot) = control.queues.iter().position(Option::is_none).or_else(|| {
             control
@@ -639,7 +654,7 @@ impl KiraMixer {
         let data = BudgetedData {
             data: sound.data.clone(),
             budget: sound.budget.clone(),
-            capacity: self.max_sounds,
+            capacity: slots.incoming,
         };
         match control.groups[group as usize].play(ObservedData(data, signal.clone())) {
             Ok((handle, queue)) => {
@@ -661,7 +676,7 @@ impl KiraMixer {
                     &signal,
                 )));
                 signal.shared.notify_control();
-                let mut history = std::collections::VecDeque::with_capacity(self.max_sounds + 1);
+                let mut history = std::collections::VecDeque::with_capacity(slots.bounds);
                 history.push_back((0, bounds));
                 Ok(Playback {
                     handle,
@@ -760,14 +775,13 @@ impl KiraMixer {
         Ok(())
     }
     pub(crate) fn queue_bytes(&self) -> u64 {
-        let capacity = self.max_sounds as u64;
-        capacity
-            * ((2 * capacity + 7) * std::mem::size_of::<QueuedStaticSound>() as u64
-                + (capacity + 1)
-                    * (std::mem::size_of::<(u64, PlaybackBounds)>() as u64
-                        + stream::control::CONTROL_BYTES)
-                + std::mem::size_of::<Option<StaticSoundQueue>>() as u64)
-            + self.stream_cache_bytes
+        let voices = self.max_sounds as u64;
+        let slots = self.playback_slots();
+        let segment_bytes = StaticSoundQueue::segment_storage_bytes(slots.incoming);
+        let bounds_bytes = slots.bounds as u64
+            * (size_of::<(u64, PlaybackBounds)>() as u64 + stream::control::CONTROL_BYTES);
+        let endpoint_bytes = size_of::<Option<StaticSoundQueue>>() as u64;
+        voices * (segment_bytes + bounds_bytes + endpoint_bytes) + self.stream_cache_bytes
     }
 }
 /// Small transport metadata; never retains a second PCM allocation.

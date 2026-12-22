@@ -45,6 +45,15 @@ pub enum AudioActivityTerminal {
     Cancelled,
     Failed(AudioErrorKind),
 }
+impl AudioActivityTerminal {
+    fn playback_end(stopping: bool, position_seconds: f64) -> Self {
+        if stopping {
+            Self::Stopped { position_seconds }
+        } else {
+            Self::Completed { position_seconds }
+        }
+    }
+}
 #[derive(Debug, PartialEq)]
 pub struct AudioActivityEvent {
     pub id: MediaId,
@@ -69,6 +78,11 @@ pub struct AudioActivitySnapshot<'a> {
     pub item: u64,
     pub terminal: Option<AudioActivityTerminal>,
 }
+#[derive(Clone, Copy)]
+struct Settled {
+    result: AudioActivityTerminal,
+    cursor: (u64, f64, reel_core::audio::AudioRate),
+}
 struct Entry {
     id: MediaId,
     epoch: MediaEpoch,
@@ -78,8 +92,7 @@ struct Entry {
     volume_db: f32,
     playback: Playback,
     stopping: bool,
-    terminal: Option<AudioActivityTerminal>,
-    terminal_cursor: (u64, f64, reel_core::audio::AudioRate),
+    terminal: Option<Settled>,
     // Last: native control handle/resource key must be gone before publication.
     _descriptor: DescriptorRelease,
 }
@@ -88,30 +101,22 @@ struct OwnerSlot {
     cancellation_next: usize,
 }
 impl Entry {
-    fn position_seconds(&self) -> f64 {
-        if self.terminal.is_some() {
-            self.terminal_cursor.1
-        } else {
-            self.playback.position_seconds()
-        }
+    fn for_queue(entries: &mut [Option<Self>], id: MediaId) -> Option<&mut Self> {
+        entries.iter_mut().flatten().find(|entry| {
+            entry.id == id
+                && entry.terminal.is_none()
+                && !entry.stopping
+                && entry._descriptor.0.admission_open()
+        })
     }
-    fn settle(&mut self, terminal: AudioActivityTerminal) -> bool {
+    fn settle(&mut self, finish: impl FnOnce(f64) -> AudioActivityTerminal) -> bool {
         if self.terminal.is_some() {
             return false;
         }
-        self.terminal_cursor = self.playback.snapshot();
-        let position_seconds = self.terminal_cursor.1;
-        let terminal = match terminal {
-            AudioActivityTerminal::Completed { .. } => {
-                AudioActivityTerminal::Completed { position_seconds }
-            }
-            AudioActivityTerminal::Stopped { .. } => {
-                AudioActivityTerminal::Stopped { position_seconds }
-            }
-            terminal => terminal,
-        };
-        self.terminal = Some(terminal);
-        if !matches!(terminal, AudioActivityTerminal::Completed { .. }) {
+        let cursor = self.playback.snapshot();
+        let result = finish(cursor.1);
+        self.terminal = Some(Settled { result, cursor });
+        if !matches!(result, AudioActivityTerminal::Completed { .. }) {
             self.playback.stop();
         }
         true
@@ -356,30 +361,36 @@ impl AudioActivityService {
         held: bool,
     ) -> Result<MediaId, Rejected<AudioActivityRequest>> {
         let bytes = request.resource.key.0.capacity() as u64;
-        let reason = if self.failed.is_some() {
-            Some((RejectCode::Unavailable, "output recovery is required"))
+        let full = (RejectCode::Busy, "activity/result capacity exhausted");
+        let admission = if self.failed.is_some() {
+            Err((RejectCode::Unavailable, "output recovery is required"))
         } else if !Arc::ptr_eq(&request.owner.0.service, &self.identity)
             || request.owner.is_closed()
         {
-            Some((RejectCode::InvalidRequest, "foreign or closed audio owner"))
+            Err((RejectCode::InvalidRequest, "foreign or closed audio owner"))
         } else if request.epoch != self.epoch {
-            Some((RejectCode::InvalidRequest, "stale media epoch"))
+            Err((RejectCode::InvalidRequest, "stale media epoch"))
         } else if self.next_id.is_none() {
-            Some((RejectCode::ServiceFault, "media ID space exhausted"))
+            Err((RejectCode::ServiceFault, "media ID space exhausted"))
         } else if self.occupied == self.entries.len()
-            || self.evidence.iter().all(|state| state.upgrade().is_some())
             || bytes > self.limits.max_bytes - self.fixed_bytes - self.descriptor_bytes
         {
-            Some((RejectCode::Busy, "activity/result capacity exhausted"))
+            Err(full)
         } else {
-            None
+            self.evidence
+                .iter_mut()
+                .find(|slot| slot.upgrade().is_none())
+                .ok_or(full)
         };
-        if let Some((code, message)) = reason {
-            return Err(Rejected {
-                request,
-                reason: RejectReason::new(code, message),
-            });
-        }
+        let evidence_slot = match admission {
+            Ok(slot) => slot,
+            Err((code, message)) => {
+                return Err(Rejected {
+                    request,
+                    reason: RejectReason::new(code, message),
+                });
+            }
+        };
         let AudioActivityRequest {
             epoch,
             owner,
@@ -389,12 +400,7 @@ impl AudioActivityService {
         } = request;
         let scope = owner.scope();
         let id = MediaId(self.next_id.expect("checked before acceptance"));
-        let evidence_slot = self
-            .evidence
-            .iter()
-            .position(|slot| slot.upgrade().is_none())
-            .expect("reserved physical evidence slot");
-        self.evidence[evidence_slot] = Weak::new();
+        *evidence_slot = Weak::new();
         let state = ActivityState::new(id, epoch, owner.clone());
         let descriptor = DescriptorRelease(state.clone());
         let volume_db = sound.volume_db();
@@ -420,7 +426,7 @@ impl AudioActivityService {
         };
         playback.suspend_decode(self.output_suspended);
         self.next_id = id.0.checked_add(1);
-        self.evidence[evidence_slot] = Arc::downgrade(&state);
+        *evidence_slot = Arc::downgrade(&state);
         *self
             .entries
             .iter_mut()
@@ -435,7 +441,6 @@ impl AudioActivityService {
             playback,
             stopping: false,
             terminal: None,
-            terminal_cursor: (0, 0.0, Default::default()),
             _descriptor: descriptor,
         });
         self.maintenance_remaining = self.entries.len();
@@ -459,14 +464,22 @@ impl AudioActivityService {
     }
     pub fn snapshot(&self, id: MediaId) -> Option<AudioActivitySnapshot<'_>> {
         let e = self.entries.iter().flatten().find(|e| e.id == id)?;
-        // Read Stopped before its final cursor: the callback publishes that cursor
-        // before its terminal state. A live cursor is one coherent source/position.
-        let stopped = e.playback.is_stopped();
-        let (item, position_seconds, rate) = if e.terminal.is_some() {
-            e.terminal_cursor
+        let (cursor, terminal) = if let Some(settled) = e.terminal {
+            (settled.cursor, Some(settled.result))
         } else {
-            e.playback.snapshot()
+            // The callback publishes the final cursor before the stopped state.
+            let stopped = e.playback.is_stopped();
+            let cursor = e.playback.snapshot();
+            let terminal = if e.playback.error().is_some() {
+                Some(AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
+            } else if stopped {
+                Some(AudioActivityTerminal::playback_end(e.stopping, cursor.1))
+            } else {
+                None
+            };
+            (cursor, terminal)
         };
+        let (item, position_seconds, rate) = cursor;
         Some(AudioActivitySnapshot {
             id: e.id,
             epoch: e.epoch,
@@ -477,33 +490,11 @@ impl AudioActivityService {
             rate,
             position_seconds,
             item,
-            terminal: e
-                .terminal
-                .or_else(|| {
-                    e.playback
-                        .error()
-                        .map(|_| AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
-                })
-                .or_else(|| {
-                    stopped.then_some(if e.stopping {
-                        AudioActivityTerminal::Stopped { position_seconds }
-                    } else {
-                        AudioActivityTerminal::Completed { position_seconds }
-                    })
-                }),
+            terminal,
         })
     }
     pub fn announce(&mut self, id: MediaId, index: u64) -> Result<(), AudioError> {
-        let entry = self
-            .entries
-            .iter()
-            .flatten()
-            .find(|entry| {
-                entry.id == id
-                    && entry.terminal.is_none()
-                    && !entry.stopping
-                    && entry._descriptor.0.admission_open()
-            })
+        let entry = Entry::for_queue(&mut self.entries, id)
             .ok_or_else(|| AudioError::new(AudioErrorKind::InvalidRequest, "audio has ended"))?;
         self.mixer.announce(&entry.playback, index)
     }
@@ -512,12 +503,7 @@ impl AudioActivityService {
         if self.failed.is_some() {
             return false;
         }
-        let Some(entry) = self.entries.iter().flatten().find(|entry| {
-            entry.id == id
-                && entry.terminal.is_none()
-                && !entry.stopping
-                && entry._descriptor.0.admission_open()
-        }) else {
+        let Some(entry) = Entry::for_queue(&mut self.entries, id) else {
             return false;
         };
         self.mixer.start(&entry.playback);
@@ -529,12 +515,7 @@ impl AudioActivityService {
         index: u64,
         mut sound: DecodedSound,
     ) -> Result<(), Rejected<DecodedSound>> {
-        let Some(entry) = self.entries.iter_mut().flatten().find(|entry| {
-            entry.id == id
-                && entry.terminal.is_none()
-                && !entry.stopping
-                && entry._descriptor.0.admission_open()
-        }) else {
+        let Some(entry) = Entry::for_queue(&mut self.entries, id) else {
             return Err(Rejected {
                 request: sound,
                 reason: RejectReason::new(RejectCode::InvalidRequest, "audio has ended"),
@@ -554,14 +535,10 @@ impl AudioActivityService {
         let Some(e) = self.entries.iter_mut().flatten().find(|e| e.id == id) else {
             return false;
         };
-        let terminal = if let Some(reason) = self.failed {
-            AudioActivityTerminal::Failed(reason)
-        } else {
-            AudioActivityTerminal::Stopped {
-                position_seconds: e.playback.position_seconds(),
-            }
-        };
-        let changed = e.settle(terminal);
+        let changed = e.settle(|position_seconds| match self.failed {
+            Some(reason) => AudioActivityTerminal::Failed(reason),
+            None => AudioActivityTerminal::Stopped { position_seconds },
+        });
         if changed {
             self.active -= 1;
             self.drain_remaining = self.entries.len();
@@ -690,7 +667,7 @@ impl AudioActivityService {
         for slot in &mut self.entries[start..end] {
             if let Some(e) = slot
                 && e.scope == cursor.scope
-                && e.settle(AudioActivityTerminal::Cancelled)
+                && e.settle(|_| AudioActivityTerminal::Cancelled)
             {
                 self.active -= 1;
                 self.drain_remaining = capacity;
@@ -737,26 +714,18 @@ impl AudioActivityService {
                 && e.terminal.is_none()
             {
                 e.playback.sync_decode();
-                let terminal = if let Some(reason) = self.failed {
-                    Some(AudioActivityTerminal::Failed(reason))
+                let settled = if let Some(reason) = self.failed {
+                    e.settle(|_| AudioActivityTerminal::Failed(reason))
                 } else if e.playback.error().is_some() {
                     e.playback.stop();
-                    Some(AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
+                    e.settle(|_| AudioActivityTerminal::Failed(AudioErrorKind::DecodeFailure))
                 } else if e.playback.is_stopped() {
-                    Some(if e.stopping {
-                        AudioActivityTerminal::Stopped {
-                            position_seconds: e.playback.position_seconds(),
-                        }
-                    } else {
-                        AudioActivityTerminal::Completed {
-                            position_seconds: e.playback.position_seconds(),
-                        }
-                    })
+                    let stopping = e.stopping;
+                    e.settle(|position| AudioActivityTerminal::playback_end(stopping, position))
                 } else {
-                    None
+                    false
                 };
-                if let Some(terminal) = terminal {
-                    e.settle(terminal);
+                if settled {
                     self.active -= 1;
                     self.drain_remaining = self.entries.len();
                     self.wake.wake();
@@ -801,8 +770,9 @@ impl AudioActivityService {
         while inspected < limit.min(self.drain_remaining) {
             let slot = &mut self.entries[self.drain_cursor];
             if let Some(e) = slot
-                && let Some(terminal) = e.terminal
+                && let Some(settled) = e.terminal
             {
+                let terminal = settled.result;
                 let deliver =
                     terminal != AudioActivityTerminal::Cancelled && is_live(e.id, e.epoch, e.scope);
                 // Backpressure retains this terminal but cannot block disposal
@@ -813,14 +783,15 @@ impl AudioActivityService {
                     self.occupied -= 1;
                     self.descriptor_bytes -= e.resource.key.0.capacity() as u64;
                     if deliver {
+                        let (item, position_seconds, rate) = settled.cursor;
                         out.push(AudioActivityEvent {
                             id: e.id,
                             epoch: e.epoch,
                             scope: e.scope,
                             terminal,
-                            position_seconds: e.position_seconds(),
-                            item: e.terminal_cursor.0,
-                            rate: e.terminal_cursor.2,
+                            position_seconds,
+                            item,
+                            rate,
                         });
                     }
                 }

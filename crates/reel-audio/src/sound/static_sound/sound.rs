@@ -25,7 +25,7 @@ use super::{
 	data::StaticSoundData,
 	frames::FrameCache,
 	num_frames,
-	queue::{QueueRenderer, QueuedStaticSound},
+	queue::{HISTORY_SLOTS, QueueRenderer, QueuedStaticSound},
 };
 
 pub(super) struct StaticSound {
@@ -138,8 +138,8 @@ impl StaticSound {
 			.seek_to(start, num_frames(&self.frames, self.slice));
 		self.resampler = Resampler::for_source(start, 0, self.sample_rate);
 		self.queue_preroll = true;
-		self.history.reserve_exact(3);
-		self.prefetched.reserve_exact(3);
+		self.history.reserve_exact(HISTORY_SLOTS);
+		self.prefetched.reserve_exact(HISTORY_SLOTS);
 		self.queue = Some(queue);
 		self.retention = Some(retention);
 	}
@@ -216,7 +216,7 @@ impl StaticSound {
 				.start_position
 				.into_samples(self.sample_rate)
 				>= num_frames(&self.frames, self.slice);
-		if (!empty && self.history.len() == 3) || (empty && queue.retired.is_full()) {
+		if (!empty && self.history.len() == HISTORY_SLOTS) || (empty && queue.retired.is_full()) {
 			return false;
 		}
 		let Some(next) = self

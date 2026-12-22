@@ -30,6 +30,35 @@ pub struct BudgetUsage {
     pub peak_bytes: u64,
 }
 
+impl BudgetUsage {
+    fn with_ticket(mut self, bytes: u64, limits: QueueLimits) -> Result<Self, RejectReason> {
+        if self.tickets >= limits.max_requests {
+            return Err(capacity_exhausted());
+        }
+        self.tickets += 1;
+        self.with_replaced_bytes(0, bytes, limits.max_bytes)
+    }
+
+    fn with_replaced_bytes(
+        mut self,
+        old: u64,
+        new: u64,
+        max_bytes: u64,
+    ) -> Result<Self, RejectReason> {
+        self.bytes = (self.bytes - old)
+            .checked_add(new)
+            .filter(|&bytes| bytes <= max_bytes)
+            .ok_or_else(capacity_exhausted)?;
+        self.peak_bytes = self.peak_bytes.max(self.bytes);
+        Ok(self)
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.bytes -= bytes;
+        self.tickets -= 1;
+    }
+}
+
 #[derive(Debug)]
 struct GroupAccount {
     max_bytes: u64,
@@ -143,48 +172,31 @@ impl BudgetPool {
     }
 
     pub fn reserve(&self, bytes: u64) -> Result<BudgetTicket, RejectReason> {
-        let mut a = self.0.lock().expect("budget account poisoned");
-        let category = a.category;
+        let mut account = self.0.lock().expect("budget account poisoned");
         let Account {
+            category,
             limits,
             usage,
             group,
-            ..
-        } = &mut *a;
-        let next = usage
-            .bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= limits.max_bytes);
-        if usage.tickets >= limits.max_requests || next.is_none() {
-            return Err(capacity_exhausted());
-        }
+        } = &mut *account;
+        let next = usage.with_ticket(bytes, *limits)?;
         // All mutations lock the domain before its group. Group operations never
         // lock domains. Validate both ledgers before publishing either charge.
         let mut total = group
             .as_ref()
             .map(|group| group.0.lock().expect("budget group poisoned"));
         if let Some(total) = &mut total {
-            let next = total
-                .usage
-                .bytes
-                .checked_add(bytes)
-                .filter(|n| *n <= total.max_bytes)
-                .ok_or_else(capacity_exhausted)?;
-            let tickets = total
-                .usage
-                .tickets
-                .checked_add(1)
-                .ok_or_else(capacity_exhausted)?;
-            total.usage.bytes = next;
-            total.usage.tickets = tickets;
-            total.usage.peak_bytes = total.usage.peak_bytes.max(next);
+            let limits = QueueLimits {
+                // Only the u32 counter bounds the group's ticket count.
+                max_requests: u32::MAX,
+                max_bytes: total.max_bytes,
+            };
+            total.usage = total.usage.with_ticket(bytes, limits)?;
         }
-        usage.bytes = next.expect("checked above");
-        usage.tickets += 1;
-        usage.peak_bytes = usage.peak_bytes.max(usage.bytes);
+        *usage = next;
         Ok(BudgetTicket {
             account: self.0.clone(),
-            category,
+            category: *category,
             bytes,
         })
     }
@@ -240,20 +252,8 @@ impl BudgetTicket {
             _ => false,
         };
         if common {
-            let bytes = target
-                .usage
-                .bytes
-                .checked_add(self.bytes)
-                .filter(|&bytes| bytes <= target.limits.max_bytes)
-                .ok_or_else(capacity_exhausted)?;
-            if target.usage.tickets >= target.limits.max_requests {
-                return Err(capacity_exhausted());
-            }
-            target.usage.bytes = bytes;
-            target.usage.tickets += 1;
-            target.usage.peak_bytes = target.usage.peak_bytes.max(bytes);
-            source.usage.bytes -= self.bytes;
-            source.usage.tickets -= 1;
+            target.usage = target.usage.with_ticket(self.bytes, target.limits)?;
+            source.usage.release(self.bytes);
             let category = target.category;
             drop(second);
             drop(first);
@@ -281,23 +281,16 @@ impl BudgetTicket {
             group,
             ..
         } = &mut *account;
-        let next = (usage.bytes - self.bytes)
-            .checked_add(bytes)
-            .filter(|next| *next <= limits.max_bytes)
-            .ok_or_else(capacity_exhausted)?;
+        let next = usage.with_replaced_bytes(self.bytes, bytes, limits.max_bytes)?;
         let mut total = group
             .as_ref()
             .map(|group| group.0.lock().expect("budget group poisoned"));
         if let Some(total) = &mut total {
-            let next = (total.usage.bytes - self.bytes)
-                .checked_add(bytes)
-                .filter(|next| *next <= total.max_bytes)
-                .ok_or_else(capacity_exhausted)?;
-            total.usage.bytes = next;
-            total.usage.peak_bytes = total.usage.peak_bytes.max(next);
+            total.usage = total
+                .usage
+                .with_replaced_bytes(self.bytes, bytes, total.max_bytes)?;
         }
-        usage.bytes = next;
-        usage.peak_bytes = usage.peak_bytes.max(next);
+        *usage = next;
         self.bytes = bytes;
         Ok(())
     }
@@ -305,17 +298,15 @@ impl BudgetTicket {
 
 impl Drop for BudgetTicket {
     fn drop(&mut self) {
-        let mut a = self.account.lock().expect("budget account poisoned");
-        let Account { usage, group, .. } = &mut *a;
+        let mut account = self.account.lock().expect("budget account poisoned");
+        let Account { usage, group, .. } = &mut *account;
         let mut total = group
             .as_ref()
             .map(|group| group.0.lock().expect("budget group poisoned"));
         if let Some(total) = &mut total {
-            total.usage.bytes -= self.bytes;
-            total.usage.tickets -= 1;
+            total.usage.release(self.bytes);
         }
-        usage.bytes -= self.bytes;
-        usage.tickets -= 1;
+        usage.release(self.bytes);
     }
 }
 
