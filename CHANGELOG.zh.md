@@ -4,29 +4,36 @@
 
 ## 未发布
 
+## 0.4.20 — 2026-12-23
+
+### 播放器与 Aside 脚本
+
+- 读档时，主任务在 `run_flow` 前直接等待尚未完成的画面呈现、截图或焦点变更，不再导致读档卡住。脚本可以在 `await` 处捕获错误。若未捕获，读档会中止，原会话继续运行。
+- 存档捕获失败或被输入打断时，动画和计时器不再突然快进。捕获期间挂起游戏，恢复后也不会重复扣除暂停时间。
+- 场景更新后，即使上一帧重新加载图片像素失败，播放器也会重绘新画面。
+- 脚本等待后台读取资源时，静止画面可以休眠。即使播放器的其他模块先处理了后台通知，发起读取的脚本也能收到结果。
 - 修复了 WGPU 截图可能漏掉两个效果之间的绘制内容，或在效果与其他图层一起批量绘制时崩溃的问题。
 - WGPU 批量绘制效果时，使用独立源纹理的效果也会按计划裁剪源图。此前申请整张纹理可能超出离屏内存预算，导致这一帧无法绘制。
-- Rust 宿主可通过 `DeliveryId::task()` 查询哪个任务返回了结果或抛出了错误。读取或领取结果时，VM 仍会检查它是否有效。
-- 分段撤销或重做文本时，现在会遵守 `NativeBudget::Exact` 的预算上限。编辑操作无法继续时，`NativeDispatch::BudgetYield` 会报告下一步所需的最低工作量。Rust 宿主应通过 `SessionVm::step` 继续执行，并使用它返回的票据。该票据可能与上次相同。
-- Rust 宿主更换或解除属性绑定时，若绑定版本号耗尽，或断开派生值的依赖所需的内存不足，原订阅会保留。批次准备完成后，若新增的 `require_writable_property` 写回要求与只读源冲突，VM 会重新准备该批次。
-- 提交单字段批次前，属性校验器会重新检查从其他宿主对象读取的值。每次调用 `PropertyRead::read` 都计入校验预算。
-- Rust 宿主调用 `heap.property_batch_required_work(plan)` 时去掉第二个参数。准备和提交时仍需传入原始写入项。
-- 原来实现 `LogicalReferences` 的 Rust 宿主，保存时改用 `CaptureReferences`，恢复时改用 `RestoreReferences`。`TypedRestore::step` 现在接收适配器的可变引用。`capture_field`、`connect` 和 `finish` 还会收到对象的 `&LogicalReference`。存档格式不变。
-- Rust 宿主可用 `VerifiedProgram::native_function` 查询原生注册项对应的第一个可调用函数，无需遍历函数表。
-- Rust 宿主可用 `StaticSoundQueue::segment_storage_bytes` 计算音频队列的片段条目占用，与 PCM 分开计费。
-- Rust 调用方可用 `distribution::Exported.kind` 判断导出产物的类型。直接构造或完整解构 `Exported` 时需包含 `kind`。命令行的 JSON 输出保持不变。
-- `StandardLibrary::dispatch` 现在只读借用处理器表，运行同一份已链接程序的多个 VM 可以共用它。
-- `StoryRuntime::driver_mut()` 现在返回 `Option`。存档捕获时返回 `None`，捕获会继续。Rust 宿主如需立即交付输入，请调用 `driver_mut_interrupting_capture()`。
-- Rust 宿主只需调用一次 `AsideSessionUi::with_media_for_all_sessions(factory)`，首次启动、新开游戏和读档时都会创建独立的媒体后端。`StoryRuntime::set_media_factory` 和 `with_media_factory` 仍只影响后续会话。
-- Rust 集成请把已移除的 `OutputTail::supports_coverage` 改为 `EffectShaderDescriptor::supports_coverage`。着色器描述还提供 `matches_program_layout` 和 `checked_payload_len`，已有着色器文件的格式不变。
-- Rust 编辑器集成可用 `source::api_for_target` 选择构建目标，语义绑定不完整时可用 `BuiltinCatalog::completion_members` 查询补全建议。
-- Rust 宿主领取存档或截图请求后只能交付一次结果。即使 VM 还在还原数据，重复交付也会返回 `false`。`capture_pending` 现在表示宿主是否仍可交付该结果。
-- 存档捕获失败或被输入打断时，动画和计时器不再突然快进。捕获期间挂起游戏，恢复后也不会重复扣除暂停时间。
-- 修复了场景更新后，上一帧重新加载图片像素失败可能导致新画面不显示的问题。
-- 读档时，主任务在 `run_flow` 前直接等待尚未完成的画面呈现、截图或焦点变更，不再导致读档卡住。脚本可以在 `await` 处捕获错误。若未捕获，读档会中止，原会话继续运行。
-- 脚本等待后台读取资源时，静止画面可以休眠。即使播放器的其他模块先处理了后台通知，发起读取的脚本也能收到结果。自定义加载器可用 `AssetLoader::needs_poll` 表示本地还有工作，也可继续显式唤醒宿主。
+- `page_stack.with(...)` 和 `tab_bar.with(...)` 现在可以像其他舞台节点一样，一次更新选中值和布局属性。
 - 编译器现在会检查 `video.play(...)` 和 `scroll.reveal_child(...)` 的 `owner` 参数，与对应函数保持一致。可传入节点、作用域或 `null`。
-- 修复 `page_stack.with(...)` 和 `tab_bar.with(...)` 调用失败的问题。现在这两种节点也能一次更新选中值和布局属性。
+
+### Rust 集成与迁移
+
+- `StoryRuntime::driver_mut()` 现在返回 `Option`。存档捕获时返回 `None`，捕获会继续。如需立即交付输入，请调用 `driver_mut_interrupting_capture()`。
+- 宿主领取存档或截图请求后只能交付一次结果。即使 VM 还在还原数据，重复交付也会返回 `false`。`capture_pending` 现在表示宿主是否仍可交付该结果。
+- 只需调用一次 `AsideSessionUi::with_media_for_all_sessions(factory)`，首次启动、新开游戏和读档时都会创建独立的媒体后端。`StoryRuntime::set_media_factory` 和 `with_media_factory` 仍只影响后续会话。
+- 自定义资源加载器可用 `AssetLoader::needs_poll` 表示本地还有待处理的工作，也可继续显式唤醒宿主。
+- 原来实现 `LogicalReferences` 的宿主，保存时改用 `CaptureReferences`，恢复时改用 `RestoreReferences`。`TypedRestore::step` 现在接收适配器的可变引用。`capture_field`、`connect` 和 `finish` 还会收到对象的 `&LogicalReference`。存档格式不变。
+- 分段撤销或重做文本时，现在会遵守 `NativeBudget::Exact` 的预算上限。编辑操作无法继续时，`NativeDispatch::BudgetYield` 会报告下一步所需的最低工作量。请通过 `SessionVm::step` 继续执行，并使用它返回的票据。该票据可能与上次相同。
+- 调用 `heap.property_batch_required_work(plan)` 时去掉第二个参数。准备和提交时仍需传入原始写入项。每次调用 `PropertyRead::read` 都计入校验预算。提交单字段批次前，校验器会重新检查从其他宿主对象读取的值。
+- 更换或解除属性绑定时，若绑定版本号耗尽，或断开派生值的依赖所需的内存不足，原订阅会保留。批次准备完成后，若新增的 `require_writable_property` 写回要求与只读源冲突，VM 会重新准备该批次。
+- 可通过 `DeliveryId::task()` 查询哪个任务返回了结果或抛出了错误。读取或领取结果时，VM 仍会检查它是否有效。
+- `VerifiedProgram::native_function` 可查询原生注册项对应的第一个可调用函数，无需遍历函数表。
+- `StandardLibrary::dispatch` 现在只读借用处理器表，运行同一份已链接程序的多个 VM 可以共用它。
+- 编辑器集成可用 `source::api_for_target` 选择构建目标，语义绑定不完整时可用 `BuiltinCatalog::completion_members` 查询补全建议。
+- 请把已移除的 `OutputTail::supports_coverage` 改为 `EffectShaderDescriptor::supports_coverage`。着色器描述还提供 `matches_program_layout` 和 `checked_payload_len`，已有着色器文件的格式不变。
+- 可用 `StaticSoundQueue::segment_storage_bytes` 计算音频队列的片段条目占用，与 PCM 分开计费。
+- 读取 `distribution::Exported.kind` 可判断输出布局。直接构造或完整解构 `Exported` 时需包含 `kind`。命令行的 JSON 输出保持不变。
 
 ## 0.4.19 — 2026-12-15
 

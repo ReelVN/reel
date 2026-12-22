@@ -4,29 +4,36 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
-- Fixed WGPU screenshots that could omit drawing between effects or crash when effects were batched with other layers.
-- WGPU now honors planned crops for batched effects that use their own source textures. A full-size texture allocation could exceed the offscreen memory budget and prevent the frame from rendering.
-- Rust hosts can use `DeliveryId::task()` to identify the task that returned a value or raised a fault. The VM still checks validity when the host reads or consumes the delivery.
-- Text edits now respect `NativeBudget::Exact` when resuming undo or redo. If an edit cannot advance, `NativeDispatch::BudgetYield` reports the minimum work for its next step. Rust hosts should resume through `SessionVm::step` and use the ticket it returns, which may be the same one.
-- Rust hosts keep the previous subscription if rebinding or unbinding a property exhausts the binding revision counter or runs out of memory to disconnect a derived value. Prepared batches restart if a new `require_writable_property` constraint conflicts with a read-only source.
-- Property validators now recheck values read from other host objects before committing a single-field batch. Each `PropertyRead::read` counts against the validation budget.
-- Rust hosts now call `heap.property_batch_required_work(plan)` without a second argument. Preparation and commit still take the original writes.
-- Rust hosts implementing `LogicalReferences` now implement `CaptureReferences` for saving and `RestoreReferences` for loading. Pass a mutable adapter to `TypedRestore::step`. The `capture_field`, `connect` and `finish` methods also receive the object's `&LogicalReference`. The save format is unchanged.
-- Rust hosts can use `VerifiedProgram::native_function` to find a native registration's first callable function without scanning the function table.
-- Rust hosts can use `StaticSoundQueue::segment_storage_bytes` to budget for queued segment entries separately from PCM.
-- Rust callers can read `distribution::Exported.kind` to identify the output layout. Include `kind` when constructing or fully destructuring `Exported`. CLI JSON output is unchanged.
-- `StandardLibrary::dispatch` now borrows the handler table immutably. VMs running the same linked program can share it.
-- `StoryRuntime::driver_mut()` now returns `Option`. It returns `None` during a save capture and leaves the save running. Rust hosts that need to deliver input immediately should call `driver_mut_interrupting_capture()`.
-- Rust hosts can call `AsideSessionUi::with_media_for_all_sessions(factory)` once to install media for the first session and each new game or restored save. `StoryRuntime::set_media_factory` and `with_media_factory` still affect only future sessions.
-- Rust integrations should call `EffectShaderDescriptor::supports_coverage` in place of the removed `OutputTail::supports_coverage`. The descriptor also exposes `matches_program_layout` and `checked_payload_len`. Existing shader files keep the same format.
-- Rust editor integrations can select the target with `source::api_for_target` and ask `BuiltinCatalog::completion_members` for suggestions when binding is incomplete.
-- Rust hosts can deliver each claimed save or capture response once. Duplicate deliveries return `false` even while the VM is rebuilding the result. `capture_pending` now reports whether the host can still deliver a response.
+## 0.4.20 — 2026-12-23
+
+### Player and Aside scripts
+
+- Loading a save no longer stalls if the main task directly awaits a pending presentation, screenshot, or focus change before `run_flow`. Scripts can catch the error at `await`. An uncaught error stops the load and keeps the current session active.
 - Animations and timers no longer jump ahead when a save capture fails or input interrupts it. Suspending the player during capture no longer counts the pause twice.
-- Fixed a missed redraw when an older frame failed to reload image pixels after the scene had changed.
-- Loading a save no longer stalls when the main task directly awaits a pending presentation, screenshot, or focus change before `run_flow`. Scripts can catch the error at `await`. An uncaught error stops the load and keeps the current session active.
-- Let idle scenes sleep while a script waits for an asset read. The shared loader keeps results available even when another part of the player processes the worker notification first. Custom loaders can use `AssetLoader::needs_poll` for local work or continue to wake the host explicitly.
+- The player now redraws a changed scene even if reloading image pixels for an older frame fails.
+- Idle scenes can sleep while a script waits for an asset read. The shared loader keeps the result available even if another part of the player processes the worker notification first.
+- Fixed WGPU screenshots that could omit drawing between effects or crash when effects were batched with other layers.
+- WGPU now applies planned crops to batched effects that use their own source textures. Allocating a full-size texture could exceed the offscreen memory budget and prevent the frame from rendering.
+- `page_stack.with(...)` and `tab_bar.with(...)` can now update the selected value and layout together, just like other stage nodes.
 - The compiler now checks the `owner` argument of `video.play(...)` and `scroll.reveal_child(...)` against the same types as their underlying functions. Pass a node, a scope, or `null`.
-- Fix `page_stack.with(...)` and `tab_bar.with(...)` so they can update the selected value and layout together, like other stage nodes.
+
+### Rust integration and migration
+
+- `StoryRuntime::driver_mut()` now returns `Option`. During a save capture it returns `None` and leaves the save running. To deliver input immediately, call `driver_mut_interrupting_capture()`.
+- Hosts can deliver each claimed save or screenshot response once. Duplicate deliveries return `false` even while the VM is rebuilding the result. `capture_pending` now indicates whether the host can still deliver a response.
+- Call `AsideSessionUi::with_media_for_all_sessions(factory)` once to create a separate media backend for the first session and each new game or restored save. `StoryRuntime::set_media_factory` and `with_media_factory` still affect only future sessions.
+- Custom asset loaders can use `AssetLoader::needs_poll` to signal pending local work or continue waking the host explicitly.
+- Replace `LogicalReferences` with `CaptureReferences` for saving and `RestoreReferences` for loading. Pass a mutable adapter to `TypedRestore::step`. The `capture_field`, `connect` and `finish` methods also receive the object's `&LogicalReference`. The save format is unchanged.
+- Text edits now respect `NativeBudget::Exact` when resuming undo or redo. If an edit cannot advance, `NativeDispatch::BudgetYield` reports the minimum work for its next step. Resume through `SessionVm::step` and use the ticket it returns, which may be the same one.
+- Call `heap.property_batch_required_work(plan)` without a second argument. Preparation and commit still take the original writes. Each `PropertyRead::read` counts against the validation budget, and validators recheck values read from other host objects before committing a single-field batch.
+- Rebinding or unbinding a property preserves the previous subscription if the binding revision counter is exhausted or there is insufficient memory to disconnect a derived value. Prepared batches restart if a new `require_writable_property` constraint conflicts with a read-only source.
+- Use `DeliveryId::task()` to identify the task that returned a value or raised a fault. The VM still checks validity when the host reads or consumes the delivery.
+- `VerifiedProgram::native_function` finds a native registration's first callable function without scanning the function table.
+- `StandardLibrary::dispatch` now borrows the handler table immutably. VMs running the same linked program can share it.
+- Editor integrations can select the build target with `source::api_for_target` and request suggestions from `BuiltinCatalog::completion_members` when semantic binding is incomplete.
+- Replace the removed `OutputTail::supports_coverage` with `EffectShaderDescriptor::supports_coverage`. The descriptor also exposes `matches_program_layout` and `checked_payload_len`. Existing shader files keep the same format.
+- Use `StaticSoundQueue::segment_storage_bytes` to budget for queued segment entries separately from PCM.
+- Read `distribution::Exported.kind` to identify the output layout. Include `kind` when constructing or fully destructuring `Exported`. CLI JSON output is unchanged.
 
 ## 0.4.19 — 2026-12-15
 
