@@ -77,14 +77,7 @@ fn metrics(vm: &mut SessionVm, s: &mut Session, content: Size, offset: f64) {
     vm.sync_stage(s).unwrap();
 }
 fn click(vm: &mut SessionVm, s: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find_map(|n| match &n.kind {
-            NodeKind::Button { label: Some(v), .. } if v == label => Some(n.id),
-            _ => None,
-        })
-        .unwrap();
+    let id = stage_driver::button(vm, label);
     assert!(vm.click(s, id).unwrap());
     drive(vm, s, true);
 }

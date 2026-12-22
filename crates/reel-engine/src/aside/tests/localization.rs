@@ -103,12 +103,7 @@ impl CatalogLoader for Loader {
     }
 }
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) -> NodeId {
-    let id = vm
-        .stage()
-        .nodes()
-        .find(|n| matches!(&n.kind, NodeKind::Button { label: Some(s), .. } if s == label))
-        .unwrap()
-        .id;
+    let id = stage_driver::button(vm, label);
     assert!(vm.click(session, id).unwrap());
     models::drive(vm, session, true);
     id

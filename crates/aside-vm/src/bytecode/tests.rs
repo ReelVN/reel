@@ -164,6 +164,9 @@ fn limits() -> Limits {
 #[test]
 fn native_callable_wire_preserves_registration_and_rejects_script_frame_metadata() {
     let mut p = fixtures::helper_native();
+    let direct = verify(p.clone(), limits()).unwrap();
+    assert_eq!(direct.native_function(NativeId(0)), None);
+
     let mut f = p.functions[1].clone();
     f.kind = FunctionKind::Native(NativeId(0));
     f.signature = p.natives[0].signature;
@@ -177,15 +180,16 @@ fn native_callable_wire_preserves_registration_and_rejects_script_frame_metadata
     f.source_map.truncate(1);
     f.source_map[0].pc = Pc(0);
     let index = p.functions.len();
-    p.functions.push(f);
+    // Multiple callables can refer to the same native registration.
+    p.functions.extend([f.clone(), f]);
     let bytes = encode(&p, limits()).unwrap();
+    let program = VerifiedProgram::decode(&bytes, limits()).unwrap();
+    assert_eq!(program.to_unpacked().unwrap(), p);
     assert_eq!(
-        &VerifiedProgram::decode(&bytes, limits())
-            .unwrap()
-            .to_unpacked()
-            .unwrap(),
-        &p
+        program.native_function(NativeId(0)),
+        Some(FunctionId(index as u32))
     );
+    assert_eq!(program.native_function(NativeId(u32::MAX)), None);
     for mutate in [
         |f: &mut FunctionDef| f.register_count = 1,
         |f: &mut FunctionDef| f.context = Context::NoWait,

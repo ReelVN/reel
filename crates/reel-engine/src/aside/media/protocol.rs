@@ -306,8 +306,6 @@ pub(super) struct Restoring {
     duck_after: Option<u64>,
     restore_ducks: bool,
     adopt_after: Option<u64>,
-    await_scan: usize,
-    await_native: Option<NativeId>,
     charge: Option<HeapReservation>,
 }
 impl Media {
@@ -539,6 +537,7 @@ impl Media {
         vm: &mut Vm,
         stage: &StageBinding,
         owner: RootOwner,
+        await_native: Option<NativeId>,
         work: u32,
     ) -> Result<bool, AdapterError> {
         use std::ops::Bound::{Excluded, Unbounded};
@@ -554,23 +553,11 @@ impl Media {
             let Some((&key, _)) = next else {
                 return Ok(true);
             };
-            if self.logical.await_native.is_none() {
-                let p = vm.program().package();
-                let index = self.logical.await_scan;
-                let native = p
-                    .natives
-                    .get(index)
-                    .ok_or(AdapterError::Input("media await binding missing"))?;
-                self.logical.await_scan += 1;
-                if p.symbols[native.symbol.index()] == "reel::audio::await" {
-                    self.logical.await_native = Some(NativeId(index as u32));
-                }
-                continue;
-            }
+            let native = await_native.ok_or(MISSING_AWAIT)?;
             let pending = self.logical.entries.get_mut(&key).unwrap();
             let value = vm.heap().import_handle(pending.handle)?;
             if !pending.prepared {
-                vm.bind_awaitable(value, self.logical.await_native.unwrap())?;
+                vm.bind_awaitable(value, native)?;
                 pending.prepared = true;
                 continue;
             }

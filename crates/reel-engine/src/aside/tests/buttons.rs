@@ -1,5 +1,5 @@
-use super::*;
-use reel_ui::stage::{NodeId, NodeKind};
+use super::{stage_driver::button, *};
+use reel_ui::stage::NodeKind;
 mod callback_cost;
 
 #[test]
@@ -312,15 +312,6 @@ fn drive(vm: &mut SessionVm, session: &mut Session, project: bool) {
     }
     panic!("button tasks did not suspend");
 }
-pub(super) fn button(vm: &SessionVm, name: &str) -> NodeId {
-    vm.stage()
-        .nodes()
-        .find(|node| {
-            matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == name)
-        })
-        .unwrap_or_else(|| panic!("missing button {name:?}"))
-        .id
-}
 fn text_x(vm: &SessionVm, name: &str) -> f64 {
     vm.stage()
         .nodes()
@@ -584,16 +575,7 @@ fn callbacks_share_captures_reuse_retired_storage_and_outlive_main() {
         started.elapsed(),
         vm.vm.heap().stats()
     );
-    vm.revoke(&mut s).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut s,
-            1,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
     assert_eq!(
         s.owner_lifecycle(s.root_owner()),
         Some(OwnerLifecycle::Retired)
@@ -645,16 +627,7 @@ fn independent_callbacks_await_one_producer_beside_main_dialogue() {
     assert_eq!(text_x(&vm, "count"), 1111.);
     assert!(vm.tasks.is_empty());
     assert_eq!(s.view().interaction.unwrap().id(), interaction);
-    vm.revoke(&mut s).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut s,
-            1,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
 }
 
 #[test]
@@ -701,16 +674,7 @@ fn removing_callback_owner_cancels_task_and_its_motion_before_next_statement() {
     vm.click(&mut s, close).unwrap();
     pump(&mut vm, &mut s);
     assert_eq!(vm.tasks.len(), 1);
-    vm.revoke(&mut s).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut s,
-            1,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut s, 1, SliceBudget::default());
     assert!(vm.tasks.is_empty());
     assert_eq!(s.storage_usage().pending_owner_retirements, 0);
 }

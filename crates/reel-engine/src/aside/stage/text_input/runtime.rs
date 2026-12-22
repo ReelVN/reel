@@ -3,11 +3,11 @@ use super::*;
 use crate::aside::{NativeBudget, NativeDispatch};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
-    NativeContract, NativeParameter,
+    NativeContract,
     source::{Api, Member, named, nullable},
 };
 use aside_vm::{
-    bytecode::{BuiltinType, Const, Effects},
+    bytecode::{BuiltinType, Const},
     executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
 };
 
@@ -34,48 +34,31 @@ aside_host::native_documentation! {
     }
 }
 
-pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
-    let mut contracts: Vec<_> = ["select_bytes", "select_all", "undo", "redo"]
+const EDIT_METHODS: [&str; 4] = ["select_bytes", "select_all", "undo", "redo"];
+
+pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
+    EDIT_METHODS
         .into_iter()
         .map(|name| {
-            let mut parameters = vec![NativeParameter {
-                name: "receiver".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            }];
-            if name == "select_bytes" {
-                parameters.push(NativeParameter {
-                    name: "anchor".into(),
-                    ty: BuiltinType::Int,
-                    default: None,
-                });
-                parameters.push(NativeParameter {
-                    name: "focus".into(),
-                    ty: BuiltinType::Any,
-                    default: Some(Const::Null),
-                });
-            }
-            NativeContract {
-                standard_derived_commit: false,
-                read_only_leaf: None,
-                symbol: format!("reel::text_input::{name}"),
-                abi_version: 1,
-                parameters,
-                rest: None,
-                result: BuiltinType::Any,
-                effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-                required_capabilities: vec!["reel.stage".into()],
-            }
+            let receiver = registry::required("receiver");
+            let parameters = if name == "select_bytes" {
+                vec![
+                    receiver,
+                    registry::typed("anchor", BuiltinType::Int),
+                    registry::nullable("focus"),
+                ]
+            } else {
+                vec![receiver]
+            };
+            registry::stage_command(format!("reel::text_input::{name}"), parameters)
         })
-        .collect();
-    contracts.push(super::filter::contract());
-    contracts
+        .chain(std::iter::once_with(super::filter::contract))
 }
 
 pub(in crate::aside::stage) fn describe(api: &mut Api, members: &mut Vec<Member>) {
     super::filter::describe(api);
     let owner = "reel::types::TextInputNode";
-    for name in ["select_bytes", "select_all", "undo", "redo"] {
+    for name in EDIT_METHODS {
         let symbol = format!("reel::text_input::{name}");
         api.refine(&symbol, named(owner), &[("receiver", named(owner))]);
         if name == "select_bytes" {
@@ -229,7 +212,7 @@ pub(in crate::aside) fn dispatch(
     let expected = vm.heap().handle(current)?;
     let binding = &stage.handles[&id];
     let stale = binding.text_history.as_ref().map_or_else(
-        || binding.text_source != Some(expected),
+        || binding.source.text_input() != Some(expected),
         |history| history.state == HistoryState::Invalidated || history.expected != expected,
     );
     if stale {

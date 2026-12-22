@@ -134,27 +134,8 @@ fn chapter(w: World, context) {{
 }
 
 fn fresh(code: &str, version: u64, encoded: bool) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "weather_checkpoint", version, "main").unwrap();
-    if encoded {
-        story.program = bc::VerifiedProgram::decode(
-            &bc::encode(story.program.package(), Default::default()).unwrap(),
-            Default::default(),
-        )
-        .unwrap();
-        story.resume = story
-            .program
-            .verify_resume(
-                story.resume.table().clone(),
-                source::types(),
-                Default::default(),
-            )
-            .unwrap();
-    }
-    let initializer = story.initializer;
-    let session = Session::new(SessionId(704), Epoch(version)).unwrap();
-    let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-    vm.start(&session, initializer).unwrap();
-    (session, vm)
+    let story = source::compile_story(code, "weather_checkpoint", version, "main").unwrap();
+    scene_driver::start_checkpoint_story(story, encoded, SessionId(704), Epoch(version))
 }
 
 fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
@@ -171,15 +152,7 @@ fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
 }
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) -> RunOutcome {
-    let button = vm
-        .stage()
-        .nodes()
-        .find(|node| {
-            matches!(&node.kind,
-            NodeKind::Button { label: Some(value), .. } if value == label)
-        })
-        .unwrap()
-        .id;
+    let button = stage_driver::button(vm, label);
     assert!(vm.click(session, button).unwrap());
     settle(vm, session)
 }
@@ -231,21 +204,11 @@ fn checkpoint(legacy: bool, encoded: bool) -> Vec<u8> {
 fn restore(bytes: &[u8], encoded: bool) -> (Session, SessionVm) {
     let (mut session, mut vm) = fresh(&fixture(2, false), 2, encoded);
     let mut load = CheckpointLoad::new(CheckpointRecord::decode(bytes).unwrap(), &vm).unwrap();
-    assert!((0..100_000).any(|_| {
-        load.step(
-            &mut vm,
-            &mut session,
-            "en",
-            NativeBudget::RetryMinimum(1),
-            1,
-            SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            },
-            || 0,
-        )
-        .unwrap()
-    }));
+    assert!(scene_driver::drive_checkpoint_load(
+        &mut load,
+        &mut vm,
+        &mut session
+    ));
     assert!(vm.stage().nodes().any(|node| matches!(&node.kind,
         NodeKind::Particles(value) if value.seed == 217 && value.batches.len() == 1)));
     assert!(matches!(

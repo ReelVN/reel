@@ -84,14 +84,7 @@ impl SessionVm {
         };
         let width = dimension(args[0])?;
         let height = dimension(args[1])?;
-        let owner = if args[2].tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            args[2]
-        };
-        if owner.tag() != ValueTag::Null {
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-        }
+        let owner = self.activity_owner(ticket.task, args[2])?;
         results::reserve_queue(
             self.vm.heap(),
             &mut self.captures.pending,

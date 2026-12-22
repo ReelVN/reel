@@ -76,18 +76,6 @@ pub(super) fn is_skin(heap: &Heap, value: Value) -> bool {
         .is_ok_and(|tag| tag.as_int() == Some(TAG))
 }
 
-pub(super) fn binding(
-    heap: &Heap,
-    shape: shape::Shape,
-    fields: Value,
-) -> Result<Option<HeapHandle>, HeapError> {
-    if shape != shape::Shape::Image {
-        return Ok(None);
-    }
-    let value = heap.table_entry(fields, 0)?.1;
-    is_skin(heap, value).then(|| heap.handle(value)).transpose()
-}
-
 fn variant(heap: &mut Heap, value: Value) -> Result<Value, AdapterError> {
     let mut source = value;
     let mut rect = None;
@@ -106,7 +94,7 @@ fn variant(heap: &mut Heap, value: Value) -> Result<Value, AdapterError> {
             }
         }
     }
-    validate_image_property(heap, 0, source)?;
+    image::validate_asset(heap, source)?;
     match rect {
         Some(rect) => {
             read_source_rect(heap, rect)?;

@@ -2,6 +2,7 @@ use super::{
     models::{drive, prepared},
     *,
 };
+use crate::aside::scopes::ScopeExit;
 use reel_ui::stage::NodeKind;
 
 #[test]
@@ -91,12 +92,7 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("temporary page".into()))
         );
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
+        reveal_and_advance(&mut session);
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
         assert!(vm.tasks.is_empty());
@@ -108,6 +104,30 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
                 .any(|n| n.kind == NodeKind::Text("page retired".into()))
         );
     }
+}
+
+#[track_caller]
+fn measure_scope_return(vm: &mut SessionVm, session: &mut Session) -> (u64, u64) {
+    let budget = SessionBudget::Exact(SliceBudget::default());
+    for _ in 0..1000 {
+        match vm.step(session, budget, || 0).unwrap() {
+            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                let package = vm.vm.program().package();
+                let symbol = package.natives[ticket.native.index()].symbol;
+                let closing = package.symbols[symbol.index()] == "reel::scope"
+                    && ticket.input == NativeInput::CallbackReturned;
+                let before = vm.vm.heap().stats().chunk_allocations;
+                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
+                    .unwrap();
+                if closing {
+                    return (before, vm.vm.heap().stats().chunk_allocations);
+                }
+            }
+            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
+            other => panic!("scope did not return: {other:?}"),
+        }
+    }
+    panic!("no scope return in 1000 steps");
 }
 
 #[test]
@@ -124,46 +144,12 @@ fn scope_nodes_retirement_reuses_parent_edges_without_vm_chunk_allocation() {
     }"#;
     let (mut session, mut vm) = prepared(code, true);
     drive(&mut vm, &mut session, false);
-    let interaction = session.view().interaction.unwrap().id();
-    for _ in 0..2 {
-        session
-            .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-            .unwrap();
-    }
-    let mut measured = false;
-    for _ in 0..1000 {
-        match vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                let package = vm.vm.program().package();
-                let closing = package.symbols
-                    [package.natives[ticket.native.index()].symbol.index()]
-                    == "reel::scope"
-                    && ticket.input == NativeInput::CallbackReturned;
-                let before = vm.vm.heap().stats().chunk_allocations;
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                    .unwrap();
-                if closing {
-                    assert_eq!(
-                        vm.vm.heap().stats().chunk_allocations,
-                        before,
-                        "retirement allocated replacement child arrays"
-                    );
-                    measured = true;
-                    break;
-                }
-            }
-            SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-            other => panic!("scope did not return: {other:?}"),
-        }
-    }
-    assert!(measured);
+    reveal_and_advance(&mut session);
+    let (before, after) = measure_scope_return(&mut vm, &mut session);
+    assert_eq!(
+        after, before,
+        "retirement allocated replacement child arrays"
+    );
     drive(&mut vm, &mut session, true);
     let stage = vm.stage();
     let children = &stage.node(stage.root().unwrap()).unwrap().children;
@@ -433,6 +419,37 @@ mod finish;
 mod offsets;
 mod overrides;
 
+#[track_caller]
+fn step_to_scope_exit(vm: &mut SessionVm, session: &mut Session, requested: fn(ScopeExit) -> bool) {
+    let pending = |vm: &SessionVm| {
+        vm.scopes
+            .live
+            .iter()
+            .filter_map(|scope| scope.exit)
+            .any(requested)
+    };
+    for _ in 0..10_000 {
+        if pending(vm) {
+            return;
+        }
+        match stage_driver::step_one_instruction(vm, session) {
+            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
+                    .unwrap();
+            }
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Fault(id)) => {
+                panic!("before scope exit: {:?}", vm.vm.delivery_fault(id))
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        pending(vm),
+        "requested scope exit not reached in 10000 steps"
+    );
+}
+
 #[test]
 fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
     let code = r#"
@@ -468,51 +485,9 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
         for slice_exit_request in [false, true] {
             let (mut session, mut vm) = prepared(code, encoded);
             if slice_exit_request {
-                for _ in 0..10000 {
-                    if vm
-                        .scopes
-                        .live
-                        .iter()
-                        .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Cancel)))
-                    {
-                        break;
-                    }
-                    match vm
-                        .step(
-                            &mut session,
-                            SessionBudget::Exact(SliceBudget {
-                                instructions: 1,
-                                ..Default::default()
-                            }),
-                            || 0,
-                        )
-                        .unwrap()
-                    {
-                        SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                                .unwrap();
-                        }
-                        SessionStep::Vm(RunOutcome::Returned(_)) => {
-                            vm.discard_delivery(&mut session).unwrap()
-                        }
-                        SessionStep::Vm(RunOutcome::Fault(id)) => {
-                            panic!("before scope cleanup: {:?}", vm.vm.delivery_fault(id))
-                        }
-                        _ => {}
-                    }
-                }
-                assert!(
-                    vm.scopes
-                        .live
-                        .iter()
-                        .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Cancel)))
-                );
-                assert!(
-                    vm.scopes
-                        .live
-                        .iter()
-                        .any(|s| matches!(s.exit, Some(crate::aside::scopes::ScopeExit::Cancel)))
-                );
+                step_to_scope_exit(&mut vm, &mut session, |exit| {
+                    matches!(exit, ScopeExit::Cancel)
+                });
             }
             drive(&mut vm, &mut session, true);
             assert!(vm.scopes.live.is_empty());
@@ -547,12 +522,7 @@ fn scope_cancel_from_retained_callback_is_idempotent() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
+        reveal_and_advance(&mut session);
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
         assert!(vm.tasks.is_empty());
@@ -597,10 +567,7 @@ fn scope_cancel_rejects_non_scope_native_arguments() {
             else {
                 panic!("native entry")
             };
-            assert!(
-                vm.dispatch_scope_exit(ticket, crate::aside::scopes::ScopeExit::Cancel)
-                    .is_err()
-            );
+            assert!(vm.dispatch_scope_exit(ticket, ScopeExit::Cancel).is_err());
             vm.vm
                 .respond(ticket, HostResponse::Ready(Value::NULL))
                 .unwrap();
@@ -645,12 +612,7 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
                 .unwrap(),
             0
         );
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
+        reveal_and_advance(&mut session);
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
         assert_eq!(vm.stage().nodes().count(), 1);

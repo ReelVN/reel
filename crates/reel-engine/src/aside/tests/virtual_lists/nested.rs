@@ -269,9 +269,7 @@ fn unpositionable_scroll_axis_reports_a_native_source_fault() {
     vm.interactions(&mut session, &[NodeEvent::VirtualList(e)])
         .unwrap();
     drive(&mut vm, &mut session);
-    let near = vm.stage().nodes().find(|node|
-        matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "near")
-    ).unwrap().id;
+    let near = stage_driver::button(&vm, "near");
     vm.click(&mut session, near).unwrap();
     let mut rejected = false;
     for _ in 0..10_000 {

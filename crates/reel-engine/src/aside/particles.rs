@@ -1,5 +1,5 @@
 //! Sprite emission producers reuse the common stage clock and result protocol.
-use super::{AdapterError, HostTicket, SessionVm, results, stage, text};
+use super::{AdapterError, HostTicket, SessionVm, activity::Command, results, stage, text};
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -519,13 +519,7 @@ impl SessionVm {
             }
             Some(duration)
         };
-        let owner = if args[21].tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            args[21]
-        };
-        let owner_value = owner;
-        super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+        let owner = self.activity_owner(ticket.task, args[21])?;
         let node = self.stage.scene.node(id).unwrap();
         let NodeKind::Particles(batch) = &node.kind else {
             return Err(AdapterError::Input("emit requires a particles node"));
@@ -639,9 +633,7 @@ impl SessionVm {
         } else {
             None
         };
-        let result = self
-            .results
-            .create_particle(&mut self.vm, owner_value, target)?;
+        let result = self.results.create_particle(&mut self.vm, owner, target)?;
         let root = self
             .vm
             .heap_mut()
@@ -716,19 +708,19 @@ impl SessionVm {
     pub(super) fn control_particles(
         &mut self,
         ticket: HostTicket,
-        symbol: &str,
+        result: Value,
+        command: Command,
     ) -> Result<(), AdapterError> {
-        let result = self.vm.host_arguments(ticket)?[0];
         if let Some(index) = self.particles.live.iter().position(|live| {
             self.vm
                 .heap()
                 .root_value(live.root)
                 .is_ok_and(|v| v.same_bits(result))
         }) {
-            match symbol {
-                "reel::activity::pause" | "reel::activity::resume" => {
+            match command {
+                Command::Pause | Command::Resume => {
                     let live = &self.particles.live[index];
-                    let paused = symbol == "reel::activity::pause";
+                    let paused = command == Command::Pause;
                     let mut projection = live.projection();
                     projection.frame = projection.frame_at(self.particles.time);
                     projection.started = self.particles.time;
@@ -747,8 +739,8 @@ impl SessionVm {
                     live.paused = paused;
                     self.stage.scene.set_particle_batches(target, batches)?;
                 }
-                "reel::activity::stop" => self.end_emission(index, "Stopped")?,
-                "reel::activity::finish" => {
+                Command::Stop => self.end_emission(index, "Stopped")?,
+                Command::Finish => {
                     if self.particles.live[index].frame.duration.is_none() {
                         return Err(AdapterError::Input(
                             "continuous emission has no final value; use stop",
@@ -756,7 +748,7 @@ impl SessionVm {
                     }
                     self.end_emission(index, "Completed")?;
                 }
-                _ => unreachable!(),
+                Command::Await => unreachable!("particles await through the completion adapter"),
             }
         }
         if self.particles.live.is_empty() {

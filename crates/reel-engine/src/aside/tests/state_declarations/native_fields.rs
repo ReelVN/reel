@@ -1,4 +1,5 @@
 use super::*;
+use crate::aside::tests::scene_driver::{capture_scene, field, restore_scene};
 use aside_vm::typed_data::DataType;
 
 const SOURCE: &str = r#"
@@ -31,15 +32,6 @@ fn opening(){
     persistent.write("typed-native",value);
 }
 "#;
-fn field(vm: &SessionVm, value: Value, name: &str) -> Value {
-    let heap = vm.vm.heap();
-    (0..heap.instance_field_count(value).unwrap())
-        .find_map(|i| {
-            let field = heap.instance_field(value, i).unwrap();
-            (field.name == name).then(|| heap.cell_read(field.cell).unwrap())
-        })
-        .unwrap()
-}
 fn contains_native(ty: &DataType, name: &str) -> bool {
     match ty {
         DataType::LogicalRef(canonical) => canonical == name,
@@ -105,20 +97,7 @@ fn trusted_native_fields_keep_current_types_state_values_and_subtype_aliases_sou
                     .ty
             );
         }
-        let owner = old.root_owner;
-        let references =
-            stage::resources::SceneCapture::new(&old.stage, &old.activities, old.read_limit);
-        let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
-        while !capture
-            .step(old.vm.heap(), &registry, &references, 1, 1)
-            .unwrap()
-            .0
-        {}
-        let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
-        let mut bytes = Vec::new();
-        document.write_to(&mut bytes).unwrap();
-        let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-        drop(charge);
+        let document = capture_scene(&mut old, value, &registry, Value::NULL);
         registry.release(old.vm.heap_mut()).unwrap();
 
         let changed = SOURCE.replace(
@@ -127,21 +106,7 @@ fn trusted_native_fields_keep_current_types_state_values_and_subtype_aliases_sou
         );
         let (_, mut current, _, _) = persistent::pending_write_version(&changed, encoded, 2);
         let registry = automatic(&mut current);
-        let owner = current.root_owner;
-        let references = stage::resources::SceneRestore::new(
-            &mut current.stage,
-            &mut current.activities,
-            owner,
-            current.read_limit,
-        );
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(current.vm.heap_mut(), &registry, &references, 1, 1)
-            .unwrap()
-        {}
-        let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(root).unwrap();
-        restore.release(current.vm.heap_mut()).unwrap();
+        let (root, loaded) = restore_scene(&mut current, document, &registry);
         let image = field(&current, loaded, "image");
         assert!(image.same_bits(field(&current, loaded, "base")));
         let class = registry
@@ -254,10 +219,8 @@ fn named_bytecode_records_and_script_classes_do_not_establish_native_trust() {
     let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
     vm.start(&session, initializer).unwrap();
     models::drive(&mut vm, &mut session, false);
-    let owner = vm.root_owner;
     let roots = vm.vm.heap().stats().roots;
-    let table = vm.resume_table().clone();
-    let mut cursor = RegistryInitCursor::new(&mut vm.vm, &table, owner).unwrap();
+    let mut cursor = registry_cursor(&mut vm);
     let error = loop {
         match cursor.step(&mut vm.vm, 1) {
             Err(error) => break error,

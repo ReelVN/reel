@@ -1,4 +1,16 @@
 use super::*;
+use reel_ui::stage::{NodeId, NodeKind};
+
+#[track_caller]
+pub(super) fn button(vm: &SessionVm, name: &str) -> NodeId {
+    vm.stage()
+        .nodes()
+        .find(|node| {
+            matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == name)
+        })
+        .unwrap_or_else(|| panic!("missing button {name:?}"))
+        .id
+}
 
 pub(super) enum StageGc {
     AfterDispatch,
@@ -57,4 +69,31 @@ pub(super) fn drive_stage(
         }
     }
     panic!("stage did not settle within {step_limit} steps");
+}
+
+pub(super) fn one_instruction() -> SliceBudget {
+    SliceBudget {
+        instructions: 1,
+        ..Default::default()
+    }
+}
+
+#[track_caller]
+pub(super) fn step_one_instruction(vm: &mut SessionVm, session: &mut Session) -> SessionStep {
+    vm.step(session, SessionBudget::Exact(one_instruction()), || 0)
+        .unwrap()
+}
+
+#[track_caller]
+pub(super) fn revoke_and_drain(
+    vm: &mut SessionVm,
+    session: &mut Session,
+    root_work: u32,
+    slice: SliceBudget,
+) {
+    vm.revoke(session).unwrap();
+    while vm.cleanup_pending() {
+        vm.cleanup_step(session, root_work, SessionBudget::Exact(slice), || 0)
+            .unwrap();
+    }
 }

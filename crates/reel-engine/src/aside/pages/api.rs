@@ -1,7 +1,7 @@
 //! Source declarations for the native page and tab compositions.
 use super::*;
-use aside_vm::bytecode::{BuiltinType, Const};
-use registry::{NativeContract, NativeParameter};
+use aside_vm::bytecode::Const;
+use registry::{NativeContract, required};
 
 pub(super) fn tab_factory_type() -> aside_compiler::semantic::TypeHint {
     use aside_compiler::semantic::TypeHint;
@@ -107,65 +107,26 @@ pub(in crate::aside) fn is_stack_operation(symbol: &str) -> bool {
         .is_some_and(|name| STACK_OPERATIONS.contains(&name))
 }
 
-pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
-    let mut contracts: Vec<_> = STACK_OPERATIONS
-        .into_iter()
-        .map(|name| NativeContract {
-            symbol: format!("reel::page_stack::{name}"),
-            abi_version: 1,
-            parameters: if matches!(name, "produce" | "commit_selection") {
-                vec![NativeParameter {
-                    name: "request".into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                }]
-            } else {
-                vec![
-                    NativeParameter {
-                        name: "stack".into(),
-                        ty: BuiltinType::Any,
-                        default: None,
-                    },
-                    NativeParameter {
-                        name: "key".into(),
-                        ty: BuiltinType::Any,
-                        default: None,
-                    },
-                ]
+pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
+    let stack = STACK_OPERATIONS.into_iter().map(|name| {
+        let parameters = if matches!(name, "produce" | "commit_selection") {
+            vec![required("request")]
+        } else {
+            vec![required("stack"), required("key")]
+        };
+        NativeContract {
+            effects: match name {
+                "get" => Effects(Effects::ALLOCATE | Effects::HOST),
+                "commit_selection" => registry::WAIT_COMMAND,
+                _ => registry::COMMAND,
             },
-            result: BuiltinType::Any,
-            effects: Effects(
-                Effects::ALLOCATE
-                    | Effects::HOST
-                    | match name {
-                        "get" => 0,
-                        "commit_selection" => Effects::WRITE | Effects::WAIT,
-                        _ => Effects::WRITE,
-                    },
-            ),
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            required_capabilities: vec!["reel.stage".into()],
-        })
-        .collect();
-    contracts.push(NativeContract {
-        symbol: "reel::tab_bar::observe_label".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "output".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        required_capabilities: vec!["reel.stage".into()],
+            ..registry::stage_command(format!("reel::page_stack::{name}"), parameters)
+        }
     });
-    contracts
+    let label = registry::stage_command("reel::tab_bar::observe_label", vec![required("output")]);
+    stack.chain(std::iter::once(label))
 }
+
 pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Member, NamedType, named, nullable};

@@ -4,9 +4,8 @@ mod tests;
 use super::CheckpointError;
 use crate::aside::{
     AdapterError, NativeBudget, NativeDispatch, PendingInteraction, PendingInteractionKind,
-    RetainedKey, RetainedKeys, SessionVm,
-    choice::ChoiceReader,
-    narrative::{Narrative, ReadingProjection},
+    RetainedKey, RetainedKeys, SessionVm, choice::ChoiceReader, dispatch::ReadingWait,
+    narrative::ReadingProjection,
 };
 use crate::{
     CompletionOutcome, Interaction, InteractionId, Session,
@@ -26,17 +25,6 @@ pub(in crate::aside) struct ReadingResume {
     binding_required: bool,
     ticket: Option<HostTicket>,
     choice: Option<ChoiceKeys>,
-}
-
-pub(super) fn is_reading_wait(symbol: &str) -> bool {
-    matches!(
-        symbol,
-        "reel::narrator"
-            | "reel::character::speak"
-            | "reel::say"
-            | "reel::choose"
-            | "reel::speech::wait"
-    )
 }
 
 impl SessionVm {
@@ -96,14 +84,7 @@ impl SessionVm {
                 if let Some(install) = &mut resume.install {
                     if install.step(1)? {
                         let page = resume.install.take().unwrap().finish(session)?;
-                        if self.narrative.is_none() {
-                            self.narrative = Some(Narrative::new(
-                                &mut self.vm,
-                                self.root_owner,
-                                &self.stage.types,
-                            )?);
-                        }
-                        self.narrative.as_mut().unwrap().page = page;
+                        self.ensure_narrative()?.page = page;
                     }
                 } else {
                     resume.installed = resume.projection.step(
@@ -127,10 +108,10 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         ticket: HostTicket,
-        symbol: &str,
+        binding: ReadingWait,
         budget: NativeBudget,
     ) -> Result<Option<NativeDispatch>, AdapterError> {
-        if !self.reading_resume_pending() || !is_reading_wait(symbol) {
+        if !self.reading_resume_pending() {
             return Ok(None);
         }
         let Some((task, boundary)) = self.flow_boundary() else {
@@ -139,7 +120,7 @@ impl SessionVm {
         if ticket.task != task {
             return Ok(None);
         }
-        self.check_story_wait(session, ticket)?;
+        self.check_story_wait_context(ticket)?;
         let mut work = 0;
         if self.reading_resume.as_ref().unwrap().ticket.is_none() {
             let cost = self
@@ -196,7 +177,7 @@ impl SessionVm {
                 continue;
             }
             let mut resume = self.reading_resume.take().unwrap();
-            let result = self.bind_reading_point(session, ticket, symbol, &mut resume);
+            let result = self.bind_reading_point(session, ticket, binding, &mut resume);
             work += 1;
             match result {
                 Ok(Some(interaction)) => {
@@ -218,7 +199,7 @@ impl SessionVm {
         &mut self,
         session: &Session,
         ticket: HostTicket,
-        symbol: &str,
+        binding: ReadingWait,
         resume: &mut ReadingResume,
     ) -> Result<Option<InteractionId>, AdapterError> {
         let interaction = session
@@ -244,7 +225,7 @@ impl SessionVm {
                 .is_some_and(|completion| {
                     matches!(completion.outcome(), CompletionOutcome::Selected(_))
                 });
-        if choice != (symbol == "reel::choose") {
+        if choice != (binding == ReadingWait::Choice) {
             return Err(AdapterError::Input(
                 "current point operation differs from the saved reading interaction",
             ));
@@ -265,7 +246,7 @@ impl SessionVm {
         } else {
             None
         };
-        let return_value = if symbol == "reel::speech::wait" {
+        let return_value = if binding == ReadingWait::Speech {
             let receiver = self.vm.host_arguments(ticket)?[0];
             if crate::aside::dialogue::speech_resource_header(self.vm.heap(), receiver).is_none()
                 || self

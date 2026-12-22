@@ -629,12 +629,7 @@ impl SessionVm {
                 .ok_or(AdapterError::Input("mask_invert requires bool"))?;
             let mask_x = stage::mask_offset(args[7])?;
             let mask_y = stage::mask_offset(args[8])?;
-            let owner = if args[9].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
-            } else {
-                args[9]
-            };
-            scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+            let owner = self.activity_owner(ticket.task, args[9])?;
             if self.vm.callable_has_parameters(change)? {
                 return Err(AdapterError::Input(
                     "transition change requires a zero-argument callback",

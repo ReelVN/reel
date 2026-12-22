@@ -149,7 +149,9 @@ impl VerifiedProgram {
     pub fn writes_linked_globals(&self) -> bool {
         self.0.writes_linked_globals
     }
-    pub(crate) fn native_function(&self, native: NativeId) -> Option<FunctionId> {
+    /// Return the first function in this program's function table bound to `native`.
+    /// A registration used only for direct calls or an unknown ID returns `None`.
+    pub fn native_function(&self, native: NativeId) -> Option<FunctionId> {
         self.0
             .native_functions
             .get(native.index())

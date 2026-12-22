@@ -19,15 +19,7 @@ fn value_of_and_collection_predicates_refresh_in_derived_views() {
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("2:false".into()))
         );
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| {
-                matches!(&node.kind,
-            NodeKind::Button { label: Some(label), .. } if label == "change")
-            })
-            .unwrap()
-            .id;
+        let button = stage_driver::button(&vm, "change");
         assert!(vm.click(&mut session, button).unwrap());
         models::drive(&mut vm, &mut session, false);
         assert!(
@@ -66,9 +58,7 @@ fn derived_method_and_inherited_fields_refresh_after_nested_dependencies_change(
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("8".into()))
         );
-        let button = vm.stage().nodes().find(|node|
-            matches!(&node.kind, NodeKind::Button {label:Some(label),..} if label=="change")
-        ).unwrap().id;
+        let button = stage_driver::button(&vm, "change");
         vm.click(&mut session, button).unwrap();
         models::drive(&mut vm, &mut session, false);
         assert!(
@@ -106,12 +96,7 @@ fn nested_derived_guard_and_index_share_the_same_model_update() {
             ("two", "second"),
             ("zero", "hidden"),
         ] {
-            let id = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s==action))
-                .unwrap()
-                .id;
+            let id = stage_driver::button(&vm, action);
             vm.click(&mut session, id).unwrap();
             models::drive(&mut vm, &mut session, false);
             assert!(
@@ -146,12 +131,7 @@ fn nested_derived_strip_uses_current_guard_after_hidden_preview_reopens() {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
         for action in ["first", "back", "last"] {
-            let id = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s==action))
-                .unwrap()
-                .id;
+            let id = stage_driver::button(&vm, action);
             vm.click(&mut session, id).unwrap();
             models::drive(&mut vm, &mut session, false);
         }
@@ -186,12 +166,7 @@ fn nested_derived_new_branch_refreshes_clean_ancestors_and_bound_fields() {
         for encoded in [false, true] {
             let (mut session, mut vm) = models::prepared(&code, encoded);
             models::drive(&mut vm, &mut session, false);
-            let id = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s=="open"))
-                .unwrap()
-                .id;
+            let id = stage_driver::button(&vm, "open");
             vm.click(&mut session, id).unwrap();
             models::drive(&mut vm, &mut session, false);
             assert!(
@@ -199,12 +174,7 @@ fn nested_derived_new_branch_refreshes_clean_ancestors_and_bound_fields() {
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text("hidden".into()))
             );
-            let id = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s=="show"))
-                .unwrap()
-                .id;
+            let id = stage_driver::button(&vm, "show");
             vm.click(&mut session, id).unwrap();
             models::drive(&mut vm, &mut session, false);
             assert!(
@@ -214,6 +184,24 @@ fn nested_derived_new_branch_refreshes_clean_ancestors_and_bound_fields() {
             );
         }
     }
+}
+
+#[track_caller]
+fn next_reactive_fault(vm: &mut SessionVm, session: &mut Session) -> Option<FaultInfo> {
+    for _ in 0..99_999 {
+        match stage_driver::step_one_instruction(vm, session) {
+            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
+                vm.dispatch(session, ticket, "en", NativeBudget::Exact(1))
+                    .unwrap();
+            }
+            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
+            SessionStep::Vm(RunOutcome::Fault(id)) => {
+                return Some(vm.vm.delivery_fault(id).unwrap().unwrap());
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[test]
@@ -229,47 +217,17 @@ fn nested_derived_fault_keeps_the_producer_source_and_releases_capture() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
-        let id = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s=="fail"))
-            .unwrap()
-            .id;
+        let id = stage_driver::button(&vm, "fail");
         vm.click(&mut session, id).unwrap();
-        for attempt in 0..100_000 {
-            assert!(attempt < 99_999, "upstream fault did not finish");
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                        .unwrap();
-                }
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap()
-                }
-                SessionStep::Vm(RunOutcome::Fault(id)) => {
-                    let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
-                    assert_eq!(fault.kind, FaultKind::Thrown);
-                    let span = fault.location.source.unwrap();
-                    assert_eq!(
-                        &code[span.start as usize..span.end as usize],
-                        "throw \"upstream failed\";"
-                    );
-                    assert!(!vm.vm.heap().reactive_evaluating());
-                    break;
-                }
-                _ => {}
-            }
-        }
+        let fault =
+            next_reactive_fault(&mut vm, &mut session).expect("upstream fault did not finish");
+        assert_eq!(fault.kind, FaultKind::Thrown);
+        let span = fault.location.source.unwrap();
+        assert_eq!(
+            &code[span.start as usize..span.end as usize],
+            "throw \"upstream failed\";"
+        );
+        assert!(!vm.vm.heap().reactive_evaluating());
     }
 }
 
@@ -287,44 +245,13 @@ fn nested_derived_cycle_reports_the_author_read() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, false);
-        let id = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(s),..}if s=="cycle"))
-            .unwrap()
-            .id;
+        let id = stage_driver::button(&vm, "cycle");
         vm.click(&mut session, id).unwrap();
-        for attempt in 0..100_000 {
-            assert!(attempt < 99_999, "cycle was not diagnosed");
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                        .unwrap();
-                }
-                SessionStep::Vm(RunOutcome::Returned(_)) => {
-                    vm.discard_delivery(&mut session).unwrap()
-                }
-                SessionStep::Vm(RunOutcome::Fault(id)) => {
-                    let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
-                    assert_eq!(fault.kind, FaultKind::InvalidState);
-                    let span = fault.location.source.unwrap();
-                    assert_eq!(&code[span.start as usize..span.end as usize], "first.value");
-                    assert!(!vm.vm.heap().reactive_evaluating());
-                    break;
-                }
-                _ => {}
-            }
-        }
+        let fault = next_reactive_fault(&mut vm, &mut session).expect("cycle was not diagnosed");
+        assert_eq!(fault.kind, FaultKind::InvalidState);
+        let span = fault.location.source.unwrap();
+        assert_eq!(&code[span.start as usize..span.end as usize], "first.value");
+        assert!(!vm.vm.heap().reactive_evaluating());
     }
 }
 
@@ -627,7 +554,7 @@ fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("first".into()))
         );
-        let button = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Clear")).unwrap().id;
+        let button = stage_driver::button(&vm, "Clear");
         vm.click(&mut session, button).unwrap();
         models::drive(&mut vm, &mut session, true);
         assert!(
@@ -710,7 +637,7 @@ fn conditional_dependencies_and_rebinding_drop_old_sources() {
             ("unrelated", 8., 9.),
             ("related", 109., 10.),
         ] {
-            let button = vm.stage().nodes().find(|n| matches!(&n.kind, NodeKind::Button { label: Some(text), .. } if text == label)).unwrap().id;
+            let button = stage_driver::button(&vm, label);
             vm.click(&mut session, button).unwrap();
             models::drive(&mut vm, &mut session, true);
             for (caption, value) in [("result", expected), ("follower", following)] {
@@ -733,16 +660,8 @@ fn cancellation_during_initial_computation_releases_capture_and_frames() {
     let code = "fn opening() { let result = derive(|| { let mut n = 0; while n < 10000 { n += 1; } n }); let _ = text(value: result); }";
     let (mut session, mut vm) = models::prepared(code, false);
     loop {
-        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
+            stage_driver::step_one_instruction(&mut vm, &mut session)
         {
             vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                 .unwrap();
@@ -752,16 +671,7 @@ fn cancellation_during_initial_computation_releases_capture_and_frames() {
         }
     }
     collect(&mut vm);
-    vm.revoke(&mut session).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            32,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
 

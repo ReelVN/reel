@@ -1,4 +1,5 @@
 //! Image, text and button fields share constructor and source-type declarations.
+use super::image;
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     Properties, PropertySchema,
@@ -57,47 +58,43 @@ fn rgb() -> TypeHint {
 }
 
 #[derive(Properties)]
-#[expect(
-    dead_code,
-    reason = "The enum variants declare the generated ordered property schema."
-)]
 pub(in crate::aside) enum ImageField {
     /// An asset path, encoded image bytes, or an interaction source from image_skin.
-    #[aside(name="source",ty=Any,doc_type=image_source())]
+    #[aside(name="source",ty=Any,doc_type=image_source(),validate=image::validate_asset)]
     Source,
     /// Size the source using contain, cover or stretch.
-    #[aside(name="fit",ty=String,default="contain")]
+    #[aside(name="fit",ty=String,default="contain",validate=image::validate_fit)]
     Fit,
     /// Nine-slice borders in source pixels; null uses ordinary image fitting.
-    #[aside(name="slice",ty=Any,doc_type=slice(),default=null)]
+    #[aside(name="slice",ty=Any,doc_type=slice(),default=null,validate=image::validate_slice)]
     Slice,
     /// Logical border width per source pixel when slicing is enabled.
-    #[aside(name="slice_scale",ty=Any,doc_type=number(),default=1)]
+    #[aside(name="slice_scale",ty=Any,doc_type=number(),default=1,validate=super::validate_nonnegative)]
     SliceScale,
     /// Repeat the source along none, x, y or both axes.
-    #[aside(name="repeat",ty=String,default="none")]
+    #[aside(name="repeat",ty=String,default="none",validate=image::validate_repeat)]
     Repeat,
     /// Scale of a repeated source tile.
-    #[aside(name="tile_scale",ty=Any,doc_type=number(),default=1)]
+    #[aside(name="tile_scale",ty=Any,doc_type=number(),default=1,validate=super::validate_positive)]
     TileScale,
     /// Four corner colors for bilinear multiplication; null keeps uniform color.
-    #[aside(name="corner_colors",ty=Any,doc_type=colors(),default=null)]
+    #[aside(name="corner_colors",ty=Any,doc_type=colors(),default=null,validate=image::validate_corner_colors)]
     CornerColors,
     /// Draw the center of the nine-slice image.
     #[aside(name="slice_center",ty=Bool,default=true)]
     SliceCenter,
     /// Nonnegative Rec.709 sRGB saturation after tint multiplication; 1 preserves color.
     /// The drawing value must be finite and representable as float32.
-    #[aside(name="saturation",ty=Any,doc_type=number(),default=1)]
+    #[aside(name="saturation",ty=Any,doc_type=number(),default=1,validate=image::validate_saturation)]
     Saturation,
     /// Nonnegative sRGB multiplier, as a number or [red, green, blue]; defaults to 1.
     /// Applied after saturation. Components must be finite float32 drawing values.
-    #[aside(name="brightness",ty=Any,doc_type=rgb(),default=1)]
+    #[aside(name="brightness",ty=Any,doc_type=rgb(),default=1,validate=image::validate_brightness)]
     Brightness,
     /// sRGB offset, as a number or [red, green, blue]; defaults to 0.
     /// Applied after brightness and clamped to 0..1. Alpha stays unchanged.
     /// Components must be finite float32 drawing values.
-    #[aside(name="color_offset",ty=Any,doc_type=rgb(),default=0)]
+    #[aside(name="color_offset",ty=Any,doc_type=rgb(),default=0,validate=image::validate_color_offset)]
     ColorOffset,
     /// Source-pixel window (x, y, width, height); null selects the whole source.
     /// Components and endpoints must be finite float32 drawing values, with positive dimensions.
@@ -111,14 +108,14 @@ pub(in crate::aside) enum ImageField {
     /// let picture = image("images/sheet.png", source_rect: frames[0], width: 64, height: 64);
     /// picture.source_rect = frames[1];
     /// ```
-    #[aside(name="source_rect",ty=Any,doc_type=source_rect(),default=null)]
+    #[aside(name="source_rect",ty=Any,doc_type=source_rect(),default=null,validate=image::validate_source_rect)]
     SourceRect,
     /// Alpha storage: native preserves resource alpha; top_bottom uses upper-half color
     /// and the lower half's encoded red channel as coverage, before transfer decoding.
     /// The visible height is half the encoded height; source_rect, slice and repeat
     /// use visible color pixels. Image and video support bindings.
     /// Whole images, prepared textures and decoded video frames support top_bottom.
-    #[aside(name="alpha_layout",ty=String,default="native")]
+    #[aside(name="alpha_layout",ty=String,default="native",validate=image::validate_alpha_layout)]
     AlphaLayout,
     /// Image filtering: linear blends adjacent texels; nearest preserves pixel edges.
     /// Scaling, source_rect, tiled images and packed alpha use the same source window.
@@ -129,7 +126,7 @@ pub(in crate::aside) enum ImageField {
     /// let icon = image("images/icon.png", sampling: "nearest", width: 128, height: 128);
     /// icon.sampling = "linear";
     /// ```
-    #[aside(name="sampling",ty=String,default="linear")]
+    #[aside(name="sampling",ty=String,default="linear",validate=image::validate_sampling)]
     Sampling,
     /// Local content points ordered top-left, top-right, bottom-right, bottom-left.
     /// Warp the fitted source along the top-left to bottom-right diagonal.
@@ -139,7 +136,7 @@ pub(in crate::aside) enum ImageField {
     /// image("images/card.png", width: 80, height: 100, fit: "stretch",
     ///       corners: ((12, 0), (76, 8), (80, 96), (2, 100)));
     /// ```
-    #[aside(name="corners",ty=Any,doc_type=corners(),default=null)]
+    #[aside(name="corners",ty=Any,doc_type=corners(),default=null,validate=image::validate_corners)]
     Corners,
     /// Optional deformation grid (columns, rows, offsets). Each dimension is 1..32 cells.
     /// Supply (columns + 1) * (rows + 1) pairs (dx, dy) in row-major order from the
@@ -176,7 +173,7 @@ pub(in crate::aside) enum ImageField {
     ///     motion(pose, {sway: 0.5, lift: 0.3}).run(owner: hair);
     /// }
     /// ```
-    #[aside(name="warp",ty=Any,doc_type=warp(),default=null)]
+    #[aside(name="warp",ty=Any,doc_type=warp(),default=null,validate=super::warp::validate_grid)]
     Warp,
     /// Signed strength of the image deformation, from -1 to 1. Zero preserves
     /// the fitted geometry, 1 applies the grid, and -1 reverses its displacements.
@@ -202,10 +199,6 @@ impl ImageField {
 }
 
 #[derive(Properties)]
-#[expect(
-    dead_code,
-    reason = "The enum variants declare the generated ordered property schema."
-)]
 pub(in crate::aside) enum TextField {
     /// The plain or rich text displayed by this node.
     #[aside(name="value",ty=Any,doc_type=text_source(),validate=super::property_values::validate_text_source)]

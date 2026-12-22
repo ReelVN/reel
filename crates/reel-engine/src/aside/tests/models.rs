@@ -190,9 +190,7 @@ fn sequence_search_tracks_content_and_source_replacement_in_derived_properties()
             (Some("old source"), -1., 0.),
         ] {
             if let Some(label) = action {
-                let button = vm.stage().nodes().find(|node| {
-                    matches!(&node.kind, NodeKind::Button {label: Some(value), ..} if value == label)
-                }).unwrap().id;
+                let button = stage_driver::button(&vm, label);
                 assert!(vm.click(&mut session, button).unwrap());
                 drive(&mut vm, &mut session, true);
                 collect(&mut vm);
@@ -239,12 +237,7 @@ fn table_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_sour
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
-        let button = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "remove"))
-            .unwrap()
-            .id;
+        let button = stage_driver::button(&vm, "remove");
         assert!(vm.click(&mut session, button).unwrap());
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
@@ -259,12 +252,7 @@ fn table_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_sour
             .find(|node| node.kind == NodeKind::Text("bound".into()))
             .unwrap();
         assert_eq!(bound.props.x, 6.);
-        let later = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "later"))
-            .unwrap()
-            .id;
+        let later = stage_driver::button(&vm, "later");
         assert!(vm.click(&mut session, later).unwrap());
         drive(&mut vm, &mut session, true);
         assert!(
@@ -554,16 +542,7 @@ fn cancelling_a_large_model_copy_releases_its_work_graph() {
         .unwrap();
     collect(&mut vm);
     let before = vm.vm.heap().stats();
-    vm.revoke(&mut session).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            1,
-            SessionBudget::Exact(SliceBudget::default()),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
     collect(&mut vm);
     let after = vm.vm.heap().stats();
     assert!(after.live_objects + 256 < before.live_objects);

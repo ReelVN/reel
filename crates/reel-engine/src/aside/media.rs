@@ -17,6 +17,7 @@ mod startup;
 pub(super) use api::{describe, documentation};
 pub(in crate::aside) use protocol::MediaCapture;
 
+const MISSING_AWAIT: AdapterError = AdapterError::Input("media await binding missing");
 const TAG: i64 = super::host_tag::HostTag::Media as i64;
 const CUE_TAG: i64 = super::host_tag::HostTag::MediaCue as i64;
 const START_CUE_TAG: i64 = super::host_tag::HostTag::MediaStartCue as i64;
@@ -34,6 +35,20 @@ enum Slot {
     Duck,
     Started,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlaybackCall {
+    Position,
+    Started,
+    At,
+    Await,
+    Queue,
+    Seek,
+    Volume,
+    Pan,
+    Rate,
+    Stop,
+}
+
 struct Live {
     id: MediaId,
     root: RootToken,
@@ -502,340 +517,341 @@ impl SessionVm {
         }
         Ok(())
     }
-    pub(super) fn dispatch_media(
+
+    pub(super) fn playback_level(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let level = match active_audio(&self.media.live, self.vm.heap(), args[0])? {
+            Some((id, _)) => self
+                .media
+                .backend
+                .as_ref()
+                .expect("live media backend")
+                .level(id),
+            None => 0.,
+        };
+        self.respond_ready(ticket, Value::float(f64::from(level)))
+    }
+
+    pub(super) fn duck_audio(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let target = args[0];
+        let voice = args[1];
+        let gain = args[2];
+        let attack = duration(args[3])?;
+        let release = args[4];
+        let heap = self.vm.heap_mut();
+        let link = heap.alloc_tuple(&[target, gain, release])?;
+        if !self.media.apply_duck(heap, voice, link, attack)? {
+            return self.media_error(ticket, "audio duck requires two live audio playbacks");
+        }
+        heap.set_host_payload(voice, Slot::Duck as u32, link)?;
+        self.respond_ready(ticket, target)
+    }
+
+    pub(super) fn audio_group_volume(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let name = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
+        let group = if name == MASTER_GROUP {
+            None
+        } else {
+            Some(group(&name)?)
+        };
+        let duration = duration(args[2])?;
+        let result = if args[1].tag() == ValueTag::Null {
+            if !duration.is_zero() {
+                return Err(AdapterError::Input(
+                    "audio group volume duration needs a value",
+                ));
+            }
+            self.media
+                .backend
+                .as_ref()
+                .ok_or("media output is not installed")
+                .and_then(|backend| backend.group_volume_target(group))
+                .map(Value::float)
+                .map_err(str::to_owned)
+        } else {
+            let value = volume(args[1])?;
+            self.media
+                .backend
+                .as_mut()
+                .ok_or_else(|| "media output is not installed".to_owned())
+                .and_then(|backend| backend.group_volume(group, value, duration))
+                .map(|()| Value::NULL)
+        };
+        match result {
+            Ok(value) => self.respond_ready(ticket, value),
+            Err(error) => self.media_error(ticket, &error),
+        }
+    }
+
+    pub(super) fn play_audio(
         &mut self,
         session: &Session,
         ticket: HostTicket,
-        symbol: &str,
     ) -> Result<(), AdapterError> {
-        if symbol == "reel::playback::position" {
-            let value = self.vm.host_arguments(ticket)?[0];
-            if !is_media(self.vm.heap(), value) {
-                return Err(AdapterError::Input("expected media activity"));
+        let args = self.vm.host_arguments(ticket)?;
+        let volume = volume(args[2])?;
+        let owner = self.activity_owner(ticket.task, args[3])?;
+        let group = group(&text::read_string(
+            self.vm.heap(),
+            args[4],
+            self.read_limit,
+        )?)?;
+        let pan = pan(args[5])?;
+        let fade_in = duration(args[6])?;
+        let start_position = duration(args[7])?;
+        let end_position = audio_end(start_position, args[8])?;
+        let loop_region = audio_loop(args[1], args[9], args[10])?;
+        let paused = args[11]
+            .as_bool()
+            .ok_or(AdapterError::Input("paused must be bool"))?;
+        let rate = crate::audio::AudioRate::constant(rate(args[12])?);
+        let omit = omit_during_skip(self.vm.heap(), args[13])?;
+        if omit && group != AudioGroup::Voice {
+            return self.media_error(ticket, "audio skip omit requires group voice");
+        }
+        let omit = omit
+            && session.skipping_effects().is_some()
+            && matches!(&session.reading_data.active, Some(Interaction::Dialogue(_)));
+        if omit {
+            if self.vm.heap().info(args[0])?.kind != aside_vm::ObjectKind::String {
+                return Err(AdapterError::Input("expected immutable string"));
             }
-            let record = self.vm.heap().host_payload(value, Slot::Position as u32)?;
-            self.vm.heap_mut().observe_read(record, Some(0))?;
-            let position = position(self.vm.heap(), value)?;
-            return self.respond_ready(ticket, position);
+            let stopped = self.vm.heap_mut().alloc_string("Stopped")?;
+            let value = self.playback_value(start_position, Value::NULL, Value::NULL, stopped)?;
+            return self.respond_ready(ticket, value);
+        }
+        let request = AudioRequest {
+            source: text::read_string(self.vm.heap(), args[0], self.read_limit)?,
+            loop_region,
+            volume,
+            rate,
+            group,
+            pan,
+            fade_in,
+            start_position,
+            end_position,
+        };
+        self.start_media(
+            ticket,
+            MediaPlayback::Audio(crate::audio::AudioPlayback {
+                request,
+                queue: Vec::new(),
+                paused,
+                result: None,
+            }),
+            owner,
+            None,
+            Value::NULL,
+        )
+    }
+
+    pub(super) fn play_video(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let args = self.vm.host_arguments(ticket)?;
+        let (target, source) = self.stage.video_playback_source(self.vm.heap(), args[0])?;
+        let source = text::read_string(self.vm.heap(), source, self.read_limit)?;
+        let looping = args[1]
+            .as_bool()
+            .ok_or(AdapterError::Input("looping must be bool"))?;
+        let volume = volume(args[2])?;
+        let start_position = duration(args[3])?;
+        let end_position = if args[4].tag() == ValueTag::Null {
+            None
+        } else {
+            Some(duration(args[4])?)
+        };
+        if end_position.is_some_and(|end| end <= start_position) {
+            return Err(AdapterError::Input("video end must follow start"));
+        }
+        let owner = self.activity_owner(ticket.task, args[5])?;
+        let paused = args[6]
+            .as_bool()
+            .ok_or(AdapterError::Input("paused must be bool"))?;
+        let request = crate::video::VideoRequest {
+            source,
+            looping,
+            volume,
+            start_position,
+            end_position,
+        };
+        self.start_media(
+            ticket,
+            MediaPlayback::Video(crate::video::VideoPlaybackState {
+                position: start_position,
+                request,
+                paused,
+                result: None,
+            }),
+            owner,
+            Some(target),
+            args[0],
+        )
+    }
+
+    pub(super) fn dispatch_playback(
+        &mut self,
+        ticket: HostTicket,
+        call: PlaybackCall,
+    ) -> Result<(), AdapterError> {
+        if call == PlaybackCall::Await {
+            Self::check_wait_context(ticket)?;
         }
         let args = self.vm.host_arguments(ticket)?;
-        if symbol == "reel::playback::level" {
-            let level = match active_audio(&self.media.live, self.vm.heap(), args[0])? {
-                Some((id, _)) => self
-                    .media
-                    .backend
-                    .as_ref()
-                    .expect("live media backend")
-                    .level(id),
-                None => 0.,
-            };
-            self.vm
-                .respond(ticket, HostResponse::Ready(Value::float(f64::from(level))))?;
-        } else if symbol == "reel::audio::duck" {
-            let target = args[0];
-            let voice = args[1];
-            let gain = args[2];
-            let attack = duration(args[3])?;
-            let release = args[4];
-            let heap = self.vm.heap_mut();
-            let link = heap.alloc_tuple(&[target, gain, release])?;
-            if !self.media.apply_duck(heap, voice, link, attack)? {
-                self.media_error(ticket, "audio duck requires two live audio playbacks")?;
-            } else {
-                self.vm
-                    .heap_mut()
-                    .set_host_payload(voice, Slot::Duck as u32, link)?;
-                self.vm.respond(ticket, HostResponse::Ready(target))?;
+        let value = args[0];
+        if !(is_media(self.vm.heap(), value)
+            || call == PlaybackCall::Await && is_cue(self.vm.heap(), value))
+        {
+            return Err(AdapterError::Input("expected media activity"));
+        }
+        let command = match call {
+            PlaybackCall::Position => {
+                let record = self.vm.heap().host_payload(value, Slot::Position as u32)?;
+                self.vm.heap_mut().observe_read(record, Some(0))?;
+                let position = position(self.vm.heap(), value)?;
+                return self.respond_ready(ticket, position);
             }
-        } else if symbol == "reel::audio::group_volume" {
-            let name = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
-            let group = if name == MASTER_GROUP {
-                None
-            } else {
-                Some(group(&name)?)
-            };
-            let duration = duration(args[2])?;
-            let result = if args[1].tag() == ValueTag::Null {
-                if !duration.is_zero() {
-                    return Err(AdapterError::Input(
-                        "audio group volume duration needs a value",
-                    ));
-                }
-                self.media
-                    .backend
-                    .as_ref()
-                    .ok_or("media output is not installed")
-                    .and_then(|backend| backend.group_volume_target(group))
-                    .map(Value::float)
-                    .map_err(str::to_owned)
-            } else {
-                let value = volume(args[1])?;
-                self.media
-                    .backend
-                    .as_mut()
-                    .ok_or_else(|| "media output is not installed".to_owned())
-                    .and_then(|backend| backend.group_volume(group, value, duration))
-                    .map(|()| Value::NULL)
-            };
-            match result {
-                Ok(value) => self.vm.respond(ticket, HostResponse::Ready(value))?,
-                Err(error) => self.media_error(ticket, &error)?,
-            }
-        } else if symbol == "reel::audio::play" {
-            let volume = volume(args[2])?;
-            let owner = if args[3].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
-            } else {
-                args[3]
-            };
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-            let group = group(&text::read_string(
-                self.vm.heap(),
-                args[4],
-                self.read_limit,
-            )?)?;
-            let pan = pan(args[5])?;
-            let fade_in = duration(args[6])?;
-            let start_position = duration(args[7])?;
-            let end_position = audio_end(start_position, args[8])?;
-            let loop_region = audio_loop(args[1], args[9], args[10])?;
-            let paused = args[11]
-                .as_bool()
-                .ok_or(AdapterError::Input("paused must be bool"))?;
-            let rate = crate::audio::AudioRate::constant(rate(args[12])?);
-            let omit = omit_during_skip(self.vm.heap(), args[13])?;
-            if omit && group != AudioGroup::Voice {
-                self.media_error(ticket, "audio skip omit requires group voice")?;
-                self.issued = None;
-                return Ok(());
-            }
-            let omit = omit
-                && session.skipping_effects().is_some()
-                && matches!(&session.reading_data.active, Some(Interaction::Dialogue(_)));
-            if omit {
-                if self.vm.heap().info(args[0])?.kind != aside_vm::ObjectKind::String {
-                    return Err(AdapterError::Input("expected immutable string"));
-                }
-                let stopped = self.vm.heap_mut().alloc_string("Stopped")?;
-                let value =
-                    self.playback_value(start_position, Value::NULL, Value::NULL, stopped)?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-            } else {
-                let request = AudioRequest {
-                    source: text::read_string(self.vm.heap(), args[0], self.read_limit)?,
-                    loop_region,
-                    volume,
-                    rate,
-                    group,
-                    pan,
-                    fade_in,
-                    start_position,
-                    end_position,
-                };
-                self.start_media(
-                    ticket,
-                    MediaPlayback::Audio(crate::audio::AudioPlayback {
-                        request,
-                        queue: Vec::new(),
-                        paused,
-                        result: None,
-                    }),
-                    owner,
-                    None,
-                    Value::NULL,
-                )?;
-            }
-        } else if symbol == "reel::video::play" {
-            let target = self.stage.video_id(self.vm.heap(), args[0])?;
-            let fields = self.vm.heap().host_fields(args[0])?;
-            let source = text::read_string(
-                self.vm.heap(),
-                self.vm.heap().table_entry(fields, 0)?.1,
-                self.read_limit,
-            )?;
-            let looping = args[1]
-                .as_bool()
-                .ok_or(AdapterError::Input("looping must be bool"))?;
-            let volume = volume(args[2])?;
-            let start_position = duration(args[3])?;
-            let end_position = if args[4].tag() == ValueTag::Null {
-                None
-            } else {
-                Some(duration(args[4])?)
-            };
-            if end_position.is_some_and(|end| end <= start_position) {
-                return Err(AdapterError::Input("video end must follow start"));
-            }
-            let owner = if args[5].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
-            } else {
-                args[5]
-            };
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-            let paused = args[6]
-                .as_bool()
-                .ok_or(AdapterError::Input("paused must be bool"))?;
-            let request = crate::video::VideoRequest {
-                source,
-                looping,
-                volume,
-                start_position,
-                end_position,
-            };
-            self.start_media(
-                ticket,
-                MediaPlayback::Video(crate::video::VideoPlaybackState {
-                    position: start_position,
-                    request,
-                    paused,
-                    result: None,
-                }),
-                owner,
-                Some(target),
-                args[0],
-            )?;
-        } else {
-            let value = args[0];
-            if !(is_media(self.vm.heap(), value)
-                || symbol == "reel::audio::await" && is_cue(self.vm.heap(), value))
-            {
-                return Err(AdapterError::Input("expected media activity"));
-            }
-            if symbol == "reel::playback::started" {
+            PlaybackCall::Started => {
                 startup::validate(self, value)?;
-                self.start_media_cue(ticket, value, Value::float(0.), true)?;
-            } else if symbol == "reel::playback::at" {
-                self.start_media_cue(ticket, value, args[1], false)?;
-            } else if symbol == "reel::audio::queue" {
+                return self.start_media_cue(ticket, value, Value::float(0.), true);
+            }
+            PlaybackCall::At => return self.start_media_cue(ticket, value, args[1], false),
+            PlaybackCall::Await => return self.await_media(ticket, value),
+            PlaybackCall::Queue => {
                 let source = text::read_string(self.vm.heap(), args[1], self.read_limit)?;
                 let start_position = duration(args[2])?;
-                let end_position = audio_end(start_position, args[3])?;
-                let loop_region = audio_loop(args[4], args[5], args[6])?;
-                let result =
-                    if response(self.vm.heap(), value)?.is_some() {
-                        Err("audio has ended".to_string())
-                    } else {
-                        let id = MediaId(
-                            self.vm
-                                .heap()
-                                .host_payload(value, Slot::Id as u32)?
-                                .as_int()
-                                .unwrap() as u64,
-                        );
-                        if self.media.live.iter().any(|live| {
-                            live.id == id && live.video.is_none() && live.result.is_none()
-                        }) {
-                            self.media.backend.as_mut().unwrap().queue_audio(
-                                id,
-                                crate::audio::AudioQueueItem {
-                                    source,
-                                    start_position,
-                                    end_position,
-                                    loop_region,
-                                },
-                            )
-                        } else {
-                            Err("queue requires a live audio activity".to_string())
-                        }
-                    };
-                match result {
-                    Ok(()) => self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?,
-                    Err(error) => self.media_error(ticket, &error)?,
-                }
-            } else if symbol == "reel::audio::await" {
-                if let Some(result) = response(self.vm.heap(), value)? {
-                    match result {
-                        Completion::Ready(value) => {
-                            self.vm.respond(ticket, HostResponse::Ready(value))?
-                        }
-                        Completion::Error(error) => {
-                            self.vm.respond(ticket, HostResponse::Error(error))?
-                        }
-                        _ => unreachable!(),
-                    }
-                } else {
-                    super::results::reserve_queue(
-                        self.vm.heap(),
-                        &mut self.media.waits,
-                        &mut self.media.wait_charge,
-                    )?;
-                    let wait = ticket.wait_id();
-                    self.vm.respond(ticket, HostResponse::Pending(wait))?;
-                    self.media.waits.push_back((wait, value));
-                }
-            } else {
-                let command = match symbol {
-                    "reel::playback::seek" => MediaCommand::Seek(duration(args[1])?),
-                    "reel::activity::stop" => MediaCommand::Stop,
-                    "reel::activity::pause" => MediaCommand::Pause,
-                    "reel::activity::resume" => MediaCommand::Resume,
-                    "reel::activity::finish" => MediaCommand::Finish,
-                    "reel::audio::volume" => MediaCommand::Volume {
-                        value: volume(args[1])?,
-                        duration: duration(args[2])?,
-                    },
-                    "reel::audio::pan" => MediaCommand::Pan {
-                        value: pan(args[1])?,
-                        duration: duration(args[2])?,
-                    },
-                    "reel::audio::rate" => MediaCommand::Rate {
-                        value: rate(args[1])?,
-                        duration: duration(args[2])?,
-                    },
-                    "reel::audio::stop" => {
-                        let fade = duration(args[1])?;
-                        if fade.is_zero() {
-                            MediaCommand::Stop
-                        } else {
-                            MediaCommand::FadeOut(fade)
-                        }
-                    }
-                    _ => {
-                        return Err(AdapterError::Input(
-                            "audio has no forced endpoint; use stop",
-                        ));
-                    }
+                let item = crate::audio::AudioQueueItem {
+                    source,
+                    start_position,
+                    end_position: audio_end(start_position, args[3])?,
+                    loop_region: audio_loop(args[4], args[5], args[6])?,
                 };
-                if response(self.vm.heap(), value)?.is_none() {
-                    let id = MediaId(
-                        self.vm
-                            .heap()
-                            .host_payload(value, Slot::Id as u32)?
-                            .as_int()
-                            .unwrap() as u64,
-                    );
-                    if let Err(error) = self.media.backend.as_mut().unwrap().command(id, command) {
-                        self.media_error(ticket, &error)?;
-                        self.issued = None;
-                        return Ok(());
-                    }
-                    if symbol == "reel::playback::seek" {
-                        self.settle_source_cues(value)?;
-                        let position = self
-                            .media
-                            .backend
-                            .as_ref()
-                            .unwrap()
-                            .position(id)
-                            .ok_or(AdapterError::Input("media transport missing"))?;
-                        publish_position(self.vm.heap_mut(), value, position)?;
-                        if let Some(live) = self.media.live.iter_mut().find(|live| live.id == id) {
-                            live.latest_position = position;
-                        }
-                        self.settle_source_cues(value)?;
-                    }
-                }
-                let result = if symbol == "reel::playback::seek" {
-                    Value::NULL
-                } else {
-                    value
-                };
-                self.vm.respond(ticket, HostResponse::Ready(result))?;
+                return self.queue_audio(ticket, value, item);
             }
+            PlaybackCall::Seek => MediaCommand::Seek(duration(args[1])?),
+            PlaybackCall::Volume => MediaCommand::Volume {
+                value: volume(args[1])?,
+                duration: duration(args[2])?,
+            },
+            PlaybackCall::Pan => MediaCommand::Pan {
+                value: pan(args[1])?,
+                duration: duration(args[2])?,
+            },
+            PlaybackCall::Rate => MediaCommand::Rate {
+                value: rate(args[1])?,
+                duration: duration(args[2])?,
+            },
+            PlaybackCall::Stop => {
+                let fade = duration(args[1])?;
+                if fade.is_zero() {
+                    MediaCommand::Stop
+                } else {
+                    MediaCommand::FadeOut(fade)
+                }
+            }
+        };
+        self.apply_media_command(ticket, value, command)
+    }
+
+    fn queue_audio(
+        &mut self,
+        ticket: HostTicket,
+        playback: Value,
+        item: crate::audio::AudioQueueItem,
+    ) -> Result<(), AdapterError> {
+        let Some((id, _)) = active_audio(&self.media.live, self.vm.heap(), playback)? else {
+            let reason = if response(self.vm.heap(), playback)?.is_some() {
+                "audio has ended"
+            } else {
+                "queue requires a live audio activity"
+            };
+            return self.media_error(ticket, reason);
+        };
+        let backend = self.media.backend.as_mut().expect("live media backend");
+        match backend.queue_audio(id, item) {
+            Ok(()) => self.respond_ready(ticket, Value::NULL),
+            Err(error) => self.media_error(ticket, &error),
         }
+    }
+
+    fn await_media(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
+        if let Some(result) = response(self.vm.heap(), value)? {
+            return match result {
+                Completion::Ready(value) => self.respond_ready(ticket, value),
+                Completion::Error(error) => self.respond(ticket, HostResponse::Error(error)),
+                Completion::ForwardFault(_) => unreachable!("media results store value or error"),
+            };
+        }
+        super::results::reserve_queue(
+            self.vm.heap(),
+            &mut self.media.waits,
+            &mut self.media.wait_charge,
+        )?;
+        let wait = ticket.wait_id();
+        self.vm.respond(ticket, HostResponse::Pending(wait))?;
+        self.media.waits.push_back((wait, value));
         self.issued = None;
         Ok(())
     }
+
+    pub(super) fn control_media(
+        &mut self,
+        ticket: HostTicket,
+        value: Value,
+        command: super::activity::Command,
+    ) -> Result<(), AdapterError> {
+        use super::activity::Command;
+        let command = match command {
+            Command::Pause => MediaCommand::Pause,
+            Command::Resume => MediaCommand::Resume,
+            Command::Stop => MediaCommand::Stop,
+            Command::Finish => MediaCommand::Finish,
+            Command::Await => {
+                return Err(AdapterError::Input(
+                    "audio has no forced endpoint; use stop",
+                ));
+            }
+        };
+        self.apply_media_command(ticket, value, command)
+    }
+
+    fn apply_media_command(
+        &mut self,
+        ticket: HostTicket,
+        value: Value,
+        command: MediaCommand,
+    ) -> Result<(), AdapterError> {
+        let seek = matches!(command, MediaCommand::Seek(_));
+        if response(self.vm.heap(), value)?.is_none() {
+            let id = MediaId(
+                self.vm
+                    .heap()
+                    .host_payload(value, Slot::Id as u32)?
+                    .as_int()
+                    .unwrap() as u64,
+            );
+            if let Err(error) = self.media.backend.as_mut().unwrap().command(id, command) {
+                return self.media_error(ticket, &error);
+            }
+            if seek {
+                self.settle_source_cues(value)?;
+                let position = self
+                    .media
+                    .backend
+                    .as_ref()
+                    .unwrap()
+                    .position(id)
+                    .ok_or(AdapterError::Input("media transport missing"))?;
+                publish_position(self.vm.heap_mut(), value, position)?;
+                if let Some(live) = self.media.live.iter_mut().find(|live| live.id == id) {
+                    live.latest_position = position;
+                }
+                self.settle_source_cues(value)?;
+            }
+        }
+        self.respond_ready(ticket, if seek { Value::NULL } else { value })
+    }
+
     fn start_media_cue(
         &mut self,
         ticket: HostTicket,
@@ -850,23 +866,13 @@ impl SessionVm {
             .ok_or(AdapterError::Input(
                 "media position target must be finite and nonnegative",
             ))?;
-        let owner = self.default_activity_owner(ticket.task)?;
-        super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+        let owner = self.activity_owner(ticket.task, Value::NULL)?;
         super::results::reserve_queue(
             self.vm.heap(),
             &mut self.media.cues,
             &mut self.media.cue_charge,
         )?;
-        let native = self
-            .vm
-            .program()
-            .package()
-            .natives
-            .iter()
-            .position(|native| {
-                self.vm.program().package().symbols[native.symbol.index()] == "reel::audio::await"
-            })
-            .ok_or(AdapterError::Input("media await binding missing"))?;
+        let native = self.natives.media_await.ok_or(MISSING_AWAIT)?;
         let heap = self.vm.heap_mut();
         let fields = heap.alloc_table()?;
         let value = heap.alloc_host(
@@ -886,10 +892,7 @@ impl SessionVm {
             .types
             .mark(heap, value, "reel::types::MediaCue")?;
         let root = heap.add_root(self.root_owner, RootKind::Host, value)?;
-        if let Err(error) = self
-            .vm
-            .bind_awaitable(value, aside_vm::bytecode::NativeId(native as u32))
-        {
+        if let Err(error) = self.vm.bind_awaitable(value, native) {
             self.vm.heap_mut().release_root(root)?;
             return Err(error.into());
         }
@@ -898,8 +901,7 @@ impl SessionVm {
         } else {
             self.media.cues.push_back(root);
         }
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
-        Ok(())
+        self.respond_ready(ticket, value)
     }
     fn playback_value(
         &mut self,
@@ -908,16 +910,7 @@ impl SessionVm {
         target_value: Value,
         result: Value,
     ) -> Result<Value, AdapterError> {
-        let native = self
-            .vm
-            .program()
-            .package()
-            .natives
-            .iter()
-            .position(|n| {
-                self.vm.program().package().symbols[n.symbol.index()] == "reel::audio::await"
-            })
-            .ok_or(AdapterError::Input("media await binding missing"))?;
+        let native = self.natives.media_await.ok_or(MISSING_AWAIT)?;
         let heap = self.vm.heap_mut();
         let position = self.media.keys.record(
             heap,
@@ -950,8 +943,7 @@ impl SessionVm {
             "reel::types::Playback"
         };
         self.stage.types.mark(heap, value, playback_type)?;
-        self.vm
-            .bind_awaitable(value, aside_vm::bytecode::NativeId(native as u32))?;
+        self.vm.bind_awaitable(value, native)?;
         Ok(value)
     }
     fn start_media(
@@ -963,11 +955,10 @@ impl SessionVm {
         target_value: Value,
     ) -> Result<(), AdapterError> {
         match self.admit_media(ticket.task, playback, owner_value, target, target_value) {
-            Ok(value) => self.vm.respond(ticket, HostResponse::Ready(value))?,
-            Err(AdapterError::Asset(error)) => self.media_error(ticket, &error)?,
-            Err(error) => return Err(error),
+            Ok(value) => self.respond_ready(ticket, value),
+            Err(AdapterError::Asset(error)) => self.media_error(ticket, &error),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 
     pub(super) fn start_dialogue_voice(
@@ -1094,15 +1085,14 @@ impl SessionVm {
     }
     fn media_error(&mut self, ticket: HostTicket, error: &str) -> Result<(), AdapterError> {
         let value = self.vm.heap_mut().alloc_string(error)?;
-        self.vm.respond(
+        self.respond(
             ticket,
             HostResponse::Error(aside_vm::NewFault {
                 value,
                 code: aside_vm::FaultCode::core(super::FaultKind::InvalidState),
                 cause: None,
             }),
-        )?;
-        Ok(())
+        )
     }
 }
 impl Media {

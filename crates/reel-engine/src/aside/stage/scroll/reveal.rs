@@ -1,6 +1,7 @@
 //! Turn an accepted viewport measurement into an ordinary offset write or tween.
 use super::*;
-use crate::aside::{SessionVm, dispatch};
+use crate::aside::SessionVm;
+use aside_vm::bytecode::FunctionId;
 use aside_vm::executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput};
 
 aside_host::native_documentation! {
@@ -51,7 +52,7 @@ impl SessionVm {
                     ));
                 }
                 let request = self.request_geometry(node, viewport, owner, Some(margins))?;
-                self.scroll_reveal_call(ticket, "reel::completion::await", request, &[], 0)?;
+                self.scroll_reveal_call(ticket, self.results.await_function(), request, &[], 0)?;
             }
             NativeInput::CallbackFault => self.vm.respond(
                 ticket,
@@ -108,7 +109,7 @@ impl SessionVm {
                     )?;
                     self.scroll_reveal_call(
                         ticket,
-                        "reel::action::run",
+                        self.natives.action_run,
                         action,
                         &[owner, Value::bool(false)],
                         1,
@@ -123,13 +124,12 @@ impl SessionVm {
     fn scroll_reveal_call(
         &mut self,
         ticket: HostTicket,
-        name: &str,
+        function: Option<FunctionId>,
         receiver: Value,
         arguments: &[Value],
         stage: u64,
     ) -> Result<(), AdapterError> {
-        let function = dispatch::native_function(self.vm.program(), name)
-            .ok_or(AdapterError::Input("scroll reveal adapter missing"))?;
+        let function = function.ok_or(AdapterError::Input("scroll reveal adapter missing"))?;
         let closure = self.vm.bind_native(receiver, function)?;
         self.vm.respond(
             ticket,

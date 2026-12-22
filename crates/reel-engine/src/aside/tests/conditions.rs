@@ -2,12 +2,7 @@ use super::*;
 use reel_ui::stage::NodeKind;
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find(|n| matches!(&n.kind, NodeKind::Button { label: Some(s), .. } if s == label))
-        .unwrap()
-        .id;
+    let id = stage_driver::button(vm, label);
     vm.click(session, id).unwrap();
     models::drive(vm, session, false);
 }

@@ -1,13 +1,13 @@
 //! User replacements run through the existing editor task, journal and publication.
 use super::*;
-use crate::aside::{NativeBudget, NativeDispatch, SessionVm, dispatch};
+use crate::aside::{NativeBudget, NativeDispatch, SessionVm};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
-    NativeContract, NativeParameter,
+    NativeContract,
     source::{Api, Member, NamedType, named, nullable},
 };
 use aside_vm::{
-    bytecode::{BuiltinType, Context, Effects},
+    bytecode::Context,
     executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
 };
 use reel_ui::widgets::{TextEdit, TextEditKind};
@@ -54,24 +54,12 @@ pub(super) fn describe(api: &mut Api) {
     ));
 }
 pub(super) fn contract() -> NativeContract {
-    NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        symbol: SYMBOL.into(),
-        abi_version: 1,
-        parameters: ["receiver", "edit", "filter"]
-            .into_iter()
-            .map(|name| NativeParameter {
-                name: name.into(),
-                ty: BuiltinType::Any,
-                default: None,
-            })
-            .collect(),
-        rest: None,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    }
+    registry::stage_command(
+        SYMBOL,
+        ["receiver", "edit", "filter"]
+            .map(registry::required)
+            .into(),
+    )
 }
 
 fn alloc_proposal(
@@ -211,14 +199,10 @@ impl SessionVm {
         let current = self.vm.heap().host_property(value_property(target))?;
         let proposal = alloc_proposal(self.vm.heap_mut(), current, value, inserted, edit)?;
         self.stage.types.mark(self.vm.heap_mut(), proposal, TYPE)?;
-        let function = if let Some(function) = self.stage.text_filter_function {
-            function
-        } else {
-            let function = dispatch::native_function(self.vm.program(), SYMBOL)
-                .ok_or(AdapterError::Input("missing editor filter adapter"))?;
-            self.stage.text_filter_function = Some(function);
-            function
-        };
+        let function = self
+            .natives
+            .text_filter
+            .ok_or(AdapterError::Input("missing editor filter adapter"))?;
         let method = self.vm.bind_native(target, function)?;
         self.stage.ensure_text_queue(self.vm.heap(), input.node)?;
         let task = self.start_owned_task_in_context(

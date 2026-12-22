@@ -40,14 +40,11 @@ fn axis(h: &Heap, v: Value) -> Result<ScrollAxis, HeapError> {
 fn validate_axis(h: &Heap, v: Value) -> Result<(), HeapError> {
     axis(h, v).map(|_| ())
 }
-fn validate_positive(_: &Heap, v: Value) -> Result<(), HeapError> {
-    positive(v).map(|_| ()).map_err(|_| HeapError::TypeMismatch)
-}
-fn validate_thumb(_h: &Heap, v: Value) -> Result<(), HeapError> {
-    if v.tag() == ValueTag::Null {
+fn validate_thumb(heap: &Heap, value: Value) -> Result<(), HeapError> {
+    if value.tag() == ValueTag::Null {
         Ok(())
     } else {
-        validate_positive(_h, v)
+        validate_positive(heap, value)
     }
 }
 pub(super) fn parts_offset() -> u32 {
@@ -254,39 +251,20 @@ impl StageBinding {
     }
 }
 
-pub(in crate::aside) fn contracts() -> Vec<registry::NativeContract> {
-    use aside_vm::bytecode::{BuiltinType, Effects};
-    ["scroll_by", "scroll_to"]
+const SCROLL_METHODS: [(&str, &str); 2] = [("scroll_by", "delta"), ("scroll_to", "offset")];
+
+pub(in crate::aside) fn contracts() -> impl Iterator<Item = registry::NativeContract> {
+    SCROLL_METHODS
         .into_iter()
-        .map(|name| registry::NativeContract {
-            symbol: format!("reel::scrollbar::{name}"),
-            abi_version: 1,
-            parameters: vec![
-                registry::NativeParameter {
-                    name: "bar".into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                },
-                registry::NativeParameter {
-                    name: if name == "scroll_by" {
-                        "delta"
-                    } else {
-                        "offset"
-                    }
-                    .into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                },
-            ],
-            result: BuiltinType::Any,
-            effects: Effects(Effects::HOST | Effects::WRITE),
-            required_capabilities: vec!["reel.stage".into()],
-            rest: None,
-            standard_derived_commit: false,
-            read_only_leaf: None,
+        .map(|(name, argument)| registry::NativeContract {
+            effects: registry::HOST_WRITE,
+            ..registry::stage_command(
+                format!("reel::scrollbar::{name}"),
+                vec![registry::required("bar"), registry::required(argument)],
+            )
         })
-        .collect()
 }
+
 pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_host::source::{Member, named, number};
     let name = "reel::types::ScrollBarNode";
@@ -305,22 +283,12 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
                 None,
             ));
     }
-    for method in ["scroll_by", "scroll_to"] {
+    for (method, argument) in SCROLL_METHODS {
         let symbol = format!("reel::scrollbar::{method}");
         api.refine(
             &symbol,
             number(),
-            &[
-                ("bar", named(name)),
-                (
-                    if method == "scroll_by" {
-                        "delta"
-                    } else {
-                        "offset"
-                    },
-                    number(),
-                ),
-            ],
+            &[("bar", named(name)), (argument, number())],
         );
         let member = Member::method(api.native(&symbol).clone().bound(method));
         api.types

@@ -251,7 +251,7 @@ impl SessionVm {
         let s = self.vm.heap_mut().alloc_array(&[root, row, label])?;
         self.vm.heap_mut().set_derived_state(output, s)?;
         self.vm.heap_mut().set_host_payload(row, 0, output)?;
-        let function = self.page_method(4)?;
+        let function = self.page_methods()?.observe_label;
         let closure = self.vm.bind_native(output, function)?;
         let node = self.stage.id(self.vm.heap(), root)?;
         self.start_owned_task_in_context(session, Some(node), closure, &[], None, Context::NoWait)?;

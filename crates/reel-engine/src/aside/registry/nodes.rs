@@ -1,12 +1,14 @@
 //! Node constructors shared by native dispatch, property storage and source tools.
-use super::{NativeContract, NativeParameter, NodeProperty};
+use super::{
+    NativeContract, NativeParameter, NodeProperty, nullable, optional, required, stage_command,
+};
 use crate::aside::stage::shape::Shape;
 use aside_host::{Property, PropertySchema};
-use aside_vm::bytecode::{BuiltinType, Const, Effects};
+use aside_vm::bytecode::{BuiltinType, Const};
 
 /// A registered stage constructor and its stable script and save identities.
 pub(in crate::aside) struct NodeConstructor {
-    pub name: &'static str,
+    pub symbol: &'static str,
     pub type_name: &'static str,
     pub shape: Shape,
     // Only nodes restored without a view factory have a logical save kind.
@@ -15,232 +17,104 @@ pub(in crate::aside) struct NodeConstructor {
     pub children: bool,
 }
 
+impl NodeConstructor {
+    const fn with_children(self) -> Self {
+        Self {
+            children: true,
+            ..self
+        }
+    }
+
+    const fn unsaved(self) -> Self {
+        Self {
+            saved_kind: None,
+            ..self
+        }
+    }
+}
+
+// The same stable name identifies the script symbol and its logical save kind.
+// Keep both qualified names static so lookup and capture need no formatting.
+macro_rules! node {
+    ($name:literal, $shape:ident, $ty:literal, $abi:literal) => {
+        NodeConstructor {
+            symbol: concat!("reel::", $name),
+            type_name: concat!("reel::types::", $ty),
+            shape: Shape::$shape,
+            saved_kind: Some(concat!("reel.", $name)),
+            abi_version: $abi,
+            children: false,
+        }
+    };
+}
+
 pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
-    NodeConstructor {
-        name: "text",
-        type_name: "reel::types::TextNode",
-        shape: Shape::Text,
-        saved_kind: Some("reel.text"),
-        abi_version: 2,
-        children: false,
-    },
-    NodeConstructor {
-        name: "text_input",
-        type_name: "reel::types::TextInputNode",
-        shape: Shape::TextInput,
-        saved_kind: Some("reel.text_input"),
-        abi_version: 2,
-        children: false,
-    },
-    NodeConstructor {
-        name: "text_area",
-        type_name: "reel::types::TextInputNode",
-        shape: Shape::TextArea,
-        saved_kind: Some("reel.text_area"),
-        abi_version: 2,
-        children: false,
-    },
-    NodeConstructor {
-        name: "image",
-        type_name: "reel::types::ImageNode",
-        shape: Shape::Image,
-        saved_kind: Some("reel.image"),
-        abi_version: 4,
-        children: false,
-    },
-    NodeConstructor {
-        name: "layered_image",
-        type_name: "reel::types::LayeredImageNode",
-        shape: Shape::LayeredImage,
-        saved_kind: Some("reel.layered_image"),
-        abi_version: 5,
-        children: false,
-    },
-    NodeConstructor {
-        name: "video",
-        type_name: "reel::types::VideoNode",
-        shape: Shape::Video,
-        saved_kind: Some("reel.video"),
-        abi_version: 4,
-        children: false,
-    },
-    NodeConstructor {
-        name: "particles",
-        type_name: "reel::types::ParticlesNode",
-        shape: Shape::Particles,
-        saved_kind: None,
-        abi_version: 2,
-        children: false,
-    },
-    NodeConstructor {
-        name: "row",
-        type_name: "reel::types::FlowNode",
-        shape: Shape::Row,
-        saved_kind: Some("reel.row"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "column",
-        type_name: "reel::types::FlowNode",
-        shape: Shape::Column,
-        saved_kind: Some("reel.column"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "grid",
-        type_name: "reel::types::GridNode",
-        shape: Shape::Grid,
-        saved_kind: Some("reel.grid"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "stack",
-        type_name: "reel::types::Node",
-        shape: Shape::Stack,
-        saved_kind: Some("reel.stack"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "page_stack",
-        type_name: "reel::types::PageStackNode",
-        shape: Shape::PageStack,
-        saved_kind: None,
-        abi_version: 3,
-        children: false,
-    },
-    NodeConstructor {
-        name: "tab_bar",
-        type_name: "reel::types::TabBarNode",
-        shape: Shape::TabBar,
-        saved_kind: None,
-        abi_version: 3,
-        children: false,
-    },
-    NodeConstructor {
-        name: "cursor",
-        type_name: "reel::types::Node",
-        shape: Shape::Cursor,
-        saved_kind: Some("reel.cursor"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "button",
-        type_name: "reel::types::ButtonNode",
-        shape: Shape::Button,
-        saved_kind: Some("reel.button"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "input",
-        type_name: "reel::types::InputNode",
-        shape: Shape::Input,
-        saved_kind: Some("reel.input"),
-        abi_version: 3,
-        children: true,
-    },
-    NodeConstructor {
-        name: "slider",
-        type_name: "reel::types::SliderNode",
-        shape: Shape::Slider,
-        saved_kind: Some("reel.slider"),
-        abi_version: 3,
-        children: true,
-    },
-    NodeConstructor {
-        name: "progress_bar",
-        type_name: "reel::types::ProgressBarNode",
-        shape: Shape::ProgressBar,
-        saved_kind: Some("reel.progress_bar"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "toggle",
-        type_name: "reel::types::ToggleNode",
-        shape: Shape::Switch,
-        saved_kind: Some("reel.toggle"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "checkbox",
-        type_name: "reel::types::ToggleNode",
-        shape: Shape::Checkbox,
-        saved_kind: Some("reel.checkbox"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "radio",
-        type_name: "reel::types::RadioNode",
-        shape: Shape::Radio,
-        saved_kind: Some("reel.radio"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "scroll",
-        type_name: "reel::types::ScrollNode",
-        shape: Shape::Scroll,
-        saved_kind: Some("reel.scroll"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "scrollbar",
-        type_name: "reel::types::ScrollBarNode",
-        shape: Shape::ScrollBar,
-        saved_kind: None,
-        abi_version: 2,
-        children: false,
-    },
-    NodeConstructor {
-        name: "popup",
-        type_name: "reel::types::PopupNode",
-        shape: Shape::Popup,
-        saved_kind: Some("reel.popup"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "tooltip",
-        type_name: "reel::types::TooltipNode",
-        shape: Shape::Tooltip,
-        saved_kind: Some("reel.tooltip"),
-        abi_version: 2,
-        children: true,
-    },
-    NodeConstructor {
-        name: "camera",
-        type_name: "reel::types::CameraNode",
-        shape: Shape::Camera,
-        saved_kind: Some("reel.camera"),
-        abi_version: 3,
-        children: true,
-    },
-    NodeConstructor {
-        name: "camera_plane",
-        type_name: "reel::types::CameraPlaneNode",
-        shape: Shape::CameraPlane,
-        saved_kind: Some("reel.camera_plane"),
-        abi_version: 2,
-        children: true,
-    },
+    node!("text", Text, "TextNode", 2),
+    node!("text_input", TextInput, "TextInputNode", 2),
+    node!("text_area", TextArea, "TextInputNode", 2),
+    node!("image", Image, "ImageNode", 4),
+    node!("layered_image", LayeredImage, "LayeredImageNode", 5),
+    node!("video", Video, "VideoNode", 4),
+    node!("particles", Particles, "ParticlesNode", 2).unsaved(),
+    node!("row", Row, "FlowNode", 2).with_children(),
+    node!("column", Column, "FlowNode", 2).with_children(),
+    node!("grid", Grid, "GridNode", 2).with_children(),
+    node!("stack", Stack, "Node", 2).with_children(),
+    node!("page_stack", PageStack, "PageStackNode", 3).unsaved(),
+    node!("tab_bar", TabBar, "TabBarNode", 3).unsaved(),
+    node!("cursor", Cursor, "Node", 2).with_children(),
+    node!("button", Button, "ButtonNode", 2).with_children(),
+    node!("input", Input, "InputNode", 3).with_children(),
+    node!("slider", Slider, "SliderNode", 3).with_children(),
+    node!("progress_bar", ProgressBar, "ProgressBarNode", 2).with_children(),
+    node!("toggle", Switch, "ToggleNode", 2).with_children(),
+    node!("checkbox", Checkbox, "ToggleNode", 2).with_children(),
+    node!("radio", Radio, "RadioNode", 2).with_children(),
+    node!("scroll", Scroll, "ScrollNode", 2).with_children(),
+    node!("scrollbar", ScrollBar, "ScrollBarNode", 2).unsaved(),
+    node!("popup", Popup, "PopupNode", 2).with_children(),
+    node!("tooltip", Tooltip, "TooltipNode", 2).with_children(),
+    node!("camera", Camera, "CameraNode", 3).with_children(),
+    node!("camera_plane", CameraPlane, "CameraPlaneNode", 2).with_children(),
 ];
 
 pub(in crate::aside) fn node_constructor(symbol: &str) -> Option<&'static NodeConstructor> {
-    let name = symbol.strip_prefix("reel::")?;
-    NODE_CONSTRUCTORS.iter().find(|node| node.name == name)
+    NODE_CONSTRUCTORS.iter().find(|node| node.symbol == symbol)
 }
 
 pub(in crate::aside) fn is_node_constructor(symbol: &str) -> bool {
     matches!(symbol, "reel::list" | "reel::view") || node_constructor(symbol).is_some()
+}
+
+// Node properties may be bound to reactive values. Their schemas validate the
+// resolved values, so the VM accepts any input type at the call boundary.
+fn bound_property(property: &Property) -> NativeParameter {
+    NativeParameter {
+        ty: BuiltinType::Any,
+        ..property.parameter()
+    }
+}
+
+pub(super) fn factory_contracts() -> [NativeContract; 2] {
+    let factory = |symbol: &str, mut parameters: Vec<NativeParameter>| {
+        parameters.extend(NodeProperty::PROPERTIES.iter().map(bound_property));
+        NativeContract {
+            abi_version: 2,
+            ..stage_command(symbol, parameters)
+        }
+    };
+    [
+        factory(
+            "reel::list",
+            vec![
+                required("items"),
+                required("key"),
+                required("build"),
+                optional("virtual", Const::Bool(false)),
+            ],
+        ),
+        factory("reel::view", vec![required("build")]),
+    ]
 }
 
 pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
@@ -249,21 +123,15 @@ pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
         let mut parameters =
             Vec::with_capacity(properties.len() + NodeProperty::PROPERTIES.len() + 1);
         if node.shape == Shape::LayeredImage {
-            parameters.push(NativeParameter {
-                name: "layers".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            });
+            parameters.push(required("layers"));
         }
         parameters.extend(
             properties
                 .iter()
                 .chain(NodeProperty::PROPERTIES)
-                .map(Property::parameter),
+                .map(bound_property),
         );
-        // The shared property schema validates the resolved value after binding.
         for parameter in &mut parameters {
-            parameter.ty = BuiltinType::Any;
             match (node.shape, parameter.name.as_str()) {
                 (Shape::PageStack | Shape::TabBar, "items")
                 | (Shape::Text, "value")
@@ -280,22 +148,11 @@ pub(super) fn contracts() -> impl Iterator<Item = NativeContract> {
             }
         }
         if node.children {
-            parameters.push(NativeParameter {
-                name: "children".into(),
-                ty: BuiltinType::Any,
-                default: Some(Const::Null),
-            });
+            parameters.push(nullable("children"));
         }
         NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::{}", node.name),
             abi_version: node.abi_version,
-            parameters,
-            result: BuiltinType::Any,
-            effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-            required_capabilities: vec!["reel.stage".into()],
+            ..stage_command(node.symbol, parameters)
         }
     })
 }

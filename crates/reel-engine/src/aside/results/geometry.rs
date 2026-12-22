@@ -138,14 +138,7 @@ impl SessionVm {
         if relative.tag() != ValueTag::Null {
             self.stage.id(self.vm.heap(), relative)?;
         }
-        let owner = if requested_owner.tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            requested_owner
-        };
-        if owner.tag() != ValueTag::Null {
-            crate::aside::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-        }
+        let owner = self.activity_owner(ticket.task, requested_owner)?;
         let result = self.request_geometry(target, relative, owner, None)?;
         self.respond_ready(ticket, result)
     }

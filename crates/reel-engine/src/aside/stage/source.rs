@@ -139,12 +139,12 @@ pub(in crate::aside) fn describe(api: &mut Api) {
     );
     api.types.push(base.clone());
     for constructor in registry::NODE_CONSTRUCTORS {
-        let symbol = format!("reel::{}", constructor.name);
+        let symbol = constructor.symbol;
         let type_name = constructor.type_name;
         let shape = constructor.shape;
         let property_docs = properties(Some(shape));
         let prefix = shape.prefix();
-        let declaration = api.native_mut(&symbol);
+        let declaration = api.native_mut(symbol);
         declaration.property_group(
             &format!("{} properties", type_name.rsplit("::").next().unwrap()),
             property_docs[..prefix].iter(),
@@ -174,7 +174,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         if constructor.children {
             hints.push(("children", nullable(TypeHint::Array)));
         }
-        api.refine(&symbol, named(type_name), &hints);
+        api.refine(symbol, named(type_name), &hints);
         if type_name == node_name || api.types.iter().any(|ty| ty.name == type_name) {
             continue;
         }
@@ -183,7 +183,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             .take(prefix)
             .map(|doc| property(type_name, doc))
             .collect::<Vec<_>>();
-        let declaration = api.native(&symbol);
+        let declaration = api.native(symbol);
         for member in &mut members {
             member.declaration.property_default = declaration
                 .parameter_defaults
@@ -242,7 +242,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             ));
         }
         api.types.push(
-            NamedType::new(type_name, &api.native(&symbol).documentation, members).extends(&base),
+            NamedType::new(type_name, &api.native(symbol).documentation, members).extends(&base),
         );
     }
     let shared = properties(None);

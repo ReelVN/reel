@@ -195,7 +195,6 @@ fn scope_override_hidden_choice_tracks_base_and_cancel_exposes_current_state() {
         drive(&mut vm, &mut session, false);
         for _ in 0..3 {
             assert!(!panel(&vm).props.visible);
-            assert!(!panel(&vm).props.visible);
             models::advance_dialogue(&mut vm, &mut session);
         }
         assert!(panel(&vm).props.visible);
@@ -234,46 +233,9 @@ fn scope_override_cancellation_uses_existing_storage_and_idle_cost_ignores_layer
             "override layers={layers}; 1000 idle projections={elapsed:?}; VM charged bytes={}; new VM chunks=0",
             before.charged_bytes
         );
-        let interaction = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(interaction))
-                .unwrap();
-        }
-        let mut measured = false;
-        for _ in 0..1000 {
-            match vm
-                .step(
-                    &mut session,
-                    SessionBudget::Exact(SliceBudget::default()),
-                    || 0,
-                )
-                .unwrap()
-            {
-                SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let package = vm.vm.program().package();
-                    let closing = package.symbols
-                        [package.natives[ticket.native.index()].symbol.index()]
-                        == "reel::scope"
-                        && ticket.input == NativeInput::CallbackReturned;
-                    let before = vm.vm.heap().stats();
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                        .unwrap();
-                    if closing {
-                        assert_eq!(
-                            vm.vm.heap().stats().chunk_allocations,
-                            before.chunk_allocations,
-                            "override cleanup allocated"
-                        );
-                        measured = true;
-                        break;
-                    }
-                }
-                SessionStep::Vm(RunOutcome::BudgetYield(_)) | SessionStep::Progress => {}
-                other => panic!("scope did not return: {other:?}"),
-            }
-        }
-        assert!(measured);
+        reveal_and_advance(&mut session);
+        let (before, after) = measure_scope_return(&mut vm, &mut session);
+        assert_eq!(after, before, "override cleanup allocated");
         drive(&mut vm, &mut session, false);
         assert_eq!(panel(&vm).props.x, 4.);
     }

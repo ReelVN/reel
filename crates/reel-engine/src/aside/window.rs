@@ -209,12 +209,7 @@ impl SessionVm {
                     ));
                 }
             };
-            let owner = if args[1].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
-            } else {
-                args[1]
-            };
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+            let owner = self.activity_owner(ticket.task, args[1])?;
             let command = if target.tag() == ValueTag::Null {
                 let mut anchor = owner;
                 while super::scopes::is_scope(self.vm.heap(), anchor) {
@@ -290,14 +285,7 @@ impl SessionVm {
                 "window configuration is unsupported by this host",
             ));
         }
-        let owner = if args[4].tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            args[4]
-        };
-        if owner.tag() != ValueTag::Null {
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-        }
+        let owner = self.activity_owner(ticket.task, args[4])?;
         self.submit_window(ticket, WindowCommand::Configure(configuration), owner)
     }
     fn submit_window(

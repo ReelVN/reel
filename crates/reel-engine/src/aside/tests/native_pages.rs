@@ -46,14 +46,7 @@ fn native_page_workers_are_registered_without_author_exports() {
 }
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find_map(|n| match &n.kind {
-            NodeKind::Button { label: Some(v), .. } if v == label => Some(n.id),
-            _ => None,
-        })
-        .unwrap();
+    let id = stage_driver::button(vm, label);
     assert!(vm.click(session, id).unwrap());
     drive(vm, session, false);
 }

@@ -1,22 +1,13 @@
 use super::{
     models::{drive, prepared},
+    stage_driver::button,
     *,
 };
-use reel_ui::stage::{NodeId, NodeKind, NodeText};
+use reel_ui::stage::{NodeKind, NodeText};
 use reel_ui::widgets::TextInputEvent;
 
 mod pending;
 
-fn button(vm: &SessionVm, label: &str) -> NodeId {
-    vm.stage()
-        .nodes()
-        .find(|node| {
-            matches!(&node.kind,
-        NodeKind::Button { label: Some(text), .. } if text == label)
-        })
-        .unwrap()
-        .id
-}
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
     vm.click(session, button(vm, label)).unwrap();
     drive(vm, session, true);
@@ -126,16 +117,7 @@ fn presentation_requests_settle_before_late_waits_and_follow_owner_cancellation(
                 .any(|n| n.kind == NodeKind::Text("done".into()))
         );
         vm.accept_presentation(&session, 1).unwrap();
-        vm.revoke(&mut session).unwrap();
-        while vm.cleanup_pending() {
-            vm.cleanup_step(
-                &mut session,
-                1,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap();
-        }
+        stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
         collect(&mut vm);
         assert_eq!(vm.vm.heap().stats().roots, 0);
     }

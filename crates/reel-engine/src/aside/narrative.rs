@@ -517,17 +517,13 @@ impl Narrative {
         .as_bool()
         .ok_or(AdapterError::Input("auto condition requires bool"))
     }
-    pub(in crate::aside) fn new(
+    fn new(
         vm: &mut Vm,
         owner: RootOwner,
         types: &super::source::HostTypes,
+        clear: FunctionId,
+        select: FunctionId,
     ) -> Result<Self, AdapterError> {
-        let method = |name: &str| {
-            dispatch::native_function(vm.program(), name)
-                .ok_or(AdapterError::Input("narrative callable missing"))
-        };
-        let clear = method("reel::dialogue::clear")?;
-        let select = method("reel::choice::select")?;
         let heap = vm.heap_mut();
         let lines = array(heap)?;
         let ids = array(heap)?;
@@ -1036,6 +1032,27 @@ impl SessionVm {
         }
         Ok(())
     }
+    pub(in crate::aside) fn ensure_narrative(&mut self) -> Result<&mut Narrative, AdapterError> {
+        match &mut self.narrative {
+            Some(model) => Ok(model),
+            slot @ None => {
+                let (Some(clear), Some(select)) =
+                    (self.natives.dialogue_clear, self.natives.choice_select)
+                else {
+                    return Err(AdapterError::Input("narrative callable missing"));
+                };
+                let model = Narrative::new(
+                    &mut self.vm,
+                    self.root_owner,
+                    &self.stage.types,
+                    clear,
+                    select,
+                )?;
+                Ok(slot.insert(model))
+            }
+        }
+    }
+
     pub(in crate::aside) fn dialogue_voices(&self) -> Result<Value, AdapterError> {
         let Some(model) = &self.narrative else {
             return Ok(Value::NULL);
@@ -1050,17 +1067,10 @@ impl SessionVm {
         &mut self,
         handles: &[Value],
     ) -> Result<(), AdapterError> {
-        if self.narrative.is_none() {
-            self.narrative = Some(Narrative::new(
-                &mut self.vm,
-                self.root_owner,
-                &self.stage.types,
-            )?);
-        }
+        let dialogue = self.ensure_narrative()?.dialogue;
         let heap = self.vm.heap_mut();
         let voices = heap.alloc_array(handles)?;
         heap.observe_readonly_collection(voices)?;
-        let dialogue = self.narrative.as_ref().unwrap().dialogue;
         publish(
             heap,
             dialogue,
@@ -1083,16 +1093,12 @@ impl SessionVm {
             self.observe_reading_selection(session)?;
             session.reading_id
         };
-        let initialize = id == session.reading_id && self.narrative.is_none();
+        let foreground = id == session.reading_id;
+        let initialize = foreground && self.narrative.is_none();
         if initialize {
-            self.narrative = Some(Narrative::new(
-                &mut self.vm,
-                self.root_owner,
-                &self.stage.types,
-            )?);
+            self.ensure_narrative()?;
         }
         let sync = initialize || !self.vm.heap().reactive_evaluating();
-        let foreground = id == session.reading_id;
         let mut model = self.take_narrative(session, id).unwrap();
         let result = session.with_reading(id, |session| {
             if sync {

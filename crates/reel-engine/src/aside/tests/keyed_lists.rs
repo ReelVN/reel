@@ -1,13 +1,6 @@
-use super::*;
-use reel_ui::stage::{NodeId, NodeKind};
+use super::{stage_driver::button, *};
+use reel_ui::stage::NodeKind;
 
-fn button(vm: &SessionVm, label: &str) -> NodeId {
-    vm.stage()
-        .nodes()
-        .find(|n| matches!(&n.kind, NodeKind::Button { label: Some(s), .. } if &**s == label))
-        .unwrap()
-        .id
-}
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
     assert!(vm.click(session, button(vm, label)).unwrap());
     drive(vm, session, true);
@@ -103,16 +96,7 @@ fn keys_preserve_nodes_local_state_and_callbacks_while_values_and_order_change()
         click(&mut vm, &mut session, "return");
         assert_ne!(button(&vm, "2:Again:0"), a);
         assert!(has_text(&vm, "built 4, selected Ay"));
-        vm.revoke(&mut session).unwrap();
-        while vm.cleanup_pending() {
-            vm.cleanup_step(
-                &mut session,
-                32,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap();
-        }
+        stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
         collect(&mut vm);
         assert!(!vm.vm.heap().reactive_evaluating());
         assert!(vm.stage().nodes().next().is_none());
@@ -294,16 +278,8 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
     }"#;
     let (mut session, mut vm) = models::prepared(source, false);
     loop {
-        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
+            stage_driver::step_one_instruction(&mut vm, &mut session)
         {
             vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                 .unwrap();
@@ -320,19 +296,7 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
         }
     }
     assert!(vm.stage().root().is_none());
-    vm.revoke(&mut session).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            8,
-            SessionBudget::Exact(SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            }),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());

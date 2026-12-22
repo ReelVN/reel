@@ -37,18 +37,14 @@ impl SessionVm {
                         return Err(AdapterError::Vm(VmError::Effect));
                     }
                     let requested = self.vm.host_arguments(ticket)?[1];
-                    let owner = if requested.tag() == aside_vm::ValueTag::Null {
-                        self.default_activity_owner(ticket.task)?
-                    } else {
-                        requested
-                    };
-                    scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+                    let owner = self.activity_owner(ticket.task, requested)?;
                     let result =
                         self.results
                             .create_condition(&mut self.vm, self.root_owner, owner)?;
-                    let evaluator =
-                        dispatch::native_function(self.vm.program(), "reel::when::evaluate")
-                            .ok_or(AdapterError::Input("condition evaluator missing"))?;
+                    let evaluator = self
+                        .natives
+                        .evaluate_when
+                        .ok_or(AdapterError::Input("condition evaluator missing"))?;
                     let checked = self.vm.bind_native(predicate, evaluator)?;
                     let output = self.vm.heap_mut().alloc_derived(checked)?;
                     self.vm.heap_mut().set_derived_state(output, result)?;

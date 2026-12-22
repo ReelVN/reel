@@ -1,10 +1,7 @@
 //! Owned asset results reuse the shared result/wait and immutable byte storage.
 use super::{AdapterError, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
-use aside_vm::{
-    HeapReservation, RootKind, RootToken, Value, ValueTag,
-    executor::{FrameId, TaskId},
-};
+use aside_vm::{HeapReservation, RootKind, RootToken, Value};
 use reel_core::identity::ContentVersion;
 use std::collections::VecDeque;
 
@@ -55,97 +52,6 @@ aside_host::native_documentation! {
     }
 }
 
-const PREFETCH_LIMIT: usize = 32;
-const PATH_LIMIT: usize = 1024;
-type PrefetchScope = (TaskId, FrameId);
-type PrefetchPaths = Box<[Box<str>]>;
-
-#[derive(Default)]
-pub(super) struct ExplicitPrefetch {
-    pub(super) global: PrefetchPaths,
-    pub(super) scopes: Vec<(PrefetchScope, PrefetchPaths)>,
-    pub(super) revision: u64,
-}
-
-impl ExplicitPrefetch {
-    pub(super) fn set_global(&mut self, paths: PrefetchPaths) {
-        if self.global != paths {
-            self.global = paths;
-            self.revision = self.revision.wrapping_add(1);
-        }
-    }
-
-    pub(super) fn set_scope(&mut self, key: PrefetchScope, paths: PrefetchPaths) {
-        if paths.is_empty() {
-            self.remove_scope(key);
-            return;
-        }
-        if let Some((_, existing)) = self.scopes.iter_mut().find(|(k, _)| *k == key) {
-            if *existing != paths {
-                *existing = paths;
-                self.revision = self.revision.wrapping_add(1);
-            }
-        } else {
-            self.scopes.push((key, paths));
-            self.revision = self.revision.wrapping_add(1);
-        }
-    }
-
-    pub(super) fn remove_scope(&mut self, key: PrefetchScope) {
-        if let Some(index) = self.scopes.iter().position(|(k, _)| *k == key) {
-            self.scopes.remove(index);
-            self.revision = self.revision.wrapping_add(1);
-        }
-    }
-}
-
-pub(super) fn read_prefetch_sources(
-    heap: &aside_vm::Heap,
-    value: Value,
-    read_limit: usize,
-) -> Result<PrefetchPaths, AdapterError> {
-    let read_path = |path, len: u32| {
-        if len == 0 {
-            return Err(AdapterError::Input("prefetch path must not be empty"));
-        }
-        if len as usize > PATH_LIMIT {
-            return Err(AdapterError::Input("prefetch path exceeds 1024 bytes"));
-        }
-        text::read_string(heap, path, read_limit).map(String::into_boxed_str)
-    };
-    match value.tag() {
-        ValueTag::Null => Ok(Box::default()),
-        _ => {
-            let info = heap.info(value)?;
-            match info.kind {
-                aside_vm::ObjectKind::String => Ok(Box::new([read_path(value, info.len)?])),
-                aside_vm::ObjectKind::Array => {
-                    let len = heap.sequence_len(value)?;
-                    if len as usize > PREFETCH_LIMIT {
-                        return Err(AdapterError::Input("prefetch accepts at most 32 paths"));
-                    }
-                    let mut paths = Vec::with_capacity(len as usize);
-                    for index in 0..len {
-                        let item = heap.sequence_get(value, index)?;
-                        let info = heap.info(item)?;
-                        if info.kind != aside_vm::ObjectKind::String {
-                            return Err(AdapterError::Input("prefetch path requires string"));
-                        }
-                        let path = read_path(item, info.len)?;
-                        if !paths.contains(&path) {
-                            paths.push(path);
-                        }
-                    }
-                    Ok(paths.into_boxed_slice())
-                }
-                _ => Err(AdapterError::Input(
-                    "prefetch expects null, string, or array of strings",
-                )),
-            }
-        }
-    }
-}
-
 struct Pending {
     root: RootToken,
     load: Option<u64>,
@@ -159,7 +65,6 @@ pub(super) struct AssetReads {
     loader: Option<Box<dyn AssetLoader>>,
     pending: VecDeque<Pending>,
     charge: Option<HeapReservation>,
-    pub(super) prefetch: ExplicitPrefetch,
 }
 
 impl AssetReads {
@@ -178,7 +83,6 @@ impl AssetReads {
         self.pending.clear();
         self.charge = None;
         self.loader = None;
-        self.prefetch = ExplicitPrefetch::default();
     }
 }
 
@@ -221,8 +125,8 @@ impl SessionVm {
         ticket: HostTicket,
     ) -> Result<(), AdapterError> {
         let value = self.vm.host_arguments(ticket)?[0];
-        let paths = read_prefetch_sources(self.vm.heap(), value, self.read_limit)?;
-        self.asset_reads.prefetch.set_global(paths);
+        let paths = super::prefetch::read_sources(self.vm.heap(), value, self.read_limit)?;
+        self.prefetch.set_global(paths);
         self.respond_ready(ticket, Value::NULL)
     }
 
@@ -232,14 +136,7 @@ impl SessionVm {
         if self.vm.heap().info(path)?.kind != aside_vm::ObjectKind::String {
             return Err(AdapterError::Input("asset path requires string"));
         }
-        let owner = if args[1].tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            args[1]
-        };
-        if owner.tag() != ValueTag::Null {
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-        }
+        let owner = self.activity_owner(ticket.task, args[1])?;
         results::reserve_queue(
             self.vm.heap(),
             &mut self.asset_reads.pending,

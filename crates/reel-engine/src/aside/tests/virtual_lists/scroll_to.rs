@@ -192,24 +192,11 @@ fn far_scroll_preserves_a_virtual_list_index_built_from_model_keys() {
 fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
     let (mut session, mut vm) = setup(1000, true);
     let initial = vm.stage().nodes().count();
-    let jump = vm
-        .stage()
-        .nodes()
-        .find(|n| matches!(&n.kind,NodeKind::Button{label:Some(label),..}if label=="jump"))
-        .unwrap()
-        .id;
+    let jump = stage_driver::button(&vm, "jump");
     vm.click(&mut session, jump).unwrap();
     for _ in 0..10_000 {
-        if let SessionStep::Vm(RunOutcome::HostCall(t)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(t)) =
+            stage_driver::step_one_instruction(&mut vm, &mut session)
         {
             vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1))
                 .unwrap();
@@ -416,25 +403,10 @@ enum Pause {
 }
 
 fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, pause: Pause) {
-    let button = vm
-        .stage()
-        .nodes()
-        .find(|n| matches!(&n.kind, NodeKind::Button { label:Some(s), .. } if s==action))
-        .unwrap()
-        .id;
+    let button = stage_driver::button(vm, action);
     vm.click(session, button).unwrap();
     for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match stage_driver::step_one_instruction(vm, session) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
                 let p = vm.vm.program().package();
                 let list = p.symbols[p.natives[t.native.index()].symbol.index()] == "reel::list";

@@ -1,5 +1,5 @@
 use crate::{
-    aside::{AdapterError, HostTicket, NativeDispatch, SessionVm, media, scopes, text},
+    aside::{AdapterError, HostTicket, NativeDispatch, SessionVm, media, text},
     audio::{AudioGroup, AudioRate, AudioRequest},
 };
 use arrayvec::ArrayVec;
@@ -89,12 +89,7 @@ impl SessionVm {
     ) -> Result<NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let requests = voice_input(self.vm.heap(), args[0], Value::int(1), self.read_limit)?;
-        let owner = if args[1].tag() == ValueTag::Null {
-            self.default_activity_owner(ticket.task)?
-        } else {
-            args[1]
-        };
-        scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
+        let owner = self.activity_owner(ticket.task, args[1])?;
         let work = 1 + requests.len() as u32;
         self.set_dialogue_voices(ticket.task, owner, requests)?;
         self.respond_ready(ticket, Value::NULL)?;

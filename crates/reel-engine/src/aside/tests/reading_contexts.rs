@@ -18,16 +18,7 @@ fn advance(vm: &mut SessionVm, session: &mut Session) {
 }
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find_map(|n| match &n.kind {
-            NodeKind::Button {
-                label: Some(text), ..
-            } if text == label => Some(n.id),
-            _ => None,
-        })
-        .unwrap();
+    let id = stage_driver::button(vm, label);
     vm.click(session, id).unwrap();
     models::drive(vm, session, true);
 }
@@ -302,16 +293,7 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
-        let button = vm
-            .stage()
-            .nodes()
-            .find_map(|n| match &n.kind {
-                NodeKind::Button {
-                    label: Some(label), ..
-                } if label == "leave nested" => Some(n.id),
-                _ => None,
-            })
-            .unwrap();
+        let button = stage_driver::button(&vm, "leave nested");
         vm.click(&mut session, button).unwrap();
         for _ in 0..10_000 {
             if vm
@@ -584,16 +566,7 @@ fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
     assert_eq!(idle.chunk_allocations, mounted.chunk_allocations);
     assert_eq!(session.storage_usage(), stable_capacity);
     for visit in 0..pages {
-        let id = vm
-            .stage()
-            .nodes()
-            .find_map(|n| match &n.kind {
-                NodeKind::Button {
-                    label: Some(label), ..
-                } if label == "leave" => Some(n.id),
-                _ => None,
-            })
-            .unwrap();
+        let id = stage_driver::button(&vm, "leave");
         vm.click(&mut session, id).unwrap();
         models::drive(&mut vm, &mut session, false);
         if visit + 1 < pages {

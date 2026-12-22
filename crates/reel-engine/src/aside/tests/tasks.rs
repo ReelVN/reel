@@ -162,16 +162,7 @@ fn owned_script_tasks_share_results_faults_and_cancellation_from_source_and_asb(
         );
         assert!(vm.tasks.is_empty());
         assert!(!vm.has_runnable_tasks());
-        vm.revoke(&mut session).unwrap();
-        while vm.cleanup_pending() {
-            vm.cleanup_step(
-                &mut session,
-                1,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap();
-        }
+        stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
     }
 }
 

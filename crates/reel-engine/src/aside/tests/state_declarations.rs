@@ -1,16 +1,15 @@
+use super::scene_driver::registry_cursor;
 use super::*;
 use crate::aside::data::{NoReferences, TypedCapture, TypedDocument, TypedRestore};
 use aside_vm::{
     resume::ResumeLimits,
-    typed_data::{Registry, RegistryInitCursor, TypeKey},
+    typed_data::{Registry, TypeKey},
 };
 use std::sync::Arc;
 mod native_fields;
 
 fn automatic(vm: &mut SessionVm) -> Registry {
-    let owner = vm.root_owner;
-    let table = vm.resume_table().clone();
-    let mut cursor = RegistryInitCursor::new(&mut vm.vm, &table, owner).unwrap();
+    let mut cursor = registry_cursor(vm);
     assert!(!cursor.step(&mut vm.vm, 0).unwrap());
     while !cursor.step(&mut vm.vm, 1).unwrap() {
         collect(vm);
@@ -227,9 +226,7 @@ fn inherited_state_ownership_required_fields_and_registration_cancellation_are_e
     assert_eq!(field.key.owner.name, "base");
     assert_eq!(field.key.name, "id");
     let roots = vm.vm.heap().stats().roots;
-    let owner = vm.root_owner;
-    let table = vm.resume_table().clone();
-    let mut cursor = RegistryInitCursor::new(&mut vm.vm, &table, owner).unwrap();
+    let mut cursor = registry_cursor(&mut vm);
     assert!(!cursor.step(&mut vm.vm, 1).unwrap());
     cursor.cancel(vm.vm.heap_mut()).unwrap();
     assert_eq!(vm.vm.heap().stats().roots, roots);

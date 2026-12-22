@@ -157,10 +157,7 @@ impl SessionVm {
         budget: NativeBudget,
     ) -> Result<FlowPreparation, AdapterError> {
         self.check_story_wait(session, ticket)?;
-        let program = self.vm.program().package();
-        if program.symbols[program.natives[ticket.native.index()].symbol.index()]
-            != "reel::run_flow"
-        {
+        if !self.natives.route(ticket).is_run_flow() {
             return Err(AdapterError::Input(
                 "flow preparation requires the current run_flow ticket",
             ));

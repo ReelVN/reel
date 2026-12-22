@@ -1,7 +1,6 @@
 //! Character values and grouped ADV dialogue use the existing session wait.
 use super::{
-    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, dispatch,
-    rich_text, text,
+    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text, text,
 };
 use crate::{DialogueLineInput, HistoryInput, Session};
 use aside_vm::executor::{
@@ -143,6 +142,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     ));
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum SpeechCommand {
     Append,
     Wait,
@@ -294,10 +294,7 @@ impl SessionVm {
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         if matches!(ticket.input, NativeInput::WaitingFault) {
-            let fault = self.vm.host_callback_fault(ticket)?.unwrap();
-            self.vm
-                .respond(ticket, HostResponse::ForwardFault(fault.id))?;
-            self.issued = None;
+            self.forward_host_fault(ticket)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         if matches!(command, SpeechCommand::NoteHistory) {
@@ -410,9 +407,7 @@ impl SessionVm {
                     Some(voice_input(heap, args[4], args[5], self.read_limit)?)
                 };
                 let owner = if tracks.as_ref().is_some_and(|tracks| !tracks.is_empty()) {
-                    let owner = self.default_activity_owner(ticket.task)?;
-                    super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-                    owner
+                    self.activity_owner(ticket.task, Value::NULL)?
                 } else {
                     Value::NULL
                 };
@@ -448,22 +443,19 @@ impl SessionVm {
                     self.sync_narrative(session)?;
                 }
             }
-            if !wait {
-                self.vm.respond(ticket, HostResponse::Ready(receiver))?;
-            } else {
+            let response = if wait {
                 // Continue once before waiting so the same frame can return its
                 // receiver after completion, including across cancellation/save.
-                self.vm.respond(
-                    ticket,
-                    HostResponse::Continue(Continuation {
-                        version: 1,
-                        stage: 0,
-                        values: &[],
-                        faults: FaultRetention::Preserve,
-                    }),
-                )?;
-            }
-            self.issued = None;
+                HostResponse::Continue(Continuation {
+                    version: 1,
+                    stage: 0,
+                    values: &[],
+                    faults: FaultRetention::Preserve,
+                })
+            } else {
+                HostResponse::Ready(receiver)
+            };
+            self.respond(ticket, response)?;
             return Ok(NativeDispatch::Ready {
                 work: identity.map_or(1, |(_, work)| work),
             });
@@ -607,7 +599,9 @@ impl SessionVm {
                 "character id must be a nonempty string",
             ));
         }
-        let call = dispatch::native_function(self.vm.program(), "reel::character::speak")
+        let call = self
+            .natives
+            .character_speak
             .ok_or(AdapterError::Input("character callable missing"))?;
         let heap = self.vm.heap_mut();
         let value = allocate_character_resource(heap)?;

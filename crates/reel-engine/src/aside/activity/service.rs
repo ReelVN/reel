@@ -15,14 +15,7 @@ impl Activities {
         if terminal(state(vm.heap(), clock)?) {
             vm.respond(ticket, HostResponse::Error(Self::tick_cancelled()))?;
         } else {
-            let ticks = vm
-                .heap()
-                .host_property(PropertyId {
-                    host: clock,
-                    field: 0,
-                })?
-                .as_int()
-                .expect("clock ticks are integers");
+            let ticks = clock_ticks(vm.heap(), clock)?;
             self.waits
                 .try_reserve(1)
                 .map_err(|_| AdapterError::Allocation)?;
@@ -53,6 +46,7 @@ impl Activities {
         budget: u32,
     ) -> Result<(bool, u32), AdapterError> {
         let Launch {
+            await_native,
             describe,
             owner,
             paused,
@@ -73,37 +67,14 @@ impl Activities {
             } else {
                 Value::NULL
             };
-            let native = vm
-                .program()
-                .package()
-                .natives
-                .iter()
-                .position(|n| {
-                    vm.program().package().symbols[n.symbol.index()] == "reel::activity::await"
-                })
-                .ok_or(AdapterError::Input("activity await adapter missing"))?;
+            let native = await_native.ok_or(MISSING_AWAIT)?;
             let heap = vm.heap_mut();
             let graph = heap.alloc_array(&[])?;
-            let results = heap.alloc_array(&[])?;
-            for name in [
-                "Completed",
-                "Stopped",
-                "animated property requires a numeric start value",
-            ] {
-                let value = heap.alloc_string(name)?;
-                heap.array_push(results, value)?;
-            }
+            let results = Self::alloc_terminal_results(heap)?;
             let fields = heap.alloc_table()?;
             let clock = action::kind(heap, action)? == action::Kind::Clock;
             if clock {
-                for (index, (name, initial)) in
-                    [("ticks", Value::int(0)), ("elapsed", Value::float(0.))]
-                        .into_iter()
-                        .enumerate()
-                {
-                    let key = heap.alloc_string(name)?;
-                    heap.table_store(fields, index as u32, key, initial)?;
-                }
+                init_clock_fields(heap, fields)?;
             }
             let serial = self
                 .serial
@@ -125,24 +96,9 @@ impl Activities {
             slots[RootSlot::PausedAt as usize] = Value::float(self.time);
             slots[RootSlot::Forcing as usize] = Value::bool(false);
             slots[RootSlot::SkipReading as usize] = skip_reading;
-            let activity =
-                heap.alloc_host(fields, &slots, if clock { None } else { Some(&READONLY) })?;
-            stage.types.mark(
-                heap,
-                activity,
-                if clock {
-                    "reel::types::Clock"
-                } else {
-                    "reel::types::Activity"
-                },
-            )?;
-            if clock {
-                heap.observe_host_properties(activity, 0, 2)?;
-            }
+            let activity = alloc_activity_host(heap, stage, fields, &slots, clock)?;
             let root = heap.add_root(root_owner, RootKind::Host, activity)?;
-            if let Err(error) =
-                vm.bind_awaitable(activity, aside_vm::bytecode::NativeId(native as u32))
-            {
+            if let Err(error) = vm.bind_awaitable(activity, native) {
                 vm.heap_mut().release_root(root)?;
                 return Err(error.into());
             }
@@ -356,10 +312,25 @@ impl Activities {
         Ok(())
     }
 
+    pub(super) fn alloc_terminal_results(heap: &mut Heap) -> Result<Value, HeapError> {
+        let results = heap.alloc_array(&[])?;
+        for message in [
+            "Completed",
+            "Stopped",
+            "animated property requires a numeric start value",
+        ] {
+            let value = heap.alloc_string(message)?;
+            heap.array_push(results, value)?;
+        }
+        Ok(results)
+    }
+
     fn response(heap: &Heap, activity: Value) -> Result<Completion, AdapterError> {
         let status = state(heap, activity)?;
         let results = root_get(heap, activity, RootSlot::Results)?;
         Ok(match status {
+            State::Completed => Completion::Ready(heap.sequence_get(results, 0)?),
+            State::Stopped => Completion::Ready(heap.sequence_get(results, 1)?),
             State::Cancelled | State::Failed => Completion::Error(aside_vm::NewFault {
                 value: if status == State::Failed {
                     heap.sequence_get(results, 2)?
@@ -373,10 +344,9 @@ impl Activities {
                 }),
                 cause: None,
             }),
-            State::Completed | State::Stopped => {
-                Completion::Ready(heap.sequence_get(results, u32::from(status == State::Stopped))?)
+            State::Running | State::Paused | State::Cleaning => {
+                unreachable!("only terminal activities deliver results")
             }
-            _ => unreachable!("only terminal activities deliver results"),
         })
     }
 
@@ -429,14 +399,7 @@ impl Activities {
             match (|| -> Result<bool, AdapterError> {
                 let status = state(vm.heap(), activity)?;
                 if let Some(tick) = tick {
-                    let ticks = vm
-                        .heap()
-                        .host_property(PropertyId {
-                            host: activity,
-                            field: 0,
-                        })?
-                        .as_int()
-                        .expect("clock ticks are integers");
+                    let ticks = clock_ticks(vm.heap(), activity)?;
                     let result = if terminal(status) {
                         Completion::Error(Self::tick_cancelled())
                     } else if ticks > tick {

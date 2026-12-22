@@ -164,7 +164,11 @@ impl Shape {
         let get = |index| Ok::<_, HeapError>(heap.table_entry(fields, index)?.1);
         let mut source_stamp = None;
         let kind = match self {
-            Self::Text => NodeKind::Text(super::super::rich_text::read(heap, get(0)?, limit)?),
+            Self::Text => NodeKind::Text(super::super::rich_text::read(
+                heap,
+                get(appearance::TextField::Value.index() as u32)?,
+                limit,
+            )?),
             Self::TextInput | Self::TextArea => {
                 text_input::kind(heap, fields, limit, self == Self::TextArea)?
             }
@@ -184,52 +188,32 @@ impl Shape {
             Self::Radio => controls::radio_kind(heap, fields, 0, limit)?,
             Self::Input => input::kind(heap, fields, input::read_bindings(heap, fields)?)?,
             Self::Image | Self::Video => {
-                let (image_source, source_rect) = if self == Self::Image {
-                    image_skin::select(heap, get(0)?, get(11)?)?
+                use appearance::ImageField;
+                let table = heap.table_read(fields)?;
+                let raw_source = table.value(ImageField::Source.index() as u32)?;
+                let raw_rect = table.value(ImageField::SourceRect.index() as u32)?;
+                let (asset, rect) = if self == Self::Image {
+                    image_skin::select(heap, raw_source, raw_rect)?
                 } else {
-                    (get(0)?, get(11)?)
+                    (raw_source, raw_rect)
                 };
-                let slice = read_slice(heap, get(2)?)?;
-                let repeat = read_image_repeat(heap, get(4)?, get(2)?)?;
-                let corners = property_values::image_corners(heap, get(14)?, slice, repeat, None)?;
-                let (warp, stamp) = warp::project(
-                    heap,
-                    projection_pool,
-                    get(15)?,
-                    get(16)?,
-                    slice.is_none() && repeat == [false; 2] && corners.is_none(),
-                    None,
-                )?;
+                let (geometry, stamp) =
+                    image::Geometry::read(heap, &table, projection_pool, None, None)?;
                 source_stamp = stamp.map(Box::new);
-                NodeKind::Image {
-                    source: if self == Self::Video {
-                        let source = text::read_string(heap, get(0)?, limit)?;
-                        if source.is_empty() {
-                            return Err(AdapterError::Input("video source must not be empty"));
-                        }
-                        reel_ui::stage::ImageSource::empty()
-                    } else {
-                        let mut source = read_source(heap, image_source, limit)?;
-                        if image_skin::is_skin(heap, get(0)?) {
-                            source.skin_paths = image_skin::paths(heap, get(0)?, limit)?;
-                        }
-                        source
-                    },
-                    fit: read_fit(heap, get(1)?)?,
-                    slice,
-                    slice_scale: nonnegative(get(3)?)?,
-                    repeat,
-                    tile_scale: positive(get(5)?)?,
-                    corner_colors: read_corner_colors(heap, get(6)?)?,
-                    corners,
-                    warp,
-                    slice_center: boolean(get(7)?)?,
-                    adjustment: read_image_adjustment(heap, fields)?,
-                    source_rect: read_source_rect(heap, source_rect)?,
-                    alpha_layout: read_alpha_layout(heap, get(12)?)?,
-                    sampling: read_sampling(heap, get(13)?)?,
-                    origin,
-                }
+                let source = if self == Self::Video {
+                    let path = text::read_string(heap, asset, limit)?;
+                    if path.is_empty() {
+                        return Err(AdapterError::Input("video source must not be empty"));
+                    }
+                    reel_ui::stage::ImageSource::empty()
+                } else {
+                    let mut source = read_source(heap, asset, limit)?;
+                    if image_skin::is_skin(heap, raw_source) {
+                        source.skin_paths = image_skin::paths(heap, raw_source, limit)?;
+                    }
+                    source
+                };
+                geometry.into_kind(heap, &table, source, rect, origin)?
             }
             Self::Particles => {
                 let args = (0..self.prefix() as u32)
@@ -249,8 +233,9 @@ impl Shape {
             Self::Stack | Self::PageStack => NodeKind::Stack,
             Self::LayeredImage => {
                 // Validate the container even when it has no visible slots.
-                for (index, field) in appearance::ImageField::COLORS.enumerate() {
-                    validate_image_property(heap, field as u32, get(index as u32)?)?;
+                for (index, property) in appearance::ImageField::COLOR_PROPERTIES.iter().enumerate()
+                {
+                    property.validate(heap, get(index as u32)?)?;
                 }
                 NodeKind::Stack
             }
@@ -293,16 +278,17 @@ impl Shape {
             Self::Radio => descriptor!("reel.radio", validate_fields::<controls::RadioField>),
             Self::Input => descriptor!("reel.input", |h, _, i, v| input::validate(h, i, v)),
             Self::Image => descriptor!("reel.image", |h, host, i, v| {
-                if i == 0 && image_skin::is_skin(h, v) {
+                if i as usize == appearance::ImageField::Source.index() && image_skin::is_skin(h, v)
+                {
                     Ok(())
                 } else {
-                    property_values::validate_image_update(h, host, i, v)
+                    image::validate_update(h, host, i, v)
                 }
             }),
             Self::LayeredImage => descriptor!("reel.layered_image", |h, _, i, v| {
                 let count = appearance::ImageField::COLOR_COUNT as u32;
                 if i < count {
-                    validate_image_property(h, appearance::ImageField::COLORS.start as u32 + i, v)
+                    appearance::ImageField::COLOR_PROPERTIES[i as usize].validate(h, v)
                 } else {
                     validate_layout_property(h, i - count, v)
                 }
@@ -311,7 +297,7 @@ impl Shape {
                 if Shape::Video.is_video_source(i as usize) {
                     Err(HeapError::ReadOnly)
                 } else {
-                    property_values::validate_image_update(h, host, i, v)
+                    image::validate_update(h, host, i, v)
                 }
             }),
             Self::Particles => descriptor!("reel.particles", |h, host, i, v| {

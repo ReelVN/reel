@@ -1,9 +1,26 @@
-use super::{buttons::button, *};
+use super::{stage_driver::button, *};
 mod queue;
 use reel_ui::{
-    stage::{NodeId, NodeKind, NodeText},
+    stage::{NodeId, NodeKind, NodeText, TextInputOptions},
     widgets::TextInputEvent,
 };
+
+#[track_caller]
+fn editor_id(vm: &SessionVm) -> NodeId {
+    vm.stage()
+        .nodes()
+        .find(|node| matches!(node.kind, NodeKind::TextInput { .. }))
+        .expect("missing text input")
+        .id
+}
+
+#[track_caller]
+fn input_options(vm: &SessionVm, node: NodeId) -> &TextInputOptions {
+    let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
+        panic!("expected a text input at {node:?}")
+    };
+    options
+}
 
 #[test]
 fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
@@ -39,12 +56,7 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         drive(&mut vm, &mut session);
-        let editor = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
+        let editor = editor_id(&vm);
         let edit = |before: &str, after: &str, revision: u64| NodeText {
             node: editor,
             event: TextInputEvent::replace_all(before, after, revision),
@@ -99,9 +111,7 @@ fn editing_policy_uses_shared_schema_bindings_from_source_and_asb() {
         );
         drive(&mut vm, &mut session);
         assert_eq!(text_x(&vm, "status"), 2.);
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(editor).unwrap().kind else {
-            panic!()
-        };
+        let options = input_options(&vm, editor);
         assert!(options.placeholder.is_none());
         assert!(!options.password);
     }
@@ -138,12 +148,7 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         drive(&mut vm, &mut session);
-        let editor = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
+        let editor = editor_id(&vm);
         let mut previous = String::new();
         for text in ["A", "é", "中"] {
             let value = format!("{previous}{text}");
@@ -189,9 +194,7 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
             Some(2)
         );
 
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(editor).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, editor);
         assert_eq!(
             options.selection,
             TextSelection {

@@ -270,6 +270,22 @@ pub(super) fn owner_live(heap: &Heap, owner: Value) -> bool {
 }
 
 impl SessionVm {
+    /// Resolve an optional owner before admitting work. A null argument inherits
+    /// the current scope, the task's owner, or the session in that order.
+    pub(super) fn activity_owner(
+        &self,
+        task: TaskId,
+        requested: Value,
+    ) -> Result<Value, AdapterError> {
+        let owner = if requested.tag() == ValueTag::Null {
+            self.default_activity_owner(task)?
+        } else {
+            requested
+        };
+        validate_owner(self.vm.heap(), &self.stage, owner)?;
+        Ok(owner)
+    }
+
     pub(super) fn dispatch_scope_wait(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let object = self.vm.host_arguments(ticket)?[0];
         if !self
@@ -282,10 +298,7 @@ impl SessionVm {
     }
 
     fn park_scope(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
-        self.vm
-            .respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
-        self.issued = None;
-        Ok(())
+        self.respond(ticket, HostResponse::Pending(ticket.wait_id()))
     }
 
     pub(super) fn current_scope(&self, task: TaskId) -> Result<Option<Value>, AdapterError> {
@@ -310,8 +323,7 @@ impl SessionVm {
 
     fn close_scope(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
         let scope_entry = &self.scopes.live[index];
-        self.asset_reads
-            .prefetch
+        self.prefetch
             .remove_scope((scope_entry.task, scope_entry.frame));
         self.end_reading(session, self.scopes.live[index].frame)?;
         let root = self.scopes.live[index].root;
@@ -499,7 +511,7 @@ impl SessionVm {
                 return Err(VmError::Effect.into());
             }
             let args = self.vm.host_arguments(ticket)?;
-            let (body, mut owner) = if show {
+            let (body, requested_owner) = if show {
                 (args[1], args[0])
             } else {
                 (args[0], args[1])
@@ -517,14 +529,12 @@ impl SessionVm {
             {
                 return Err(VmError::Limit.into());
             }
-            if show {
-                self.stage.id(self.vm.heap(), owner)?;
+            let owner = if show {
+                self.stage.id(self.vm.heap(), requested_owner)?;
+                requested_owner
             } else {
-                if owner.tag() == ValueTag::Null {
-                    owner = self.default_activity_owner(ticket.task)?;
-                }
-                validate_owner(self.vm.heap(), &self.stage, owner)?;
-            }
+                self.activity_owner(ticket.task, requested_owner)?
+            };
             results::reserve_queue(
                 self.vm.heap(),
                 &mut self.scopes.live,
@@ -723,12 +733,10 @@ impl SessionVm {
             Ok(_) | Err(aside_vm::HeapError::RetiredHost) => {}
             Err(error) => return Err(error.into()),
         }
-        let paths = super::assets::read_prefetch_sources(self.vm.heap(), sources, self.read_limit)?;
+        let paths = super::prefetch::read_sources(self.vm.heap(), sources, self.read_limit)?;
         for scope in &self.scopes.live {
             if self.vm.heap().root_value(scope.root)?.same_bits(object) {
-                self.asset_reads
-                    .prefetch
-                    .set_scope((scope.task, scope.frame), paths);
+                self.prefetch.set_scope((scope.task, scope.frame), paths);
                 break;
             }
         }

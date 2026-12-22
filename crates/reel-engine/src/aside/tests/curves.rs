@@ -2,12 +2,7 @@ use super::*;
 use reel_ui::stage::NodeKind;
 
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find(|node| matches!(&node.kind,NodeKind::Button{label:Some(value),..} if value==label))
-        .unwrap()
-        .id;
+    let id = stage_driver::button(vm, label);
     assert!(vm.click(session, id).unwrap());
     models::drive(vm, session, false);
 }
@@ -202,16 +197,7 @@ fn scalar_curves_cancel_releases_capture_and_tree_workspaces() {
                 panic!("{outcome:?}");
             }
         }
-        vm.revoke(&mut session).unwrap();
-        while vm.cleanup_pending() {
-            vm.cleanup_step(
-                &mut session,
-                32,
-                SessionBudget::Exact(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap();
-        }
+        stage_driver::revoke_and_drain(&mut vm, &mut session, 32, SliceBudget::default());
         collect(&mut vm);
         assert_eq!(vm.vm.heap().stats().live_objects, before, "cutoff {cutoff}");
     }

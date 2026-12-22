@@ -1,7 +1,14 @@
 //! Scope layers reuse their admitted storage during idle projection and motion.
+#[path = "support/allocations.rs"]
+mod allocations;
+
+use allocations::drive;
 use reel_engine::{
     Epoch, InputAction, Session, SessionId,
-    aside::{self, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits},
+    aside::{
+        self, NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget,
+        VmLimits,
+    },
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, time::Instant};
@@ -139,7 +146,7 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
             }
         }
         assert!(removed);
-        drive(&mut vm, &mut session);
+        drive(&mut vm, &mut session, NativeBudget::Exact(64));
         assert_eq!(vm.stage().nodes().next().unwrap().props.x, 13.);
     }
 }
@@ -155,43 +162,7 @@ fn prepared(code: &str) -> (Session, SessionVm) {
     let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
     for entry in [story.initializer, story.entry] {
         vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session);
+        drive(&mut vm, &mut session, NativeBudget::Exact(64));
     }
     (session, vm)
-}
-
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(
-                    session,
-                    ticket,
-                    "en",
-                    reel_engine::aside::NativeBudget::Exact(64),
-                )
-                .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(fault)) => panic!("offset fault {fault:?}"),
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("offset resource {error:?}")
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("offset task failed to settle");
 }

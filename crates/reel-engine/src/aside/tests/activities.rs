@@ -50,18 +50,25 @@ fn explicit_and_scoped_prefetch_priorities_and_fast_forward_suppression() {
     let (mut session, mut vm) = models::prepared(&code, true);
     vm.visual_plan =
         visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
-    models::drive(&mut vm, &mut session, false);
+    // A hint changes the prediction before the story reaches a new wait.
+    let RunOutcome::HostCall(prefetch) = next(&mut vm, &mut session) else {
+        panic!("expected the global prefetch call");
+    };
+    assert!(vm.predicted_images(&session).is_empty());
+    vm.dispatch(&mut session, prefetch, "en", NativeBudget::Exact(32))
+        .unwrap();
     assert_eq!(
         vm.predicted_images(&session),
-        &[
-            Box::<str>::from("scope/one.png"),
-            Box::<str>::from("global/a.png"),
-            Box::<str>::from("global/b.png"),
-        ]
+        &["global/a.png", "global/b.png"].map(Box::<str>::from)
     );
+
+    models::drive(&mut vm, &mut session, false);
+    let in_scope = ["scope/one.png", "global/a.png", "global/b.png"].map(Box::<str>::from);
+    assert_eq!(vm.predicted_images(&session), &in_scope);
     session.set_skip_reading(true, true, true);
     assert!(vm.predicted_images(&session).is_empty());
     session.set_skip_reading(false, true, true);
+    assert_eq!(vm.predicted_images(&session), &in_scope);
     advance_dialogue(&mut vm, &mut session);
     assert_eq!(
         vm.predicted_images(&session),

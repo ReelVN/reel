@@ -30,39 +30,9 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
         for slice_exit_request in [false, true] {
             let (mut session, mut vm) = prepared(code, encoded);
             if slice_exit_request {
-                for _ in 0..10_000 {
-                    if vm.scopes.live.iter().any(|scope| {
-                        matches!(scope.exit, Some(crate::aside::scopes::ScopeExit::Finish))
-                    }) {
-                        break;
-                    }
-                    match vm
-                        .step(
-                            &mut session,
-                            SessionBudget::Exact(SliceBudget {
-                                instructions: 1,
-                                ..Default::default()
-                            }),
-                            || 0,
-                        )
-                        .unwrap()
-                    {
-                        SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
-                                .unwrap();
-                        }
-                        SessionStep::Vm(RunOutcome::Returned(_)) => {
-                            vm.discard_delivery(&mut session).unwrap()
-                        }
-                        SessionStep::Vm(RunOutcome::Fault(id)) => {
-                            panic!("before finish: {:?}", vm.vm.delivery_fault(id))
-                        }
-                        _ => {}
-                    }
-                }
-                assert!(vm.scopes.live.iter().any(|scope| {
-                    matches!(scope.exit, Some(crate::aside::scopes::ScopeExit::Finish))
-                }));
+                step_to_scope_exit(&mut vm, &mut session, |exit| {
+                    matches!(exit, ScopeExit::Finish)
+                });
                 collect(&mut vm);
             }
             drive(&mut vm, &mut session, true);
@@ -95,7 +65,7 @@ fn waiting_scope_parks_until_input_finishes_it() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
-        let button = buttons::button(&vm, "Close");
+        let button = stage_driver::button(&vm, "Close");
         assert!(vm.click(&mut session, button).unwrap());
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
@@ -126,7 +96,7 @@ fn stage_show_waits_for_input_and_retires_the_page_before_returning() {
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
         assert_eq!(vm.stage().nodes().count(), 3);
-        let button = buttons::button(&vm, "Choose");
+        let button = stage_driver::button(&vm, "Choose");
         assert!(vm.click(&mut session, button).unwrap());
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
@@ -183,7 +153,7 @@ fn stage_show_cleans_up_on_early_finish_builder_fault_failed_mount_and_parent_re
         drive(&mut vm, &mut session, true);
         assert_eq!(vm.stage().nodes().count(), 4);
         assert_eq!(vm.scopes.live.len(), 1);
-        let button = buttons::button(&vm, "Remove");
+        let button = stage_driver::button(&vm, "Remove");
         assert!(vm.click(&mut session, button).unwrap());
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
@@ -216,7 +186,7 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
         for _ in 0..3 {
             drive(&mut vm, &mut session, true);
             assert!(session.view().interaction.is_some());
-            let button = buttons::button(&vm, "Leave");
+            let button = stage_driver::button(&vm, "Leave");
             assert!(vm.click(&mut session, button).unwrap());
         }
         drive(&mut vm, &mut session, true);

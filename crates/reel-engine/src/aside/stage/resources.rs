@@ -512,29 +512,8 @@ impl LogicalReferences for SceneRestore<'_> {
             let binding = stage.handles.get_mut(&id).unwrap();
             binding.input = input;
             binding.properties = properties;
-            binding.radio_option = (shape == shape::Shape::Radio)
-                .then(|| {
-                    heap.table_entry(fields, controls::RadioField::Option.index() as u32)
-                        .map(|(_, v)| v)
-                })
-                .transpose()?;
-            binding.image_skin = image_skin::binding(heap, shape, fields)?;
+            binding.source = NodeSource::initial(heap, shape, fields)?;
             binding.warp_source = warp_source;
-            binding.text_source = if binding.image_skin.is_none()
-                && matches!(
-                    shape,
-                    shape::Shape::Text
-                        | shape::Shape::TextInput
-                        | shape::Shape::TextArea
-                        | shape::Shape::Image
-                        | shape::Shape::Video
-                ) {
-                Some(heap.handle(heap.table_entry(fields, 0)?.1)?)
-            } else {
-                None
-            };
-            binding.text_listening = shape == shape::Shape::Text
-                && heap.table_entry(fields, 1)?.1.tag() != ValueTag::Null;
             stage
                 .scene
                 .update(id, kind, props)
@@ -715,11 +694,8 @@ impl StageBinding {
                 overrides: None,
                 input: None,
                 text_history: None,
-                text_source: None,
-                image_skin: None,
+                source: NodeSource::None,
                 warp_source: None,
-                text_listening: false,
-                radio_option: None,
             },
         );
         connections::admit(heap, self, value)?;

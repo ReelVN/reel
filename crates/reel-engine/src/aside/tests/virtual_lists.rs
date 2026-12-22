@@ -120,12 +120,7 @@ fn feedback(vm: &mut SessionVm, session: &mut Session, y: f64, width: f64, retai
     drive(vm, session);
 }
 fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
-    let id = vm
-        .stage()
-        .nodes()
-        .find(|n| matches!(&n.kind,NodeKind::Button {label:Some(s),..} if s==label))
-        .unwrap()
-        .id;
+    let id = stage_driver::button(vm, label);
     vm.click(session, id).unwrap();
     drive(vm, session);
 }
@@ -370,16 +365,8 @@ fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
     "#;
     let (mut session, mut vm) = models::prepared(code, true);
     loop {
-        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
+            stage_driver::step_one_instruction(&mut vm, &mut session)
         {
             vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
                 .unwrap();
@@ -404,19 +391,7 @@ fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
             .count(),
         1
     );
-    vm.revoke(&mut session).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            8,
-            SessionBudget::Exact(SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            }),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
     collect(&mut vm);
     assert!(!vm.vm.heap().reactive_evaluating());
     assert!(vm.stage().nodes().next().is_none());
@@ -591,16 +566,8 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     .unwrap();
     let previous_nodes = vm.stage().nodes().count();
     for _ in 0..10_000 {
-        if let SessionStep::Vm(RunOutcome::HostCall(t)) = vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
+        if let SessionStep::Vm(RunOutcome::HostCall(t)) =
+            stage_driver::step_one_instruction(&mut vm, &mut session)
         {
             vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1))
                 .unwrap();
@@ -619,19 +586,7 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     };
     assert!(view.rows.iter().all(|r| r.index < 20));
     assert!(vm.stage().nodes().count() < 70);
-    vm.revoke(&mut session).unwrap();
-    while vm.cleanup_pending() {
-        vm.cleanup_step(
-            &mut session,
-            8,
-            SessionBudget::Exact(SliceBudget {
-                instructions: 1,
-                ..Default::default()
-            }),
-            || 0,
-        )
-        .unwrap();
-    }
+    stage_driver::revoke_and_drain(&mut vm, &mut session, 8, stage_driver::one_instruction());
     assert!(vm.derived_task.is_none());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
@@ -656,17 +611,7 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     vm.interactions(&mut session, &[NodeEvent::VirtualList(request)])
         .unwrap();
     loop {
-        match vm
-            .step(
-                &mut session,
-                SessionBudget::Exact(SliceBudget {
-                    instructions: 1,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
+        match stage_driver::step_one_instruction(&mut vm, &mut session) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
                 if let Err(error) = vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1)) {
                     vm.reject_native(&session, t, error).unwrap();

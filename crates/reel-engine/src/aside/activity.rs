@@ -319,11 +319,12 @@ pub(in crate::aside) mod resources;
 mod runner;
 mod service;
 use super::{
-    AdapterError, FaultKind, HostTicket,
+    AdapterError, FaultKind, HostTicket, observable,
     stage::{self, NodeProperty, StageBinding},
 };
 use crate::reading::ReadingId;
 use aside_host::PropertySchema;
+use aside_vm::bytecode::NativeId;
 use aside_vm::executor::{Completion, HostResponse, TaskId, Vm, WaitId};
 use aside_vm::{Heap, HeapError, PropertyId, RootKind, RootOwner, RootToken, Value, ValueTag};
 use std::collections::BTreeMap;
@@ -336,6 +337,47 @@ const DURATION: u32 = 2;
 // A tween easing, a packed clip, or a driver's immutable input tuple.
 const PARAMETERS: u32 = 3;
 const GOALS: u32 = 4;
+
+const CLOCK_TICKS: u32 = 0;
+const CLOCK_ELAPSED: u32 = 1;
+const CLOCK_FIELDS: [(&str, Value); 2] = [("ticks", Value::int(0)), ("elapsed", Value::float(0.))];
+const CLOCK_FIELD_COUNT: u32 = CLOCK_FIELDS.len() as u32;
+
+fn init_clock_fields(heap: &mut Heap, fields: Value) -> Result<(), HeapError> {
+    for (index, (name, initial)) in CLOCK_FIELDS.into_iter().enumerate() {
+        let key = heap.alloc_string(name)?;
+        heap.table_store(fields, index as u32, key, initial)?;
+    }
+    Ok(())
+}
+
+fn alloc_activity_host(
+    heap: &mut Heap,
+    stage: &StageBinding,
+    fields: Value,
+    slots: &[Value],
+    clock: bool,
+) -> Result<Value, HeapError> {
+    let (validator, type_name) = if clock {
+        (None, "reel::types::Clock")
+    } else {
+        (Some(&READONLY), "reel::types::Activity")
+    };
+    let activity = heap.alloc_host(fields, slots, validator)?;
+    stage.types.mark(heap, activity, type_name)?;
+    if clock {
+        heap.observe_host_properties(activity, 0, CLOCK_FIELD_COUNT)?;
+    }
+    Ok(activity)
+}
+
+fn clock_ticks(heap: &Heap, clock: Value) -> Result<i64, HeapError> {
+    let ticks = heap.host_property(PropertyId {
+        host: clock,
+        field: CLOCK_TICKS,
+    })?;
+    Ok(ticks.as_int().expect("clock ticks are integers"))
+}
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -501,7 +543,10 @@ struct NativeWork {
     command: Option<Command>,
 }
 
+const MISSING_AWAIT: AdapterError = AdapterError::Input("activity await adapter missing");
+
 pub(super) struct Launch<Describe> {
+    pub await_native: Option<NativeId>,
     pub describe: Describe,
     pub owner: Value,
     pub paused: Value,

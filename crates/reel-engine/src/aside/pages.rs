@@ -77,9 +77,6 @@ const TAB_BUILD: u64 = 3;
 const TAB_BUILT: u64 = 4;
 const TAB_ABORT: u64 = 5;
 const TAB_ABORT_ERROR: u64 = 100;
-const SELECT_METHOD: usize = 5;
-const COMMIT_SELECTION: usize = 6;
-const AWAIT_TASK: usize = 7;
 
 fn get(h: &Heap, a: Value, i: impl Into<u32>) -> Result<Value, HeapError> {
     h.sequence_get(a, i.into())
@@ -209,47 +206,69 @@ pub(super) fn tab_group(
     )))
 }
 
-impl SessionVm {
-    fn page_method(&mut self, index: usize) -> Result<FunctionId, AdapterError> {
-        if self.stage.page_methods.is_none() {
-            let names = [
-                "reel::page_stack::get",
-                "reel::page_stack::ensure",
-                "reel::page_stack::evict",
-                "reel::page_stack::produce",
-                "reel::tab_bar::observe_label",
-                "reel::page_stack::select",
-                "reel::page_stack::commit_selection",
-                "reel::completion::await",
-            ];
-            let mut methods = [None; 8];
-            let p = self.vm.program().package();
-            for (i, f) in p.functions.iter().enumerate() {
-                if let aside_vm::bytecode::FunctionKind::Native(n) = f.kind
-                    && let Some(index) = names
-                        .iter()
-                        .position(|name| p.symbols[p.natives[n.index()].symbol.index()] == *name)
-                {
-                    methods[index] = Some(FunctionId(i as u32));
-                }
-            }
-            let [
-                Some(get),
-                Some(ensure),
-                Some(evict),
-                Some(produce),
-                Some(label),
-                Some(select),
-                Some(commit),
-                Some(wait),
-            ] = methods
-            else {
-                return Err(AdapterError::Input("native page adapter missing"));
+pub(in crate::aside) struct PageMethods {
+    get: FunctionId,
+    ensure: FunctionId,
+    evict: FunctionId,
+    select: FunctionId,
+    produce: FunctionId,
+    commit_selection: FunctionId,
+    observe_label: FunctionId,
+    await_task: FunctionId,
+}
+
+impl PageMethods {
+    fn resolve(program: &VerifiedProgram) -> Option<Self> {
+        let mut get = None;
+        let mut ensure = None;
+        let mut evict = None;
+        let mut select = None;
+        let mut produce = None;
+        let mut commit_selection = None;
+        let mut observe_label = None;
+        let mut await_task = None;
+        let package = program.package();
+        // Page bindings use the last callable for each registration in function order.
+        for (index, function) in package.functions.iter().enumerate() {
+            let aside_vm::bytecode::FunctionKind::Native(native) = function.kind else {
+                continue;
             };
-            self.stage.page_methods =
-                Some([get, ensure, evict, produce, label, select, commit, wait]);
+            let symbol = package.natives[native.index()].symbol;
+            let slot = match package.symbols[symbol.index()].as_str() {
+                "reel::page_stack::get" => &mut get,
+                "reel::page_stack::ensure" => &mut ensure,
+                "reel::page_stack::evict" => &mut evict,
+                "reel::page_stack::select" => &mut select,
+                "reel::page_stack::produce" => &mut produce,
+                "reel::page_stack::commit_selection" => &mut commit_selection,
+                "reel::tab_bar::observe_label" => &mut observe_label,
+                "reel::completion::await" => &mut await_task,
+                _ => continue,
+            };
+            *slot = Some(FunctionId(index as u32));
         }
-        Ok(self.stage.page_methods.unwrap()[index])
+        Some(Self {
+            get: get?,
+            ensure: ensure?,
+            evict: evict?,
+            select: select?,
+            produce: produce?,
+            commit_selection: commit_selection?,
+            observe_label: observe_label?,
+            await_task: await_task?,
+        })
+    }
+}
+
+impl SessionVm {
+    fn page_methods(&mut self) -> Result<&PageMethods, AdapterError> {
+        if self.natives.page_methods.is_none() {
+            self.natives.page_methods = PageMethods::resolve(self.vm.program());
+        }
+        self.natives
+            .page_methods
+            .as_ref()
+            .ok_or(AdapterError::Input("native page adapter missing"))
     }
     fn page_continue(
         &mut self,

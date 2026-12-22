@@ -302,7 +302,6 @@ fn same_parent_move_preserves_identity_bindings_activities_and_ownership() {
 
 #[test]
 fn same_parent_reorder_callbacks_keep_the_animation() {
-    use reel_ui::stage::NodeKind;
     let source = r##"// Supply fonts/body.ttf relative to the asset root. No artwork is required.
 fn main() {
     game.configure(title: "Keep the same card", width: 800, height: 500, fonts: ["fonts/body.ttf"]);
@@ -359,8 +358,8 @@ fn main() {
     ));
     vm.discard_delivery(&mut session).unwrap();
     vm.sync_stage(&session).unwrap();
-    let blue = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Blue card")).unwrap().id;
-    let red = vm.stage().nodes().find(|node| matches!(&node.kind, NodeKind::Button {label: Some(label), ..} if label == "Red card")).unwrap().id;
+    let blue = stage_driver::button(&vm, "Blue card");
+    let red = stage_driver::button(&vm, "Red card");
     let cards = vm.stage().node(blue).unwrap().parent.unwrap();
     assert_eq!(vm.stage().node(cards).unwrap().children, [blue, red]);
     for (target, order) in [(blue, [red, blue]), (red, [blue, red]), (blue, [red, blue])] {
@@ -404,16 +403,7 @@ fn reparent_keeps_bindings_callbacks_and_node_owned_work_after_old_parent_retire
         models::drive(&mut vm, &mut session, false);
         collect(&mut vm);
         vm.sync_stage(&session).unwrap();
-        let card = vm
-            .stage()
-            .nodes()
-            .find(|node| {
-                matches!(&node.kind,
-                    reel_ui::stage::NodeKind::Button { label: Some(label), .. } if label == "moving"
-                )
-            })
-            .unwrap()
-            .id;
+        let card = stage_driver::button(&vm, "moving");
         assert!(vm.click(&mut session, card).unwrap());
         models::drive(&mut vm, &mut session, false);
         activities::advance_clock(&mut vm, &session, 2., 4);

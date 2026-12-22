@@ -168,11 +168,7 @@ impl HostTypes {
 pub fn documentation() -> Vec<aside_host::NativeDocumentation> {
     let declared = aside_std::documentation()
         .into_iter()
-        .chain(
-            super::stage::bindings()
-                .into_iter()
-                .map(aside_host::NativeBinding::into_documentation),
-        )
+        .chain(super::stage::bindings().map(aside_host::NativeBinding::into_documentation))
         .collect::<Vec<_>>();
     let mut signatures = declared
         .iter()

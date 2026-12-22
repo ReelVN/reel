@@ -1,5 +1,4 @@
 use super::*;
-use reel_ui::stage::NodeKind;
 
 #[test]
 fn auto_condition_binding_replacement_preserves_reading_policy() {
@@ -30,12 +29,7 @@ fn auto_condition_binding_replacement_preserves_reading_policy() {
         assert!(!session.reading().auto_ready());
         let revision = session.reading().revision();
         let click = |vm: &mut SessionVm, session: &mut Session, label: &str| {
-            let id = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(&n.kind, NodeKind::Button {label: Some(s), ..} if s == label))
-                .unwrap()
-                .id;
+            let id = stage_driver::button(vm, label);
             vm.click(session, id).unwrap();
             models::drive(vm, session, false);
         };

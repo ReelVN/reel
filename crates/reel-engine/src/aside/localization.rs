@@ -472,9 +472,7 @@ impl SessionVm {
             Ok(catalogs) => catalogs,
             Err(message) => {
                 let fault = self.translation_fault(message)?;
-                self.vm.respond(ticket, HostResponse::Error(fault))?;
-                self.issued = None;
-                return Ok(());
+                return self.respond(ticket, HostResponse::Error(fault));
             }
         };
         if catalogs.is_empty() {
@@ -631,9 +629,7 @@ impl SessionVm {
             Ok(value) => HostResponse::Ready(value),
             Err(message) => HostResponse::Error(self.translation_fault(message)?),
         };
-        self.vm.respond(ticket, response)?;
-        self.issued = None;
-        Ok(())
+        self.respond(ticket, response)
     }
 }
 

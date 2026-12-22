@@ -1,1309 +1,855 @@
 use super::stage::NodeProperty;
 use aside_host::PropertySchema;
 pub(super) use aside_host::{NativeContract, NativeParameter};
-use aside_vm::bytecode::{self as bc, BuiltinType, Effects};
+use aside_vm::bytecode::{BuiltinType, BuiltinType::Any, Const, Effects};
 
 pub(super) const IMAGE_PREFIX: &[&str] = super::stage::appearance::ImageField::NAMES;
 
 mod nodes;
 pub(super) use nodes::{NODE_CONSTRUCTORS, NodeConstructor, is_node_constructor, node_constructor};
 
-pub(super) fn contracts() -> Vec<NativeContract> {
-    let mut contracts: Vec<_> = [
-        ("narrator", "text", BuiltinType::Any, BuiltinType::Any),
-        ("choose", "options", BuiltinType::Array, BuiltinType::String),
-    ]
-    .into_iter()
-    .map(|(name, parameter, input, result)| NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
+const ALLOCATE: Effects = Effects(Effects::ALLOCATE);
+pub(super) const HOST_WRITE: Effects = Effects(Effects::WRITE | Effects::HOST);
+pub(super) const COMMAND: Effects = Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST);
+pub(super) const WAIT_COMMAND: Effects = Effects(COMMAND.0 | Effects::WAIT);
+
+fn native(
+    symbol: impl Into<String>,
+    parameters: Vec<NativeParameter>,
+    result: BuiltinType,
+    effects: Effects,
+) -> NativeContract {
+    NativeContract {
+        symbol: symbol.into(),
+        abi_version: 1,
+        parameters,
         rest: None,
-        symbol: format!("reel::{name}"),
-        abi_version: if name == "narrator" { 3 } else { 1 },
-        parameters: {
-            let mut parameters = vec![NativeParameter {
-                name: parameter.into(),
-                ty: input,
-                default: None,
-            }];
-            if name == "narrator" {
-                parameters.push(NativeParameter {
-                    name: "history".into(),
-                    ty: BuiltinType::Any,
-                    default: Some(bc::Const::Bool(true)),
-                });
-                parameters.push(NativeParameter {
-                    name: "reveal_skippable".into(),
-                    ty: BuiltinType::Bool,
-                    default: Some(bc::Const::Bool(true)),
-                });
-                parameters.push(NativeParameter {
-                    name: "wait".into(),
-                    ty: BuiltinType::Bool,
-                    default: Some(bc::Const::Bool(true)),
-                });
-                parameters.push(NativeParameter {
-                    name: "voice".into(),
-                    ty: BuiltinType::Any,
-                    default: Some(bc::Const::Null),
-                });
-                parameters.push(NativeParameter {
-                    name: "voice_volume".into(),
-                    ty: BuiltinType::Any,
-                    default: Some(bc::Const::Int(1)),
-                });
-                parameters.push(NativeParameter {
-                    name: "portrait".into(),
-                    ty: BuiltinType::Any,
-                    default: Some(bc::Const::Null),
-                });
-            }
-            parameters
-        },
         result,
-        effects: Effects::ALL,
+        effects,
+        required_capabilities: Vec::new(),
+        read_only_leaf: None,
+        standard_derived_commit: false,
+    }
+}
+
+pub(super) fn stage_command(
+    symbol: impl Into<String>,
+    parameters: Vec<NativeParameter>,
+) -> NativeContract {
+    NativeContract {
+        required_capabilities: vec!["reel.stage".into()],
+        ..native(symbol, parameters, Any, COMMAND)
+    }
+}
+
+pub(super) fn required(name: &str) -> NativeParameter {
+    NativeParameter {
+        name: name.into(),
+        ty: Any,
+        default: None,
+    }
+}
+
+fn optional(name: &str, default: Const) -> NativeParameter {
+    NativeParameter {
+        default: Some(default),
+        ..required(name)
+    }
+}
+
+pub(super) fn nullable(name: &str) -> NativeParameter {
+    optional(name, Const::Null)
+}
+
+pub(super) fn typed(name: &str, ty: BuiltinType) -> NativeParameter {
+    NativeParameter {
+        ty,
+        ..required(name)
+    }
+}
+
+fn speech_playback_options() -> [NativeParameter; 3] {
+    [
+        NativeParameter {
+            ty: BuiltinType::Bool,
+            ..optional("wait", Const::Bool(true))
+        },
+        nullable("voice"),
+        optional("voice_volume", Const::Int(1)),
+    ]
+}
+
+fn speech_parameters(prefix: impl IntoIterator<Item = NativeParameter>) -> Vec<NativeParameter> {
+    let reveal = NativeParameter {
+        ty: BuiltinType::Bool,
+        ..optional("reveal_skippable", Const::Bool(true))
+    };
+    prefix
+        .into_iter()
+        .chain([reveal])
+        .chain(speech_playback_options())
+        .chain([nullable("portrait")])
+        .collect()
+}
+
+fn session_contract(
+    symbol: &str,
+    abi_version: u32,
+    parameters: Vec<NativeParameter>,
+    result: BuiltinType,
+    effects: Effects,
+) -> NativeContract {
+    NativeContract {
+        abi_version,
         required_capabilities: capabilities(),
-    })
-    .collect();
-    for (name, fields) in [
-        ("info", &[][..]),
+        ..native(symbol, parameters, result, effects)
+    }
+}
+
+fn register_window_and_input(contracts: &mut Vec<NativeContract>) {
+    contracts.push(native(
+        "reel::window::info",
+        vec![],
+        Any,
+        Effects(Effects::ALLOCATE | Effects::HOST),
+    ));
+    contracts.push(native(
+        "reel::window::configure",
+        ["width", "height", "fullscreen", "vsync", "owner"]
+            .map(nullable)
+            .into(),
+        Any,
+        COMMAND,
+    ));
+    for symbol in ["reel::stage::pointer", "reel::stage::input"] {
+        contracts.push(NativeContract {
+            effects: ALLOCATE,
+            ..stage_command(symbol, vec![])
+        });
+    }
+    contracts.push(stage_command(
+        "reel::stage::move_pointer",
+        vec![required("x"), required("y"), required("owner")],
+    ));
+    contracts.push(stage_command(
+        "reel::stage::focus",
+        vec![
+            required("target"),
+            nullable("owner"),
+            optional("visibility", Const::Utf8("show".into())),
+        ],
+    ));
+}
+
+fn register_dialogue(contracts: &mut Vec<NativeContract>) {
+    let history = || optional("history", Const::Bool(true));
+    let line = || [required("character"), required("text"), history()];
+    let mut append = vec![required("speech"), required("text"), history()];
+    append.extend(speech_playback_options());
+
+    for (symbol, version, parameters, effects) in [
         (
-            "configure",
-            &["width", "height", "fullscreen", "vsync", "owner"][..],
+            "reel::character",
+            1,
+            vec![typed("name", BuiltinType::String), nullable("id")],
+            ALLOCATE,
+        ),
+        ("reel::character::line", 1, line().into(), ALLOCATE),
+        (
+            "reel::character::speak",
+            3,
+            speech_parameters(line()),
+            Effects::ALL,
+        ),
+        (
+            "reel::say",
+            1,
+            speech_parameters([typed("lines", BuiltinType::Array)]),
+            Effects::ALL,
+        ),
+        ("reel::speech::append", 2, append, Effects::ALL),
+        (
+            "reel::speech::note_history",
+            1,
+            vec![required("speech"), required("data")],
+            COMMAND,
+        ),
+        (
+            "reel::speech::wait",
+            1,
+            vec![required("speech")],
+            Effects::ALL,
+        ),
+        (
+            "reel::speech::revealed",
+            1,
+            vec![required("speech")],
+            Effects::ALL,
         ),
     ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::window::{name}"),
-            abi_version: 1,
-            parameters: fields
-                .iter()
-                .map(|field| NativeParameter {
-                    name: (*field).into(),
-                    ty: BuiltinType::Any,
-                    default: Some(bc::Const::Null),
-                })
-                .collect(),
-            result: BuiltinType::Any,
-            effects: Effects(
-                Effects::ALLOCATE
-                    | Effects::HOST
-                    | if name == "configure" {
-                        Effects::WRITE
-                    } else {
-                        0
-                    },
-            ),
-            required_capabilities: vec![],
-        });
+        contracts.push(session_contract(symbol, version, parameters, Any, effects));
     }
-    for (name, fields) in [
-        ("pointer", &[][..]),
-        ("input", &[][..]),
-        ("move_pointer", &["x", "y", "owner"][..]),
-        ("focus", &["target", "owner", "visibility"][..]),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::stage::{name}"),
-            abi_version: 1,
-            parameters: fields
-                .iter()
-                .map(|field| NativeParameter {
-                    name: (*field).into(),
-                    ty: BuiltinType::Any,
-                    default: match (name, *field) {
-                        ("focus", "owner") => Some(bc::Const::Null),
-                        ("focus", "visibility") => Some(bc::Const::Utf8("show".into())),
-                        _ => None,
-                    },
-                })
-                .collect(),
-            result: BuiltinType::Any,
-            effects: Effects(
-                Effects::ALLOCATE
-                    | if matches!(name, "move_pointer" | "focus") {
-                        Effects::WRITE | Effects::HOST
-                    } else {
-                        0
-                    },
-            ),
-            required_capabilities: vec!["reel.stage".into()],
-        });
-    }
+}
+
+fn register_game(contracts: &mut Vec<NativeContract>) {
     for (symbol, parameters, effects) in [
-        (
-            "character",
-            vec![
-                ("name", BuiltinType::String, None),
-                ("id", BuiltinType::Any, Some(bc::Const::Null)),
-            ],
-            Effects::ALLOCATE,
-        ),
-        (
-            "character::line",
-            vec![
-                ("character", BuiltinType::Any, None),
-                ("text", BuiltinType::Any, None),
-                ("history", BuiltinType::Any, Some(bc::Const::Bool(true))),
-            ],
-            Effects::ALLOCATE,
-        ),
-        (
-            "character::speak",
-            vec![
-                ("character", BuiltinType::Any, None),
-                ("text", BuiltinType::Any, None),
-                ("history", BuiltinType::Any, Some(bc::Const::Bool(true))),
-                (
-                    "reveal_skippable",
-                    BuiltinType::Bool,
-                    Some(bc::Const::Bool(true)),
-                ),
-                ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
-                ("voice", BuiltinType::Any, Some(bc::Const::Null)),
-                ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
-                ("portrait", BuiltinType::Any, Some(bc::Const::Null)),
-            ],
-            Effects::ALL.0,
-        ),
-        (
-            "say",
-            vec![
-                ("lines", BuiltinType::Array, None),
-                (
-                    "reveal_skippable",
-                    BuiltinType::Bool,
-                    Some(bc::Const::Bool(true)),
-                ),
-                ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
-                ("voice", BuiltinType::Any, Some(bc::Const::Null)),
-                ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
-                ("portrait", BuiltinType::Any, Some(bc::Const::Null)),
-            ],
-            Effects::ALL.0,
-        ),
-        (
-            "speech::append",
-            vec![
-                ("speech", BuiltinType::Any, None),
-                ("text", BuiltinType::Any, None),
-                ("history", BuiltinType::Any, Some(bc::Const::Bool(true))),
-                ("wait", BuiltinType::Bool, Some(bc::Const::Bool(true))),
-                ("voice", BuiltinType::Any, Some(bc::Const::Null)),
-                ("voice_volume", BuiltinType::Any, Some(bc::Const::Int(1))),
-            ],
-            Effects::ALL.0,
-        ),
-        (
-            "speech::note_history",
-            vec![
-                ("speech", BuiltinType::Any, None),
-                ("data", BuiltinType::Any, None),
-            ],
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
-        ),
-        (
-            "speech::wait",
-            vec![("speech", BuiltinType::Any, None)],
-            Effects::ALL.0,
-        ),
-        (
-            "speech::revealed",
-            vec![("speech", BuiltinType::Any, None)],
-            Effects::ALL.0,
-        ),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::{symbol}"),
-            abi_version: match symbol {
-                "character::speak" => 3,
-                "speech::append" => 2,
-                _ => 1,
-            },
-            parameters: parameters
-                .into_iter()
-                .map(|(name, ty, default)| NativeParameter {
-                    name: name.into(),
-                    ty,
-                    default,
-                })
-                .collect(),
-            result: BuiltinType::Any,
-            effects: Effects(effects),
-            required_capabilities: capabilities(),
-        });
-    }
-    contracts.extend(nodes::contracts());
-    for (symbol, parameters, effects) in [
-        ("reel::game::exit", vec![], Effects::WRITE | Effects::HOST),
-        (
-            "reel::game::start",
-            vec!["entry"],
-            Effects::WRITE | Effects::HOST,
-        ),
-        ("reel::game::dialogue", vec![], Effects::ALLOCATE),
-        ("reel::game::choice", vec![], Effects::ALLOCATE),
-        ("reel::game::history", vec![], Effects::ALLOCATE),
-        ("reel::game::reading", vec![], Effects::ALLOCATE),
+        ("reel::game::exit", vec![], HOST_WRITE),
+        ("reel::game::start", vec![required("entry")], HOST_WRITE),
+        ("reel::game::dialogue", vec![], ALLOCATE),
+        ("reel::game::choice", vec![], ALLOCATE),
+        ("reel::game::history", vec![], ALLOCATE),
+        ("reel::game::reading", vec![], ALLOCATE),
         (
             "reel::reading::pause",
-            vec!["reading", "paused"],
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
+            vec![required("reading"), required("paused")],
+            COMMAND,
         ),
-        (
-            "reel::dialogue::clear",
-            vec!["dialogue"],
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
-        ),
+        ("reel::dialogue::clear", vec![required("dialogue")], COMMAND),
         (
             "reel::choice::select",
-            vec!["choice", "id"],
-            Effects::WRITE | Effects::HOST,
+            vec![required("choice"), required("id")],
+            HOST_WRITE,
         ),
     ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: symbol.into(),
-            abi_version: 1,
-            parameters: parameters
-                .into_iter()
-                .map(|name| NativeParameter {
-                    name: name.into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                })
-                .collect(),
-            result: BuiltinType::Any,
-            effects: Effects(effects),
-            required_capabilities: vec![],
-        });
+        contracts.push(native(symbol, parameters, Any, effects));
     }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::game::record".into(),
-        abi_version: 2,
-        parameters: vec![
-            NativeParameter {
-                name: "text".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            },
-            NativeParameter {
-                name: "speaker".into(),
-                ty: BuiltinType::Any,
-                default: Some(bc::Const::Null),
-            },
-            NativeParameter {
-                name: "voice".into(),
-                ty: BuiltinType::Any,
-                default: Some(bc::Const::Null),
-            },
-            NativeParameter {
-                name: "portrait".into(),
-                ty: BuiltinType::Any,
-                default: Some(bc::Const::Null),
-            },
+    contracts.push(session_contract(
+        "reel::game::record",
+        2,
+        vec![
+            required("text"),
+            nullable("speaker"),
+            nullable("voice"),
+            nullable("portrait"),
         ],
-        result: BuiltinType::Null,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: capabilities(),
-    });
+        BuiltinType::Null,
+        COMMAND,
+    ));
+    contracts.push(session_contract(
+        "reel::game::replay_voice",
+        1,
+        vec![required("voice"), nullable("owner")],
+        BuiltinType::Null,
+        COMMAND,
+    ));
+}
+
+fn register_bindings(contracts: &mut Vec<NativeContract>) {
+    contracts.push(stage_command(
+        "reel::when",
+        vec![required("predicate"), nullable("owner")],
+    ));
     contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::game::replay_voice".into(),
-        abi_version: 1,
-        parameters: vec![
-            NativeParameter {
-                name: "voice".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            },
-            NativeParameter {
-                name: "owner".into(),
-                ty: BuiltinType::Any,
-                default: Some(bc::Const::Null),
-            },
-        ],
-        result: BuiltinType::Null,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: capabilities(),
-    });
-    let mut view_parameters = vec![NativeParameter {
-        name: "build".into(),
-        ty: BuiltinType::Any,
-        default: None,
-    }];
-    let mut list_parameters: Vec<_> = ["items", "key", "build"]
-        .into_iter()
-        .map(|name| NativeParameter {
-            name: name.into(),
-            ty: BuiltinType::Any,
-            default: None,
-        })
-        .collect();
-    list_parameters.push(NativeParameter {
-        name: "virtual".into(),
-        ty: BuiltinType::Bool,
-        default: Some(bc::Const::Bool(false)),
-    });
-    list_parameters.extend(NodeProperty::PROPERTIES.iter().map(|p| p.parameter()));
-    for parameter in &mut list_parameters {
-        parameter.ty = BuiltinType::Any;
-    }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::list".into(),
-        abi_version: 2,
-        parameters: list_parameters,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    view_parameters.extend(NodeProperty::PROPERTIES.iter().map(|p| p.parameter()));
-    for parameter in &mut view_parameters {
-        parameter.ty = BuiltinType::Any;
-    }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::view".into(),
-        abi_version: 2,
-        parameters: view_parameters,
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::when".into(),
-        abi_version: 1,
-        parameters: vec![
-            NativeParameter {
-                name: "predicate".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            },
-            NativeParameter {
-                name: "owner".into(),
-                ty: BuiltinType::Any,
-                default: Some(bc::Const::Null),
-            },
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::when::evaluate".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "predicate".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
         result: BuiltinType::Bool,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec!["reel.stage".into()],
+        effects: ALLOCATE,
+        ..stage_command("reel::when::evaluate", vec![required("predicate")])
     });
     contracts.push(NativeContract {
         standard_derived_commit: true,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::derive".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "compute".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
+        ..native("reel::derive", vec![required("compute")], Any, ALLOCATE)
     });
+    contracts.push(native(
+        "reel::model",
+        vec![required("defaults")],
+        Any,
+        ALLOCATE,
+    ));
+    contracts.push(native(
+        "reel::unbind",
+        vec![required("property")],
+        Any,
+        Effects(Effects::WRITE),
+    ));
     contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::model".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "defaults".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::unbind".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "property".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::WRITE),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::stage::replace".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "root".into(),
-            ty: BuiltinType::Any,
-            default: None,
-        }],
         result: BuiltinType::Null,
-        effects: Effects(Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
+        effects: HOST_WRITE,
+        ..stage_command("reel::stage::replace", vec![required("root")])
     });
     contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::game::configure".into(),
         abi_version: 3,
-        parameters: [
-            "title",
-            "width",
-            "height",
-            "fonts",
-            "text_speed",
-            "frame_rate",
-            "history_limit",
-            "history_bytes",
-        ]
-        .into_iter()
-        .map(|name| NativeParameter {
-            name: name.into(),
-            ty: BuiltinType::Any,
-            default: Some(bc::Const::Null),
-        })
-        .collect(),
         result: BuiltinType::Null,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
+        ..stage_command(
+            "reel::game::configure",
+            [
+                "title",
+                "width",
+                "height",
+                "fonts",
+                "text_speed",
+                "frame_rate",
+                "history_limit",
+                "history_bytes",
+            ]
+            .map(nullable)
+            .into(),
+        )
     });
-    let parameter = |name: &str, default| NativeParameter {
-        name: name.into(),
-        ty: BuiltinType::Any,
-        default,
-    };
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::stage::capture".into(),
-        abi_version: 1,
-        parameters: vec![
-            parameter("width", Some(bc::Const::Null)),
-            parameter("height", Some(bc::Const::Null)),
-            parameter("owner", Some(bc::Const::Null)),
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::assets::read".into(),
-        abi_version: 1,
-        parameters: vec![
-            parameter("path", None),
-            parameter("owner", Some(bc::Const::Null)),
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.assets".into()],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::assets::prefetch".into(),
-        abi_version: 1,
-        parameters: vec![parameter("sources", None)],
-        result: BuiltinType::Null,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.assets".into()],
-    });
-    for (name, parameters) in [
+    contracts.push(stage_command(
+        "reel::stage::capture",
+        vec![nullable("width"), nullable("height"), nullable("owner")],
+    ));
+}
+
+fn register_storage(contracts: &mut Vec<NativeContract>) {
+    for (symbol, parameters, result) in [
         (
-            "save",
-            vec![
-                parameter("slot", None),
-                parameter("title", Some(bc::Const::Null)),
-                parameter("thumbnail", Some(bc::Const::Null)),
-            ],
+            "reel::assets::read",
+            vec![required("path"), nullable("owner")],
+            Any,
         ),
-        ("load", vec![parameter("slot", None)]),
-        ("jump", vec![parameter("group", None)]),
         (
-            "copy",
-            vec![parameter("source", None), parameter("destination", None)],
-        ),
-        ("delete", vec![parameter("slot", None)]),
-        ("thumbnail", vec![parameter("slot", None)]),
-        ("list", vec![]),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::saves::{name}"),
-            abi_version: 1,
-            parameters,
-            result: BuiltinType::Any,
-            effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-            required_capabilities: vec![],
-        });
-    }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::saves::can_capture".into(),
-        abi_version: 1,
-        parameters: vec![],
-        result: BuiltinType::Bool,
-        effects: Effects(Effects::HOST),
-        required_capabilities: vec![],
-    });
-    for (name, argument, result, effects) in [
-        ("can_jump", "group", BuiltinType::Bool, Effects::HOST),
-        (
-            "track_history",
-            "enabled",
+            "reel::assets::prefetch",
+            vec![required("sources")],
             BuiltinType::Null,
-            Effects::HOST | Effects::WRITE,
         ),
     ] {
         contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::saves::{name}"),
-            abi_version: 1,
-            parameters: vec![parameter(argument, None)],
-            result,
-            effects: Effects(effects),
-            required_capabilities: vec![],
-        });
-    }
-    for (name, parameters) in [
-        (
-            "read",
-            vec![
-                parameter("key", None),
-                parameter("default", Some(bc::Const::Null)),
-            ],
-        ),
-        (
-            "write",
-            vec![parameter("key", None), parameter("value", None)],
-        ),
-        ("delete", vec![parameter("key", None)]),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::persistent::{name}"),
-            abi_version: 1,
-            parameters,
-            result: BuiltinType::Any,
-            effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-            required_capabilities: vec![],
-        });
-    }
-    for (name, parameters, waits) in [
-        (
-            "queue",
-            vec![
-                parameter("activity", None),
-                parameter("source", None),
-                parameter("start", Some(bc::Const::Int(0))),
-                parameter("end", Some(bc::Const::Null)),
-                parameter("looping", Some(bc::Const::Bool(false))),
-                parameter("loop_start", Some(bc::Const::Int(0))),
-                parameter("loop_end", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        (
-            "play",
-            vec![
-                parameter("source", None),
-                parameter("looping", Some(bc::Const::Bool(false))),
-                parameter("volume", Some(bc::Const::FloatBits(1_f64.to_bits()))),
-                parameter("owner", Some(bc::Const::Null)),
-                parameter("group", Some(bc::Const::Utf8("effects".into()))),
-                parameter("pan", Some(bc::Const::Int(0))),
-                parameter("fade_in", Some(bc::Const::Int(0))),
-                parameter("start", Some(bc::Const::Int(0))),
-                parameter("end", Some(bc::Const::Null)),
-                parameter("loop_start", Some(bc::Const::Int(0))),
-                parameter("loop_end", Some(bc::Const::Null)),
-                parameter("paused", Some(bc::Const::Bool(false))),
-                parameter("rate", Some(bc::Const::Int(1))),
-                parameter("skip", Some(bc::Const::Utf8("keep".into()))),
-            ],
-            false,
-        ),
-        (
-            "volume",
-            vec![
-                parameter("activity", None),
-                parameter("value", None),
-                parameter("duration", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "group_volume",
-            vec![
-                parameter("group", None),
-                parameter("value", Some(bc::Const::Null)),
-                parameter("duration", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "duck",
-            vec![
-                parameter("activity", None),
-                parameter("by", None),
-                parameter("gain", None),
-                parameter("attack", Some(bc::Const::Int(0))),
-                parameter("release", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "pan",
-            vec![
-                parameter("activity", None),
-                parameter("value", None),
-                parameter("duration", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "rate",
-            vec![
-                parameter("activity", None),
-                parameter("value", None),
-                parameter("duration", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "stop",
-            vec![
-                parameter("activity", None),
-                parameter("fade", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        ("await", vec![parameter("activity", None)], true),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::audio::{name}"),
-            abi_version: if matches!(name, "play" | "group_volume") {
-                2
-            } else {
-                1
-            },
-            parameters,
-            result: if name == "queue" {
-                BuiltinType::Null
-            } else {
-                BuiltinType::Any
-            },
-            effects: Effects(
-                Effects::ALLOCATE
-                    | Effects::WRITE
-                    | Effects::HOST
-                    | if waits { Effects::WAIT } else { 0 },
-            ),
-            required_capabilities: vec!["reel.audio".into()],
-        });
-    }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::video::play".into(),
-        abi_version: 1,
-        parameters: vec![
-            parameter("node", None),
-            parameter("looping", Some(bc::Const::Bool(false))),
-            parameter("volume", Some(bc::Const::Int(1))),
-            parameter("start", Some(bc::Const::Int(0))),
-            parameter("end", Some(bc::Const::Null)),
-            parameter("owner", Some(bc::Const::Null)),
-            parameter("paused", Some(bc::Const::Bool(false))),
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
-    });
-    for (name, parameters, result, effects) in [
-        (
-            "position",
-            vec![parameter("activity", None)],
-            BuiltinType::Float,
-            Effects::ALLOCATE,
-        ),
-        (
-            "level",
-            vec![parameter("activity", None)],
-            BuiltinType::Float,
-            Effects::HOST,
-        ),
-        (
-            "seek",
-            vec![parameter("activity", None), parameter("seconds", None)],
-            BuiltinType::Null,
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
-        ),
-        (
-            "at",
-            vec![parameter("activity", None), parameter("seconds", None)],
-            BuiltinType::Any,
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
-        ),
-        (
-            "started",
-            vec![parameter("activity", None)],
-            BuiltinType::Any,
-            Effects::ALLOCATE | Effects::WRITE | Effects::HOST,
-        ),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::playback::{name}"),
-            abi_version: 1,
-            parameters,
-            result,
-            effects: Effects(effects),
-            required_capabilities: vec!["reel.media".into()],
+            required_capabilities: vec!["reel.assets".into()],
+            ..native(symbol, parameters, result, COMMAND)
         });
     }
     for (symbol, parameters) in [
-        ("reel::game::clear_read_progress", vec![]),
+        (
+            "reel::saves::save",
+            vec![required("slot"), nullable("title"), nullable("thumbnail")],
+        ),
+        ("reel::saves::load", vec![required("slot")]),
+        ("reel::saves::jump", vec![required("group")]),
+        (
+            "reel::saves::copy",
+            vec![required("source"), required("destination")],
+        ),
+        ("reel::saves::delete", vec![required("slot")]),
+        ("reel::saves::thumbnail", vec![required("slot")]),
+        ("reel::saves::list", vec![]),
+    ] {
+        contracts.push(native(symbol, parameters, Any, COMMAND));
+    }
+    contracts.push(native(
+        "reel::saves::can_capture",
+        vec![],
+        BuiltinType::Bool,
+        Effects(Effects::HOST),
+    ));
+    contracts.push(native(
+        "reel::saves::can_jump",
+        vec![required("group")],
+        BuiltinType::Bool,
+        Effects(Effects::HOST),
+    ));
+    contracts.push(native(
+        "reel::saves::track_history",
+        vec![required("enabled")],
+        BuiltinType::Null,
+        HOST_WRITE,
+    ));
+
+    for (symbol, parameters) in [
+        (
+            "reel::persistent::read",
+            vec![required("key"), nullable("default")],
+        ),
+        (
+            "reel::persistent::write",
+            vec![required("key"), required("value")],
+        ),
+        ("reel::persistent::delete", vec![required("key")]),
+    ] {
+        contracts.push(native(symbol, parameters, Any, COMMAND));
+    }
+}
+
+fn register_media(contracts: &mut Vec<NativeContract>) {
+    let audio = |symbol: &str, parameters| NativeContract {
+        required_capabilities: vec!["reel.audio".into()],
+        ..native(symbol, parameters, Any, COMMAND)
+    };
+    let ramp = || {
+        vec![
+            required("activity"),
+            required("value"),
+            optional("duration", Const::Int(0)),
+        ]
+    };
+    contracts.push(NativeContract {
+        result: BuiltinType::Null,
+        ..audio(
+            "reel::audio::queue",
+            vec![
+                required("activity"),
+                required("source"),
+                optional("start", Const::Int(0)),
+                nullable("end"),
+                optional("looping", Const::Bool(false)),
+                optional("loop_start", Const::Int(0)),
+                nullable("loop_end"),
+            ],
+        )
+    });
+    contracts.push(NativeContract {
+        abi_version: 2,
+        ..audio(
+            "reel::audio::play",
+            vec![
+                required("source"),
+                optional("looping", Const::Bool(false)),
+                optional("volume", Const::FloatBits(1_f64.to_bits())),
+                nullable("owner"),
+                optional("group", Const::Utf8("effects".into())),
+                optional("pan", Const::Int(0)),
+                optional("fade_in", Const::Int(0)),
+                optional("start", Const::Int(0)),
+                nullable("end"),
+                optional("loop_start", Const::Int(0)),
+                nullable("loop_end"),
+                optional("paused", Const::Bool(false)),
+                optional("rate", Const::Int(1)),
+                optional("skip", Const::Utf8("keep".into())),
+            ],
+        )
+    });
+    contracts.push(audio("reel::audio::volume", ramp()));
+    contracts.push(NativeContract {
+        abi_version: 2,
+        ..audio(
+            "reel::audio::group_volume",
+            vec![
+                required("group"),
+                nullable("value"),
+                optional("duration", Const::Int(0)),
+            ],
+        )
+    });
+    contracts.push(audio(
+        "reel::audio::duck",
+        vec![
+            required("activity"),
+            required("by"),
+            required("gain"),
+            optional("attack", Const::Int(0)),
+            optional("release", Const::Int(0)),
+        ],
+    ));
+    contracts.push(audio("reel::audio::pan", ramp()));
+    contracts.push(audio("reel::audio::rate", ramp()));
+    contracts.push(audio(
+        "reel::audio::stop",
+        vec![required("activity"), optional("fade", Const::Int(0))],
+    ));
+    contracts.push(NativeContract {
+        effects: WAIT_COMMAND,
+        ..audio("reel::audio::await", vec![required("activity")])
+    });
+    contracts.push(stage_command(
+        "reel::video::play",
+        vec![
+            required("node"),
+            optional("looping", Const::Bool(false)),
+            optional("volume", Const::Int(1)),
+            optional("start", Const::Int(0)),
+            nullable("end"),
+            nullable("owner"),
+            optional("paused", Const::Bool(false)),
+        ],
+    ));
+
+    let activity = || vec![required("activity")];
+    let position = || vec![required("activity"), required("seconds")];
+    for (symbol, parameters, result, effects) in [
+        (
+            "reel::playback::position",
+            activity(),
+            BuiltinType::Float,
+            ALLOCATE,
+        ),
+        (
+            "reel::playback::level",
+            activity(),
+            BuiltinType::Float,
+            Effects(Effects::HOST),
+        ),
+        (
+            "reel::playback::seek",
+            position(),
+            BuiltinType::Null,
+            COMMAND,
+        ),
+        ("reel::playback::at", position(), Any, COMMAND),
+        ("reel::playback::started", activity(), Any, COMMAND),
+    ] {
+        contracts.push(NativeContract {
+            required_capabilities: vec!["reel.media".into()],
+            ..native(symbol, parameters, result, effects)
+        });
+    }
+}
+
+fn register_reading(contracts: &mut Vec<NativeContract>) {
+    contracts.push(native(
+        "reel::game::clear_read_progress",
+        vec![],
+        BuiltinType::Null,
+        COMMAND,
+    ));
+    for (symbol, parameters) in [
         (
             "reel::reading::clear_history",
+            vec![required("reading"), optional("keep_last", Const::Int(0))],
+        ),
+        (
+            "reel::reading::set_auto",
             vec![
-                parameter("reading", None),
-                parameter("keep_last", Some(bc::Const::Int(0))),
+                required("reading"),
+                nullable("enabled"),
+                nullable("delay"),
+                nullable("condition"),
+            ],
+        ),
+        (
+            "reel::reading::set_skip",
+            vec![
+                required("reading"),
+                required("enabled"),
+                optional("unread", Const::Bool(false)),
+                optional("after_choices", Const::Bool(false)),
             ],
         ),
     ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: symbol.into(),
-            abi_version: 1,
-            parameters,
-            result: if symbol == "reel::reading::clear_history" {
-                BuiltinType::Any
-            } else {
-                BuiltinType::Null
-            },
-            effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-            required_capabilities: vec![],
-        });
+        contracts.push(native(symbol, parameters, Any, COMMAND));
     }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::reading::set_auto".into(),
-        abi_version: 1,
-        parameters: vec![
-            parameter("reading", None),
-            parameter("enabled", Some(bc::Const::Null)),
-            parameter("delay", Some(bc::Const::Null)),
-            parameter("condition", Some(bc::Const::Null)),
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::reading::set_skip".into(),
-        abi_version: 1,
-        parameters: vec![
-            parameter("reading", None),
-            parameter("enabled", None),
-            parameter("unread", Some(bc::Const::Bool(false))),
-            parameter("after_choices", Some(bc::Const::Bool(false))),
-        ],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec![],
-    });
-    let mut tween = vec![
-        parameter("target", None),
-        parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
-        NativeParameter {
-            name: "easing".into(),
-            ty: BuiltinType::Any,
-            default: Some(bc::Const::Utf8("linear".into())),
-        },
-    ];
+}
+
+fn stage_wait(symbol: &str, parameters: Vec<NativeParameter>) -> NativeContract {
+    NativeContract {
+        effects: WAIT_COMMAND,
+        ..stage_command(symbol, parameters)
+    }
+}
+
+fn register_motion(contracts: &mut Vec<NativeContract>) {
+    let duration = || optional("duration", Const::FloatBits(0.3_f64.to_bits()));
+    let easing = || optional("easing", Const::Utf8("linear".into()));
+    let prefixes = super::stage::animation_prefixes();
+    let properties = NodeProperty::PROPERTIES
+        .iter()
+        .chain(prefixes.into_iter().flat_map(|(_, fields)| fields));
+    let mut tween = vec![required("target"), duration(), easing()];
     tween.extend(
-        NodeProperty::PROPERTIES
-            .iter()
+        properties
             .filter(|p| p.animatable)
-            .map(|p| parameter(p.name, Some(bc::Const::Null))),
+            .map(|p| nullable(p.name)),
     );
-    for (_, properties) in super::stage::animation_prefixes() {
-        tween.extend(
-            properties
-                .iter()
-                .filter(|p| p.animatable)
-                .map(|p| parameter(p.name, Some(bc::Const::Null))),
-        );
+    tween.push(nullable("from"));
+    contracts.push(NativeContract {
+        abi_version: 4,
+        ..stage_command("reel::tween", tween)
+    });
+    contracts.push(stage_command(
+        "reel::warp_field",
+        vec![required("columns"), required("rows"), required("sample")],
+    ));
+    contracts.push(stage_command(
+        "reel::motion",
+        vec![
+            required("target"),
+            required("to"),
+            duration(),
+            easing(),
+            nullable("from"),
+        ],
+    ));
+    contracts.push(stage_command(
+        "reel::blend_pose",
+        vec![
+            required("target"),
+            required("base"),
+            required("layer"),
+            required("weight"),
+            optional("additive", Const::Bool(false)),
+        ],
+    ));
+    contracts.push(stage_command(
+        "reel::spring",
+        vec![
+            required("target"),
+            required("follow"),
+            optional("frequency", Const::FloatBits(3.0_f64.to_bits())),
+            optional("damping", Const::FloatBits(0.65_f64.to_bits())),
+        ],
+    ));
+    contracts.push(stage_command(
+        "reel::keyframes",
+        vec![required("target"), required("frames"), easing()],
+    ));
+    contracts.push(stage_wait(
+        "reel::stage::show",
+        vec![required("parent"), required("build")],
+    ));
+    contracts.push(NativeContract {
+        abi_version: 2,
+        ..stage_wait(
+            "reel::stage::transition",
+            vec![
+                required("change"),
+                nullable("target"),
+                duration(),
+                easing(),
+                nullable("mask"),
+                optional("mask_softness", Const::FloatBits(0.06_f64.to_bits())),
+                optional("mask_invert", Const::Bool(false)),
+                optional("mask_x", Const::Int(0)),
+                optional("mask_y", Const::Int(0)),
+                nullable("owner"),
+                optional("skip", Const::Utf8("keep".into())),
+            ],
+        )
+    });
+}
+
+fn register_scopes(contracts: &mut Vec<NativeContract>) {
+    for symbol in ["reel::scope", "reel::reading"] {
+        contracts.push(stage_wait(
+            symbol,
+            vec![required("body"), nullable("owner")],
+        ));
     }
-    tween.push(parameter("from", Some(bc::Const::Null)));
-    for (name, parameters, waits) in [
-        ("tween", tween, false),
-        (
-            "warp_field",
-            vec![
-                parameter("columns", None),
-                parameter("rows", None),
-                parameter("sample", None),
-            ],
-            false,
-        ),
-        (
-            "motion",
-            vec![
-                parameter("target", None),
-                parameter("to", None),
-                parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
-                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
-                parameter("from", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        (
-            "blend_pose",
-            vec![
-                parameter("target", None),
-                parameter("base", None),
-                parameter("layer", None),
-                parameter("weight", None),
-                parameter("additive", Some(bc::Const::Bool(false))),
-            ],
-            false,
-        ),
-        (
-            "spring",
-            vec![
-                parameter("target", None),
-                parameter("follow", None),
-                parameter("frequency", Some(bc::Const::FloatBits(3.0_f64.to_bits()))),
-                parameter("damping", Some(bc::Const::FloatBits(0.65_f64.to_bits()))),
-            ],
-            false,
-        ),
-        (
-            "keyframes",
-            vec![
-                parameter("target", None),
-                parameter("frames", None),
-                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
-            ],
-            false,
-        ),
-        (
-            "stage::show",
-            vec![parameter("parent", None), parameter("build", None)],
-            true,
-        ),
-        (
-            "stage::transition",
-            vec![
-                parameter("change", None),
-                parameter("target", Some(bc::Const::Null)),
-                parameter("duration", Some(bc::Const::FloatBits(0.3_f64.to_bits()))),
-                parameter("easing", Some(bc::Const::Utf8("linear".into()))),
-                parameter("mask", Some(bc::Const::Null)),
-                parameter(
-                    "mask_softness",
-                    Some(bc::Const::FloatBits(0.06_f64.to_bits())),
-                ),
-                parameter("mask_invert", Some(bc::Const::Bool(false))),
-                parameter("mask_x", Some(bc::Const::Int(0))),
-                parameter("mask_y", Some(bc::Const::Int(0))),
-                parameter("owner", Some(bc::Const::Null)),
-                parameter("skip", Some(bc::Const::Utf8("keep".into()))),
-            ],
-            true,
-        ),
-        (
-            "scope",
-            vec![
-                parameter("body", None),
-                parameter("owner", Some(bc::Const::Null)),
-            ],
-            true,
-        ),
-        (
-            "reading",
-            vec![
-                parameter("body", None),
-                parameter("owner", Some(bc::Const::Null)),
-            ],
-            true,
-        ),
-        (
-            "scope::spawn",
-            vec![parameter("scope", None), parameter("work", None)],
-            false,
-        ),
-        (
-            "scope::add",
-            vec![
-                parameter("scope", None),
-                parameter("parent", None),
-                parameter("node", None),
-                parameter("index", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        (
-            "scope::override",
-            vec![
-                parameter("scope", None),
-                parameter("node", None),
-                parameter("properties", None),
-            ],
-            false,
-        ),
-        ("scope::cancel", vec![parameter("scope", None)], false),
-        ("scope::wait", vec![parameter("scope", None)], true),
-        (
-            "scope::finish",
-            vec![
-                parameter("scope", None),
-                parameter("value", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        ("override::remove", vec![parameter("token", None)], false),
-        (
-            "scope::offset",
-            vec![
-                parameter("scope", None),
-                parameter("node", None),
-                parameter("x", Some(bc::Const::Int(0))),
-                parameter("y", Some(bc::Const::Int(0))),
-            ],
-            false,
-        ),
-        (
-            "scope::prefetch",
-            vec![parameter("scope", None), parameter("sources", None)],
-            false,
-        ),
-        ("delay", vec![parameter("seconds", None)], false),
-        (
-            "wait",
-            vec![
-                parameter("seconds", None),
-                parameter("owner", Some(bc::Const::Null)),
-                parameter("paused", Some(bc::Const::Bool(false))),
-                parameter("skip", Some(bc::Const::Utf8("keep".into()))),
-            ],
-            false,
-        ),
-        (
-            "clock",
-            vec![
-                parameter("interval", Some(bc::Const::Int(1))),
-                parameter("owner", Some(bc::Const::Null)),
-                parameter("paused", Some(bc::Const::Bool(false))),
-            ],
-            false,
-        ),
-        (
-            "action::run",
-            vec![
-                parameter("action", None),
-                parameter("owner", Some(bc::Const::Null)),
-                parameter("paused", Some(bc::Const::Bool(false))),
-                parameter("skip", Some(bc::Const::Utf8("keep".into()))),
-            ],
-            false,
-        ),
-        ("activity::await", vec![parameter("activity", None)], true),
-        ("clock::next", vec![parameter("clock", None)], true),
-        ("stage::frame_sample", vec![], false),
-        (
-            "stage::presented",
-            vec![parameter("owner", Some(bc::Const::Null))],
-            false,
-        ),
-        (
-            "stage::geometry",
-            vec![
-                parameter("node", None),
-                parameter("relative_to", Some(bc::Const::Null)),
-                parameter("owner", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        (
-            "scroll::reveal_child",
-            vec![
-                parameter("viewport", None),
-                parameter("node", None),
-                parameter("margin_start", Some(bc::Const::Int(0))),
-                parameter("margin_end", Some(bc::Const::Int(0))),
-                parameter("duration", Some(bc::Const::Int(0))),
-                parameter("easing", Some(bc::Const::Utf8("out".into()))),
-                parameter("owner", Some(bc::Const::Null)),
-            ],
-            true,
-        ),
-        (
-            "completion",
-            vec![parameter("owner", Some(bc::Const::Null))],
-            false,
-        ),
-        (
-            "list::scroll_to",
-            vec![
-                parameter("list", None),
-                parameter("key", None),
-                parameter("align", Some(bc::Const::Utf8("nearest".into()))),
-            ],
-            false,
-        ),
-        ("completion::await", vec![parameter("result", None)], true),
-        (
-            "completion::resolve",
-            vec![
-                parameter("result", None),
-                parameter("value", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        (
-            "completion::reject",
-            vec![parameter("result", None), parameter("error", None)],
-            false,
-        ),
-        ("completion::cancel", vec![parameter("result", None)], false),
-        (
-            "spawn",
-            vec![
-                parameter("work", None),
-                parameter("owner", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        ("task::cancel", vec![parameter("task", None)], false),
-        (
-            "repeat",
-            vec![
-                parameter("action", None),
-                parameter("times", Some(bc::Const::Null)),
-            ],
-            false,
-        ),
-        ("activity::pause", vec![parameter("activity", None)], false),
-        ("activity::resume", vec![parameter("activity", None)], false),
-        ("activity::stop", vec![parameter("activity", None)], false),
-        ("activity::finish", vec![parameter("activity", None)], false),
+    contracts.push(stage_command(
+        "reel::scope::spawn",
+        vec![required("scope"), required("work")],
+    ));
+    contracts.push(stage_command(
+        "reel::scope::add",
+        vec![
+            required("scope"),
+            required("parent"),
+            required("node"),
+            nullable("index"),
+        ],
+    ));
+    contracts.push(stage_command(
+        "reel::scope::override",
+        vec![required("scope"), required("node"), required("properties")],
+    ));
+    contracts.push(stage_command(
+        "reel::scope::cancel",
+        vec![required("scope")],
+    ));
+    contracts.push(stage_wait("reel::scope::wait", vec![required("scope")]));
+    contracts.push(stage_command(
+        "reel::scope::finish",
+        vec![required("scope"), nullable("value")],
+    ));
+    contracts.push(stage_command(
+        "reel::override::remove",
+        vec![required("token")],
+    ));
+    contracts.push(stage_command(
+        "reel::scope::offset",
+        vec![
+            required("scope"),
+            required("node"),
+            optional("x", Const::Int(0)),
+            optional("y", Const::Int(0)),
+        ],
+    ));
+    contracts.push(stage_command(
+        "reel::scope::prefetch",
+        vec![required("scope"), required("sources")],
+    ));
+}
+
+fn register_timing(contracts: &mut Vec<NativeContract>) {
+    let playback = |name| {
+        vec![
+            required(name),
+            nullable("owner"),
+            optional("paused", Const::Bool(false)),
+            optional("skip", Const::Utf8("keep".into())),
+        ]
+    };
+    contracts.push(stage_command("reel::delay", vec![required("seconds")]));
+    contracts.push(stage_command("reel::wait", playback("seconds")));
+    contracts.push(stage_command(
+        "reel::clock",
+        vec![
+            optional("interval", Const::Int(1)),
+            nullable("owner"),
+            optional("paused", Const::Bool(false)),
+        ],
+    ));
+    contracts.push(stage_command("reel::action::run", playback("action")));
+    contracts.push(stage_wait(
+        "reel::activity::await",
+        vec![required("activity")],
+    ));
+    contracts.push(stage_wait("reel::clock::next", vec![required("clock")]));
+    contracts.push(stage_command("reel::stage::frame_sample", vec![]));
+    contracts.push(stage_command(
+        "reel::stage::presented",
+        vec![nullable("owner")],
+    ));
+    contracts.push(stage_command(
+        "reel::stage::geometry",
+        vec![required("node"), nullable("relative_to"), nullable("owner")],
+    ));
+    contracts.push(stage_wait(
+        "reel::scroll::reveal_child",
+        vec![
+            required("viewport"),
+            required("node"),
+            optional("margin_start", Const::Int(0)),
+            optional("margin_end", Const::Int(0)),
+            optional("duration", Const::Int(0)),
+            optional("easing", Const::Utf8("out".into())),
+            nullable("owner"),
+        ],
+    ));
+}
+
+fn register_tasks(contracts: &mut Vec<NativeContract>) {
+    contracts.push(stage_command("reel::completion", vec![nullable("owner")]));
+    contracts.push(stage_command(
+        "reel::list::scroll_to",
+        vec![
+            required("list"),
+            required("key"),
+            optional("align", Const::Utf8("nearest".into())),
+        ],
+    ));
+    contracts.push(stage_wait(
+        "reel::completion::await",
+        vec![required("result")],
+    ));
+    contracts.push(stage_command(
+        "reel::completion::resolve",
+        vec![required("result"), nullable("value")],
+    ));
+    contracts.push(stage_command(
+        "reel::completion::reject",
+        vec![required("result"), required("error")],
+    ));
+    contracts.push(stage_command(
+        "reel::completion::cancel",
+        vec![required("result")],
+    ));
+    contracts.push(stage_command(
+        "reel::spawn",
+        vec![required("work"), nullable("owner")],
+    ));
+    contracts.push(stage_command("reel::task::cancel", vec![required("task")]));
+    contracts.push(stage_command(
+        "reel::repeat",
+        vec![required("action"), nullable("times")],
+    ));
+    for symbol in [
+        "reel::activity::pause",
+        "reel::activity::resume",
+        "reel::activity::stop",
+        "reel::activity::finish",
     ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: format!("reel::{name}"),
-            abi_version: match name {
-                "tween" => 4,
-                "stage::transition" => 2,
-                _ => 1,
-            },
-            parameters,
-            result: BuiltinType::Any,
-            effects: Effects(
-                Effects::ALLOCATE
-                    | Effects::WRITE
-                    | Effects::HOST
-                    | if waits { Effects::WAIT } else { 0 },
-            ),
-            required_capabilities: vec!["reel.stage".into()],
-        });
+        contracts.push(stage_command(symbol, vec![required("activity")]));
     }
-    for name in ["sequence", "parallel"] {
+    for symbol in ["reel::sequence", "reel::parallel"] {
         contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
             rest: Some("actions".into()),
-            symbol: format!("reel::{name}"),
-            abi_version: 1,
-            parameters: vec![],
-            result: BuiltinType::Any,
             effects: Effects(Effects::ALLOCATE | Effects::HOST),
-            required_capabilities: vec!["reel.stage".into()],
+            ..stage_command(symbol, vec![])
         });
     }
+}
+
+fn register_text(contracts: &mut Vec<NativeContract>) {
+    contracts.push(native(
+        "reel::log",
+        vec![typed("text", BuiltinType::String)],
+        BuiltinType::Null,
+        Effects(Effects::HOST),
+    ));
+    contracts.push(native(
+        "reel::rich",
+        vec![required("markup")],
+        Any,
+        ALLOCATE,
+    ));
+    contracts.push(native(
+        "reel::rich_escape",
+        vec![required("text")],
+        BuiltinType::String,
+        ALLOCATE,
+    ));
+    contracts.push(native(
+        "reel::rich_concat",
+        vec![required("left"), required("right")],
+        Any,
+        ALLOCATE,
+    ));
+    contracts.push(native(
+        "reel::tr",
+        vec![
+            required("source"),
+            nullable("translations"),
+            nullable("params"),
+            nullable("locale"),
+        ],
+        BuiltinType::String,
+        ALLOCATE,
+    ));
+    contracts.push(native(
+        "reel::localization::load",
+        vec![required("locale"), nullable("source")],
+        BuiltinType::Null,
+        Effects::ALL,
+    ));
+    contracts.push(native(
+        "reel::localization::set_locale",
+        vec![required("locale")],
+        BuiltinType::Null,
+        Effects::ALL,
+    ));
+    contracts.push(native(
+        "reel::localization::locale",
+        vec![],
+        BuiltinType::String,
+        ALLOCATE,
+    ));
+}
+
+pub(super) fn contracts() -> Vec<NativeContract> {
+    let mut contracts = Vec::new();
+    contracts.push(session_contract(
+        "reel::narrator",
+        3,
+        speech_parameters([required("text"), optional("history", Const::Bool(true))]),
+        Any,
+        Effects::ALL,
+    ));
+    contracts.push(session_contract(
+        "reel::choose",
+        1,
+        vec![typed("options", BuiltinType::Array)],
+        BuiltinType::String,
+        Effects::ALL,
+    ));
+    register_window_and_input(&mut contracts);
+    register_dialogue(&mut contracts);
+    contracts.extend(nodes::contracts());
+    register_game(&mut contracts);
+    contracts.extend(nodes::factory_contracts());
+    register_bindings(&mut contracts);
+    register_storage(&mut contracts);
+    register_media(&mut contracts);
+    register_reading(&mut contracts);
+    register_motion(&mut contracts);
+    register_scopes(&mut contracts);
+    register_timing(&mut contracts);
+    register_tasks(&mut contracts);
     contracts.extend(super::stage::bindings().map(|binding| binding.contract));
     contracts.extend(super::stage::configure::contracts());
     contracts.extend(super::stage::text_input::contracts());
+    register_text(&mut contracts);
     contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::log".into(),
-        abi_version: 1,
-        parameters: vec![NativeParameter {
-            name: "text".into(),
-            ty: BuiltinType::String,
-            default: None,
-        }],
-        result: BuiltinType::Null,
-        effects: Effects(Effects::HOST),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::rich".into(),
-        abi_version: 1,
-        parameters: vec![parameter("markup", None)],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::rich_escape".into(),
-        abi_version: 1,
-        parameters: vec![parameter("text", None)],
-        result: BuiltinType::String,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
-    });
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::rich_concat".into(),
-        abi_version: 1,
-        parameters: vec![parameter("left", None), parameter("right", None)],
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE),
-        required_capabilities: vec![],
-    });
-    for (symbol, parameters, effects, result) in [
-        (
-            "reel::tr",
-            vec![
-                parameter("source", None),
-                parameter("translations", Some(bc::Const::Null)),
-                parameter("params", Some(bc::Const::Null)),
-                parameter("locale", Some(bc::Const::Null)),
-            ],
-            Effects::ALLOCATE,
-            BuiltinType::String,
-        ),
-        (
-            "reel::localization::load",
-            vec![
-                parameter("locale", None),
-                parameter("source", Some(bc::Const::Null)),
-            ],
-            Effects::ALL.0,
-            BuiltinType::Null,
-        ),
-        (
-            "reel::localization::set_locale",
-            vec![parameter("locale", None)],
-            Effects::ALL.0,
-            BuiltinType::Null,
-        ),
-        (
-            "reel::localization::locale",
-            vec![],
-            Effects::ALLOCATE,
-            BuiltinType::String,
-        ),
-    ] {
-        contracts.push(NativeContract {
-            standard_derived_commit: false,
-            read_only_leaf: None,
-            rest: None,
-            symbol: symbol.into(),
-            abi_version: 1,
-            parameters,
-            result,
-            effects: Effects(effects),
-            required_capabilities: vec![],
-        });
-    }
-    contracts.push(NativeContract {
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        symbol: "reel::emit".into(),
         abi_version: 2,
-        parameters: super::particles::emission_parameters(),
-        result: BuiltinType::Any,
-        effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-        required_capabilities: vec!["reel.stage".into()],
+        ..stage_command("reel::emit", super::particles::emission_parameters())
     });
     contracts.extend(aside_std::contracts());
     contracts.extend(super::masks::contracts());

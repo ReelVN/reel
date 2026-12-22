@@ -1,5 +1,5 @@
 //! One-shot component results. Pending native frames own all subscription values.
-use super::{AdapterError, FaultKind, HostTicket, Session, SessionVm};
+use super::{AdapterError, FaultKind, HostTicket, Session, SessionVm, host_tag::HostTag};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -178,49 +178,67 @@ aside_host::native_documentation! {
 }
 use aside_vm::{
     Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag,
-    bytecode::{FunctionId, FunctionKind, NativeId},
+    bytecode::{FunctionId, NativeId},
     executor::{Completion, HostResponse, Vm, WaitId},
 };
 use std::collections::VecDeque;
 pub(super) mod geometry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(i64)]
-pub(super) enum Kind {
-    Completion = super::host_tag::HostTag::ResultCompletion as i64,
-    Task = super::host_tag::HostTag::ResultTask as i64,
-    Presentation = super::host_tag::HostTag::ResultPresentation as i64,
-    Particle = super::host_tag::HostTag::ResultParticle as i64,
-    Operation = super::host_tag::HostTag::ResultOperation as i64,
-    Capture = super::host_tag::HostTag::ResultCapture as i64,
-    Window = super::host_tag::HostTag::ResultWindow as i64,
-    Condition = super::host_tag::HostTag::ResultCondition as i64,
-    AssetRead = super::host_tag::HostTag::ResultAssetRead as i64,
+pub(super) enum Command {
+    Create,
+    FrameSample,
+    Presented,
+    Spawn,
+    ScopeSpawn,
+    CancelTask,
+    Resolve,
+    Reject,
+    Cancel,
+    Await,
+}
+
+// The VM tag is stable. The local cache only needs a dense index. Derive both
+// directions of the mapping from the same declaration, without tag arithmetic.
+macro_rules! result_types {
+    ($($kind:ident => ($tag:ident, $name:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Kind { $($kind),+ }
+
+        impl Kind {
+            const COUNT: usize = [$(Self::$kind),+].len();
+
+            fn registration(self) -> (HostTag, &'static str) {
+                match self {
+                    $(Self::$kind => (HostTag::$tag, concat!("reel::types::", $name)),)+
+                }
+            }
+
+            fn from_tag(tag: i64) -> Option<Self> {
+                match tag {
+                    $(value if value == HostTag::$tag as i64 => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+result_types! {
+    Completion => (ResultCompletion, "Completion"),
+    Task => (ResultTask, "Task"),
+    Presentation => (ResultPresentation, "Presentation"),
+    Particle => (ResultParticle, "ParticleActivity"),
+    Operation => (ResultOperation, "Operation"),
+    Capture => (ResultCapture, "Capture"),
+    Window => (ResultWindow, "WindowOperation"),
+    Condition => (ResultCondition, "Condition"),
+    AssetRead => (ResultAssetRead, "AssetRead"),
 }
 
 impl Kind {
-    const fn from_tag(tag: i64) -> Option<Self> {
-        const COMPLETION: i64 = Kind::Completion as i64;
-        const TASK: i64 = Kind::Task as i64;
-        const PRESENTATION: i64 = Kind::Presentation as i64;
-        const PARTICLE: i64 = Kind::Particle as i64;
-        const OPERATION: i64 = Kind::Operation as i64;
-        const CAPTURE: i64 = Kind::Capture as i64;
-        const WINDOW: i64 = Kind::Window as i64;
-        const CONDITION: i64 = Kind::Condition as i64;
-        const ASSET_READ: i64 = Kind::AssetRead as i64;
-        match tag {
-            COMPLETION => Some(Self::Completion),
-            TASK => Some(Self::Task),
-            PRESENTATION => Some(Self::Presentation),
-            PARTICLE => Some(Self::Particle),
-            OPERATION => Some(Self::Operation),
-            CAPTURE => Some(Self::Capture),
-            WINDOW => Some(Self::Window),
-            CONDITION => Some(Self::Condition),
-            ASSET_READ => Some(Self::AssetRead),
-            _ => None,
-        }
+    fn observable(self) -> bool {
+        matches!(self, Self::Completion | Self::Task | Self::Condition)
     }
 }
 
@@ -242,10 +260,25 @@ enum State {
     Cancelling,
     Faulted,
 }
-struct Methods {
-    settle: [FunctionId; 3],
-    cancel_task: FunctionId,
-    wait: NativeId,
+#[derive(Default)]
+pub(super) struct Methods {
+    resolve: Option<FunctionId>,
+    reject: Option<FunctionId>,
+    cancel: Option<FunctionId>,
+    cancel_task: Option<FunctionId>,
+    wait: Option<(NativeId, FunctionId)>,
+}
+impl Methods {
+    pub(super) fn link(&mut self, command: Command, id: NativeId, function: Option<FunctionId>) {
+        match command {
+            Command::Resolve => self.resolve = function,
+            Command::Reject => self.reject = function,
+            Command::Cancel => self.cancel = function,
+            Command::CancelTask => self.cancel_task = function,
+            Command::Await => self.wait = function.map(|function| (id, function)),
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn reserve_queue<T>(
@@ -280,9 +313,9 @@ pub(super) fn reserve_queue<T>(
 }
 #[derive(Default)]
 pub(super) struct Results {
-    type_ids: [Option<aside_vm::HostTypeId>; 9],
+    type_ids: [Option<aside_vm::HostTypeId>; Kind::COUNT],
     geometry_keys: super::observable::SchemaKeys,
-    methods: Option<Methods>,
+    methods: Methods,
     waits: VecDeque<(WaitId, Value)>,
     charge: Option<HeapReservation>,
     remaining: usize,
@@ -303,6 +336,17 @@ pub(super) struct Results {
     pub(super) owned_inspections: usize,
 }
 impl Results {
+    pub(super) fn new(methods: Methods) -> Self {
+        Self {
+            methods,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn await_function(&self) -> Option<FunctionId> {
+        self.methods.wait.map(|(_, function)| function)
+    }
+
     pub(super) fn request_presentation(&mut self) -> Result<u64, AdapterError> {
         self.requested = self
             .requested
@@ -332,12 +376,11 @@ pub(super) fn readonly(
     // The property is registered read-only. This validator also runs when the
     // producer publishes it; methods remain immutable ordinary fields.
     if field == 0
-        && matches!(
-            heap.host_payload(object, 0)?
-                .as_int()
-                .and_then(Kind::from_tag),
-            Some(Kind::Completion | Kind::Task | Kind::Condition)
-        )
+        && heap
+            .host_payload(object, Slot::Tag as u32)?
+            .as_int()
+            .and_then(Kind::from_tag)
+            .is_some_and(Kind::observable)
         && value.as_bool().is_some()
     {
         Ok(())
@@ -348,13 +391,11 @@ pub(super) fn readonly(
 fn settle(heap: &mut Heap, object: Value, state: State, value: Value) -> Result<(), AdapterError> {
     // Publication may reserve property traversal space. Complete it before the
     // infallible writes to this validated result's private terminal slots.
-    if matches!(
-        kind(heap, object)?,
-        Kind::Completion | Kind::Task | Kind::Condition
-    ) {
+    let kind = kind(heap, object)?;
+    if kind.observable() {
         super::observable::publish(heap, object, 0, Value::bool(false))?;
     }
-    if kind(heap, object)? == Kind::Condition {
+    if kind == Kind::Condition {
         let output = heap.host_payload(object, Slot::Attachment as u32)?;
         if output.tag() != ValueTag::Null {
             heap.disconnect_derived(output)?;
@@ -364,10 +405,10 @@ fn settle(heap: &mut Heap, object: Value, state: State, value: Value) -> Result<
     heap.set_host_payload(object, Slot::Value as u32, value)?;
     heap.set_host_payload(object, Slot::State as u32, Value::int(state as i64))?;
     heap.set_host_payload(object, Slot::Owner as u32, Value::NULL)?;
-    if matches!(kind(heap, object)?, Kind::Particle | Kind::Presentation) {
+    if matches!(kind, Kind::Particle | Kind::Presentation) {
         heap.set_host_payload(object, Slot::Target as u32, Value::NULL)?;
     }
-    if kind(heap, object)? == Kind::Presentation {
+    if kind == Kind::Presentation {
         heap.set_host_payload(object, Slot::Attachment as u32, Value::NULL)?;
     }
     Ok(())
@@ -599,120 +640,63 @@ impl Results {
         kind: Kind,
         ty: Option<aside_vm::HostTypeId>,
     ) -> Result<Value, AdapterError> {
-        if self.methods.is_none() {
-            let package = vm.program().package();
-            let find = |name: &str| {
-                package
-                    .functions
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, function)| {
-                        if let FunctionKind::Native(native) = function.kind
-                            && package.symbols[package.natives[native.index()].symbol.index()]
-                                == name
-                        {
-                            Some((FunctionId(index as u32), native))
-                        } else {
-                            None
-                        }
-                    })
-                    .ok_or(AdapterError::Input("completion adapter missing"))
-            };
-            self.methods = Some(Methods {
-                settle: [
-                    find("reel::completion::resolve")?.0,
-                    find("reel::completion::reject")?.0,
-                    find("reel::completion::cancel")?.0,
-                ],
-                wait: find("reel::completion::await")?.1,
-                cancel_task: find("reel::task::cancel")?.0,
-            });
-        }
-        let methods = self.methods.as_ref().unwrap();
+        let Methods {
+            resolve: Some(resolve),
+            reject: Some(reject),
+            cancel: Some(cancel),
+            cancel_task: Some(cancel_task),
+            wait: Some((wait, _)),
+        } = self.methods
+        else {
+            return Err(AdapterError::Input("completion adapter missing"));
+        };
         let heap = vm.heap_mut();
         let fields = heap.alloc_table()?;
+        let (tag, type_name) = kind.registration();
         let slots = [
-            Value::int(kind as i64),
+            Value::int(tag as i64),
             Value::int(State::Pending as i64),
             owner,
             Value::NULL,
             Value::NULL,
             Value::NULL,
         ];
-        let object = heap.alloc_host(
-            fields,
-            &slots[..if matches!(kind, Kind::Presentation | Kind::Condition | Kind::AssetRead)
-                || (kind == Kind::Window && ty.is_some())
-            {
-                6
-            } else if kind == Kind::Particle {
-                5
-            } else {
-                4
-            }],
-            if kind == Kind::Operation {
-                None
-            } else {
-                Some(&READONLY)
-            },
-        )?;
-        let type_index = (-(kind as i64) - 1101) as usize;
-        let type_id = if let Some(id) = ty.or(self.type_ids[type_index]) {
+        let slot_count = match kind {
+            Kind::Presentation | Kind::Condition | Kind::AssetRead => 6,
+            Kind::Window if ty.is_some() => 6,
+            Kind::Particle => 5,
+            _ => 4,
+        };
+        let validator = (kind != Kind::Operation).then_some(&READONLY);
+        let object = heap.alloc_host(fields, &slots[..slot_count], validator)?;
+        let cached = &mut self.type_ids[kind as usize];
+        let type_id = if let Some(id) = ty.or(*cached) {
             id
         } else {
-            let name = match kind {
-                Kind::Completion => "Completion",
-                Kind::Task => "Task",
-                Kind::Presentation => "Presentation",
-                Kind::Particle => "ParticleActivity",
-                Kind::Operation => "Operation",
-                Kind::Capture => "Capture",
-                Kind::Window => "WindowOperation",
-                Kind::Condition => "Condition",
-                Kind::AssetRead => "AssetRead",
-            };
-            let id = heap.host_type(&format!("reel::types::{name}"))?;
-            self.type_ids[type_index] = Some(id);
+            let id = heap.host_type(type_name)?;
+            *cached = Some(id);
             id
         };
         heap.set_host_type(object, type_id)?;
-        let observable = matches!(kind, Kind::Completion | Kind::Task | Kind::Condition);
+        let observable = kind.observable();
         if observable {
             let key = heap.alloc_string("pending")?;
             heap.table_store(fields, 0, key, Value::bool(true))?;
             heap.observe_host_properties(object, 0, 1)?;
         }
-        for (index, (name, function)) in ["resolve", "reject", "cancel"]
-            .into_iter()
-            .zip(methods.settle)
-            .enumerate()
-        {
-            if matches!(kind, Kind::Particle | Kind::Operation)
-                || (kind != Kind::Completion && name != "cancel")
-            {
-                continue;
-            }
-            let function = if kind == Kind::Task {
-                methods.cancel_task
-            } else {
-                function
-            };
+        let methods: &[(&str, FunctionId)] = match kind {
+            Kind::Completion => &[("resolve", resolve), ("reject", reject), ("cancel", cancel)],
+            Kind::Task => &[("cancel", cancel_task)],
+            Kind::Particle | Kind::Operation => &[],
+            _ => &[("cancel", cancel)],
+        };
+        for (index, &(name, function)) in methods.iter().enumerate() {
             let method = vm.bind_native(object, function)?;
             let heap = vm.heap_mut();
             let key = heap.alloc_string(name)?;
-            heap.table_store(
-                fields,
-                u32::from(observable)
-                    + if kind != Kind::Completion {
-                        0
-                    } else {
-                        index as u32
-                    },
-                key,
-                method,
-            )?;
+            heap.table_store(fields, u32::from(observable) + index as u32, key, method)?;
         }
-        vm.bind_awaitable(object, methods.wait)?;
+        vm.bind_awaitable(object, wait)?;
         Ok(object)
     }
     fn track_completion(
@@ -969,142 +953,138 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         ticket: HostTicket,
-        symbol: &str,
+        command: Command,
     ) -> Result<(), AdapterError> {
-        if symbol == "reel::stage::frame_sample" {
-            let frames = Value::int(self.results.accepted_frames);
-            let seconds = Value::float(self.logical_time());
-            let sample = self.vm.heap_mut().alloc_tuple(&[frames, seconds])?;
-            return self.respond_ready(ticket, sample);
-        }
-        let arguments = self.vm.host_arguments(ticket)?;
-        let object = if symbol == "reel::scope::spawn" {
-            arguments[1]
-        } else {
-            arguments[0]
-        };
-        if matches!(symbol, "reel::spawn" | "reel::scope::spawn") {
-            if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
-                return Err(AdapterError::Vm(aside_vm::executor::VmError::Effect));
+        match command {
+            Command::FrameSample => {
+                let frames = Value::int(self.results.accepted_frames);
+                let seconds = Value::float(self.logical_time());
+                let sample = self.vm.heap_mut().alloc_tuple(&[frames, seconds])?;
+                self.respond_ready(ticket, sample)
             }
-            if !self
-                .vm
-                .heap()
-                .accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, object)?
-            {
-                return Err(AdapterError::Input("spawn requires a function"));
+            Command::Create => {
+                let requested = self.vm.host_arguments(ticket)?[0];
+                let owner = self.activity_owner(ticket.task, requested)?;
+                let result = self.results.create(&mut self.vm, owner, Kind::Completion)?;
+                self.results
+                    .track_completion(&mut self.vm, self.root_owner, result)?;
+                self.respond_ready(ticket, result)
             }
-            let owner = if symbol == "reel::scope::spawn" {
-                arguments[0]
-            } else if arguments[1].tag() == ValueTag::Null {
-                self.default_activity_owner(ticket.task)?
-            } else {
-                arguments[1]
-            };
-            super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-            let result = self.results.create(&mut self.vm, owner, Kind::Task)?;
-            self.start_owned_task(session, None, object, &[], Some(result))?;
-            return self.respond_ready(ticket, result);
-        }
-        if symbol == "reel::task::cancel" {
-            if kind(self.vm.heap(), object)? != Kind::Task {
-                return Err(AdapterError::Input("expected task"));
-            }
-            let pending = state(self.vm.heap_mut(), object)? == State::Pending;
-            self.respond_ready(ticket, Value::bool(pending))?;
-            if pending {
-                let index = self
-                    .tasks
-                    .iter()
-                    .position(|task| {
-                        task.result.is_some_and(|root| {
-                            self.vm
-                                .heap()
-                                .root_value(root)
-                                .is_ok_and(|value| value.same_bits(object))
-                        })
-                    })
-                    .ok_or(AdapterError::Input("pending task missing from scheduler"))?;
-                self.cancel_callback(session, index)?;
-            }
-            return Ok(());
-        }
-        if symbol == "reel::completion::await" {
-            self.results.subscribe(&mut self.vm, ticket, object)?;
-        } else {
-            let value = if matches!(symbol, "reel::completion" | "reel::stage::presented") {
-                let presentation = symbol == "reel::stage::presented";
-                if presentation
-                    && (ticket.context.no_wait || ticket.context.init || ticket.context.derived)
-                {
+            Command::Presented => {
+                let requested = self.vm.host_arguments(ticket)?[0];
+                if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
                     return Err(AdapterError::Vm(aside_vm::executor::VmError::Effect));
                 }
-                let owner = if object.tag() == ValueTag::Null {
-                    self.default_activity_owner(ticket.task)?
-                } else {
-                    object
-                };
-                super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-                let kind = if presentation {
-                    Kind::Presentation
-                } else {
-                    Kind::Completion
-                };
-                if presentation {
-                    let result = self.results.create_presentation(
-                        &mut self.vm,
-                        self.root_owner,
-                        owner,
-                        None,
-                    )?;
+                let owner = self.activity_owner(ticket.task, requested)?;
+                let result =
                     self.results
-                        .arm_presentation(&mut self.vm, result, Value::NULL)?;
-                    result
+                        .create_presentation(&mut self.vm, self.root_owner, owner, None)?;
+                self.results
+                    .arm_presentation(&mut self.vm, result, Value::NULL)?;
+                self.respond_ready(ticket, result)
+            }
+            Command::Spawn | Command::ScopeSpawn => {
+                let arguments = self.vm.host_arguments(ticket)?;
+                let (callback, requested) = if command == Command::ScopeSpawn {
+                    (arguments[1], arguments[0])
                 } else {
-                    let result = self.results.create(&mut self.vm, owner, kind)?;
-                    self.results
-                        .track_completion(&mut self.vm, self.root_owner, result)?;
-                    result
+                    (arguments[0], arguments[1])
+                };
+                if ticket.context.no_wait || ticket.context.init || ticket.context.derived {
+                    return Err(AdapterError::Vm(aside_vm::executor::VmError::Effect));
                 }
-            } else {
-                let kind = kind(self.vm.heap(), object)?;
-                if kind != Kind::Completion
-                    && !(matches!(
-                        kind,
-                        Kind::Presentation
-                            | Kind::Capture
-                            | Kind::Window
-                            | Kind::Condition
-                            | Kind::AssetRead
-                    ) && symbol == "reel::completion::cancel")
+                if !self
+                    .vm
+                    .heap()
+                    .accepts_builtin(aside_vm::bytecode::BuiltinType::Closure, callback)?
                 {
-                    return Err(AdapterError::Input("expected completion"));
+                    return Err(AdapterError::Input("spawn requires a function"));
                 }
-                let value = arguments.get(1).copied().unwrap_or(Value::NULL);
-                let pending = state(self.vm.heap_mut(), object)? == State::Pending;
-                if pending {
-                    let state = match symbol {
-                        "reel::completion::resolve" => State::Resolved,
-                        "reel::completion::reject" => State::Rejected,
-                        "reel::completion::cancel" => State::Cancelled,
-                        _ => unreachable!(),
-                    };
-                    let owner = self.vm.heap().host_payload(object, Slot::Owner as u32)?;
-                    settle(self.vm.heap_mut(), object, state, value)?;
-                    if state == State::Cancelled && owner.tag() != ValueTag::Null {
-                        self.virtual_result_cancelled(owner, object)?;
-                    }
-                    self.results.changed();
-                    if matches!(kind, Kind::Completion | Kind::Condition) {
-                        self.results.owners_changed();
-                    }
-                }
-                Value::bool(pending)
-            };
-            self.vm.respond(ticket, HostResponse::Ready(value))?;
+                let owner = if command == Command::ScopeSpawn {
+                    super::scopes::validate_owner(self.vm.heap(), &self.stage, requested)?;
+                    requested
+                } else {
+                    self.activity_owner(ticket.task, requested)?
+                };
+                let result = self.results.create_task(&mut self.vm, owner)?;
+                self.start_owned_task(session, None, callback, &[], Some(result))?;
+                self.respond_ready(ticket, result)
+            }
+            Command::CancelTask => self.cancel_task_result(session, ticket),
+            Command::Await => {
+                Self::check_wait_context(ticket)?;
+                let object = self.vm.host_arguments(ticket)?[0];
+                self.results.subscribe(&mut self.vm, ticket, object)?;
+                self.issued = None;
+                Ok(())
+            }
+            Command::Resolve => self.settle_completion(ticket, State::Resolved),
+            Command::Reject => self.settle_completion(ticket, State::Rejected),
+            Command::Cancel => self.settle_completion(ticket, State::Cancelled),
         }
-        self.issued = None;
-        Ok(())
+    }
+
+    fn cancel_task_result(
+        &mut self,
+        session: &mut Session,
+        ticket: HostTicket,
+    ) -> Result<(), AdapterError> {
+        let object = self.vm.host_arguments(ticket)?[0];
+        if kind(self.vm.heap(), object)? != Kind::Task {
+            return Err(AdapterError::Input("expected task"));
+        }
+        let pending = state(self.vm.heap_mut(), object)? == State::Pending;
+        self.respond_ready(ticket, Value::bool(pending))?;
+        if !pending {
+            return Ok(());
+        }
+        let index = self
+            .tasks
+            .iter()
+            .position(|task| {
+                task.result.is_some_and(|root| {
+                    self.vm
+                        .heap()
+                        .root_value(root)
+                        .is_ok_and(|value| value.same_bits(object))
+                })
+            })
+            .ok_or(AdapterError::Input("pending task missing from scheduler"))?;
+        self.cancel_callback(session, index)
+    }
+
+    fn settle_completion(
+        &mut self,
+        ticket: HostTicket,
+        outcome: State,
+    ) -> Result<(), AdapterError> {
+        let arguments = self.vm.host_arguments(ticket)?;
+        let object = arguments[0];
+        let kind = kind(self.vm.heap(), object)?;
+        match kind {
+            Kind::Completion => {}
+            Kind::Presentation
+            | Kind::Capture
+            | Kind::Window
+            | Kind::Condition
+            | Kind::AssetRead
+                if outcome == State::Cancelled => {}
+            _ => return Err(AdapterError::Input("expected completion")),
+        }
+        let value = arguments.get(1).copied().unwrap_or(Value::NULL);
+        let pending = state(self.vm.heap_mut(), object)? == State::Pending;
+        if pending {
+            let owner = self.vm.heap().host_payload(object, Slot::Owner as u32)?;
+            settle(self.vm.heap_mut(), object, outcome, value)?;
+            if outcome == State::Cancelled && owner.tag() != ValueTag::Null {
+                self.virtual_result_cancelled(owner, object)?;
+            }
+            self.results.changed();
+            if matches!(kind, Kind::Completion | Kind::Condition) {
+                self.results.owners_changed();
+            }
+        }
+        self.respond_ready(ticket, Value::bool(pending))
     }
 }
 
@@ -1130,7 +1110,7 @@ mod tests {
             .alloc_host(
                 fields,
                 &[
-                    Value::int(Kind::Completion as i64),
+                    Value::int(HostTag::ResultCompletion as i64),
                     Value::int(State::Pending as i64),
                     Value::NULL,
                     Value::NULL,

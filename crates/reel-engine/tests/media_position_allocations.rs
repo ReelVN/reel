@@ -1,7 +1,11 @@
 //! Measure position publication together with actual derived native reads.
+#[path = "support/allocations.rs"]
+mod allocations;
+
+use allocations::drive;
 use reel_engine::{
     Epoch, InputAction, Session, SessionId,
-    aside::{self, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits},
+    aside::{self, NativeBudget, SessionVm, VmLimits},
     audio::{AudioGroup, AudioRequest},
     media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback},
 };
@@ -65,7 +69,7 @@ fn initially_paused_activities_have_no_per_sample_allocation() {
     let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
     for entry in [story.initializer, story.entry] {
         vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session);
+        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
     }
     let before = vm.vm().heap().stats().chunk_allocations;
     let region = Region::new(GLOBAL);
@@ -86,20 +90,17 @@ fn initially_paused_activities_have_no_per_sample_allocation() {
     assert_eq!(vm.activities_poll_after(), None);
 }
 
-#[test]
-fn media_position_sampling_and_observer_cost() {
-    // One test owns the process-wide allocator while all scenarios are measured.
-    initially_paused_activities_have_no_per_sample_allocation();
-    let mut baseline = [(0, 0, 0, 0); 3];
-    for kind in ["clock", "media"] {
-        for (index, consumers) in [0, 1, 64].into_iter().enumerate() {
-            let read = if kind == "clock" {
-                "timer.elapsed"
-            } else {
-                "media.position()"
-            };
-            let source = format!(
-                r#"fn opening() {{
+#[derive(Debug, PartialEq, Eq)]
+struct ObserverCost {
+    allocations: usize,
+    reallocations: usize,
+    bytes_allocated: usize,
+    vm_chunks: u64,
+}
+
+fn measure_observers(consumers: usize, kind: &str, read: &str, expected: f64) -> ObserverCost {
+    let source = format!(
+        r#"fn opening() {{
             let media=audio.play("measure");
             let timer=clock(interval:0.000001);
             let root=stack();
@@ -108,70 +109,76 @@ fn media_position_sampling_and_observer_cost() {
             }}
             stage.replace(root); narrator("measure");
         }}"#
-            );
-            let position = Rc::new(Cell::new(0.));
-            let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
-            let story =
-                aside::source::compile_story(&source, "media_allocations", 1, "opening").unwrap();
-            let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
-            vm.set_media(Box::new(Host(position.clone()))).unwrap();
-            for entry in [story.initializer, story.entry] {
-                vm.start(&session, entry).unwrap();
-                drive(&mut vm, &mut session);
-            }
-            for tick in 1..=16 {
-                sample(&mut vm, &mut session, &position, tick);
-            }
-            let heap = vm.vm().heap().stats();
-            let region = Region::new(GLOBAL);
-            let started = Instant::now();
-            let mut sample_allocations = 0;
-            let mut sample_reallocations = 0;
-            for tick in 17..=136 {
-                let (allocations, reallocations) = sample(&mut vm, &mut session, &position, tick);
-                sample_allocations += allocations;
-                sample_reallocations += reallocations;
-            }
-            let elapsed = started.elapsed();
-            let measured = region.change();
-            let chunks = vm.vm().heap().stats().chunk_allocations - heap.chunk_allocations;
-            let counts = (
-                measured.allocations,
-                measured.reallocations,
-                measured.bytes_allocated,
-                chunks,
-            );
-            if kind == "clock" {
-                baseline[index] = counts;
-            } else {
-                assert_eq!(
-                    counts, baseline[index],
-                    "media reads added allocations to the same observer workload"
-                );
-            }
+    );
+    let position = Rc::new(Cell::new(0.));
+    let mut session = Session::new(SessionId(1), Epoch(1)).unwrap();
+    let story = aside::source::compile_story(&source, "media_allocations", 1, "opening").unwrap();
+    let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
+    vm.set_media(Box::new(Host(position.clone()))).unwrap();
+    for entry in [story.initializer, story.entry] {
+        vm.start(&session, entry).unwrap();
+        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
+    }
+    for tick in 1..=16 {
+        sample(&mut vm, &mut session, &position, tick);
+    }
+    let heap = vm.vm().heap().stats();
+    let region = Region::new(GLOBAL);
+    let started = Instant::now();
+    let mut sample_allocations = 0;
+    let mut sample_reallocations = 0;
+    for tick in 17..=136 {
+        let (allocations, reallocations) = sample(&mut vm, &mut session, &position, tick);
+        sample_allocations += allocations;
+        sample_reallocations += reallocations;
+    }
+    let elapsed = started.elapsed();
+    let measured = region.change();
+    let chunks = vm.vm().heap().stats().chunk_allocations - heap.chunk_allocations;
 
-            for node in vm
-                .stage()
-                .nodes()
-                .filter(|node| node.props.width == Some(1.))
-            {
-                let expected = if kind == "clock" {
-                    (136_f64 / 60. / 0.000001).floor() * 0.000001
-                } else {
-                    Duration::from_secs_f64(136. / 60.).as_secs_f64()
-                };
-                assert!((node.props.x - expected).abs() < 1e-10);
-            }
-            assert_eq!(
-                (sample_allocations, sample_reallocations),
-                (0, 0),
-                "position/time publication allocated"
-            );
-            eprintln!(
-                "source={kind}; consumers={consumers}; samples=120; elapsed={elapsed:?}; publication allocations={sample_allocations}/{sample_reallocations}; observers allocations={}; reallocations={}; bytes={}; VM new_chunks={chunks}",
-                measured.allocations, measured.reallocations, measured.bytes_allocated
-            );
-        }
+    let stage = vm.stage();
+    let observers = &stage.node(stage.root().unwrap()).unwrap().children;
+    assert_eq!(observers.len(), consumers, "{kind} observer count");
+    for id in observers {
+        let node = stage.node(*id).unwrap();
+        assert_eq!(node.props.width, Some(1.));
+        assert!(
+            (node.props.x - expected).abs() < 1e-10,
+            "{kind} observer {id:?} reported {}, expected {expected}",
+            node.props.x
+        );
+    }
+    assert_eq!(
+        (sample_allocations, sample_reallocations),
+        (0, 0),
+        "position/time publication allocated"
+    );
+    eprintln!(
+        "source={kind}; consumers={consumers}; samples=120; elapsed={elapsed:?}; publication allocations={sample_allocations}/{sample_reallocations}; observers allocations={}; reallocations={}; bytes={}; VM new_chunks={chunks}",
+        measured.allocations, measured.reallocations, measured.bytes_allocated
+    );
+    ObserverCost {
+        allocations: measured.allocations,
+        reallocations: measured.reallocations,
+        bytes_allocated: measured.bytes_allocated,
+        vm_chunks: chunks,
+    }
+}
+
+#[test]
+fn media_position_sampling_and_observer_cost() {
+    // One test owns the process-wide allocator while all scenarios are measured.
+    initially_paused_activities_have_no_per_sample_allocation();
+    let seconds = 136_f64 / 60.;
+    let clock_time = (seconds / 0.000001).floor() * 0.000001;
+    let media_time = Duration::from_secs_f64(seconds).as_secs_f64();
+    for consumers in [0, 1, 64] {
+        let clock = measure_observers(consumers, "clock", "timer.elapsed", clock_time);
+        let media = measure_observers(consumers, "media", "media.position()", media_time);
+        assert_eq!(
+            media, clock,
+            "media reads added allocations with {consumers} observers"
+        );
     }
     for pending in [0, 64, 1024] {
         let source = format!(
@@ -190,7 +197,7 @@ fn media_position_sampling_and_observer_cost() {
         vm.set_media(Box::new(Host(position))).unwrap();
         for entry in [story.initializer, story.entry] {
             vm.start(&session, entry).unwrap();
-            drive(&mut vm, &mut session);
+            drive(&mut vm, &mut session, NativeBudget::Exact(1024));
         }
         let id = session.view().interaction.unwrap().id();
         for _ in 0..2 {
@@ -200,7 +207,7 @@ fn media_position_sampling_and_observer_cost() {
         }
         let region = Region::new(GLOBAL);
         let started = Instant::now();
-        drive(&mut vm, &mut session);
+        drive(&mut vm, &mut session, NativeBudget::Exact(1024));
         let elapsed = started.elapsed();
         let measured = region.change();
         eprintln!(
@@ -224,39 +231,6 @@ fn sample(
     vm.maintain_media().unwrap();
     vm.advance_time(session, time, 1024).unwrap();
     let publish = region.change();
-    drive(vm, session);
+    drive(vm, session, NativeBudget::Exact(1024));
     (publish.allocations, publish.reallocations)
-}
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(
-                    session,
-                    ticket,
-                    "en",
-                    reel_engine::aside::NativeBudget::Exact(1024),
-                )
-                .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(id)) => panic!("position fault: {id:?}"),
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("position observer did not settle");
 }

@@ -375,12 +375,7 @@ impl SessionVm {
             let mut work = Work::load(self.vm.host_continuation(ticket)?);
             if ticket.input == NativeInput::CallbackFault {
                 self.vm.heap_mut().end_derived(work.output)?;
-                self.vm.respond(
-                    ticket,
-                    HostResponse::ForwardFault(self.vm.host_callback_fault(ticket)?.unwrap().id),
-                )?;
-                self.issued = None;
-                return Ok(());
+                return self.forward_host_fault(ticket);
             }
             match ticket.continuation.unwrap().stage {
                 stage if stage == Phase::Source as u64 => {

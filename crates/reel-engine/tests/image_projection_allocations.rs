@@ -1,10 +1,11 @@
 //! Fixed image properties add no temporary allocations to transform projection.
+#[path = "support/allocations.rs"]
+mod allocations;
+
+use allocations::drive;
 use reel_engine::{
     Epoch, Session, SessionId,
-    aside::{
-        NativeBudget, RunOutcome, SessionBudget, SessionStep, SessionVm, SliceBudget, VmLimits,
-        source,
-    },
+    aside::{NativeBudget, SessionVm, VmLimits, source},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, time::Instant};
@@ -40,7 +41,7 @@ fn moving_images_reuse_fixed_property_storage() {
         let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
         for entry in entries {
             vm.start(&session, entry).unwrap();
-            drive(&mut vm, &mut session);
+            drive(&mut vm, &mut session, NativeBudget::Exact(64));
         }
         sample(&mut vm, &session, 1.);
         let before = vm.vm().heap().stats();
@@ -84,35 +85,4 @@ fn moving_images_reuse_fixed_property_storage() {
 fn sample(vm: &mut SessionVm, session: &Session, time: f64) {
     while vm.advance_time(session, time, 64).unwrap().pending {}
     vm.sync_stage(session).unwrap();
-}
-
-fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget::default()),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(64))
-                    .unwrap();
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(fault)) => panic!("image projection fault {fault:?}"),
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("image projection resource {error:?}")
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("image projection failed to settle");
 }

@@ -1,4 +1,8 @@
 //! Compact build-time image lookahead hints for suspended calls and page factories.
+use super::{
+    dialogue::SpeechCommand,
+    dispatch::{Kind, story_call},
+};
 use arrayvec::ArrayVec;
 use aside_vm::{
     bytecode::{self as bc, InstructionSequence, Opcode},
@@ -336,7 +340,7 @@ impl<F: Fn(&str) -> bool> Scanner<'_, '_, F> {
                     }
                 }
                 Opcode::Move => {
-                    if let Some(target) = take_closure(&closures, b) {
+                    if let Some(target) = find_closure(&closures, b) {
                         set_closure(&mut closures, a, target);
                     } else {
                         closures.retain(|(r, _)| *r != a);
@@ -385,54 +389,34 @@ impl<F: Fn(&str) -> bool> Scanner<'_, '_, F> {
         closures: &[(u32, bc::FunctionId)],
         nesting: usize,
     ) -> bool {
-        let package = self.program.package();
-        let resolved = match call.target {
-            bc::CallTarget::Native(id) => Ok(id),
-            bc::CallTarget::Function(id) => Err(id),
-            bc::CallTarget::Register(reg) => match take_closure(closures, reg.0) {
-                Some(id) => Err(id),
-                None => return false,
-            },
-        };
-        let native = match resolved {
-            Ok(id) => Some(id),
-            Err(id) => match package.functions[id.index()].kind {
-                bc::FunctionKind::Native(id) => Some(id),
-                bc::FunctionKind::Plain => {
-                    if nesting < MAX_NESTING {
-                        let callee = &package.functions[id.index()];
-                        return self.walk(callee, 0, nesting + 1);
-                    }
+        let function = match call.target {
+            bc::CallTarget::Native(id) => return self.visit_native(id, call, closures, nesting),
+            bc::CallTarget::Function(id) => id,
+            bc::CallTarget::Register(reg) => {
+                let Some(id) = find_closure(closures, reg.0) else {
                     return false;
-                }
-                _ => None,
-            },
+                };
+                id
+            }
         };
-        let Some(native) = native else {
-            return false;
-        };
-        let symbol = package.symbols[package.natives[native.index()].symbol.index()].as_str();
-        if matches!(
-            symbol,
-            "reel::choose" | "reel::game::start" | "reel::game::exit"
-        ) {
-            return false;
+        let callee = &self.program.package().functions[function.index()];
+        match callee.kind {
+            bc::FunctionKind::Native(id) => self.visit_native(id, call, closures, nesting),
+            bc::FunctionKind::Plain if nesting < MAX_NESTING => self.walk(callee, 0, nesting + 1),
+            _ => false,
         }
-        if matches!(
-            symbol,
-            "reel::narrator"
-                | "reel::say"
-                | "reel::character::speak"
-                | "reel::speech::append"
-                | "reel::speech::wait"
-                | "reel::speech::revealed"
-        ) {
-            let Some(remaining) = self.dialogue.checked_sub(1) else {
-                return false;
-            };
-            self.dialogue = remaining;
-            return true;
-        }
+    }
+
+    fn visit_native(
+        &mut self,
+        native: bc::NativeId,
+        call: &bc::CallDesc,
+        closures: &[(u32, bc::FunctionId)],
+        nesting: usize,
+    ) -> bool {
+        let package = self.program.package();
+        let declaration = &package.natives[native.index()];
+        let symbol = package.symbols[declaration.symbol.index()].as_str();
         if let Some((transition_id, change_name)) = self.transition
             && native == transition_id
         {
@@ -444,11 +428,24 @@ impl<F: Fn(&str) -> bool> Scanner<'_, '_, F> {
             }
             return false;
         }
-        package.signatures[package.natives[native.index()].signature.index()]
-            .effects
-            .0
-            & bc::Effects::WAIT
-            == 0
+        match story_call(symbol) {
+            Some(Kind::Choose | Kind::GameStart | Kind::GameExit) => false,
+            Some(
+                Kind::Narrator
+                | Kind::Say
+                | Kind::CharacterSpeak
+                | Kind::Speech(SpeechCommand::Append | SpeechCommand::Wait | SpeechCommand::Revealed),
+            ) => {
+                let Some(remaining) = self.dialogue.checked_sub(1) else {
+                    return false;
+                };
+                self.dialogue = remaining;
+                true
+            }
+            _ => {
+                package.signatures[declaration.signature.index()].effects.0 & bc::Effects::WAIT == 0
+            }
+        }
     }
 }
 
@@ -460,7 +457,7 @@ fn set_closure(closures: &mut SmallVec<[(u32, bc::FunctionId); 8]>, reg: u32, id
     }
 }
 
-fn take_closure(closures: &[(u32, bc::FunctionId)], reg: u32) -> Option<bc::FunctionId> {
+fn find_closure(closures: &[(u32, bc::FunctionId)], reg: u32) -> Option<bc::FunctionId> {
     closures
         .iter()
         .find_map(|&(r, id)| (r == reg).then_some(id))
@@ -468,10 +465,12 @@ fn take_closure(closures: &[(u32, bc::FunctionId)], reg: u32) -> Option<bc::Func
 
 fn transition_site(program: &bc::VerifiedProgram) -> Option<(bc::NativeId, bc::SymbolId)> {
     let package = program.package();
-    let id = package
-        .natives
-        .iter()
-        .position(|native| package.symbols[native.symbol.index()] == "reel::stage::transition")?;
+    let id = package.natives.iter().position(|native| {
+        matches!(
+            story_call(&package.symbols[native.symbol.index()]),
+            Some(Kind::Transition)
+        )
+    })?;
     let name = package.signatures[package.natives[id].signature.index()]
         .parameters
         .iter()
@@ -489,7 +488,7 @@ fn transition_callback(
         return None;
     };
     let arg = call.names.iter().find(|arg| arg.name == change_name)?;
-    take_closure(closures, window.start.0 + arg.offset)
+    find_closure(closures, window.start.0 + arg.offset)
 }
 
 fn const_path(program: &bc::VerifiedProgram, id: bc::ConstId) -> Option<&str> {
@@ -561,7 +560,7 @@ fn static_globals(
                     }
                 }
                 Some(Opcode::Move) => {
-                    if let Some(target) = take_closure(&closures, b) {
+                    if let Some(target) = find_closure(&closures, b) {
                         set_closure(&mut closures, a, target);
                     } else {
                         closures.retain(|(r, _)| *r != a);
@@ -571,7 +570,7 @@ fn static_globals(
                     if let bc::Descriptor::Global { module, global } =
                         &function.descriptors[b as usize]
                         && !package.modules[module.index()].globals[global.index()].mutable
-                        && let Some(target) = take_closure(&closures, a)
+                        && let Some(target) = find_closure(&closures, a)
                     {
                         globals.insert((module.0, global.0), target);
                     }

@@ -33,6 +33,7 @@ mod narrative;
 mod observable;
 mod pages;
 mod particles;
+mod prefetch;
 mod registry;
 mod results;
 mod scopes;
@@ -126,23 +127,12 @@ pub enum SessionStep {
     Idle,
 }
 
-#[derive(Default)]
-struct ImagePrediction {
-    revision: u64,
-    prefetch_revision: u64,
-    dialogue: Option<WaitId>,
-    newest_activity: Option<WaitId>,
-    page: Option<aside_vm::bytecode::FunctionId>,
-    skipping: bool,
-    sources: Box<[Box<str>]>,
-}
-
 /// Owns the story and node callback tasks, their waits and retirement obligations.
 /// Native tickets must belong to an admitted live task; dispatch never selects
 /// work by the VM's most recently active task.
 pub struct SessionVm {
     vm: Vm,
-    dispatch_routes: Box<[dispatch::Route]>,
+    natives: dispatch::Bindings,
     origins: Vec<location::Origin>,
     resume: aside_vm::resume::VerifiedResumeTable,
     flow: checkpoint::FlowRuntime,
@@ -172,7 +162,7 @@ pub struct SessionVm {
     issued: Option<HostTicket>,
     pending: Option<PendingInteraction>,
     visual_plan: Option<std::sync::Arc<visual_plan::VisualPlan>>,
-    predicted_images: Option<ImagePrediction>,
+    prefetch: prefetch::Prefetch,
     page_navigation: pages::NavigationPrediction,
     choice_reader: Option<choice::ChoiceReader>,
     dialogue_reader: Option<dialogue::DialogueReader>,
@@ -279,10 +269,10 @@ impl SessionVm {
         let vm = Vm::load(program, support, limits, SessionEpoch(identity.epoch.0))?;
         let stage = stage::StageBinding::new(vm.heap())?;
         let standard = aside_std::StandardLibrary::new(vm.program());
-        let dispatch_routes = dispatch::resolve(vm.program());
+        let (natives, methods) = dispatch::resolve(vm.program());
         Ok(Self {
             vm,
-            dispatch_routes,
+            natives,
             origins: Vec::new(),
             resume,
             flow: checkpoint::FlowRuntime::default(),
@@ -311,7 +301,7 @@ impl SessionVm {
             issued: None,
             pending: None,
             visual_plan: None,
-            predicted_images: None,
+            prefetch: prefetch::Prefetch::default(),
             page_navigation: pages::NavigationPrediction::default(),
             choice_reader: None,
             dialogue_reader: None,
@@ -327,7 +317,7 @@ impl SessionVm {
             root_end: 0,
             stage,
             activities: activity::Activities::default(),
-            results: results::Results::default(),
+            results: results::Results::new(methods),
             saves: saves::Saves::default(),
             captures: capture::Captures::default(),
             asset_reads: assets::AssetReads::default(),
@@ -655,15 +645,28 @@ impl SessionVm {
         Ok(())
     }
 
-    fn respond_ready(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
+    // Use this when VM acceptance completes the handoff. Operations that still
+    // need to publish a wait or roll back ownership finish their own handoff.
+    fn respond(
+        &mut self,
+        ticket: HostTicket,
+        response: HostResponse<'_>,
+    ) -> Result<(), AdapterError> {
+        self.vm.respond(ticket, response)?;
         self.issued = None;
         Ok(())
     }
 
-    fn check_wait(&self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
-        self.check_ticket(session, ticket)?;
-        Self::check_wait_context(ticket)
+    fn respond_ready(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
+        self.respond(ticket, HostResponse::Ready(value))
+    }
+
+    fn forward_host_fault(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
+        let fault = self
+            .vm
+            .host_callback_fault(ticket)?
+            .expect("fault continuation");
+        self.respond(ticket, HostResponse::ForwardFault(fault.id))
     }
 
     fn check_wait_context(ticket: HostTicket) -> Result<(), AdapterError> {
@@ -736,9 +739,7 @@ impl SessionVm {
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         self.check_story_wait(session, ticket)?;
-        let p = self.vm.program().package();
-        let native = &p.natives[ticket.native.index()];
-        if p.symbols[native.symbol.index()] != "reel::narrator" {
+        if !self.natives.route(ticket).is_narrator() {
             return Err(AdapterError::Input("not narrator"));
         }
         self.publish_narrator(session, ticket, locale, budget)
@@ -823,9 +824,7 @@ impl SessionVm {
         let selected_locale = self.locale();
         let locale = selected_locale.as_deref().unwrap_or(locale);
         let voice_owner = if !voice.is_empty() {
-            let owner = self.default_activity_owner(ticket.task)?;
-            scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
-            owner
+            self.activity_owner(ticket.task, Value::NULL)?
         } else {
             Value::NULL
         };
@@ -947,88 +946,6 @@ impl SessionVm {
             self.vm.heap_mut().release_root(keys.root)?;
         }
         Ok(())
-    }
-
-    /// Images for the current explicit hints, navigation target, or next story image.
-    /// Fast-forward suspends prefetch while the player loads visible art.
-    pub fn predicted_images(&mut self, session: &Session) -> &[Box<str>] {
-        let skipping = session.reading().skipping();
-        let dialogue = (!skipping).then_some(()).and_then(|_| {
-            self.pending
-                .as_ref()
-                .filter(|pending| {
-                    matches!(
-                        pending.kind,
-                        PendingInteractionKind::Reveal | PendingInteractionKind::Advance
-                    ) && pending.keys.is_none()
-                        && self.vm.wait_is_pending(pending.wait)
-                })
-                .map(|pending| pending.wait)
-        });
-        let revision = self.vm.wait_revision();
-        let prefetch_revision = self.asset_reads.prefetch.revision;
-        let page = (!skipping).then(|| self.focused_page_factory()).flatten();
-        let (newest_activity, mut completions) = self.activities.recent_completion_waits();
-        let newest_activity = newest_activity.filter(|_| !skipping);
-        if self.predicted_images.as_ref().is_none_or(|last| {
-            last.revision != revision
-                || last.prefetch_revision != prefetch_revision
-                || last.dialogue != dialogue
-                || last.newest_activity != newest_activity
-                || last.page != page
-                || last.skipping != skipping
-        }) {
-            fn push_unique<'a>(merged: &mut Vec<&'a str>, path: &'a str) {
-                const PREDICTED_IMAGE_LIMIT: usize = 16;
-                if merged.len() < PREDICTED_IMAGE_LIMIT && !merged.contains(&path) {
-                    merged.push(path);
-                }
-            }
-            let mut merged: Vec<&str> = Vec::new();
-            if !skipping {
-                for (_, paths) in self.asset_reads.prefetch.scopes.iter().rev() {
-                    for path in paths.iter() {
-                        push_unique(&mut merged, path.as_ref());
-                    }
-                }
-                for path in self.asset_reads.prefetch.global.iter() {
-                    push_unique(&mut merged, path.as_ref());
-                }
-                if let Some(plan) = self.visual_plan.as_ref() {
-                    let program = self.vm.program();
-                    if let Some(paths) = page.and_then(|factory| plan.page_images(program, factory))
-                    {
-                        for path in paths {
-                            push_unique(&mut merged, path);
-                        }
-                    } else if let Some(paths) = dialogue
-                        .into_iter()
-                        .chain(&mut completions)
-                        .find_map(|wait| plan.next_images(program, self.vm.wait_call_sites(wait)))
-                    {
-                        for path in paths {
-                            push_unique(&mut merged, path);
-                        }
-                    }
-                }
-            }
-            let prediction = self.predicted_images.get_or_insert_with(Default::default);
-            prediction.revision = revision;
-            prediction.prefetch_revision = prefetch_revision;
-            prediction.dialogue = dialogue;
-            prediction.newest_activity = newest_activity;
-            prediction.page = page;
-            prediction.skipping = skipping;
-            if !prediction
-                .sources
-                .iter()
-                .map(AsRef::as_ref)
-                .eq(merged.iter().copied())
-            {
-                prediction.sources = merged.into_iter().map(Box::from).collect();
-            }
-        }
-        &self.predicted_images.as_ref().unwrap().sources
     }
 
     fn deliver_completion(&mut self, session: &mut Session) -> Result<(), AdapterError> {
@@ -1182,6 +1099,7 @@ impl SessionVm {
         self.saves.clear();
         self.captures = capture::Captures::default();
         self.asset_reads.close();
+        self.prefetch = prefetch::Prefetch::default();
         self.transitions = transitions::Transitions::default();
         self.window = window::Window::default();
         self.input_hints = input_hints::State::default();

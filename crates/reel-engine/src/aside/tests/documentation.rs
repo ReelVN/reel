@@ -19,7 +19,7 @@ fn source_api_examples_run_with_the_real_reel_registry() {
                 for _ in 0..1024 {
                     models::drive(&mut vm, &mut session, false);
                     if vm.task().is_some() && entry.contract.symbol == "reel::stage::show" {
-                        let button = buttons::button(&vm, "Continue");
+                        let button = stage_driver::button(&vm, "Continue");
                         assert!(vm.click(&mut session, button).unwrap());
                         continue;
                     }

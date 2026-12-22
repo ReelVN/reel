@@ -45,27 +45,8 @@ const STORY: &str = r#"
 "#;
 
 fn fresh(code: &str, version: u64, encoded: bool) -> (Session, SessionVm) {
-    let mut story = source::compile_story(code, "random_checkpoint", version, "main").unwrap();
-    if encoded {
-        story.program = bc::VerifiedProgram::decode(
-            &bc::encode(story.program.package(), Default::default()).unwrap(),
-            Default::default(),
-        )
-        .unwrap();
-        story.resume = story
-            .program
-            .verify_resume(
-                story.resume.table().clone(),
-                source::types(),
-                Default::default(),
-            )
-            .unwrap();
-    }
-    let initializer = story.initializer;
-    let session = Session::new(SessionId(701), Epoch(version)).unwrap();
-    let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-    vm.start(&session, initializer).unwrap();
-    (session, vm)
+    let story = source::compile_story(code, "random_checkpoint", version, "main").unwrap();
+    scene_driver::start_checkpoint_story(story, encoded, SessionId(701), Epoch(version))
 }
 
 fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
@@ -148,21 +129,7 @@ fn random_stream_resumes_draws_and_shuffle_across_story_versions_source_asb() {
         let (mut session, mut vm) = fresh(&current, 2, encoded);
         let mut load = CheckpointLoad::new(record, &vm).unwrap();
         assert!(
-            (0..100_000).any(|_| {
-                load.step(
-                    &mut vm,
-                    &mut session,
-                    "en",
-                    NativeBudget::RetryMinimum(1),
-                    1,
-                    SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    },
-                    || 0,
-                )
-                .unwrap()
-            }),
+            scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session),
             "random checkpoint exceeded its work budget"
         );
         assert_eq!(continue_draws(&mut vm, &mut session, 2), expected);

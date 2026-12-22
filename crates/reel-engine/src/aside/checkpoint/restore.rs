@@ -50,11 +50,20 @@ impl SessionVm {
     /// Bind current native await adapters after graph restoration has released
     /// its stage and activity borrows, before running the current bootstrap.
     pub fn prepare_checkpoint_resources(&mut self, work: u32) -> Result<bool, AdapterError> {
-        if !self.activities.prepare_restored_step(&mut self.vm, work)? {
+        if !self.activities.prepare_restored_step(
+            &mut self.vm,
+            self.natives.activity_await,
+            work,
+        )? {
             return Ok(false);
         }
-        self.media
-            .prepare_restored_step(&mut self.vm, &self.stage, self.root_owner, work)
+        self.media.prepare_restored_step(
+            &mut self.vm,
+            &self.stage,
+            self.root_owner,
+            self.natives.media_await,
+            work,
+        )
     }
 
     /// Rebase restored activity progress at candidate adoption. Resources stay

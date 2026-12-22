@@ -27,8 +27,6 @@ pub(super) struct Restoring {
     launch_order: BTreeMap<(u64, u64), HeapHandle>,
     adopt_after: Option<u64>,
     charge: Option<HeapReservation>,
-    await_scan: usize,
-    await_native: Option<aside_vm::bytecode::NativeId>,
     default_owner: Option<Value>,
 }
 fn is(heap: &Heap, value: Value, tag: i64) -> bool {
@@ -68,13 +66,11 @@ impl Activities {
         property: PropertyId,
     ) -> Result<Option<&'static str>, AdapterError> {
         if is(heap, property.host, ACTIVITY)
-            && heap.table_len(heap.host_fields(property.host)?)? == 2
+            && heap.table_len(heap.host_fields(property.host)?)? == CLOCK_FIELD_COUNT
         {
-            return Ok(match property.field {
-                0 => Some("ticks"),
-                1 => Some("elapsed"),
-                _ => None,
-            });
+            return Ok(CLOCK_FIELDS
+                .get(property.field as usize)
+                .map(|&(name, _)| name));
         }
         Ok(None)
     }
@@ -102,7 +98,7 @@ impl Activities {
             return None;
         }
         Some((|| {
-            let clock = heap.table_len(heap.host_fields(value)?)? == 2;
+            let clock = heap.table_len(heap.host_fields(value)?)? == CLOCK_FIELD_COUNT;
             let finished = terminal(state(heap, value)?);
             Ok(LogicalReference {
                 payload: if finished {
@@ -122,7 +118,7 @@ impl Activities {
                 }
                 .into(),
                 version: 1,
-                fields: (if finished { 1 } else { 6 }) + if clock { 2 } else { 0 },
+                fields: (if finished { 1 } else { 6 }) + if clock { CLOCK_FIELD_COUNT } else { 0 },
             })
         })())
     }
@@ -149,14 +145,14 @@ impl Activities {
                 "ticks".into(),
                 heap.host_property(PropertyId {
                     host: value,
-                    field: 0,
+                    field: CLOCK_TICKS,
                 })?,
             ),
             i if i == clock_index + 1 => (
                 "clock_elapsed".into(),
                 heap.host_property(PropertyId {
                     host: value,
-                    field: 1,
+                    field: CLOCK_ELAPSED,
                 })?,
             ),
             1 if !finished => (
@@ -223,29 +219,9 @@ impl Activities {
         };
         let fields = heap.alloc_table()?;
         if clock {
-            for (i, name) in ["ticks", "elapsed"].into_iter().enumerate() {
-                let key = heap.alloc_string(name)?;
-                heap.table_store(
-                    fields,
-                    i as u32,
-                    key,
-                    if i == 0 {
-                        Value::int(0)
-                    } else {
-                        Value::float(0.)
-                    },
-                )?;
-            }
+            init_clock_fields(heap, fields)?;
         }
-        let results = heap.alloc_array(&[])?;
-        for name in [
-            "Completed",
-            "Stopped",
-            "animated property requires a numeric start value",
-        ] {
-            let value = heap.alloc_string(name)?;
-            heap.array_push(results, value)?;
-        }
+        let results = Self::alloc_terminal_results(heap)?;
         let order = if header.payload.is_empty() {
             // Older save files have only the traversal order.
             u64::MAX
@@ -265,19 +241,7 @@ impl Activities {
         slots[RootSlot::Results as usize] = results;
         slots[RootSlot::PausedAt as usize] = Value::float(self.time);
         slots[RootSlot::Forcing as usize] = Value::bool(false);
-        let value = heap.alloc_host(fields, &slots, if clock { None } else { Some(&READONLY) })?;
-        stage.types.mark(
-            heap,
-            value,
-            if clock {
-                "reel::types::Clock"
-            } else {
-                "reel::types::Activity"
-            },
-        )?;
-        if clock {
-            heap.observe_host_properties(value, 0, 2)?;
-        }
+        let value = alloc_activity_host(heap, stage, fields, &slots, clock)?;
         self.charge_restoring(heap, size_of::<Pending>() as u64 + 512 + 128)?;
         let handle = heap.handle(value)?;
         self.logical
@@ -358,11 +322,11 @@ impl Activities {
                 if !field.as_int().is_some_and(|v| v >= 0) {
                     return Err(TypedDataError::Contract("invalid clock ticks"));
                 }
-                super::super::observable::publish(heap, value, 0, field)?;
+                observable::publish(heap, value, CLOCK_TICKS, field)?;
             }
             "clock_elapsed" => {
                 stage::nonnegative(field)?;
-                super::super::observable::publish(heap, value, 1, field)?;
+                observable::publish(heap, value, CLOCK_ELAPSED, field)?;
             }
             _ => return Err(TypedDataError::Contract("unknown activity resource field")),
         }
@@ -442,25 +406,14 @@ impl Activities {
     pub(in crate::aside) fn prepare_restored_step(
         &mut self,
         vm: &mut Vm,
+        await_native: Option<NativeId>,
         work: u32,
     ) -> Result<bool, AdapterError> {
         for _ in 0..work {
             let Some((&key, &handle)) = self.logical.launch_order.first_key_value() else {
                 return Ok(true);
             };
-            if self.logical.await_native.is_none() {
-                let package = vm.program().package();
-                let index = self.logical.await_scan;
-                let definition = package
-                    .natives
-                    .get(index)
-                    .ok_or(AdapterError::Input("activity await adapter missing"))?;
-                self.logical.await_scan += 1;
-                if package.symbols[definition.symbol.index()] == "reel::activity::await" {
-                    self.logical.await_native = Some(aside_vm::bytecode::NativeId(index as u32));
-                }
-                continue;
-            }
+            let native = await_native.ok_or(MISSING_AWAIT)?;
             if let Ok(value) = vm.heap().import_handle(handle) {
                 self.serial = self
                     .serial
@@ -472,7 +425,7 @@ impl Activities {
                     RootSlot::Serial,
                     Value::int(self.serial as i64),
                 )?;
-                vm.bind_awaitable(value, self.logical.await_native.unwrap())?;
+                vm.bind_awaitable(value, native)?;
             }
             self.logical.launch_order.remove(&key);
         }

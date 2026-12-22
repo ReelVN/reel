@@ -83,7 +83,7 @@ fn writing_mode_source_asb_validation_bindings_configuration() {
         let (session, vm) = (&mut session, &mut vm);
         drive(vm, session);
         assert_modes(vm, reel_ui::WritingMode::VerticalRl);
-        let button = buttons::button(vm, "toggle");
+        let button = stage_driver::button(vm, "toggle");
         for mode in [
             reel_ui::WritingMode::VerticalLr,
             reel_ui::WritingMode::VerticalRl,

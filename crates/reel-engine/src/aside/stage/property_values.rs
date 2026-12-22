@@ -362,120 +362,6 @@ pub(in crate::aside) fn drawing_rgb(
     Ok(rgb)
 }
 
-pub(in crate::aside) fn read_image_adjustment(
-    heap: &Heap,
-    fields: Value,
-) -> Result<reel_ui::frame::ImageColorAdjustment, AdapterError> {
-    Ok(reel_ui::frame::ImageColorAdjustment {
-        saturation: drawing_component(heap.table_entry(fields, 8)?.1, true)?,
-        gain: drawing_rgb(heap, heap.table_entry(fields, 9)?.1, true)?,
-        offset: drawing_rgb(heap, heap.table_entry(fields, 10)?.1, false)?,
-    })
-}
-
-pub(super) fn validate_image_update(
-    heap: &aside_vm::PropertyRead<'_>,
-    host: Value,
-    index: u32,
-    value: Value,
-) -> Result<(), HeapError> {
-    use appearance::ImageField;
-
-    const FIT_FIELDS: [usize; 4] = [
-        ImageField::Slice.index(),
-        ImageField::Repeat.index(),
-        ImageField::Corners.index(),
-        ImageField::Warp.index(),
-    ];
-    validate_image_property(heap, index, value)?;
-    if !FIT_FIELDS.contains(&(index as usize)) {
-        return Ok(());
-    }
-    // Read sibling fields through the complete proposal so a single .with()
-    // can switch fitting modes in either argument order.
-    let get = |field: ImageField| {
-        let field = field.index() as u32;
-        if index == field {
-            Ok(value)
-        } else {
-            heap.host_property(PropertyId { host, field })
-        }
-    };
-    if get(ImageField::Warp)?.tag() == ValueTag::Null {
-        return Ok(());
-    }
-    let repeat =
-        read_repeat(heap, get(ImageField::Repeat)?).map_err(|_| HeapError::TypeMismatch)?;
-    if get(ImageField::Slice)?.tag() != ValueTag::Null
-        || get(ImageField::Corners)?.tag() != ValueTag::Null
-        || repeat != [false; 2]
-    {
-        return Err(HeapError::PropertyInput(warp::FIT_MESSAGE));
-    }
-    Ok(())
-}
-
-pub(in crate::aside) fn validate_image_property(
-    heap: &Heap,
-    index: u32,
-    value: Value,
-) -> Result<(), HeapError> {
-    match index {
-        0 => {
-            let info = heap.info(value)?;
-            if matches!(info.kind, ObjectKind::String | ObjectKind::Bytes) && info.len != 0 {
-                Ok(())
-            } else {
-                Err(HeapError::TypeMismatch)
-            }
-        }
-        1 => read_fit(heap, value)
-            .map(|_| ())
-            .map_err(|error| match error {
-                AdapterError::Input(message) => HeapError::PropertyInput(message),
-                AdapterError::Heap(error) => error,
-                _ => HeapError::TypeMismatch,
-            }),
-        2 => read_slice(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        3 => validate_nonnegative(heap, value),
-        4 => read_repeat(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        5 => positive(value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        6 => read_corner_colors(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        7 => boolean(value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        8 => drawing_component(value, true)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        9 | 10 => drawing_rgb(heap, value, index == 9)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        11 => read_source_rect(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        12 => read_alpha_layout(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        13 => read_sampling(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        14 => read_image_corners(heap, value)
-            .map(|_| ())
-            .map_err(|_| HeapError::TypeMismatch),
-        15 => warp::validate_grid(heap, value),
-        16 => warp::validate_weight(heap, value),
-        _ => validate_layout_property(heap, index - registry::IMAGE_PREFIX.len() as u32, value),
-    }
-}
-
 pub(in crate::aside) fn button_kind(
     heap: &Heap,
     label: Value,
@@ -737,6 +623,9 @@ pub(in crate::aside) fn text_spacing(value: Value) -> Result<f64, AdapterError> 
 }
 pub(in crate::aside) fn validate_text_spacing(_: &Heap, value: Value) -> Result<(), HeapError> {
     validation(text_spacing(value))
+}
+pub(super) fn validate_positive(_: &Heap, value: Value) -> Result<(), HeapError> {
+    validation(positive(value))
 }
 pub(in crate::aside) fn validate_nonnegative(_: &Heap, value: Value) -> Result<(), HeapError> {
     validation(nonnegative(value))

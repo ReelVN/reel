@@ -225,13 +225,7 @@ impl Activities {
         let clock = kind == Kind::Clock;
         let duration = if clock {
             let activity = get(heap, leaf, Slot::Activity)?;
-            let ticks = heap
-                .host_property(PropertyId {
-                    host: activity,
-                    field: 0,
-                })?
-                .as_int()
-                .unwrap();
+            let ticks = clock_ticks(heap, activity)?;
             (ticks as f64 + 1.) * payload(heap, action, action::TIMES)?.as_float().unwrap()
         } else {
             action::duration(heap, action)?
@@ -364,8 +358,9 @@ impl Activities {
                 return Err(AdapterError::Input("clock tick count overflow"));
             }
             self.remove_event(heap, leaf)?;
-            super::super::observable::publish(heap, activity, 0, Value::int(ticks as i64))?;
-            super::super::observable::publish(heap, activity, 1, Value::float(ticks * interval))?;
+            observable::publish(heap, activity, CLOCK_TICKS, Value::int(ticks as i64))?;
+            let elapsed = Value::float(ticks * interval);
+            observable::publish(heap, activity, CLOCK_ELAPSED, elapsed)?;
             return self.schedule(heap, leaf);
         }
         if Self::sample(heap, leaf, time, true).is_err() {

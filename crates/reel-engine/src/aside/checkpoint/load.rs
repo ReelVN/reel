@@ -1,7 +1,7 @@
 //! Bounded loading into a fresh session using the current initializer and Root.
 use super::{
     CheckpointDataRestore, CheckpointError, CheckpointRecord, CheckpointResumeCursor,
-    RestoredCheckpoint, flow::FlowPreparation, interaction::is_reading_wait,
+    RestoredCheckpoint, flow::FlowPreparation,
 };
 use crate::{
     Session,
@@ -186,9 +186,8 @@ impl CheckpointLoad {
             }
             Phase::Bootstrap => match self.step_vm(candidate, session, budget, now)? {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    let p = candidate.vm.program().package();
-                    let symbol = &p.symbols[p.natives[ticket.native.index()].symbol.index()];
-                    if symbol == "reel::run_flow" && ticket.input == NativeInput::Entry {
+                    let route = candidate.natives.route(ticket);
+                    if route.is_run_flow() && ticket.input == NativeInput::Entry {
                         if let FlowPreparation::Ready(_) =
                             candidate.prepare_flow_entry(session, ticket, native_budget)?
                         {
@@ -242,10 +241,9 @@ impl CheckpointLoad {
                 match self.step_vm(candidate, session, budget, now)? {
                     SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                         let reading = candidate.reading_resume_pending();
-                        let p = candidate.vm.program().package();
-                        let symbol = &p.symbols[p.natives[ticket.native.index()].symbol.index()];
+                        let route = candidate.natives.route(ticket);
                         // The Reading adapter proves its own ticket before reconnecting a wait.
-                        let binds_reading = reading && is_reading_wait(symbol);
+                        let binds_reading = reading && route.reading_wait().is_some();
                         let boundary = candidate.flow_boundary().filter(|&(task, _)| {
                             !binds_reading
                                 && ticket.task == task

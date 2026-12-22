@@ -325,10 +325,7 @@ impl StageBinding {
                 .table_entry(fields, RadioField::Option.index() as u32)?
                 .1;
             // A script can change option after presentation but before stage sync.
-            if !self.handles[&change.node]
-                .radio_option
-                .is_some_and(|old| old.same_bits(option))
-            {
+            if !self.handles[&change.node].source.matches_radio(option) {
                 return Ok(None);
             }
             (

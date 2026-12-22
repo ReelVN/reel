@@ -191,7 +191,7 @@ fn description(
         let (field, compared) = image_field(heap, key)?;
         work += compared + 1;
         let value = observed(heap, raw)?;
-        stage::validate_image_property(heap, field as u32, value)?;
+        stage::image::validate_property(heap, field as u32, value)?;
         reusable &= raw.tag() != ValueTag::Object
             || matches!(heap.info(raw)?.kind, ObjectKind::String | ObjectKind::Bytes);
         fields.push((field, value));

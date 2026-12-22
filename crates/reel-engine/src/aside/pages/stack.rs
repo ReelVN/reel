@@ -3,13 +3,13 @@ use super::*;
 
 impl SessionVm {
     pub(super) fn attach_page_methods(&mut self, root: Value) -> Result<(), AdapterError> {
-        for (index, name) in [
-            (0, "get"),
-            (1, "ensure"),
-            (2, "evict"),
-            (SELECT_METHOD, "select"),
+        let methods = self.page_methods()?;
+        for (name, function) in [
+            ("get", methods.get),
+            ("ensure", methods.ensure),
+            ("evict", methods.evict),
+            ("select", methods.select),
         ] {
-            let function = self.page_method(index)?;
             let method = self.vm.bind_native(root, function)?;
             let h = self.vm.heap_mut();
             let fields = h.host_fields(root)?;
@@ -35,7 +35,7 @@ impl SessionVm {
         }
         let task = self.results.create_task(&mut self.vm, root)?;
         let request = self.vm.heap_mut().alloc_array(&[root, e, task])?;
-        let function = self.page_method(3)?;
+        let function = self.page_methods()?.produce;
         let closure = self.vm.bind_native(request, function)?;
         self.start_owned_task_in_context(session, None, closure, &[], Some(task), Context::NoWait)?;
         put(self.vm.heap_mut(), e, E::Task, task)?;
@@ -136,7 +136,7 @@ impl SessionVm {
             .vm
             .heap_mut()
             .alloc_array(&[root, key, serial, producer])?;
-        let commit = self.page_method(COMMIT_SELECTION)?;
+        let commit = self.page_methods()?.commit_selection;
         let closure = self.vm.bind_native(request, commit)?;
         self.start_owned_task_in_context(
             session,
@@ -160,7 +160,7 @@ impl SessionVm {
             self.vm.respond(t, HostResponse::Ready(Value::NULL))?;
         } else if t.input == NativeInput::Entry {
             let producer = get(self.vm.heap(), request, 3u32)?;
-            let wait = self.page_method(AWAIT_TASK)?;
+            let wait = self.page_methods()?.await_task;
             let closure = self.vm.bind_native(producer, wait)?;
             self.vm.respond(
                 t,

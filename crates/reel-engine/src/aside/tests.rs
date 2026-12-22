@@ -45,6 +45,7 @@ mod result_use;
 mod results;
 mod retired_nodes;
 mod rich_text;
+mod scene_driver;
 mod scheduler;
 mod scopes;
 mod source_inline;

@@ -164,7 +164,7 @@ impl Index {
                     self.watch(heap, fields, id)?;
                 }
             }
-            if let Some(handle) = binding.image_skin {
+            if let Some(handle) = binding.source.skin() {
                 let target = image_skin::control(heap, heap.import_handle(handle)?)?;
                 if let Ok(fields) = heap.host_fields(target) {
                     self.watch(heap, target, id)?;

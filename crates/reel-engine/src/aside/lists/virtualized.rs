@@ -410,12 +410,7 @@ impl SessionVm {
                     self.virtual_discard_candidate(&w)?;
                 }
                 self.vm.heap_mut().end_derived(w.output)?;
-                self.vm.respond(
-                    t,
-                    HostResponse::ForwardFault(self.vm.host_callback_fault(t)?.unwrap().id),
-                )?;
-                self.issued = None;
-                return Ok(());
+                return self.forward_host_fault(t);
             }
             match t.continuation.unwrap().stage {
                 PREPARE_WINDOW => self.virtual_prepare_window(t, w.state)?,

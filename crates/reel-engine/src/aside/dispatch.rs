@@ -1,23 +1,9 @@
 //! Native operation dispatch and source diagnostics.
 mod routes;
 
-use self::routes::Kind;
-pub(super) use self::routes::{Route, resolve};
+use self::routes::Route;
+pub(super) use self::routes::{Bindings, Kind, ReadingWait, resolve, story_call};
 use super::*;
-use aside_vm::bytecode::FunctionKind;
-
-/// Resolve a single native callable in function order for this program.
-pub(super) fn native_function(program: &VerifiedProgram, symbol: &str) -> Option<FunctionId> {
-    let package = program.package();
-    let index = package.functions.iter().position(|function| {
-        let FunctionKind::Native(native) = function.kind else {
-            return false;
-        };
-        let name = package.natives[native.index()].symbol;
-        package.symbols[name.index()] == symbol
-    })?;
-    Some(FunctionId(index as u32))
-}
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -42,9 +28,14 @@ impl SessionVm {
             self.issued = None;
             return Ok(NativeDispatch::Ready { work });
         }
-        let route = self.dispatch_routes[ticket.native.index()];
+        let route = self.natives.route(ticket);
         let (kind, symbol) = match route {
             Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
+            Route::Stage(invoke) => {
+                invoke(&mut self.stage, &mut self.vm, ticket)?;
+                self.issued = None;
+                return Ok(NativeDispatch::Ready { work: 1 });
+            }
             Route::Configure(schema) => {
                 let progress = stage::configure::runtime::dispatch(
                     &self.stage,
@@ -72,13 +63,14 @@ impl SessionVm {
             }
         };
         use Kind::*;
-        if !matches!(kind, PlaybackPosition)
-            && let Some(progress) = self.resume_reading_point(session, ticket, symbol, budget)?
+        if let Some(binding) = route.reading_wait()
+            && let Some(progress) = self.resume_reading_point(session, ticket, binding, budget)?
         {
             return Ok(progress);
         }
+        // Multi-step and variable-cost operations return their own progress.
         match kind {
-            RunFlow => self.dispatch_run_flow(session, ticket, budget),
+            RunFlow => return self.dispatch_run_flow(session, ticket, budget),
             Scrollbar | StageConstruct => {
                 let scrollbar = matches!(kind, Scrollbar);
                 if scrollbar && work < 5 {
@@ -99,7 +91,7 @@ impl SessionVm {
                     origin,
                 )?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work })
+                return Ok(NativeDispatch::Ready { work });
             }
             ScrollbarOffset => {
                 let args = self.vm.host_arguments(ticket)?;
@@ -111,9 +103,8 @@ impl SessionVm {
                     symbol.ends_with("scroll_by"),
                 )?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            Pages => self.dispatch_pages(session, ticket, symbol, budget),
+            Pages => return self.dispatch_pages(session, ticket, symbol, budget),
             GameStart => {
                 let value = self.vm.host_arguments(ticket)?[0];
                 let entry = self.vm.unbound_function(value)?;
@@ -121,40 +112,20 @@ impl SessionVm {
                     .map_err(|_| AdapterError::Input("game.start requires an ordinary function with no captures or required parameters"))?;
                 self.respond_ready(ticket, Value::NULL)?;
                 self.start_requested = Some(entry);
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            Capture => {
-                self.dispatch_capture(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Transition => {
-                self.dispatch_transition(session, ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            InputHints => {
-                self.dispatch_input_hints(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Window => {
-                self.dispatch_window(ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            AssetRead => {
-                self.dispatch_asset_read(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            AssetPrefetch => {
-                self.dispatch_asset_prefetch(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            SaveAvailability => self.dispatch_save_availability(ticket, budget),
-            HistorySave => self.dispatch_history_save(session, ticket, symbol),
-            Save => self.dispatch_save(session, ticket, symbol, work),
-            Persistent => self.dispatch_persistent(ticket, symbol, work),
+            Capture => self.dispatch_capture(ticket)?,
+            Transition => self.dispatch_transition(session, ticket)?,
+            InputHints => self.dispatch_input_hints(ticket)?,
+            Window => self.dispatch_window(ticket, symbol)?,
+            AssetRead => self.dispatch_asset_read(ticket)?,
+            AssetPrefetch => self.dispatch_asset_prefetch(ticket)?,
+            SaveAvailability => return self.dispatch_save_availability(ticket, budget),
+            HistorySave => return self.dispatch_history_save(session, ticket, symbol),
+            Save => return self.dispatch_save(session, ticket, symbol, work),
+            Persistent => return self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
                 self.respond_ready(ticket, Value::NULL)?;
                 self.exit_requested = true;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             LinearGradient => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
@@ -163,7 +134,6 @@ impl SessionVm {
                     .types
                     .mark(heap, value, "reel::types::LinearGradient")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             InteractionAppearance => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
@@ -172,13 +142,11 @@ impl SessionVm {
                     .types
                     .mark(heap, value, "reel::types::Appearance")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             ImageSkin => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = stage::image_skin::create(&self.stage, heap, args)?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             Texture => {
                 let path = self.vm.host_arguments(ticket)?[0];
@@ -187,11 +155,12 @@ impl SessionVm {
                     .types
                     .mark(self.vm.heap_mut(), value, "reel::types::Texture")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            TextureSampling => Err(AdapterError::Input(
-                "texture sampling is evaluated inside a compiled effect",
-            )),
+            TextureSampling => {
+                return Err(AdapterError::Input(
+                    "texture sampling is evaluated inside a compiled effect",
+                ));
+            }
             Effect => {
                 let args = self.vm.host_arguments(ticket)?;
                 let function = self.vm.unbound_function(args[0])?;
@@ -208,17 +177,17 @@ impl SessionVm {
                     .types
                     .mark(self.vm.heap_mut(), value, "reel::types::Effect")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            FragmentSampling => Err(AdapterError::Input(
-                "fragment sampling is evaluated inside a compiled effect",
-            )),
+            FragmentSampling => {
+                return Err(AdapterError::Input(
+                    "fragment sampling is evaluated inside a compiled effect",
+                ));
+            }
             Mask => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = masks::create(heap, &symbol[12..], args, self.read_limit)?;
                 self.stage.types.mark(heap, value, "reel::types::Mask")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             Rich => {
                 let args = self.vm.host_arguments(ticket)?;
@@ -245,9 +214,7 @@ impl SessionVm {
                     }
                     Err(error) => return Err(error),
                 };
-                self.vm.respond(ticket, response)?;
-                self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
+                self.respond(ticket, response)?;
             }
             RichEscape => {
                 let input = self.vm.host_arguments(ticket)?[0];
@@ -258,7 +225,6 @@ impl SessionVm {
                     self.read_limit,
                 )?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             Log => {
                 use std::io::Write;
@@ -266,75 +232,44 @@ impl SessionVm {
                 let text = text::read_string(self.vm.heap(), value, self.read_limit)?;
                 let _ = writeln!(std::io::stderr().lock(), "{text}");
                 self.respond_ready(ticket, Value::NULL)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             Localization => {
                 if symbol != "reel::localization::locale" && symbol != "reel::tr" {
-                    self.check_wait(session, ticket)?;
+                    Self::check_wait_context(ticket)?;
                 }
                 self.dispatch_localization(ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            Media => {
-                if symbol == "reel::audio::await" {
-                    self.check_wait(session, ticket)?;
-                }
-                self.dispatch_media(session, ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Narrative => {
-                self.dispatch_narrative(session, ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            View => {
-                self.dispatch_view(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            When => {
-                self.dispatch_when(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            EvaluateWhen => {
-                self.evaluate_condition(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Result => {
-                if symbol == "reel::completion::await" {
-                    self.check_wait(session, ticket)?;
-                }
-                self.dispatch_result(session, ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ListScrollTo => {
-                self.dispatch_list_scroll_to(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Geometry => {
-                self.dispatch_geometry(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScrollReveal => {
-                self.dispatch_scroll_reveal(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            List => self.dispatch_list(ticket, budget),
+            AudioPlay => self.play_audio(session, ticket)?,
+            VideoPlay => self.play_video(ticket)?,
+            AudioDuck => self.duck_audio(ticket)?,
+            AudioGroupVolume => self.audio_group_volume(ticket)?,
+            PlaybackLevel => self.playback_level(ticket)?,
+            Playback(call) => self.dispatch_playback(ticket, call)?,
+            Narrative => self.dispatch_narrative(session, ticket, symbol)?,
+            View => self.dispatch_view(ticket)?,
+            When => self.dispatch_when(ticket)?,
+            EvaluateWhen => self.evaluate_condition(ticket)?,
+            Result(command) => self.dispatch_result(session, ticket, command)?,
+            ListScrollTo => self.dispatch_list_scroll_to(ticket)?,
+            Geometry => self.dispatch_geometry(ticket)?,
+            ScrollReveal => self.dispatch_scroll_reveal(ticket)?,
+            List => return self.dispatch_list(ticket, budget),
             LayeredImage => {
                 let work = self.dispatch_layered_image(ticket)?;
-                Ok(NativeDispatch::Ready { work })
+                return Ok(NativeDispatch::Ready { work });
             }
             Derive => {
                 self.vm.respond_derive(ticket)?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             Model => {
                 let work = self.vm.respond_model(ticket, work)?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work })
+                return Ok(NativeDispatch::Ready { work });
             }
             GameConfigure => {
                 self.configure_game(session, ticket)?;
-                Ok(NativeDispatch::Ready { work: 4 })
+                return Ok(NativeDispatch::Ready { work: 4 });
             }
             ActionCompose => {
                 let kind = if symbol == "reel::sequence" {
@@ -345,44 +280,16 @@ impl SessionVm {
                 let work =
                     activity::action::compose(&mut self.vm, &self.stage.types, ticket, kind, work)?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work })
+                return Ok(NativeDispatch::Ready { work });
             }
-            Scope => {
-                self.dispatch_scope(session, ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeCancel => {
-                self.dispatch_scope_exit(ticket, scopes::ScopeExit::Cancel)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeFinish => {
-                self.dispatch_scope_exit(ticket, scopes::ScopeExit::Finish)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeWait => {
-                self.dispatch_scope_wait(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeOverride => {
-                self.dispatch_scope_override(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeOffset => {
-                self.dispatch_scope_offset(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopePrefetch => {
-                self.dispatch_scope_prefetch(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            OverrideRemove => {
-                self.dispatch_override_remove(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            ScopeAdd => {
-                self.dispatch_scope_add(ticket)?;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
+            Scope => self.dispatch_scope(session, ticket, symbol)?,
+            ExitScope(exit) => self.dispatch_scope_exit(ticket, exit)?,
+            ScopeWait => self.dispatch_scope_wait(ticket)?,
+            ScopeOverride => self.dispatch_scope_override(ticket)?,
+            ScopeOffset => self.dispatch_scope_offset(ticket)?,
+            ScopePrefetch => self.dispatch_scope_prefetch(ticket)?,
+            OverrideRemove => self.dispatch_override_remove(ticket)?,
+            ScopeAdd => self.dispatch_scope_add(ticket)?,
             ActionStart => {
                 let args = self.vm.host_arguments(ticket)?;
                 let [action, owner, paused] = [args[0], args[1], args[2]];
@@ -393,6 +300,7 @@ impl SessionVm {
                     owner
                 };
                 let launch = activity::Launch {
+                    await_native: self.natives.activity_await,
                     describe: |heap: &mut aside_vm::Heap| match symbol {
                         "reel::action::run" => Ok(action),
                         "reel::clock" => activity::action::clock(heap, action),
@@ -410,17 +318,15 @@ impl SessionVm {
                     launch,
                     work,
                 )?;
-                if done {
-                    self.issued = None;
-                    Ok(NativeDispatch::Ready { work })
-                } else {
-                    Ok(NativeDispatch::Decoding { work })
+                if !done {
+                    return Ok(NativeDispatch::Decoding { work });
                 }
+                self.issued = None;
+                return Ok(NativeDispatch::Ready { work });
             }
             WarpField => {
                 stage::warp::sample_field(&mut self.vm, ticket)?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
             ActionConstruct => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
@@ -451,105 +357,56 @@ impl SessionVm {
                 };
                 self.stage.types.mark(heap, value, "reel::types::Action")?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work })
+                return Ok(NativeDispatch::Ready { work });
             }
-            Emit => self.dispatch_emit(ticket, budget),
+            Emit => return self.dispatch_emit(ticket, budget),
             ClockNext => {
-                self.check_wait(session, ticket)?;
+                Self::check_wait_context(ticket)?;
                 self.activities.next_tick(&mut self.vm, ticket)?;
                 self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            ActivityControl => {
-                if results::kind(self.vm.heap(), self.vm.host_arguments(ticket)?[0]).ok()
-                    == Some(results::Kind::Particle)
-                {
-                    self.control_particles(ticket, symbol)?;
-                    return Ok(NativeDispatch::Ready { work: 1 });
-                }
-                if media::is_media(self.vm.heap(), self.vm.host_arguments(ticket)?[0]) {
-                    self.dispatch_media(session, ticket, symbol)?;
-                    return Ok(NativeDispatch::Ready { work: 1 });
-                }
-                let command = match symbol {
-                    "reel::activity::pause" => activity::Command::Pause,
-                    "reel::activity::resume" => activity::Command::Resume,
-                    "reel::activity::stop" => activity::Command::Stop,
-                    "reel::activity::finish" => activity::Command::Finish,
-                    _ => {
-                        self.check_wait(session, ticket)?;
-                        activity::Command::Await
+            ActivityControl(command) => {
+                let target = self.vm.host_arguments(ticket)?[0];
+                if results::kind(self.vm.heap(), target).ok() == Some(results::Kind::Particle) {
+                    self.control_particles(ticket, target, command)?;
+                } else if media::is_media(self.vm.heap(), target) {
+                    self.control_media(ticket, target, command)?;
+                } else {
+                    if command == activity::Command::Await {
+                        Self::check_wait_context(ticket)?;
                     }
-                };
-                let (done, work) = self.activities.command(
-                    &mut self.vm,
-                    &self.stage,
-                    self.root_owner,
-                    ticket,
-                    command,
-                    work,
-                )?;
-                if done {
+                    let (done, work) = self.activities.command(
+                        &mut self.vm,
+                        &self.stage,
+                        self.root_owner,
+                        ticket,
+                        command,
+                        work,
+                    )?;
+                    if !done {
+                        return Ok(NativeDispatch::Decoding { work });
+                    }
                     self.issued = None;
-                    Ok(NativeDispatch::Ready { work })
-                } else {
-                    Ok(NativeDispatch::Decoding { work })
+                    return Ok(NativeDispatch::Ready { work });
                 }
             }
-            Character => {
-                if symbol == "reel::character" {
-                    self.character(ticket)?;
-                } else {
-                    self.character_line(ticket)?;
-                }
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            CharacterSpeak => self.character_speak(session, ticket, locale, budget),
-            Speech => {
-                let command = match symbol {
-                    "reel::speech::append" => dialogue::SpeechCommand::Append,
-                    "reel::speech::wait" => dialogue::SpeechCommand::Wait,
-                    "reel::speech::note_history" => dialogue::SpeechCommand::NoteHistory,
-                    _ => dialogue::SpeechCommand::Revealed,
-                };
-                self.dispatch_speech(session, ticket, command, budget)
-            }
+            Character => self.character(ticket)?,
+            CharacterLine => self.character_line(ticket)?,
+            CharacterSpeak => return self.character_speak(session, ticket, locale, budget),
+            Speech(command) => return self.dispatch_speech(session, ticket, command, budget),
             Unbind => {
                 let reference = self.vm.host_arguments(ticket)?[0];
                 let value = self.vm.heap_mut().unbind_property(reference)?;
                 self.respond_ready(ticket, value)?;
-                Ok(NativeDispatch::Ready { work: 1 })
             }
-            Say => self.dispatch_say(session, ticket, locale, budget),
-            HistoryRecord => self.record_history(session, ticket, locale, budget),
-            ReplayVoice => self.replay_dialogue_voice(ticket),
+            Say => return self.dispatch_say(session, ticket, locale, budget),
+            HistoryRecord => return self.record_history(session, ticket, locale, budget),
+            ReplayVoice => return self.replay_dialogue_voice(ticket),
             Narrator => {
                 self.check_story_wait_context(ticket)?;
-                self.publish_narrator(session, ticket, locale, budget)
+                return self.publish_narrator(session, ticket, locale, budget);
             }
-            StageTree => {
-                let invoke = match symbol {
-                    stage::add::SYMBOL => stage::add::invoke,
-                    stage::remove::SYMBOL => stage::remove::invoke,
-                    stage::move_child::SYMBOL => stage::move_child::invoke,
-                    stage::reparent::SYMBOL => stage::reparent::invoke,
-                    _ => stage::clear::invoke,
-                };
-                invoke(&mut self.stage, &mut self.vm, ticket)?;
-                self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            InputRead => {
-                let invoke = if symbol == stage::input::binding::SYMBOL {
-                    stage::input::binding::invoke
-                } else {
-                    stage::input::value::invoke
-                };
-                invoke(&mut self.stage, &mut self.vm, ticket)?;
-                self.issued = None;
-                Ok(NativeDispatch::Ready { work: 1 })
-            }
-            Choose => self.dispatch_choose(session, ticket, work),
+            Choose => return self.dispatch_choose(session, ticket, work),
             TextInput => {
                 let name = symbol.rsplit("::").next().unwrap();
                 let (progress, change) = stage::text_input::dispatch(
@@ -563,13 +420,10 @@ impl SessionVm {
                 if let Some((node, target, closure, value)) = change {
                     self.start_text_callback(session, node, target, closure, value)?;
                 }
-                Ok(progress)
-            }
-            PlaybackPosition => {
-                self.dispatch_media(session, ticket, symbol)?;
-                Ok(NativeDispatch::Ready { work: 1 })
+                return Ok(progress);
             }
         }
+        Ok(NativeDispatch::Ready { work: 1 })
     }
 
     pub(super) fn dispatch_choose(

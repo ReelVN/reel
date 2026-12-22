@@ -8,7 +8,7 @@ use reel_ui::{
     },
     dpi::PhysicalSize,
     properties::Dimensions,
-    widgets::{TextInput, TextSelection},
+    widgets::{TextInput, TextInputReplayId, TextSelection},
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -20,7 +20,7 @@ struct Editor {
     events: Events,
 }
 impl Editor {
-    fn new(vm: &SessionVm, node: NodeId) -> Self {
+    fn focused(vm: &SessionVm, node: NodeId) -> Self {
         let NodeKind::TextInput { value, options, .. } = &vm.stage().node(node).unwrap().kind
         else {
             unreachable!()
@@ -62,6 +62,7 @@ impl Editor {
             },
         );
         ui.redraw();
+        ui.focus_on(Some(widget));
         Self {
             ui,
             widget,
@@ -98,6 +99,20 @@ impl Editor {
             );
         }
     }
+
+    fn move_to_end(&mut self, vm: &mut SessionVm, session: &mut Session) {
+        self.ui
+            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
+        self.send(vm, session);
+    }
+
+    fn paste_and_sync(&mut self, vm: &mut SessionVm, session: &mut Session, text: &str) {
+        self.ui
+            .handle_text_event(TextEvent::ClipboardPaste(text.into()));
+        self.send(vm, session);
+        drive(vm, session);
+        self.sync(vm);
+    }
 }
 fn command(key: &str) -> TextEvent {
     let TextEvent::Keyboard(mut e) = TextEvent::key_down(Key::Character(key.into())) else {
@@ -116,6 +131,12 @@ fn value(vm: &SessionVm, node: NodeId) -> &str {
     };
     value
 }
+
+#[track_caller]
+fn replay_id(vm: &SessionVm, node: NodeId) -> TextInputReplayId {
+    input_options(vm, node).replay.as_ref().unwrap().id
+}
+
 #[test]
 fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
     use reel_ui::widgets::TextInputIntent;
@@ -126,13 +147,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
         );
         drive(&mut vm, &mut session);
         let node = vm.stage().root().unwrap();
-        let options = |vm: &SessionVm| {
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-                unreachable!()
-            };
-            options.clone()
-        };
-        let revision = options(&vm).selection_revision;
+        let revision = input_options(&vm, node).selection_revision;
         for intent in [
             TextInputIntent::Preedit {
                 text: "uncommitted".into(),
@@ -154,7 +169,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
                 .unwrap()
             );
         }
-        let first = options(&vm).replay.unwrap().id;
+        let first = replay_id(&vm, node);
         let before = vm.vm.heap().mutation_revision();
         assert!(
             vm.text_input(
@@ -171,7 +186,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
-        let projected = options(&vm);
+        let projected = input_options(&vm, node).clone();
         assert!(projected.pending_edit);
         let next = projected.replay.unwrap();
         assert_ne!(next.id, first);
@@ -194,8 +209,8 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
-        assert!(!options(&vm).pending_edit);
-        assert!(options(&vm).replay.is_none());
+        assert!(!input_options(&vm, node).pending_edit);
+        assert!(input_options(&vm, node).replay.is_none());
         assert_eq!(
             pool.usage(),
             retained,
@@ -222,24 +237,10 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(&code, encoded);
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("tail".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.move_to_end(&mut vm, &mut session);
+        editor.paste_and_sync(&mut vm, &mut session, "tail");
         assert_eq!(value(&vm, node), format!("{prefix}tail"));
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
@@ -298,9 +299,7 @@ fn accepted_typing_keeps_order_after_partial_undo_and_focus_loss() {
             if observed.last() != Some(&current) {
                 observed.push(current);
             }
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-                unreachable!()
-            };
+            let options = input_options(&vm, node);
             if !options.pending_edit && editor.events.borrow().is_empty() {
                 break;
             }
@@ -331,12 +330,7 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
             max_events: 2,
             max_text_bytes: 2,
         });
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
+        let node = editor_id(&vm);
         assert_eq!(
             vm.stage.text_history_entries(node),
             None,
@@ -350,14 +344,8 @@ fn editing_queue_rejects_before_mutation_and_node_retirement_releases_accepted_p
                 .is_none()
         );
         assert!(vm.vm.bind_host_method(Value::int(1), "undo").is_err());
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("original".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.paste_and_sync(&mut vm, &mut session, "original");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         for key in ["A", "B"] {
@@ -416,24 +404,10 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
             encoded,
         );
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("!".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.move_to_end(&mut vm, &mut session);
+        editor.paste_and_sync(&mut vm, &mut session, "!");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         editor
@@ -469,16 +443,8 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
         drive(&mut vm, &mut session);
         editor.sync(&vm);
         assert_eq!(vm.stage.text_history_entries(node), None);
-        editor
-            .ui
-            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("!".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        editor.move_to_end(&mut vm, &mut session);
+        editor.paste_and_sync(&mut vm, &mut session, "!");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         editor
@@ -486,13 +452,7 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
             .handle_text_event(TextEvent::key_down(Key::Character("B".into())));
         editor.send(&mut vm, &mut session);
         drive(&mut vm, &mut session);
-        let replay_id = |vm: &SessionVm| {
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-                unreachable!()
-            };
-            options.replay.as_ref().unwrap().id
-        };
-        let new_id = replay_id(&vm);
+        let new_id = replay_id(&vm, node);
         assert_eq!(old_id.sequence, 1);
         assert_eq!(new_id.sequence, 1);
         assert_ne!(
@@ -510,7 +470,7 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
             .unwrap()
         );
         assert_eq!(
-            replay_id(&vm),
+            replay_id(&vm, node),
             new_id,
             "late acknowledgement cannot consume a new queue head"
         );
@@ -519,9 +479,7 @@ fn replacing_history_keeps_old_acknowledgement_out_of_new_replay_queue() {
         drive(&mut vm, &mut session);
         editor.sync(&vm);
         assert_eq!(value(&vm, node), "replacementB", "ASB={encoded}");
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert!(!options.pending_edit);
     }
 }
@@ -547,24 +505,10 @@ fn direct_concurrent_undo_rejects_without_spinning_and_the_accepted_queue_still_
             encoded,
         );
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("!".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.move_to_end(&mut vm, &mut session);
+        editor.paste_and_sync(&mut vm, &mut session, "!");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         editor
@@ -594,24 +538,10 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
             encoded,
         );
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-        editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("XYZ".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.move_to_end(&mut vm, &mut session);
+        editor.paste_and_sync(&mut vm, &mut session, "XYZ");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         let select = |anchor, focus, revision| NodeText {
@@ -629,9 +559,7 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
         editor.send(&mut vm, &mut session);
         drive(&mut vm, &mut session);
         editor.sync(&vm);
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection,
             TextSelection {
@@ -675,9 +603,7 @@ fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
         editor.send(&mut vm, &mut session);
         drive(&mut vm, &mut session);
         editor.sync(&vm);
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection,
             TextSelection {
@@ -700,24 +626,13 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
             encoded,
         );
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
         editor
             .ui
             .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowRight)));
         editor.send(&mut vm, &mut session);
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("!".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        editor.paste_and_sync(&mut vm, &mut session, "!");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         editor
@@ -725,12 +640,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
             .handle_text_event(TextEvent::key_down(Key::Character("A".into())));
         editor.send(&mut vm, &mut session);
         drive(&mut vm, &mut session);
-        let old_id = {
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-                unreachable!()
-            };
-            options.replay.as_ref().unwrap().id
-        };
+        let old_id = replay_id(&vm, node);
         let host = vm.stage.value(vm.vm.heap(), node).unwrap();
         vm.click(&mut session, button(&vm, "replace")).unwrap();
         let mut found = false;
@@ -763,9 +673,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         drive(&mut vm, &mut session);
         assert_eq!(value(&vm, node), "é");
         assert_eq!(vm.stage.text_history_entries(node), None);
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection,
             reel_ui::widgets::TextSelection::default(),
@@ -789,14 +697,8 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
                 Some(false)
             );
         }
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
-        editor
-            .ui
-            .handle_text_event(TextEvent::ClipboardPaste("B".into()));
-        editor.send(&mut vm, &mut session);
-        drive(&mut vm, &mut session);
-        editor.sync(&vm);
+        let mut editor = Editor::focused(&vm, node);
+        editor.paste_and_sync(&mut vm, &mut session, "B");
         editor.ui.handle_text_event(command("z"));
         editor.send(&mut vm, &mut session);
         editor
@@ -804,12 +706,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
             .handle_text_event(TextEvent::key_down(Key::Character("C".into())));
         editor.send(&mut vm, &mut session);
         drive(&mut vm, &mut session);
-        let new_id = {
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-                unreachable!()
-            };
-            options.replay.as_ref().unwrap().id
-        };
+        let new_id = replay_id(&vm, node);
         assert_eq!(new_id.sequence, old_id.sequence);
         assert_ne!(new_id.generation, old_id.generation);
         assert!(
@@ -849,16 +746,10 @@ fn external_value_write_then_native_noop_resets_once_without_a_prior_journal() {
             encoded,
         );
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap();
-        assert_eq!(value(&vm, node.id), "after");
-        assert_eq!(vm.stage.text_history_entries(node.id), None);
-        let NodeKind::TextInput { options, .. } = &node.kind else {
-            unreachable!()
-        };
+        let node = editor_id(&vm);
+        assert_eq!(value(&vm, node), "after");
+        assert_eq!(vm.stage.text_history_entries(node), None);
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection_revision, 1,
             "reset published exactly once"
@@ -872,10 +763,7 @@ impl Editor {
             self.send(vm, session);
             drive(vm, session);
             self.sync(vm);
-            let NodeKind::TextInput { options, .. } = &vm.stage().node(self.node).unwrap().kind
-            else {
-                unreachable!()
-            };
+            let options = input_options(vm, self.node);
             if !options.pending_edit && self.events.borrow().is_empty() {
                 return;
             }
@@ -906,14 +794,8 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
-        let mut editor = Editor::new(&vm, node);
-        editor.ui.focus_on(Some(editor.widget));
+        let node = editor_id(&vm);
+        let mut editor = Editor::focused(&vm, node);
         // A second character in the same presentation already uses Deferred.
         editor
             .ui
@@ -932,9 +814,7 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
             .handle_text_event(TextEvent::ClipboardPaste("xy".into()));
         editor.settle(&mut vm, &mut session);
         assert_eq!(value(&vm, node), "abXY");
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection,
             TextSelection {
@@ -978,9 +858,7 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
             5.,
             "script assignment bypasses filtering"
         );
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         let revision = options.selection_revision;
         assert!(
             vm.text_input(
@@ -1010,9 +888,7 @@ fn edit_filter_uses_real_typing_paste_and_ime_with_one_history_publication() {
             .unwrap()
         );
         drive(&mut vm, &mut session);
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert_eq!(
             options.selection,
             TextSelection {
@@ -1041,18 +917,9 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
         for cancel in [false, true] {
             let (mut session, mut vm) = models::prepared(code, encoded);
             drive(&mut vm, &mut session);
-            let node = vm
-                .stage()
-                .nodes()
-                .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-                .unwrap()
-                .id;
-            let mut editor = Editor::new(&vm, node);
-            editor.ui.focus_on(Some(editor.widget));
-            editor
-                .ui
-                .handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
-            editor.send(&mut vm, &mut session);
+            let node = editor_id(&vm);
+            let mut editor = Editor::focused(&vm, node);
+            editor.move_to_end(&mut vm, &mut session);
             editor
                 .ui
                 .handle_text_event(TextEvent::ClipboardPaste("B".repeat(256).into()));
@@ -1148,12 +1015,7 @@ fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
         );
         let (mut session, mut vm) = models::prepared(&code, false);
         drive(&mut vm, &mut session);
-        let node = vm
-            .stage()
-            .nodes()
-            .find(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            .unwrap()
-            .id;
+        let node = editor_id(&vm);
         assert!(
             vm.text_input(
                 &mut session,
@@ -1193,9 +1055,7 @@ fn edit_filter_fault_and_wait_rejection_preserve_value_and_history() {
         drive(&mut vm, &mut session);
         assert_eq!(value(&vm, node), "old");
         assert_eq!(vm.stage.text_history_entries(node), Some(0));
-        let NodeKind::TextInput { options, .. } = &vm.stage().node(node).unwrap().kind else {
-            unreachable!()
-        };
+        let options = input_options(&vm, node);
         assert!(!options.pending_edit);
     }
 }

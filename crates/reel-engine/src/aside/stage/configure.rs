@@ -2,10 +2,9 @@
 pub(in crate::aside) mod runtime;
 use super::{registry, shape::Shape, source};
 use aside_host::{
-    NativeContract, NativeParameter, PropertyDocumentation,
+    NativeContract, PropertyDocumentation,
     source::{Api, Member, named},
 };
-use aside_vm::bytecode::{BuiltinType, Const, Effects};
 use smallvec::SmallVec;
 use std::{collections::BTreeSet, sync::OnceLock};
 
@@ -47,8 +46,8 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
         let mut seen = BTreeSet::new();
         let constructors = registry::NODE_CONSTRUCTORS
             .iter()
-            .map(|node| (node.name, node.type_name, Some(node.shape)));
-        std::iter::once(("node", "reel::types::Node", None))
+            .map(|node| (node.symbol, node.type_name, Some(node.shape)));
+        std::iter::once(("reel::node", "reel::types::Node", None))
             .chain(constructors)
             .filter_map(|(constructor, type_name, shape)| {
                 if !seen.insert(type_name) {
@@ -71,7 +70,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                     })
                     .collect();
                 Some(Schema {
-                    symbol: format!("reel::{constructor}::with"),
+                    symbol: format!("{constructor}::with"),
                     type_name,
                     fields,
                     receivers: shape.map(|_| {
@@ -91,37 +90,23 @@ pub(in crate::aside) fn schema(symbol: &str) -> Option<&'static Schema> {
     schemas().iter().find(|schema| schema.symbol == symbol)
 }
 
-pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
-    schemas()
-        .iter()
-        .map(|schema| {
-            let parameters = std::iter::once(NativeParameter {
-                name: "receiver".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            })
-            .chain(schema.fields.iter().map(|field| NativeParameter {
-                name: field.documentation.property.name.into(),
-                ty: BuiltinType::Any,
-                default: Some(Const::Null),
-            }))
+pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
+    schemas().iter().map(|schema| {
+        let fields = schema
+            .fields
+            .iter()
+            .map(|field| registry::nullable(field.documentation.property.name));
+        let parameters = std::iter::once(registry::required("receiver"))
+            .chain(fields)
             .collect();
-            NativeContract {
-                standard_derived_commit: false,
-                read_only_leaf: None,
-                symbol: schema.symbol.clone(),
-                abi_version: match schema.type_name {
-                    "reel::types::ImageNode" | "reel::types::VideoNode" => 3,
-                    _ => 1,
-                },
-                parameters,
-                rest: None,
-                result: BuiltinType::Any,
-                effects: Effects(Effects::ALLOCATE | Effects::WRITE | Effects::HOST),
-                required_capabilities: vec!["reel.stage".into()],
-            }
-        })
-        .collect()
+        NativeContract {
+            abi_version: match schema.type_name {
+                "reel::types::ImageNode" | "reel::types::VideoNode" => 3,
+                _ => 1,
+            },
+            ..registry::stage_command(&schema.symbol, parameters)
+        }
+    })
 }
 
 pub(in crate::aside) fn describe(api: &mut Api) {
@@ -201,7 +186,7 @@ fn configuration_receivers_follow_the_registered_node_types() {
                 schema.type_name == "reel::types::Node" || schema.type_name == node.type_name,
                 "{} on {}",
                 schema.symbol,
-                node.name
+                node.symbol
             );
         }
     }

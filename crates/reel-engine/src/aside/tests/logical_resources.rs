@@ -1,7 +1,8 @@
 use super::activities::advance_clock;
+use super::scene_driver::{capture_scene, field, registry_cursor, restore_scene};
 use super::*;
-use crate::aside::data::{TypedCapture, TypedDataError, TypedDocument, TypedRestore};
-use aside_vm::typed_data::{Registry, RegistryInitCursor};
+use crate::aside::data::{TypedCapture, TypedDataError, TypedDocument};
+use aside_vm::typed_data::Registry;
 use std::sync::Arc;
 
 mod feedback;
@@ -27,21 +28,11 @@ fn pending_resource_write(source: &str, encoded: bool) -> (Session, SessionVm, H
 }
 
 fn registry(vm: &mut SessionVm) -> Registry {
-    let owner = vm.root_owner;
-    let table = vm.resume_table().clone();
-    let mut init = RegistryInitCursor::new(&mut vm.vm, &table, owner).unwrap();
+    let mut init = registry_cursor(vm);
     while !init.step(&mut vm.vm, 1).unwrap() {}
     init.finish(vm.vm.heap_mut()).unwrap()
 }
-fn field(vm: &SessionVm, value: Value, name: &str) -> Value {
-    let heap = vm.vm.heap();
-    (0..heap.instance_field_count(value).unwrap())
-        .find_map(|i| {
-            let f = heap.instance_field(value, i).unwrap();
-            (f.name == name).then(|| heap.cell_read(f.cell).unwrap())
-        })
-        .unwrap()
-}
+
 const SOURCE: &str = r#"
 use std::resume::{state,root}; use reel::types::{Node,ImageNode,Activity,Clock};
 class Scene {
@@ -72,41 +63,14 @@ fn image_state_and_children_share_one_graph_identity_source_asb() {
     for encoded in [false, true] {
         let (_, mut old, _, value) = pending_resource_write(SOURCE, encoded);
         let old_registry = registry(&mut old);
-        let owner = old.root_owner;
-        let adapter =
-            stage::resources::SceneCapture::new(&old.stage, &old.activities, old.read_limit);
-        let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
-        while !capture
-            .step(old.vm.heap(), &old_registry, &adapter, 1, 1)
-            .unwrap()
-            .0
-        {}
-        let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
-        let mut bytes = Vec::new();
-        document.write_to(&mut bytes).unwrap();
-        let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-        drop(charge);
+        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
         let changed = SOURCE.replace(
             "let mut count:int=7;",
             "let added:int=99;let mut count:int=7;",
         );
         let (_, mut current, _, _) = pending_resource_write(&changed, encoded);
         let registry = registry(&mut current);
-        let owner = current.root_owner;
-        let adapter = stage::resources::SceneRestore::new(
-            &mut current.stage,
-            &mut current.activities,
-            owner,
-            current.read_limit,
-        );
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(current.vm.heap_mut(), &registry, &adapter, 1, 1)
-            .unwrap()
-        {}
-        let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(root).unwrap();
-        restore.release(current.vm.heap_mut()).unwrap();
+        let (root, loaded) = restore_scene(&mut current, document, &registry);
 
         let sprite = field(&current, loaded, "sprite");
         assert!(sprite.same_bits(field(&current, loaded, "alias")));
@@ -171,6 +135,17 @@ fn image_state_and_children_share_one_graph_identity_source_asb() {
     }
 }
 
+fn clock_ticks(vm: &SessionVm, timer: Value) -> Option<i64> {
+    vm.vm
+        .heap()
+        .host_property(aside_vm::PropertyId {
+            host: timer,
+            field: 0,
+        })
+        .unwrap()
+        .as_int()
+}
+
 #[test]
 fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb() {
     let source = r#"
@@ -193,20 +168,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
         let (session, mut old, _, value) = pending_resource_write(source, encoded);
         advance_clock(&mut old, &session, 3., 64);
         let old_registry = registry(&mut old);
-        let owner = old.root_owner;
-        let adapter =
-            stage::resources::SceneCapture::new(&old.stage, &old.activities, old.read_limit);
-        let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
-        while !capture
-            .step(old.vm.heap(), &old_registry, &adapter, 1, 1)
-            .unwrap()
-            .0
-        {}
-        let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
-        let mut bytes = Vec::new();
-        document.write_to(&mut bytes).unwrap();
-        let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-        drop(charge);
+        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
         let (mut session, mut current, _, _) = pending_resource_write(source, encoded);
         let reading = session.prepare_reading().unwrap();
         session.push_reading(reading);
@@ -214,21 +176,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
         current.activities.revoke(current.vm.heap_mut()).unwrap();
         current.activities = activity::Activities::default();
         let registry = registry(&mut current);
-        let owner = current.root_owner;
-        let adapter = stage::resources::SceneRestore::new(
-            &mut current.stage,
-            &mut current.activities,
-            owner,
-            current.read_limit,
-        );
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(current.vm.heap_mut(), &registry, &adapter, 1, 1)
-            .unwrap()
-        {}
-        let token = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(token).unwrap();
-        restore.release(current.vm.heap_mut()).unwrap();
+        let (root, loaded) = restore_scene(&mut current, document, &registry);
         while !current.prepare_checkpoint_resources(1).unwrap() {}
         assert!(!current.activities.needs_time());
         let sprite = field(&current, loaded, "sprite");
@@ -236,7 +184,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
             .stage
             .dispatch(
                 current.vm.heap_mut(),
-                owner,
+                current.root_owner,
                 "reel::stage::replace",
                 &[sprite],
                 current.read_limit,
@@ -246,18 +194,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
         let id = current.stage.id(current.vm.heap(), sprite).unwrap();
         assert!((current.stage.scene.node(id).unwrap().props.x - 2.7).abs() < 1e-9);
         let timer = field(&current, loaded, "timer");
-        assert_eq!(
-            current
-                .vm
-                .heap()
-                .host_property(aside_vm::PropertyId {
-                    host: timer,
-                    field: 0
-                })
-                .unwrap()
-                .as_int(),
-            Some(1)
-        );
+        assert_eq!(clock_ticks(&current, timer), Some(1));
         while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
         advance_clock(&mut current, &session, 0.5, 64);
         current.sync_stage(&session).unwrap();
@@ -266,31 +203,9 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
             "restored x={}",
             current.stage.scene.node(id).unwrap().props.x
         );
-        assert_eq!(
-            current
-                .vm
-                .heap()
-                .host_property(aside_vm::PropertyId {
-                    host: timer,
-                    field: 0
-                })
-                .unwrap()
-                .as_int(),
-            Some(1)
-        );
+        assert_eq!(clock_ticks(&current, timer), Some(1));
         advance_clock(&mut current, &session, 1., 64);
-        assert_eq!(
-            current
-                .vm
-                .heap()
-                .host_property(aside_vm::PropertyId {
-                    host: timer,
-                    field: 0
-                })
-                .unwrap()
-                .as_int(),
-            Some(2)
-        );
+        assert_eq!(clock_ticks(&current, timer), Some(2));
         session.set_skip_reading(true, true, false);
         advance_clock(&mut current, &session, 1., 64);
         current.sync_stage(&session).unwrap();
@@ -312,7 +227,7 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
             3
         );
         registry.release(current.vm.heap_mut()).unwrap();
-        current.vm.heap_mut().release_root(token).unwrap();
+        current.vm.heap_mut().release_root(root).unwrap();
     }
 }
 
@@ -342,39 +257,12 @@ fn inactive_explicit_start_and_terminal_activity_keep_public_controls_source_asb
         let (session, mut old, _, value) = pending_resource_write(source, encoded);
         advance_clock(&mut old, &session, 2., 64);
         let old_registry = registry(&mut old);
-        let owner = old.root_owner;
-        let adapter =
-            stage::resources::SceneCapture::new(&old.stage, &old.activities, old.read_limit);
-        let mut capture = TypedCapture::new(old.vm.heap_mut(), owner, value).unwrap();
-        while !capture
-            .step(old.vm.heap(), &old_registry, &adapter, 1, 1)
-            .unwrap()
-            .0
-        {}
-        let (document, charge) = capture.finish(old.vm.heap_mut()).unwrap();
-        let mut bytes = Vec::new();
-        document.write_to(&mut bytes).unwrap();
-        let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-        drop(charge);
+        let document = capture_scene(&mut old, value, &old_registry, Value::NULL);
         let (mut session, mut current, ticket, _) = pending_resource_write(source, encoded);
         current.activities.revoke(current.vm.heap_mut()).unwrap();
         current.activities = activity::Activities::default();
         let registry = registry(&mut current);
-        let owner = current.root_owner;
-        let adapter = stage::resources::SceneRestore::new(
-            &mut current.stage,
-            &mut current.activities,
-            owner,
-            current.read_limit,
-        );
-        let mut restore = TypedRestore::new(current.vm.heap_mut(), owner, document).unwrap();
-        while !restore
-            .step(current.vm.heap_mut(), &registry, &adapter, 1, 1)
-            .unwrap()
-        {}
-        let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
-        let loaded = current.vm.heap().root_value(root).unwrap();
-        restore.release(current.vm.heap_mut()).unwrap();
+        let (root, loaded) = restore_scene(&mut current, document, &registry);
         while !current.prepare_checkpoint_resources(1).unwrap() {}
         while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
         assert!(!current.activities.needs_time());
@@ -392,18 +280,7 @@ fn inactive_explicit_start_and_terminal_activity_keep_public_controls_source_asb
         current.sync_stage(&session).unwrap();
         assert_eq!(current.stage.scene.node(id).unwrap().props.x, 30.);
         let timer = field(&current, loaded, "timer");
-        assert_eq!(
-            current
-                .vm
-                .heap()
-                .host_property(aside_vm::PropertyId {
-                    host: timer,
-                    field: 0
-                })
-                .unwrap()
-                .as_int(),
-            Some(2)
-        );
+        assert_eq!(clock_ticks(&current, timer), Some(2));
         registry.release(current.vm.heap_mut()).unwrap();
         current.vm.heap_mut().release_root(root).unwrap();
     }
@@ -441,35 +318,12 @@ fn durable_derived_property_reports_its_path_and_capture_cancel_releases_root() 
 }
 
 fn capture_document(vm: &mut SessionVm, value: Value) -> Arc<TypedDocument> {
-    capture_document_with_owner(vm, value, Value::NULL)
-}
-fn capture_document_with_owner(
-    vm: &mut SessionVm,
-    value: Value,
-    default_owner: Value,
-) -> Arc<TypedDocument> {
     let registry = registry(vm);
-    let owner = vm.root_owner;
-    let references = stage::resources::SceneCapture::new(&vm.stage, &vm.activities, vm.read_limit)
-        .with_default_owner(default_owner);
-    let mut capture = TypedCapture::new(vm.vm.heap_mut(), owner, value).unwrap();
-    loop {
-        let (done, used) = capture
-            .step(vm.vm.heap(), &registry, &references, 1, 1)
-            .unwrap();
-        assert!(used <= 1);
-        if done {
-            break;
-        }
-    }
-    let (document, charge) = capture.finish(vm.vm.heap_mut()).unwrap();
-    let mut bytes = Vec::new();
-    document.write_to(&mut bytes).unwrap();
-    let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
-    drop(charge);
+    let document = capture_scene(vm, value, &registry, Value::NULL);
     registry.release(vm.vm.heap_mut()).unwrap();
     document
 }
+
 fn restore_document(
     vm: &mut SessionVm,
     document: Arc<TypedDocument>,
@@ -477,25 +331,12 @@ fn restore_document(
     vm.activities.revoke(vm.vm.heap_mut()).unwrap();
     vm.activities = activity::Activities::default();
     let registry = registry(vm);
-    let owner = vm.root_owner;
-    let references = stage::resources::SceneRestore::new(
-        &mut vm.stage,
-        &mut vm.activities,
-        owner,
-        vm.read_limit,
-    );
-    let mut restore = TypedRestore::new(vm.vm.heap_mut(), owner, document).unwrap();
-    while !restore
-        .step(vm.vm.heap_mut(), &registry, &references, 1, 1)
-        .unwrap()
-    {}
-    let root = restore.value_root(vm.vm.heap_mut(), owner).unwrap();
-    let value = vm.vm.heap().root_value(root).unwrap();
-    restore.release(vm.vm.heap_mut()).unwrap();
+    let loaded = restore_scene(vm, document, &registry);
     registry.release(vm.vm.heap_mut()).unwrap();
     while !vm.prepare_checkpoint_resources(1).unwrap() {}
-    (root, value)
+    loaded
 }
+
 fn mount(vm: &mut SessionVm, session: &Session, node: Value) -> reel_ui::stage::NodeId {
     vm.stage
         .dispatch(
@@ -735,7 +576,9 @@ fn default_root_scope_owner_reconnects_current_identity_at_adoption() {
             .same_bits(old_owner)
     );
     advance_clock(&mut old, &session, 3., 1);
-    let document = capture_document_with_owner(&mut old, value, old_owner);
+    let old_registry = registry(&mut old);
+    let document = capture_scene(&mut old, value, &old_registry, old_owner);
+    old_registry.release(old.vm.heap_mut()).unwrap();
     let (session, mut current, ticket, _) = pending_resource_write(source, false);
     let current_owner = current.default_activity_owner(ticket.task).unwrap();
     assert!(!current_owner.same_bits(old_owner));

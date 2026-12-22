@@ -1,14 +1,55 @@
 //! Resolve package-local native IDs against the trusted Reel dispatch table.
-use super::super::{pages, registry, source, stage};
+use super::super::{
+    activity,
+    dialogue::SpeechCommand,
+    media::PlaybackCall,
+    pages, registry,
+    results::{self, Command as ResultCommand},
+    scopes::ScopeExit,
+    source, stage,
+};
 use aside_host::NativeContract;
-use aside_vm::bytecode::VerifiedProgram;
+use aside_vm::{
+    bytecode::{FunctionId, NativeId, VerifiedProgram},
+    executor::HostTicket,
+};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(in crate::aside) enum Route {
     Native(Kind, &'static NativeContract),
+    Stage(stage::Handler),
     Configure(&'static stage::configure::Schema),
     Unregistered,
+}
+
+/// What a restored interaction must reconnect to the current native call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::aside) enum ReadingWait {
+    Dialogue,
+    Speech,
+    Choice,
+}
+
+impl Route {
+    pub(in crate::aside) fn is_run_flow(self) -> bool {
+        matches!(self, Self::Native(Kind::RunFlow, _))
+    }
+
+    pub(in crate::aside) fn is_narrator(self) -> bool {
+        matches!(self, Self::Native(Kind::Narrator, _))
+    }
+
+    pub(in crate::aside) fn reading_wait(self) -> Option<ReadingWait> {
+        match self {
+            Self::Native(Kind::Narrator | Kind::CharacterSpeak | Kind::Say, _) => {
+                Some(ReadingWait::Dialogue)
+            }
+            Self::Native(Kind::Speech(SpeechCommand::Wait), _) => Some(ReadingWait::Speech),
+            Self::Native(Kind::Choose, _) => Some(ReadingWait::Choice),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -41,12 +82,17 @@ pub(in crate::aside) enum Kind {
     RichEscape,
     Log,
     Localization,
-    Media,
+    AudioPlay,
+    VideoPlay,
+    AudioDuck,
+    AudioGroupVolume,
+    PlaybackLevel,
+    Playback(PlaybackCall),
     Narrative,
     View,
     When,
     EvaluateWhen,
-    Result,
+    Result(ResultCommand),
     ListScrollTo,
     Geometry,
     ScrollReveal,
@@ -57,8 +103,7 @@ pub(in crate::aside) enum Kind {
     GameConfigure,
     ActionCompose,
     Scope,
-    ScopeCancel,
-    ScopeFinish,
+    ExitScope(ScopeExit),
     ScopeWait,
     ScopeOverride,
     ScopeOffset,
@@ -70,60 +115,133 @@ pub(in crate::aside) enum Kind {
     WarpField,
     Emit,
     ClockNext,
-    ActivityControl,
+    ActivityControl(activity::Command),
     Character,
+    CharacterLine,
     CharacterSpeak,
-    Speech,
+    Speech(SpeechCommand),
     Unbind,
     Say,
     HistoryRecord,
     ReplayVoice,
     Narrator,
-    StageTree,
-    InputRead,
     Choose,
     TextInput,
     StageConstruct,
-    PlaybackPosition,
 }
 
-pub(in crate::aside) fn resolve(program: &VerifiedProgram) -> Box<[Route]> {
+/// Registrations and callable functions are local to this verified program.
+/// Report missing adapters only when the corresponding operation is used.
+#[derive(Default)]
+pub(in crate::aside) struct Bindings {
+    routes: Box<[Route]>,
+    pub media_await: Option<NativeId>,
+    pub activity_await: Option<NativeId>,
+    pub dialogue_clear: Option<FunctionId>,
+    pub choice_select: Option<FunctionId>,
+    pub character_speak: Option<FunctionId>,
+    pub evaluate_when: Option<FunctionId>,
+    pub text_filter: Option<FunctionId>,
+    pub action_run: Option<FunctionId>,
+    pub page_methods: Option<pages::PageMethods>,
+}
+
+impl Bindings {
+    fn link_adapter(&mut self, program: &VerifiedProgram, id: NativeId, symbol: &str, kind: Kind) {
+        match kind {
+            Kind::Playback(PlaybackCall::Await) => self.media_await = Some(id),
+            Kind::ActivityControl(activity::Command::Await) => self.activity_await = Some(id),
+            Kind::CharacterSpeak => self.character_speak = program.native_function(id),
+            Kind::Narrative if symbol == "reel::dialogue::clear" => {
+                self.dialogue_clear = program.native_function(id);
+            }
+            Kind::Narrative if symbol == "reel::choice::select" => {
+                self.choice_select = program.native_function(id);
+            }
+            Kind::EvaluateWhen => self.evaluate_when = program.native_function(id),
+            Kind::TextInput if symbol == stage::text_input::filter::SYMBOL => {
+                self.text_filter = program.native_function(id);
+            }
+            Kind::ActionStart if symbol == "reel::action::run" => {
+                self.action_run = program.native_function(id);
+            }
+            _ => {}
+        }
+    }
+
+    pub(in crate::aside) fn route(&self, ticket: HostTicket) -> Route {
+        self.routes[ticket.native.index()]
+    }
+}
+
+pub(in crate::aside) fn resolve(program: &VerifiedProgram) -> (Bindings, results::Methods) {
     let contracts: HashMap<_, _> = source::contracts()
         .iter()
         .map(|contract| (contract.symbol.as_str(), contract))
         .collect();
     let package = program.package();
-    package
+    let mut bindings = Bindings::default();
+    let mut methods = results::Methods::default();
+    let routes = package
         .natives
         .iter()
-        .map(|native| {
+        .enumerate()
+        .map(|(index, native)| {
             let symbol = package.symbols[native.symbol.index()].as_str();
-            match contracts
-                .get(symbol)
-                .and_then(|&contract| classify(symbol).map(|kind| (kind, contract)))
-            {
-                Some((kind, contract)) => Route::Native(kind, contract),
-                None => {
-                    stage::configure::schema(symbol).map_or(Route::Unregistered, Route::Configure)
+            if let Some(&contract) = contracts.get(symbol) {
+                if let Some(kind) = classify(symbol) {
+                    let id = NativeId(index as u32);
+                    if let Kind::Result(command) = kind {
+                        methods.link(command, id, program.native_function(id));
+                    } else {
+                        bindings.link_adapter(program, id, symbol, kind);
+                    }
+                    return Route::Native(kind, contract);
+                }
+                if let Some(invoke) = stage::handler(symbol) {
+                    return Route::Stage(invoke);
                 }
             }
+            stage::configure::schema(symbol).map_or(Route::Unregistered, Route::Configure)
         })
-        .collect()
+        .collect();
+    bindings.routes = routes;
+    (bindings, methods)
+}
+
+/// Story calls have the same identity in the runtime and the build-time
+/// image scanner. Only the scanner decides how far to look past each call.
+pub(in crate::aside) fn story_call(symbol: &str) -> Option<Kind> {
+    use Kind::*;
+    Some(match symbol {
+        "reel::choose" => Choose,
+        "reel::game::start" => GameStart,
+        "reel::game::exit" => GameExit,
+        "reel::stage::transition" => Transition,
+        "reel::narrator" => Narrator,
+        "reel::say" => Say,
+        "reel::character::speak" => CharacterSpeak,
+        "reel::speech::append" => Speech(SpeechCommand::Append),
+        "reel::speech::wait" => Speech(SpeechCommand::Wait),
+        "reel::speech::revealed" => Speech(SpeechCommand::Revealed),
+        "reel::speech::note_history" => Speech(SpeechCommand::NoteHistory),
+        _ => return None,
+    })
 }
 
 fn classify(symbol: &str) -> Option<Kind> {
+    if let Some(kind) = story_call(symbol) {
+        return Some(kind);
+    }
     use Kind::*;
     Some(match symbol {
-        "reel::playback::position" => PlaybackPosition,
         "reel::run_flow" => RunFlow,
         "reel::scrollbar" => Scrollbar,
         "reel::scrollbar::scroll_by" | "reel::scrollbar::scroll_to" => ScrollbarOffset,
         "reel::page_stack" | "reel::tab_bar" => Pages,
         name if pages::is_stack_operation(name) => Pages,
         "reel::tab_bar::observe_label" => Pages,
-        "reel::game::start" => GameStart,
         "reel::stage::capture" => Capture,
-        "reel::stage::transition" => Transition,
         "reel::stage::input" => InputHints,
         "reel::window::info"
         | "reel::window::configure"
@@ -143,7 +261,6 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::persistent::read" | "reel::persistent::write" | "reel::persistent::delete" => {
             Persistent
         }
-        "reel::game::exit" => GameExit,
         "reel::linear_gradient" => LinearGradient,
         "reel::appearance" => InteractionAppearance,
         "reel::image_skin" => ImageSkin,
@@ -159,20 +276,21 @@ fn classify(symbol: &str) -> Option<Kind> {
         | "reel::localization::load"
         | "reel::localization::locale"
         | "reel::localization::set_locale" => Localization,
-        "reel::video::play"
-        | "reel::playback::seek"
-        | "reel::playback::level"
-        | "reel::playback::at"
-        | "reel::playback::started"
-        | "reel::audio::play"
-        | "reel::audio::queue"
-        | "reel::audio::volume"
-        | "reel::audio::duck"
-        | "reel::audio::await"
-        | "reel::audio::group_volume"
-        | "reel::audio::pan"
-        | "reel::audio::rate"
-        | "reel::audio::stop" => Media,
+        "reel::audio::play" => AudioPlay,
+        "reel::video::play" => VideoPlay,
+        "reel::audio::duck" => AudioDuck,
+        "reel::audio::group_volume" => AudioGroupVolume,
+        "reel::playback::level" => PlaybackLevel,
+        "reel::playback::position" => Playback(PlaybackCall::Position),
+        "reel::playback::seek" => Playback(PlaybackCall::Seek),
+        "reel::playback::at" => Playback(PlaybackCall::At),
+        "reel::playback::started" => Playback(PlaybackCall::Started),
+        "reel::audio::queue" => Playback(PlaybackCall::Queue),
+        "reel::audio::volume" => Playback(PlaybackCall::Volume),
+        "reel::audio::await" => Playback(PlaybackCall::Await),
+        "reel::audio::pan" => Playback(PlaybackCall::Pan),
+        "reel::audio::rate" => Playback(PlaybackCall::Rate),
+        "reel::audio::stop" => Playback(PlaybackCall::Stop),
         "reel::game::dialogue"
         | "reel::game::choice"
         | "reel::game::history"
@@ -187,16 +305,16 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::view" => View,
         "reel::when" => When,
         "reel::when::evaluate" => EvaluateWhen,
-        "reel::completion"
-        | "reel::stage::frame_sample"
-        | "reel::stage::presented"
-        | "reel::spawn"
-        | "reel::scope::spawn"
-        | "reel::task::cancel"
-        | "reel::completion::resolve"
-        | "reel::completion::reject"
-        | "reel::completion::cancel"
-        | "reel::completion::await" => Result,
+        "reel::completion" => Result(ResultCommand::Create),
+        "reel::stage::frame_sample" => Result(ResultCommand::FrameSample),
+        "reel::stage::presented" => Result(ResultCommand::Presented),
+        "reel::spawn" => Result(ResultCommand::Spawn),
+        "reel::scope::spawn" => Result(ResultCommand::ScopeSpawn),
+        "reel::task::cancel" => Result(ResultCommand::CancelTask),
+        "reel::completion::resolve" => Result(ResultCommand::Resolve),
+        "reel::completion::reject" => Result(ResultCommand::Reject),
+        "reel::completion::cancel" => Result(ResultCommand::Cancel),
+        "reel::completion::await" => Result(ResultCommand::Await),
         "reel::list::scroll_to" => ListScrollTo,
         "reel::stage::geometry" => Geometry,
         "reel::scroll::reveal_child" => ScrollReveal,
@@ -208,8 +326,8 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::sequence" | "reel::parallel" => ActionCompose,
         "reel::warp_field" => WarpField,
         "reel::scope" | "reel::reading" | "reel::stage::show" => Scope,
-        "reel::scope::cancel" => ScopeCancel,
-        "reel::scope::finish" => ScopeFinish,
+        "reel::scope::cancel" => ExitScope(ScopeExit::Cancel),
+        "reel::scope::finish" => ExitScope(ScopeExit::Finish),
         "reel::scope::wait" => ScopeWait,
         "reel::scope::override" => ScopeOverride,
         "reel::scope::offset" => ScopeOffset,
@@ -221,29 +339,16 @@ fn classify(symbol: &str) -> Option<Kind> {
         | "reel::spring" | "reel::repeat" | "reel::delay" => ActionConstruct,
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,
-        "reel::activity::pause"
-        | "reel::activity::resume"
-        | "reel::activity::stop"
-        | "reel::activity::finish"
-        | "reel::activity::await" => ActivityControl,
-        "reel::character" | "reel::character::line" => Character,
-        "reel::character::speak" => CharacterSpeak,
-        "reel::speech::append"
-        | "reel::speech::wait"
-        | "reel::speech::revealed"
-        | "reel::speech::note_history" => Speech,
+        "reel::activity::pause" => ActivityControl(activity::Command::Pause),
+        "reel::activity::resume" => ActivityControl(activity::Command::Resume),
+        "reel::activity::stop" => ActivityControl(activity::Command::Stop),
+        "reel::activity::finish" => ActivityControl(activity::Command::Finish),
+        "reel::activity::await" => ActivityControl(activity::Command::Await),
+        "reel::character" => Character,
+        "reel::character::line" => CharacterLine,
         "reel::unbind" => Unbind,
-        "reel::say" => Say,
         "reel::game::record" => HistoryRecord,
         "reel::game::replay_voice" => ReplayVoice,
-        "reel::narrator" => Narrator,
-        stage::add::SYMBOL
-        | stage::remove::SYMBOL
-        | stage::clear::SYMBOL
-        | stage::move_child::SYMBOL
-        | stage::reparent::SYMBOL => StageTree,
-        stage::input::binding::SYMBOL | stage::input::value::SYMBOL => InputRead,
-        "reel::choose" => Choose,
         "reel::text_input::select_bytes"
         | "reel::text_input::select_all"
         | "reel::text_input::undo"
@@ -260,9 +365,11 @@ fn every_reel_contract_has_exactly_one_route() {
     for contract in source::contracts() {
         let symbol = contract.symbol.as_str();
         if symbol.starts_with("reel::") {
-            assert_ne!(
-                classify(symbol).is_some(),
-                stage::configure::schema(symbol).is_some(),
+            let routes = usize::from(classify(symbol).is_some())
+                + usize::from(stage::handler(symbol).is_some())
+                + usize::from(stage::configure::schema(symbol).is_some());
+            assert_eq!(
+                routes, 1,
                 "expected exactly one native or configuration handler for {symbol}"
             );
         }

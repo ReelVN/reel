@@ -155,6 +155,7 @@ pub(super) mod configure;
 pub(super) mod controls;
 pub(super) mod defaults;
 pub(super) mod flow;
+pub(in crate::aside) mod image;
 pub(in crate::aside) mod image_skin;
 pub(super) mod input;
 mod interaction;
@@ -471,8 +472,6 @@ pub(super) struct StageBinding {
     /// Immutable UI payloads can outlive the VM node that produced them.
     pub(super) projection_pool: BudgetPool,
     pub(super) types: super::source::HostTypes,
-    pub(super) text_filter_function: Option<aside_vm::bytecode::FunctionId>,
-    pub(in crate::aside) page_methods: Option<[aside_vm::bytecode::FunctionId; 8]>,
     pub scene: Stage,
     pub(super) effect_products: Arc<super::source::EffectProducts>,
     effect_projection: super::effects::ProjectionCache,
@@ -499,12 +498,8 @@ struct NodeBinding {
     overrides: Option<Box<overrides::Cache>>,
     input: Option<Box<input::State>>,
     text_history: Option<Box<text_input::History>>,
-    text_source: Option<HeapHandle>,
-    image_skin: Option<HeapHandle>,
+    source: NodeSource,
     warp_source: Option<Box<warp::Stamp>>,
-    text_listening: bool,
-    /// Weak identity stamp only: never dereferenced or treated as a GC root.
-    radio_option: Option<Value>,
 }
 
 impl NodeBinding {
@@ -530,6 +525,7 @@ impl NodeBinding {
 }
 
 mod projection;
+use projection::NodeSource;
 
 impl StageBinding {
     pub(in crate::aside) fn discard_unmounted(
@@ -589,8 +585,6 @@ impl StageBinding {
                 },
             ),
             types: super::source::HostTypes::new(heap)?,
-            text_filter_function: None,
-            page_methods: None,
             scene: Stage::default(),
             effect_products: Arc::default(),
             effect_projection: Default::default(),
@@ -759,7 +753,7 @@ impl StageBinding {
             let binding = &stage.handles[&id];
             let value = heap.import_handle(binding.handle)?;
             let version = heap.info(heap.host_fields(value)?)?.content_version;
-            if binding.image_skin.is_some()
+            if binding.source.skin().is_some()
                 || binding.properties_changed(heap, value, version)?
                 || warp::pose_changed(heap, binding.warp_source.as_deref())?
             {
@@ -859,7 +853,7 @@ impl StageBinding {
                 effect_projection: &mut self.effect_projection,
             },
         )?;
-        let image_skin = image_skin::binding(heap, shape, fields)?;
+        let source = NodeSource::initial(heap, shape, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
         let mut children = Vec::new();
@@ -909,9 +903,6 @@ impl StageBinding {
         for &child in &children {
             heap.array_push(references, self.value(heap, child)?)?;
         }
-        let first = self.field_entries[0].1;
-        let text_listening =
-            shape == shape::Shape::Text && self.field_entries[1].1.tag() != ValueTag::Null;
         let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
         self.initialize_node_properties(
             heap,
@@ -954,23 +945,8 @@ impl StageBinding {
                 overrides: None,
                 input,
                 text_history: None,
-                text_source: if image_skin.is_none()
-                    && matches!(
-                        shape,
-                        shape::Shape::Text
-                            | shape::Shape::TextInput
-                            | shape::Shape::TextArea
-                            | shape::Shape::Image
-                            | shape::Shape::Video
-                    ) {
-                    Some(heap.handle(first)?)
-                } else {
-                    None
-                },
-                image_skin,
+                source,
                 warp_source,
-                text_listening,
-                radio_option: (shape == shape::Shape::Radio).then_some(first),
             },
         );
         Ok(value)
@@ -983,6 +959,19 @@ impl StageBinding {
         }
         Ok(id)
     }
+    pub(super) fn video_playback_source(
+        &self,
+        heap: &Heap,
+        value: Value,
+    ) -> Result<(NodeId, Value), AdapterError> {
+        let id = self.video_id(heap, value)?;
+        let fields = heap.host_fields(value)?;
+        let source = heap
+            .table_entry(fields, appearance::ImageField::Source.index() as u32)?
+            .1;
+        Ok((id, source))
+    }
+
     pub(super) fn set_video_frame(
         &mut self,
         id: NodeId,
@@ -1111,11 +1100,12 @@ impl StageBinding {
         }
         let target = self.value(heap, link.node)?;
         let fields = heap.host_fields(target)?;
-        let current = heap.table_entry(fields, 0)?.1;
-        if self.handles[&link.node].text_source != Some(heap.handle(current)?) {
+        let table = heap.table_read(fields)?;
+        let current = heap.handle(table.value(appearance::TextField::Value.index() as u32)?)?;
+        if !self.handles[&link.node].source.shows_text(current) {
             return Ok(None);
         }
-        let callback = heap.table_entry(fields, 1)?.1;
+        let callback = table.value(appearance::TextField::OnLink.index() as u32)?;
         if callback.tag() == ValueTag::Null {
             return Ok(None);
         }
@@ -1227,7 +1217,13 @@ impl StageBinding {
             let node = self.scene.node(id).unwrap();
             if self.handles[&id].properties.interaction_listening
                 || match &node.kind {
-                    NodeKind::Text(_) => self.handles[&id].text_listening,
+                    NodeKind::Text(_) => matches!(
+                        self.handles[&id].source,
+                        NodeSource::Text {
+                            listening: true,
+                            ..
+                        }
+                    ),
                     NodeKind::Slider { .. }
                     | NodeKind::ScrollBar(_)
                     | NodeKind::Toggle { .. }
@@ -1273,35 +1269,50 @@ fn validate_virtual_props(props: &NodeProps) -> Result<(), AdapterError> {
 }
 
 mod transfer;
-pub(super) use transfer::reparent;
-
-pub(super) fn bindings() -> [NativeBinding<StageBinding, AdapterError>; 7] {
-    [
-        add::binding(),
-        remove::binding(),
-        clear::binding(),
-        input::binding::binding(),
-        input::value::binding(),
-        move_child::binding(),
-        reparent::binding(),
-    ]
-}
-
 mod tree;
-pub(super) use tree::{add, clear, move_child, remove};
+
+use input::{binding as input_binding, value as input_value};
+use transfer::reparent;
+use tree::{add, clear, move_child, remove};
+
+pub(super) type Handler = aside_host::NativeHandler<StageBinding, AdapterError>;
+
+// Each #[native] module supplies both the author contract and its handler.
+// Link by symbol without constructing the declarations again for each session.
+macro_rules! stage_natives {
+    ($($native:ident),+ $(,)?) => {
+        pub(super) fn bindings() -> impl Iterator<Item = NativeBinding<StageBinding, AdapterError>> {
+            [$($native::binding()),+].into_iter()
+        }
+
+        pub(super) fn handler(symbol: &str) -> Option<Handler> {
+            match symbol {
+                $($native::SYMBOL => Some($native::invoke),)+
+                _ => None,
+            }
+        }
+    };
+}
+stage_natives!(
+    add,
+    remove,
+    clear,
+    input_binding,
+    input_value,
+    move_child,
+    reparent,
+);
 
 pub(super) mod property_values;
 mod text_fades;
 pub(super) use property_values::{
-    boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_alpha_layout,
-    read_corner_colors, read_fit, read_image_adjustment, read_image_repeat, read_sampling,
-    read_slice, read_source, read_source_rect, read_text, validate_background, validate_blend,
-    validate_byte_index, validate_callback, validate_color, validate_dimension,
-    validate_effect_resolution_scale, validate_font_weight, validate_image_property,
-    validate_invert, validate_layout_property, validate_mask, validate_mask_offset,
-    validate_mask_progress, validate_nonnegative, validate_number, validate_opacity,
-    validate_optional_number, validate_reveal, validate_stretch, validate_text_align,
-    validate_text_fit, validate_text_props, validate_text_spacing, validate_writing_mode,
-    validation, writing_mode,
+    boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_source,
+    read_source_rect, read_text, validate_background, validate_blend, validate_byte_index,
+    validate_callback, validate_color, validate_dimension, validate_effect_resolution_scale,
+    validate_font_weight, validate_invert, validate_layout_property, validate_mask,
+    validate_mask_offset, validate_mask_progress, validate_nonnegative, validate_number,
+    validate_opacity, validate_optional_number, validate_reveal, validate_stretch,
+    validate_text_align, validate_text_fit, validate_text_props, validate_text_spacing,
+    validate_writing_mode, validation, writing_mode,
 };
-use property_values::{read_props, validate_label};
+use property_values::{read_props, validate_label, validate_positive};

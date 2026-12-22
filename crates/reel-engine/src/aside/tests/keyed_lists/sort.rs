@@ -225,19 +225,12 @@ fn list_sort_cancellation_and_source_version_reject_before_index_publication() {
                 vm.reject_native(&session, t, error).unwrap();
                 assert!(has_text(&vm, "kept"));
             }
-            vm.revoke(&mut session).unwrap();
-            while vm.cleanup_pending() {
-                vm.cleanup_step(
-                    &mut session,
-                    8,
-                    SessionBudget::Exact(SliceBudget {
-                        instructions: 1,
-                        ..Default::default()
-                    }),
-                    || 0,
-                )
-                .unwrap();
-            }
+            stage_driver::revoke_and_drain(
+                &mut vm,
+                &mut session,
+                8,
+                stage_driver::one_instruction(),
+            );
             collect(&mut vm);
             assert!(!vm.vm.heap().reactive_evaluating());
             assert!(vm.stage().nodes().next().is_none());

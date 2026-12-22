@@ -57,12 +57,7 @@ fn text_spacing_updates_from_source_and_asb() {
             )
             .unwrap()
             .id;
-        let tighter = vm
-            .stage()
-            .nodes()
-            .find(|node| matches!(&node.kind, NodeKind::Button { label: Some(label), .. } if label == "Tighter"))
-            .unwrap()
-            .id;
+        let tighter = stage_driver::button(&vm, "Tighter");
         assert_eq!(vm.stage().node(title).unwrap().props.letter_spacing, 2.);
         assert!(vm.click(&mut session, tighter).unwrap());
         models::drive(&mut vm, &mut session, true);
