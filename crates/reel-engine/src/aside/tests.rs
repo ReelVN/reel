@@ -607,18 +607,19 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         .respond(ticket, HostResponse::Ready(Value::NULL))
         .unwrap();
     assert!(
-        vm.accept_wait(
-            &mut s,
+        vm.accept_advance(
             ticket,
-            staged,
+            staged.id(),
             Some(RetainedKeys {
                 root,
                 entries: vec![RetainedKey {
                     key: "key".into(),
                     value: key
                 }],
-            })
+            }),
+            None,
         )
+        .map(|()| staged.commit(&mut s))
         .is_err()
     );
     assert!(vm.pending.is_none());

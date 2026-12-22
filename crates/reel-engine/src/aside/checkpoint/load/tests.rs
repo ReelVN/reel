@@ -381,6 +381,84 @@ fn a_saved_dialogue_cannot_reconnect_to_a_different_wait_at_the_same_point() {
 }
 
 #[test]
+fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
+    let source = r#"
+        use std::resume::{state,root,flow,point};
+        use reel::types::Presentation;
+        class World { let score:int=0; }
+        state(World,"world");root(start,"story");
+        fn start(w:World=model(World())) {
+            let page=button("Target",focusable:true);
+            stage.replace(page);
+            run_flow(story,w,context:stage.presented());
+        }
+        fn story(w:World,frame:Presentation) {
+            flow("story");point("frame");await frame;
+        }
+    "#;
+    let (mut session, mut live) = fresh(source, 1);
+    start_root(&mut live, &mut session);
+    reach_wait(&mut live, &mut session);
+    let mut capture = live.capture_checkpoint_begin(&session).unwrap();
+    while !capture
+        .step(&mut live, &session, NativeBudget::RetryMinimum(256), 256)
+        .unwrap()
+    {}
+    let captured = capture.finish(&mut live).unwrap();
+
+    for operation in [
+        "stage.presented()",
+        "stage.capture()",
+        "stage.focus(page)",
+        "stage.focus(null)",
+    ] {
+        let code = source.replace(
+            "run_flow(story",
+            &format!("let request={operation};await request;run_flow(story"),
+        );
+        let (mut session, mut candidate) = fresh(&code, 2);
+        let mut load = CheckpointLoad::new(captured.record().clone(), &candidate).unwrap();
+        let failure =
+            scene_driver::drive_checkpoint_load(&mut load, &mut candidate, &mut session, 50_000)
+                .expect_err(operation);
+        assert!(
+            matches!(failure, CheckpointError::Contract(_)),
+            "{operation}: {failure}"
+        );
+        let delivery = candidate.delivery.expect(operation);
+        let fault = candidate
+            .vm
+            .delivery_fault(delivery)
+            .unwrap()
+            .expect(operation);
+        assert_eq!(
+            fault.kind,
+            aside_vm::executor::FaultKind::Thrown,
+            "{operation}"
+        );
+        let span = fault.location.source.expect(operation);
+        assert_eq!(
+            &code[span.start as usize..span.end as usize],
+            "await request",
+            "{operation}"
+        );
+        assert!(!candidate.captures.active(), "{operation}");
+        assert!(candidate.issued.is_none(), "{operation}");
+    }
+
+    let (mut session, mut candidate) = fresh(source, 2);
+    let mut load = CheckpointLoad::new(captured.record().clone(), &candidate).unwrap();
+    assert!(
+        scene_driver::drive_checkpoint_load(&mut load, &mut candidate, &mut session, 50_000)
+            .unwrap()
+    );
+    let wait = candidate
+        .main_wait
+        .expect("restored presentation must still wait for its frame");
+    assert!(candidate.vm.wait_is_pending(wait));
+}
+
+#[test]
 fn load_returns_a_terminal_error_when_collection_cannot_free_enough_objects() {
     let (mut live_session, mut live) = fresh(&source_code("A"), 1);
     start_root(&mut live, &mut live_session);

@@ -68,6 +68,40 @@ fn prepare(
 }
 
 #[test]
+fn property_validator_reads_recheck_a_peer_before_single_field_publication() {
+    static LIMIT: HostPropertyValidator =
+        HostPropertyValidator::new("test.limit", 1, |view, host, _, value| {
+            let limit = view.read(PropertyId {
+                host: view.host_payload(host, 0)?,
+                field: 0,
+            })?;
+            if value.as_int().unwrap() > limit.as_int().unwrap() {
+                return Err(HeapError::TypeMismatch);
+            }
+            Ok(())
+        });
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let peer = super::tests::host(&mut heap, 10);
+    let fields = heap.alloc_table().unwrap();
+    heap.table_store(fields, 0, Value::int(0), Value::int(1))
+        .unwrap();
+    let host = heap.alloc_host(fields, &[peer.host], Some(&LIMIT)).unwrap();
+    heap.observe_host_properties(host, 0, 1).unwrap();
+    let target = PropertyId { host, field: 0 };
+    let writes = [(target, Value::int(5))];
+    let plan = heap.begin_host_publication().unwrap();
+    let (required, _) = prepare(&mut heap, plan, &writes).unwrap();
+    heap.write_host_property(peer, Value::int(3), false)
+        .unwrap();
+    assert_eq!(
+        heap.commit_property_batch(plan, &writes, required),
+        Err(HeapError::TypeMismatch)
+    );
+    assert!(heap.property_configuration_work() <= required);
+    assert_eq!(heap.host_property(target).unwrap().as_int(), Some(1));
+}
+
+#[test]
 fn numeric_bindings_map_each_edge_before_atomic_publication() {
     for path in 0..3 {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();

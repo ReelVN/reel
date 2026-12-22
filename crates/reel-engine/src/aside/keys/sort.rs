@@ -224,20 +224,16 @@ fn key_step(
     if budget == 0 {
         return Ok(KeyStep::Budget(1));
     }
-    // Keep exactly the shared scalar/type/object identity contract. Only a
-    // distinct pair of immutable strings can require more than constant work.
-    if a.same_bits(b)
-        || a.tag() != ValueTag::Object
-        || b.tag() != ValueTag::Object
-        || heap.info(a)?.kind != ObjectKind::String
-        || heap.info(b)?.kind != ObjectKind::String
-    {
-        return Ok(KeyStep::Ready(compare(heap, a, b, chunk)?, 1));
-    }
-    let (a_len, b_len) = (heap.info(a)?.len, heap.info(b)?.len);
-    let remaining = a_len.min(b_len).saturating_sub(*offset);
+    let (common_len, length_order) = match compare_identity(heap, a, b)? {
+        Comparison::Known(order) => return Ok(KeyStep::Ready(order, 1)),
+        Comparison::Strings {
+            common_len,
+            length_order,
+        } => (common_len, length_order),
+    };
+    let remaining = common_len.saturating_sub(*offset);
     if remaining == 0 {
-        return Ok(KeyStep::Ready(a_len.cmp(&b_len), 1));
+        return Ok(KeyStep::Ready(length_order, 1));
     }
     // One comparison plus each copied byte from both strings is charged.
     if budget < 3 {
@@ -256,8 +252,8 @@ fn key_step(
         return Ok(KeyStep::Ready(order, work));
     }
     *offset += count as u32;
-    if *offset == a_len.min(b_len) {
-        Ok(KeyStep::Ready(a_len.cmp(&b_len), work))
+    if *offset == common_len {
+        Ok(KeyStep::Ready(length_order, work))
     } else {
         Ok(KeyStep::More(work))
     }
@@ -309,68 +305,6 @@ pub(in crate::aside) fn advance(
     let mut source = Source::new(heap, cursor.input);
     let mut output = Output::new();
     loop {
-        if cursor.phase == 0 {
-            // Preserve linear indexing for the common already ordered/reversed
-            // source instead of paying all merge passes for every refresh.
-            if cursor.scan == count {
-                if cursor.direction == 1 {
-                    return Ok(Step::Ready {
-                        result: entries,
-                        work: used.max(1),
-                    });
-                }
-                cursor.phase = 2;
-                cursor.write = 0;
-                cursor.offset = 0;
-                continue;
-            }
-            if used == limit {
-                break;
-            }
-            let left = source.key(cursor.scan - 1, true)?;
-            let right = source.key(cursor.scan, false)?;
-            match key_step(
-                source.heap,
-                left,
-                right,
-                &mut cursor.offset,
-                limit - used,
-                chunk,
-            )? {
-                KeyStep::Budget(required) if used == 0 => {
-                    let next = policy.with_minimum(required).min(MAX_WORK);
-                    if next < required {
-                        return Ok(Step::Budget {
-                            required_work: required,
-                        });
-                    }
-                    limit = next;
-                }
-                KeyStep::Budget(_) => break,
-                KeyStep::More(work) => used += work,
-                KeyStep::Ready(order, work) => {
-                    used += work;
-                    let direction = match order {
-                        Ordering::Less => 1,
-                        Ordering::Greater => 2,
-                        Ordering::Equal => {
-                            return Err(AdapterError::Input("list keys must be unique"));
-                        }
-                    };
-                    if cursor.direction == 0 {
-                        cursor.direction = direction;
-                    }
-                    if cursor.direction != direction {
-                        cursor.phase = 1;
-                    } else {
-                        cursor.scan += 1;
-                        source.next_scan();
-                    }
-                    cursor.offset = 0;
-                }
-            }
-            continue;
-        }
         if cursor.phase == 2 {
             if cursor.write == count {
                 output.flush(heap)?;
@@ -395,84 +329,125 @@ pub(in crate::aside) fn advance(
             }
             continue;
         }
-        let middle = cursor.base.saturating_add(cursor.width).min(count);
-        let end = cursor
-            .base
-            .saturating_add(cursor.width.saturating_mul(2))
-            .min(count);
-        if cursor.write == end {
-            if end == count {
-                output.flush(heap)?;
-                cursor.input = cursor.destination();
-                if cursor.width.saturating_mul(2) >= count {
+        let scanning = cursor.phase == 0;
+        if scanning {
+            // Preserve linear indexing for the common already ordered/reversed
+            // source instead of paying all merge passes for every refresh.
+            if cursor.scan == count {
+                if cursor.direction == 1 {
                     return Ok(Step::Ready {
-                        result: cursor.input,
+                        result: entries,
                         work: used.max(1),
                     });
                 }
-                source = Source::new(heap, cursor.input);
-                cursor.width *= 2;
-                cursor.base = 0;
-            } else {
-                cursor.base = end;
+                cursor.phase = 2;
+                cursor.write = 0;
+                cursor.offset = 0;
+                continue;
             }
-            cursor.left = cursor.base;
-            cursor.right = cursor.base.saturating_add(cursor.width).min(count);
-            cursor.write = cursor.base;
-            cursor.choice = 0;
-            cursor.offset = 0;
-            continue;
+            if used == limit {
+                break;
+            }
+        } else {
+            let middle = cursor.base.saturating_add(cursor.width).min(count);
+            let end = cursor
+                .base
+                .saturating_add(cursor.width.saturating_mul(2))
+                .min(count);
+            if cursor.write == end {
+                if end == count {
+                    output.flush(heap)?;
+                    cursor.input = cursor.destination();
+                    if cursor.width.saturating_mul(2) >= count {
+                        return Ok(Step::Ready {
+                            result: cursor.input,
+                            work: used.max(1),
+                        });
+                    }
+                    source = Source::new(heap, cursor.input);
+                    cursor.width *= 2;
+                    cursor.base = 0;
+                } else {
+                    cursor.base = end;
+                }
+                cursor.left = cursor.base;
+                cursor.right = cursor.base.saturating_add(cursor.width).min(count);
+                cursor.write = cursor.base;
+                cursor.choice = 0;
+                cursor.offset = 0;
+                continue;
+            }
+            if used == limit {
+                break;
+            }
+            if cursor.choice == 0 {
+                if cursor.left == middle {
+                    cursor.choice = 2;
+                } else if cursor.right == end {
+                    cursor.choice = 1;
+                }
+            }
         }
-        if used == limit {
-            break;
-        }
-        if cursor.choice == 0 {
-            if cursor.left == middle {
-                cursor.choice = 2;
-            } else if cursor.right == end {
-                cursor.choice = 1;
+
+        // Scanning and merging share the comparison cursor and budget. A merge
+        // may retain its choice across a yield before paying for the write.
+        if scanning || cursor.choice == 0 {
+            let (left, right) = if scanning {
+                (cursor.scan - 1, cursor.scan)
             } else {
-                let left = source.key(cursor.left, true)?;
-                let right = source.key(cursor.right, false)?;
-                match key_step(
-                    source.heap,
-                    left,
-                    right,
-                    &mut cursor.offset,
-                    limit - used,
-                    chunk,
-                )? {
-                    KeyStep::Budget(required) if used == 0 => {
-                        let next = policy.with_minimum(required).min(MAX_WORK);
-                        if next < required {
-                            return Ok(Step::Budget {
-                                required_work: required,
-                            });
-                        }
-                        limit = next;
-                        continue;
+                (cursor.left, cursor.right)
+            };
+            let left = source.key(left, true)?;
+            let right = source.key(right, false)?;
+            let order = match key_step(
+                source.heap,
+                left,
+                right,
+                &mut cursor.offset,
+                limit - used,
+                chunk,
+            )? {
+                KeyStep::Budget(required) if used == 0 => {
+                    let next = policy.with_minimum(required).min(MAX_WORK);
+                    if next < required {
+                        return Ok(Step::Budget {
+                            required_work: required,
+                        });
                     }
-                    KeyStep::Budget(_) => break,
-                    KeyStep::More(work) => {
-                        used += work;
-                        continue;
-                    }
-                    KeyStep::Ready(order, work) => {
-                        used += work;
-                        // Each completed input run is unique. Equal keys from
-                        // distinct runs meet at their first common merge.
-                        cursor.choice = match order {
-                            Ordering::Less => 1,
-                            Ordering::Greater => 2,
-                            Ordering::Equal => {
-                                return Err(AdapterError::Input("list keys must be unique"));
-                            }
-                        };
-                    }
+                    limit = next;
+                    continue;
                 }
-                if used == limit {
-                    break;
+                KeyStep::Budget(_) => break,
+                KeyStep::More(work) => {
+                    used += work;
+                    continue;
                 }
+                KeyStep::Ready(order, work) => {
+                    used += work;
+                    order
+                }
+            };
+            let choice = match order {
+                Ordering::Less => 1,
+                Ordering::Greater => 2,
+                Ordering::Equal => return Err(AdapterError::Input("list keys must be unique")),
+            };
+            if scanning {
+                if cursor.direction == 0 {
+                    cursor.direction = choice;
+                }
+                if cursor.direction != choice {
+                    cursor.phase = 1;
+                } else {
+                    cursor.scan += 1;
+                    source.next_scan();
+                }
+                cursor.offset = 0;
+                continue;
+            }
+            cursor.choice = choice;
+            if used == limit {
+                break;
             }
         }
         let index = if cursor.choice == 1 {

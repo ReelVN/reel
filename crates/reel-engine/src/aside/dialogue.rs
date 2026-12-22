@@ -3,10 +3,8 @@ use super::{
     AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text,
     set_host_type, text,
 };
-use crate::{DialogueLineInput, HistoryInput, Session};
-use aside_vm::executor::{
-    Completion as VmCompletion, Continuation, FaultRetention, HostResponse, HostTicket, NativeInput,
-};
+use crate::{DialogueInteraction, DialogueLineInput, HistoryInput, Session};
+use aside_vm::executor::{Completion as VmCompletion, HostResponse, HostTicket, NativeInput};
 use aside_vm::{Heap, HeapError, ObjectKind, RootKind, RootOwner, RootToken, Value, ValueTag};
 pub(super) mod history_media;
 mod resources;
@@ -16,6 +14,13 @@ pub(in crate::aside) use resources::{
     finish_character_resource, is_character,
 };
 pub(super) use voice::voice_input;
+
+fn revealed(dialogue: &DialogueInteraction) -> bool {
+    dialogue
+        .lines()
+        .iter()
+        .all(crate::DialogueLine::playback_complete)
+}
 
 pub(super) struct SayOptions {
     pub reveal_skippable: bool,
@@ -289,7 +294,7 @@ impl SessionVm {
                 return Err(AdapterError::Vm(aside_vm::executor::VmError::Effect));
             }
         } else {
-            self.check_story_wait(session, ticket)?;
+            self.check_story_wait_context(ticket)?;
         }
         let identity = if matches!(ticket.input, NativeInput::Entry)
             && matches!(command, SpeechCommand::Append)
@@ -326,7 +331,7 @@ impl SessionVm {
             self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
-        session.open_dialogue(id)?;
+        let dialogue = session.open_dialogue(id)?;
         if matches!(command, SpeechCommand::NoteHistory) {
             if let Some(index) = session.reading_data.history.find_interaction(generation) {
                 let history = &session.reading_data.history;
@@ -359,23 +364,13 @@ impl SessionVm {
             if session.reading_data.completion.is_some() {
                 return Err(crate::SessionError::CompletionPending.into());
             }
-            let wait = ticket.wait_id();
-            self.vm.respond(ticket, HostResponse::Pending(wait))?;
-            session.wait_dialogue(self.owner, id)?;
-            self.pending = Some(super::PendingInteraction {
-                interaction: id,
-                task: ticket.task,
-                wait,
-                keys: None,
-                kind: PendingInteractionKind::Advance,
-                return_value: Some(receiver),
-            });
-            self.feedback_only = false;
-            self.issued = None;
-            return Ok(NativeDispatch::Published {
-                interaction: id,
-                work: 1,
-            });
+            return self.publish_speech_wait(
+                session,
+                ticket,
+                id,
+                PendingInteractionKind::Advance,
+                Some(receiver),
+            );
         }
         if matches!(ticket.input, NativeInput::Entry) {
             let wait = !matches!(command, SpeechCommand::Append)
@@ -430,19 +425,13 @@ impl SessionVm {
                     self.sync_narrative(session)?;
                 }
             }
-            let response = if wait {
+            if wait {
                 // Continue once before waiting so the same frame can return its
                 // receiver after completion, including across cancellation/save.
-                HostResponse::Continue(Continuation {
-                    version: 1,
-                    stage: 0,
-                    values: &[],
-                    faults: FaultRetention::Preserve,
-                })
+                self.continue_at(ticket, 0, &[])?;
             } else {
-                HostResponse::Ready(receiver)
-            };
-            self.respond(ticket, response)?;
+                self.respond_ready(ticket, receiver)?;
+            }
             return Ok(NativeDispatch::Ready {
                 work: identity.map_or(1, |(_, work)| work),
             });
@@ -451,12 +440,7 @@ impl SessionVm {
             return Err(AdapterError::Input("invalid speech continuation"));
         }
         let kind = if matches!(command, SpeechCommand::Revealed) {
-            if session
-                .open_dialogue(id)?
-                .lines()
-                .iter()
-                .all(crate::DialogueLine::playback_complete)
-            {
+            if revealed(dialogue) {
                 self.respond_ready(ticket, receiver)?;
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
@@ -464,23 +448,24 @@ impl SessionVm {
         } else {
             PendingInteractionKind::Advance
         };
-        let wait = ticket.wait_id();
-        self.vm.respond(ticket, HostResponse::Pending(wait))?;
+        self.publish_speech_wait(session, ticket, id, kind, None)
+    }
+
+    fn publish_speech_wait(
+        &mut self,
+        session: &mut Session,
+        ticket: HostTicket,
+        id: crate::InteractionId,
+        kind: PendingInteractionKind,
+        return_value: Option<Value>,
+    ) -> Result<NativeDispatch, AdapterError> {
+        self.respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
         if matches!(kind, PendingInteractionKind::Advance) {
             // The admission checks precede the VM wait. No scripts run between
             // publishing it and arming the already validated interaction.
             session.wait_dialogue(self.owner, id)?;
         }
-        self.pending = Some(super::PendingInteraction {
-            interaction: id,
-            task: ticket.task,
-            wait,
-            keys: None,
-            kind,
-            return_value: None,
-        });
-        self.feedback_only = false;
-        self.issued = None;
+        self.install_wait(ticket, id, kind, None, return_value);
         Ok(NativeDispatch::Published {
             interaction: id,
             work: 1,
@@ -490,21 +475,13 @@ impl SessionVm {
     /// Whether story interaction playback or input has a result for the next VM slice.
     /// A completed reveal observation is ready before its VM wait is settled.
     pub fn completion_pending(&self, session: &Session) -> bool {
-        session.completion_pending() || self.speech_reveal_ready(session)
-    }
-
-    fn speech_reveal_ready(&self, session: &Session) -> bool {
-        self.pending.as_ref().is_some_and(|pending| {
-            matches!(pending.kind, PendingInteractionKind::Reveal)
-                && session
-                    .open_dialogue(pending.interaction)
-                    .is_ok_and(|dialogue| {
-                        dialogue
-                            .lines()
-                            .iter()
-                            .all(crate::DialogueLine::playback_complete)
-                    })
-        })
+        session.completion_pending()
+            || self.pending.as_ref().is_some_and(|pending| {
+                matches!(pending.kind, PendingInteractionKind::Reveal)
+                    && session
+                        .open_dialogue(pending.interaction)
+                        .is_ok_and(revealed)
+            })
     }
 
     pub(super) fn deliver_speech_reveal(&mut self, session: &Session) -> Result<(), AdapterError> {
@@ -513,8 +490,7 @@ impl SessionVm {
         if self.task != Some(pending.task) {
             return Err(AdapterError::Input("speech reveal task mismatch"));
         }
-        session.open_dialogue(pending.interaction)?;
-        if self.speech_reveal_ready(session) {
+        if revealed(session.open_dialogue(pending.interaction)?) {
             // Reveal is a playback observation. It does not arm advancement,
             // consume the session completion or record a read checkpoint.
             self.vm
@@ -621,7 +597,7 @@ impl SessionVm {
         locale: &str,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
-        self.check_story_wait(session, ticket)?;
+        self.check_story_wait_context(ticket)?;
         let (content_id, work) = match self.prepare_content_id(ticket, budget)? {
             super::content_identity::Preparation::Ready { id, work } => (id, work),
             super::content_identity::Preparation::BudgetYield { required_work } => {
@@ -672,7 +648,7 @@ impl SessionVm {
         locale: &str,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
-        self.check_story_wait(session, ticket)?;
+        self.check_story_wait_context(ticket)?;
         // Reserve the path hash before decoding. Even an already complete
         // reader is retained unchanged when the caller supplies too little work.
         let identity_work = self.content_id_required_work(ticket)?;
@@ -684,16 +660,17 @@ impl SessionVm {
                 required_work,
             });
         }
-        let reveal_skippable = self.vm.host_arguments(ticket)?[1]
+        let args = self.vm.host_arguments(ticket)?;
+        let reveal_skippable = args[1]
             .as_bool()
             .ok_or(AdapterError::Input("reveal_skippable must be bool"))?;
-        let wait = self.vm.host_arguments(ticket)?[2]
+        let wait = args[2]
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
         let mut reader = if let Some(reader) = self.dialogue_reader.take() {
             reader
         } else {
-            let lines = self.vm.host_arguments(ticket)?[0];
+            let lines = args[0];
             DialogueReader::new(self.vm.heap_mut(), lines, self.root_owner)?
         };
         match reader.step(self.vm.heap_mut(), budget - identity_work, self.read_limit) {
@@ -767,18 +744,17 @@ pub(super) struct DialogueReader {
 impl DialogueReader {
     fn new(heap: &mut Heap, array: Value, owner: RootOwner) -> Result<Self, AdapterError> {
         let info = heap.info(array)?;
-        if info.kind != ObjectKind::Array || heap.sequence_len(array)? == 0 {
+        if info.kind != ObjectKind::Array || info.len == 0 {
             return Err(AdapterError::Input(
                 "say requires a nonempty array of character lines",
             ));
         }
-        let count = heap.sequence_len(array)?;
         let roots = heap.alloc_array(&[array, Value::NULL])?;
         let root = heap.add_root(owner, RootKind::Host, roots)?;
         Ok(Self {
             array,
             version: info.content_version,
-            count,
+            count: info.len,
             root,
             roots,
             current: None,

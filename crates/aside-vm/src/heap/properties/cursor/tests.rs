@@ -172,6 +172,49 @@ fn per_call_plans_interleave_with_unrelated_writes_and_survive_incremental_gc() 
     heap.release_root(root).unwrap();
 }
 #[test]
+fn writeback_required_after_preparation_blocks_a_readonly_rebind() {
+    let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
+    let source = host(&mut heap, 7);
+    let target = host(&mut heap, 1);
+    let writes = [(target, heap.alloc_property_ref(source, false).unwrap())];
+    let plan = heap.begin_property_batch(true).unwrap();
+    let required = loop {
+        if let PropertyBatchProgress::Prepared {
+            required_commit_work,
+            ..
+        } = heap.step_property_batch(plan, &writes, u64::MAX).unwrap()
+        {
+            break required_commit_work;
+        }
+    };
+
+    heap.require_writable_property(target).unwrap();
+    assert_eq!(
+        heap.commit_property_batch(plan, &writes, required - 1)
+            .unwrap(),
+        PropertyBatchProgress::Prepared {
+            work: 0,
+            required_commit_work: required
+        }
+    );
+    let progress = heap.commit_property_batch(plan, &writes, required).unwrap();
+    assert!(
+        matches!(progress, PropertyBatchProgress::Preparing { work, .. } if work <= required),
+        "expected a restart under the new writeback constraint, got {progress:?}"
+    );
+    assert_eq!(
+        heap.step_property_batch(plan, &writes, u64::MAX),
+        Err(HeapError::ReadOnly)
+    );
+    assert!(
+        heap.property_binding(target)
+            .unwrap()
+            .same_bits(Value::NULL)
+    );
+    assert_eq!(heap.host_property(target).unwrap().as_int(), Some(1));
+}
+
+#[test]
 fn changed_read_host_restarts_before_publication_and_cancellation_leaves_bindings_alone() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let property = host(&mut heap, 1);

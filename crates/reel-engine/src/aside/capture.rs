@@ -52,6 +52,13 @@ impl Captures {
     pub fn active(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    fn release_empty_queue(&mut self) {
+        if self.pending.is_empty() {
+            self.pending.shrink_to_fit();
+            self.charge = None;
+        }
+    }
 }
 
 impl SessionVm {
@@ -109,6 +116,28 @@ impl SessionVm {
             state: RequestState::Queued,
         });
         self.respond_ready(ticket, value)
+    }
+
+    pub(super) fn reject_bootstrap_capture(
+        &mut self,
+        object: Value,
+    ) -> Result<Option<Value>, AdapterError> {
+        // A claimed capture or a reply already being decoded has a producer.
+        for (index, pending) in self.captures.pending.iter().enumerate().rev() {
+            if matches!(pending.state, RequestState::Queued)
+                && self.vm.heap().root_value(pending.root)?.same_bits(object)
+            {
+                let error = self.reject_result(
+                    object,
+                    "cannot await a capture before run_flow during restore",
+                )?;
+                let pending = self.captures.pending.remove(index).unwrap();
+                self.vm.heap_mut().release_root(pending.root)?;
+                self.captures.release_empty_queue();
+                return Ok(Some(error));
+            }
+        }
+        Ok(None)
     }
 
     /// Claim the oldest queued capture that still has a live owner.
@@ -170,13 +199,7 @@ impl SessionVm {
         match result {
             Ok(restore) => self.captures.pending[index].state = RequestState::Restoring(restore),
             Err(message) => {
-                let message = text::alloc_string(self.vm.heap_mut(), &message, self.read_limit)?;
-                results::finish_task(
-                    self.vm.heap_mut(),
-                    object,
-                    results::TaskResult::Rejected(message),
-                )?;
-                self.results.changed();
+                self.reject_result(object, &message)?;
             }
         }
         Ok(true)
@@ -247,10 +270,7 @@ impl SessionVm {
                 self.results.changed();
             }
         }
-        if self.captures.pending.is_empty() {
-            self.captures.pending.shrink_to_fit();
-            self.captures.charge = None;
-        }
+        self.captures.release_empty_queue();
         Ok(())
     }
 }

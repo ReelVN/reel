@@ -1,22 +1,19 @@
 //! Native configuration retains original arguments and roots only its proposal.
 use super::{FieldIndex, Schema};
 use crate::aside::{
-    AdapterError, NativeBudget,
+    AdapterError, NativeBudget, NativeDispatch, native_continuation,
     stage::{NodeProperty, StageBinding},
 };
 use aside_host::PropertySchema;
 use aside_vm::executor::FaultKind;
 use aside_vm::{
     HeapError, PropertyBatch, PropertyBatchProgress, PropertyId, PropertyWrites, Value,
-    executor::{
-        Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, ProvidedArguments, Vm,
-    },
+    executor::{HostResponse, HostTicket, NativeInput, ProvidedArguments, Vm},
 };
-use std::cell::Cell;
 
-pub(in crate::aside) enum Progress {
-    Complete { work: u32 },
-    Continue { work: u32, required_work: u32 },
+fn native_work(work: u64) -> Result<u32, AdapterError> {
+    u32::try_from(work)
+        .map_err(|_| AdapterError::Input("configuration work exceeds the native budget range"))
 }
 
 struct Writes<'a> {
@@ -58,7 +55,7 @@ fn reject(
     ticket: HostTicket,
     error: HeapError,
     work: u64,
-) -> Result<Progress, AdapterError> {
+) -> Result<NativeDispatch, AdapterError> {
     let kind = match error {
         HeapError::ReadOnly => FaultKind::ReadOnly,
         HeapError::TypeMismatch
@@ -71,10 +68,8 @@ fn reject(
         _ => FaultKind::Resource,
     };
     vm.respond_language_error(ticket, kind, Value::NULL)?;
-    Ok(Progress::Complete {
-        work: u32::try_from(work).map_err(|_| {
-            AdapterError::Input("configuration work exceeds the native budget range")
-        })?,
+    Ok(NativeDispatch::Ready {
+        work: native_work(work)?,
     })
 }
 
@@ -86,7 +81,7 @@ pub(in crate::aside) fn dispatch(
     ticket: HostTicket,
     schema: &Schema,
     budget: NativeBudget,
-) -> Result<Progress, AdapterError> {
+) -> Result<NativeDispatch, AdapterError> {
     vm.heap().begin_property_configuration_work();
     let receiver = vm.host_arguments(ticket)?[0];
     let id = match stage.id(vm.heap(), receiver) {
@@ -111,7 +106,9 @@ pub(in crate::aside) fn dispatch(
             .map(PropertyBatch::from_value),
         _ => return Err(AdapterError::Input("invalid configuration continuation")),
     };
-    let prefix_work = Cell::new(0u64);
+    // The current heap step reports only its own work on success or failure.
+    // Retain the cost of earlier steps independently of the final outcome.
+    let mut prefix_work = 0;
     let admission =
         vm.with_host_provided_arguments(ticket, |heap, provided| -> Result<_, HeapError> {
             let receiver_argument = provided.iter().position(|(index, _)| index == 0);
@@ -161,72 +158,28 @@ pub(in crate::aside) fn dispatch(
                     },
                 ));
             }
-            let initial_work = fast_work
+            prefix_work = fast_work
                 + if plan.is_none() {
                     PropertyBatch::INITIAL_WORK
                 } else {
                     0
                 };
-            prefix_work.set(initial_work);
             heap.begin_property_configuration_work();
             let plan = match plan {
                 Some(plan) => plan,
                 None => heap.begin_property_batch(true)?,
             };
-            let progress = heap.step_property_batch(plan, &writes, work_budget - initial_work)?;
-            let progress = match progress {
-                PropertyBatchProgress::Prepared {
-                    work,
-                    required_commit_work,
-                } if work_budget.saturating_sub(work + initial_work) >= required_commit_work => {
-                    prefix_work.set(initial_work + work);
-                    match heap.commit_property_batch(
-                        plan,
-                        &writes,
-                        work_budget - work - initial_work,
-                    )? {
-                        PropertyBatchProgress::Committed { work: commit } => {
-                            PropertyBatchProgress::Committed {
-                                work: work + commit,
-                            }
-                        }
-                        PropertyBatchProgress::Preparing {
-                            work: commit,
-                            required_work,
-                        } => PropertyBatchProgress::Preparing {
-                            work: work + commit,
-                            required_work,
-                        },
-                        PropertyBatchProgress::Prepared {
-                            work: commit,
-                            required_commit_work,
-                        } => PropertyBatchProgress::Prepared {
-                            work: work + commit,
-                            required_commit_work,
-                        },
-                    }
-                }
-                other => other,
-            };
-            let progress = match progress {
-                PropertyBatchProgress::Preparing {
-                    work,
-                    required_work,
-                } => PropertyBatchProgress::Preparing {
-                    work: work + initial_work,
-                    required_work,
-                },
-                PropertyBatchProgress::Prepared {
-                    work,
-                    required_commit_work,
-                } => PropertyBatchProgress::Prepared {
-                    work: work + initial_work,
-                    required_commit_work,
-                },
-                PropertyBatchProgress::Committed { work } => PropertyBatchProgress::Committed {
-                    work: work + initial_work,
-                },
-            };
+            let mut progress =
+                heap.step_property_batch(plan, &writes, work_budget - prefix_work)?;
+            if let PropertyBatchProgress::Prepared {
+                work,
+                required_commit_work,
+            } = progress
+                && work_budget.saturating_sub(prefix_work + work) >= required_commit_work
+            {
+                prefix_work += work;
+                progress = heap.commit_property_batch(plan, &writes, work_budget - prefix_work)?;
+            }
             Ok((Some(plan), progress))
         })?;
     let (plan, progress) = match admission {
@@ -236,19 +189,15 @@ pub(in crate::aside) fn dispatch(
                 vm,
                 ticket,
                 error,
-                prefix_work.get() + vm.heap().property_configuration_work(),
+                prefix_work + vm.heap().property_configuration_work(),
             );
         }
-    };
-    let narrow = |work: u64| {
-        u32::try_from(work)
-            .map_err(|_| AdapterError::Input("configuration work exceeds the native budget range"))
     };
     match progress {
         PropertyBatchProgress::Committed { work } => {
             vm.respond(ticket, HostResponse::Ready(receiver))?;
-            Ok(Progress::Complete {
-                work: narrow(work)?,
+            Ok(NativeDispatch::Ready {
+                work: native_work(prefix_work + work)?,
             })
         }
         PropertyBatchProgress::Preparing {
@@ -260,18 +209,14 @@ pub(in crate::aside) fn dispatch(
             required_commit_work: required_work,
         } => {
             let values = [plan.map_or(Value::NULL, PropertyBatch::value)];
+            let retained = &values[..usize::from(plan.is_some())];
             vm.respond(
                 ticket,
-                HostResponse::Continue(Continuation {
-                    version: 1,
-                    stage: 0,
-                    values: &values[..usize::from(plan.is_some())],
-                    faults: FaultRetention::Preserve,
-                }),
+                HostResponse::Continue(native_continuation(0, retained)),
             )?;
-            Ok(Progress::Continue {
-                work: narrow(work)?,
-                required_work: narrow(required_work)?,
+            Ok(NativeDispatch::BudgetYield {
+                work: native_work(prefix_work + work)?,
+                required_work: native_work(required_work)?,
             })
         }
     }

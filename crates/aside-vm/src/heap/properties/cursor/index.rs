@@ -4,8 +4,9 @@
 use super::*;
 
 const KEY_BITS: u32 = u64::BITS + u32::BITS;
+const WORD_BYTES: u32 = size_of::<u32>() as u32;
 const BRANCH_WORDS: u32 = 3;
-const BRANCH_BYTES: usize = BRANCH_WORDS as usize * size_of::<u32>();
+const BRANCH_BYTES: u32 = BRANCH_WORDS * WORD_BYTES;
 // Critical bits strictly increase. Charge one bit and one child per branch.
 pub(super) const PATH_WORK: u64 = KEY_BITS as u64 * 2;
 
@@ -30,8 +31,8 @@ impl PropertyId {
 }
 
 fn read_word(storage: &Bytes, slot: u32) -> Result<u32, HeapError> {
-    let mut bytes = [0; 4];
-    let offset = slot.checked_mul(4).ok_or(HeapError::OutOfBounds)?;
+    let mut bytes = [0; WORD_BYTES as usize];
+    let offset = slot.checked_mul(WORD_BYTES).ok_or(HeapError::OutOfBounds)?;
     if storage.read(offset, &mut bytes) != bytes.len() {
         return Err(HeapError::OutOfBounds);
     }
@@ -45,8 +46,11 @@ impl Heap {
         let Payload::Bytes(bytes) = &mut self.objects.get_mut(key).unwrap().payload else {
             return Err(HeapError::WrongKind);
         };
-        let offset = slot.checked_mul(4).ok_or(HeapError::OutOfBounds)?;
-        if offset.checked_add(4).is_none_or(|end| end > bytes.len) {
+        let offset = slot.checked_mul(WORD_BYTES).ok_or(HeapError::OutOfBounds)?;
+        if offset
+            .checked_add(WORD_BYTES)
+            .is_none_or(|end| end > bytes.len)
+        {
             return Err(HeapError::OutOfBounds);
         }
         bytes.overwrite(offset, &value.to_le_bytes());
@@ -108,7 +112,7 @@ impl Heap {
         plan: Value,
     ) -> Result<u64, HeapError> {
         let index = self.cursor_state(plan, State::Index)?;
-        let branches = self.info(index)?.len / BRANCH_BYTES as u32;
+        let branches = self.info(index)?.len / BRANCH_BYTES;
         Ok(u64::from(branches.min(KEY_BITS)) * 2)
     }
 
@@ -128,23 +132,23 @@ impl Heap {
             return self.cursor_set(plan, State::Root, u64::from(leaf));
         };
 
-        let entries = self.read_object(self.cursor_entries(plan)?)?;
+        let entries = self.cursor_records(plan)?;
         let bit = property.first_different_bit(entries.cursor_key(previous * FIELDS)?.0);
         let index = self.cursor_state(plan, State::Index)?;
         let root = self.cursor_number(plan, State::Root)? as u32;
         let (next, parent) = self.cursor_path(index, root, property, Some(bit))?;
-        let reference = self.info(index)?.len / BRANCH_BYTES as u32 * 2;
-        let words = if property.index_bit(bit) {
+        let reference = self.info(index)?.len / BRANCH_BYTES * 2;
+        let words: [u32; BRANCH_WORDS as usize] = if property.index_bit(bit) {
             [bit, next, leaf]
         } else {
             [bit, leaf, next]
         };
         self.charge_property_index(u64::from(BRANCH_WORDS));
-        let mut branch = [0; BRANCH_BYTES];
-        for (bytes, word) in branch.chunks_exact_mut(4).zip(words) {
-            bytes.copy_from_slice(&word.to_le_bytes());
-        }
-        for chunk in branch.chunks(self.limits.max_mutation_bytes as usize) {
+        let branch = words.map(u32::to_le_bytes);
+        for chunk in branch
+            .as_flattened()
+            .chunks(self.limits.max_mutation_bytes as usize)
+        {
             self.bytes_append(index, chunk)?;
         }
         if let Some(parent) = parent {

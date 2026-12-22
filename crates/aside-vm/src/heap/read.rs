@@ -110,6 +110,14 @@ impl ObjectRead<'_> {
         self.len().checked_sub(4).ok_or(HeapError::WrongKind)
     }
 
+    #[inline]
+    pub(crate) fn host_payload(self, index: u32) -> Result<Value, HeapError> {
+        if index >= self.host_payload_len()? {
+            return Err(HeapError::OutOfBounds);
+        }
+        self.field(index + 4)
+    }
+
     /// Callable hosts retain their ordinary fields/retirement check.
     #[inline]
     pub(crate) fn host_call(self) -> Result<crate::bytecode::FunctionId, HeapError> {

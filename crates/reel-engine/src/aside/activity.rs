@@ -319,7 +319,7 @@ pub(in crate::aside) mod resources;
 mod runner;
 mod service;
 use super::{
-    AdapterError, FaultKind, HostTicket, observable, set_host_type,
+    AdapterError, FaultKind, HostTicket, NativeCall, NativeDispatch, observable, set_host_type,
     stage::{self, NodeProperty, StageBinding},
 };
 use crate::reading::ReadingId;
@@ -535,18 +535,37 @@ struct Control {
     index: u32,
     shift: f64,
 }
+#[derive(Clone, Copy)]
+pub(super) enum Start {
+    Run,
+    Wait,
+    Clock,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Request {
+    Start(Start),
+    Control(Command),
+}
+
 struct NativeWork {
     task: TaskId,
     root: RootToken,
-    build: Option<graph::Build>,
-    command: Option<Command>,
+    phase: NativePhase,
+}
+
+enum NativePhase {
+    Building(graph::Build),
+    Started,
+    Control(Command),
 }
 
 const MISSING_AWAIT: AdapterError = AdapterError::Input("activity await adapter missing");
 
-pub(super) struct Launch<Describe> {
+pub(super) struct Launch {
     pub await_native: Option<NativeId>,
-    pub describe: Describe,
+    pub start: Start,
+    pub source: Value,
     pub owner: Value,
     pub paused: Value,
     pub skip: Option<(Value, ReadingId)>,

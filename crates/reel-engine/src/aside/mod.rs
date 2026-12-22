@@ -77,6 +77,32 @@ use aside_vm::{
 mod error;
 pub use error::AdapterError;
 
+// A domain can advance a call without answering it. Only a successful VM
+// response retires the scheduler's ticket, including for delegated handlers.
+struct NativeCall<'a> {
+    vm: &'a mut Vm,
+    ticket: HostTicket,
+    issued: &'a mut Option<HostTicket>,
+}
+
+impl<'a> NativeCall<'a> {
+    fn deliver<T, E>(
+        self,
+        send: impl FnOnce(&'a mut Vm, HostTicket) -> Result<T, E>,
+    ) -> Result<T, AdapterError>
+    where
+        AdapterError: From<E>,
+    {
+        let result = send(self.vm, self.ticket)?;
+        *self.issued = None;
+        Ok(result)
+    }
+
+    fn respond(self, response: HostResponse<'_>) -> Result<(), AdapterError> {
+        self.deliver(|vm, ticket| vm.respond(ticket, response))
+    }
+}
+
 // Reel continuations keep the active fault chain across script calls and work slices.
 fn native_continuation(stage: u64, values: &[Value]) -> Continuation<'_> {
     Continuation {
@@ -118,6 +144,9 @@ struct PendingInteraction {
     return_value: Option<Value>,
 }
 
+/// Outcome of one native slice. After `Decoding` or `BudgetYield`, resume
+/// through [`SessionVm::step`] and dispatch the ticket it returns. The native
+/// may keep the current ticket or install a VM continuation with a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeDispatch {
     Ready {
@@ -126,8 +155,7 @@ pub enum NativeDispatch {
     Decoding {
         work: u32,
     },
-    /// The native retained its preparation in a VM continuation. A later slice
-    /// needs at least `required_work` to perform its next indivisible step.
+    /// The next indivisible step needs at least `required_work` units.
     BudgetYield {
         work: u32,
         required_work: u32,
@@ -189,7 +217,6 @@ pub struct SessionVm {
     speech_costs: [usize; 2],
     claimed: Option<Completion>,
     delivery: Option<DeliveryId>,
-    delivery_task: Option<TaskId>,
     result_root: Option<RootToken>,
     read_limit: usize,
     revoked: bool,
@@ -327,7 +354,6 @@ impl SessionVm {
             speech_costs: [0; 2],
             claimed: None,
             delivery: None,
-            delivery_task: None,
             result_root: None,
             read_limit: limits.heap.max_mutation_bytes.min(4096) as usize,
             revoked: false,
@@ -663,16 +689,20 @@ impl SessionVm {
         Ok(())
     }
 
-    // Use this when VM acceptance completes the handoff. Operations that still
-    // need to publish a wait or roll back ownership finish their own handoff.
+    fn native_call(&mut self, ticket: HostTicket) -> NativeCall<'_> {
+        NativeCall {
+            vm: &mut self.vm,
+            ticket,
+            issued: &mut self.issued,
+        }
+    }
+
     fn respond(
         &mut self,
         ticket: HostTicket,
         response: HostResponse<'_>,
     ) -> Result<(), AdapterError> {
-        self.vm.respond(ticket, response)?;
-        self.issued = None;
-        Ok(())
+        self.native_call(ticket).respond(response)
     }
 
     fn respond_ready(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
@@ -685,9 +715,8 @@ impl SessionVm {
         kind: FaultKind,
         details: Value,
     ) -> Result<(), AdapterError> {
-        self.vm.respond_language_error(ticket, kind, details)?;
-        self.issued = None;
-        Ok(())
+        self.native_call(ticket)
+            .deliver(|vm, ticket| vm.respond_language_error(ticket, kind, details))
     }
 
     fn call_script(
@@ -716,10 +745,8 @@ impl SessionVm {
         pure: bool,
         values: &[Value],
     ) -> Result<(), AdapterError> {
-        self.vm
-            .call_reactive(ticket, output, closure, pure, values)?;
-        self.issued = None;
-        Ok(())
+        self.native_call(ticket)
+            .deliver(|vm, ticket| vm.call_reactive(ticket, output, closure, pure, values))
     }
 
     fn begin_reactive(
@@ -730,10 +757,9 @@ impl SessionVm {
         stage: u64,
         values: &[Value],
     ) -> Result<(), AdapterError> {
-        self.vm
-            .begin_reactive(ticket, output, pure, native_continuation(stage, values))?;
-        self.issued = None;
-        Ok(())
+        self.native_call(ticket).deliver(|vm, ticket| {
+            vm.begin_reactive(ticket, output, pure, native_continuation(stage, values))
+        })
     }
 
     fn continue_at(
@@ -800,18 +826,33 @@ impl SessionVm {
         } else {
             text::alloc_string(self.vm.heap_mut(), &error.to_string(), self.read_limit)?
         };
-        self.vm.respond_language_error(ticket, kind, details)?;
+        self.respond_language_error(ticket, kind, details)?;
         self.reject_transition(ticket)?;
         self.activities
             .cancel_native(self.vm.heap_mut(), ticket.task)?;
+        self.release_story_readers()?;
+        self.saves.capture = None;
+        Ok(())
+    }
+
+    fn cancel_issued(&mut self, task: TaskId) -> Result<(), AdapterError> {
+        if self.issued.is_some_and(|ticket| ticket.task == task) {
+            self.issued = None;
+            self.saves.capture = None;
+            if self.task == Some(task) {
+                self.release_story_readers()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn release_story_readers(&mut self) -> Result<(), AdapterError> {
         if let Some(reader) = self.choice_reader.take() {
             reader.release(self.vm.heap_mut())?;
         }
         if let Some(reader) = self.dialogue_reader.take() {
             reader.release(self.vm.heap_mut())?;
         }
-        self.saves.capture = None;
-        self.issued = None;
         Ok(())
     }
 
@@ -929,7 +970,8 @@ impl SessionVm {
         }
         let interaction = publication.id();
         if wait {
-            self.accept_wait(session, ticket, publication, None)?;
+            self.accept_advance(ticket, interaction, None, None)?;
+            publication.commit(session);
         } else {
             let handle = self.speech_handle(interaction)?;
             publication.commit(session);
@@ -951,7 +993,6 @@ impl SessionVm {
         ticket: HostTicket,
         rows: &[(Value, Value)],
     ) -> Result<InteractionId, AdapterError> {
-        self.check_story_wait(session, ticket)?;
         let mut decoded = Vec::new();
         decoded
             .try_reserve_exact(rows.len())
@@ -986,46 +1027,56 @@ impl SessionVm {
             keys.push(RetainedKey { key, value });
         }
         let interaction = publication.id();
-        self.accept_wait(
-            session,
-            ticket,
-            publication,
-            Some(RetainedKeys {
-                root,
-                entries: keys,
-            }),
-        )?;
+        let keys = RetainedKeys {
+            root,
+            entries: keys,
+        };
+        self.accept_advance(ticket, interaction, Some(keys), None)?;
+        publication.commit(session);
         self.set_dialogue_voices(ticket.task, Value::NULL, Default::default())?;
         Ok(interaction)
     }
 
-    fn accept_wait(
+    // Newly prepared and restored interactions both transfer their key roots
+    // here. A failed response leaves the session's existing interaction intact.
+    fn accept_advance(
         &mut self,
-        session: &mut Session,
         ticket: HostTicket,
-        publication: crate::PreparedInteraction,
+        interaction: InteractionId,
         keys: Option<RetainedKeys>,
+        return_value: Option<Value>,
     ) -> Result<(), AdapterError> {
-        let wait = ticket.wait_id();
-        // The prepared interaction/history is not visible during VM response.
-        // Respond validates before mutation and cannot run scripts/callbacks.
-        // If it fails, Session counters/history remain exactly unchanged.
-        if let Err(error) = self.vm.respond(ticket, HostResponse::Pending(wait)) {
+        if let Err(error) = self.respond(ticket, HostResponse::Pending(ticket.wait_id())) {
             self.release_keys(keys)?;
-            return Err(error.into());
+            return Err(error);
         }
-        self.pending = Some(PendingInteraction {
-            kind: PendingInteractionKind::Advance,
-            interaction: publication.id(),
-            task: ticket.task,
-            wait,
+        self.install_wait(
+            ticket,
+            interaction,
+            PendingInteractionKind::Advance,
             keys,
-            return_value: None,
+            return_value,
+        );
+        Ok(())
+    }
+
+    fn install_wait(
+        &mut self,
+        ticket: HostTicket,
+        interaction: InteractionId,
+        kind: PendingInteractionKind,
+        keys: Option<RetainedKeys>,
+        return_value: Option<Value>,
+    ) {
+        self.pending = Some(PendingInteraction {
+            kind,
+            interaction,
+            task: ticket.task,
+            wait: ticket.wait_id(),
+            keys,
+            return_value,
         });
         self.feedback_only = false;
-        publication.commit(session);
-        self.issued = None;
-        Ok(())
     }
 
     fn release_keys(&mut self, keys: Option<RetainedKeys>) -> Result<(), AdapterError> {
@@ -1107,7 +1158,6 @@ impl SessionVm {
         };
         self.vm.take_delivery_root(delivery, root)?;
         self.delivery = None;
-        self.delivery_task = None;
         self.task = None;
         self.main_wait = None;
         Ok(self.vm.heap().root_value(root)?)
@@ -1118,17 +1168,13 @@ impl SessionVm {
         let delivery = self.delivery.ok_or(AdapterError::Input("no delivery"))?;
         self.vm.discard_delivery(delivery)?;
         self.delivery = None;
-        let task = self.delivery_task.take();
-        if task == self.task {
+        let task = delivery.task();
+        if self.task == Some(task) {
             self.task = None;
             self.main_wait = None;
-        } else if task == self.derived_task {
+        } else if self.derived_task == Some(task) {
             self.derived_task = None;
-        } else if let Some(index) = self
-            .tasks
-            .iter()
-            .position(|callback| Some(callback.task) == task)
-        {
+        } else if let Some(index) = self.tasks.iter().position(|callback| callback.task == task) {
             self.retire_callback(session, index)?;
         }
         Ok(())
@@ -1213,7 +1259,6 @@ impl SessionVm {
         self.claimed = None;
         self.result_root = None;
         self.delivery = None;
-        self.delivery_task = None;
         match self.vm.cancel(self.root_owner) {
             Ok(()) | Err(VmError::Idle) => Ok(()),
             Err(error) => Err(error.into()),

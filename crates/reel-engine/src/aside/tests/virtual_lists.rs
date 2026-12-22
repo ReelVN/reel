@@ -622,7 +622,7 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
             .source
             .is_some()
     );
-    assert_eq!(vm.delivery_task, vm.derived_task);
+    assert_eq!(Some(delivery.task()), vm.derived_task);
     vm.discard_delivery(&mut session).unwrap();
     assert!(vm.derived_task.is_none());
 }

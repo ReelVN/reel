@@ -3,9 +3,8 @@
 mod tests;
 use super::CheckpointError;
 use crate::aside::{
-    AdapterError, NativeBudget, NativeDispatch, PendingInteraction, PendingInteractionKind,
-    RetainedKey, RetainedKeys, SessionVm, choice::ChoiceReader, dispatch::ReadingWait,
-    narrative::ReadingProjection,
+    AdapterError, NativeBudget, NativeDispatch, RetainedKey, RetainedKeys, SessionVm,
+    choice::ChoiceReader, dispatch::ReadingWait, narrative::ReadingProjection,
 };
 use crate::{
     CompletionOutcome, Interaction, InteractionId, Session,
@@ -13,7 +12,7 @@ use crate::{
 };
 use aside_vm::{
     RootKind, RootToken, Value,
-    executor::{HostResponse, HostTicket},
+    executor::HostTicket,
     resume::{ContinuationDescriptor, ResumeLimits},
 };
 
@@ -265,21 +264,7 @@ impl SessionVm {
         } else {
             None
         };
-        let wait = ticket.wait_id();
-        if let Err(error) = self.vm.respond(ticket, HostResponse::Pending(wait)) {
-            self.release_keys(keys)?;
-            return Err(error.into());
-        }
-        self.pending = Some(PendingInteraction {
-            kind: PendingInteractionKind::Advance,
-            interaction,
-            task: ticket.task,
-            wait,
-            keys,
-            return_value,
-        });
-        self.feedback_only = false;
-        self.issued = None;
+        self.accept_advance(ticket, interaction, keys, return_value)?;
         Ok(Some(interaction))
     }
 }

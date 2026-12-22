@@ -8,12 +8,25 @@ pub(super) struct CalleeRead<'a> {
 }
 
 impl NativeFrame {
-    fn bound_arguments<'a>(&self, slots: &'a FrameSlots) -> Result<&'a [Value], HeapError> {
+    pub(super) fn bound_arguments<'a>(
+        &self,
+        slots: &'a FrameSlots,
+    ) -> Result<&'a [Value], HeapError> {
         if self.inline_argument {
             slots.borrow_initialized_window(self.roots, 1, 1)
         } else {
             slots.borrow_initialized(self.bound)
         }
+    }
+
+    // Spare roots are physical NULLs with clear initialization bits. Only
+    // the logical continuation belongs to the adapter.
+    pub(super) fn continuation_values<'a>(
+        &self,
+        slots: &'a FrameSlots,
+    ) -> Result<&'a [Value], HeapError> {
+        let start = if self.continuation_len == 0 { 0 } else { 2 };
+        slots.borrow_initialized_window(self.roots, start, self.continuation_len)
     }
 
     fn provided_arguments<'a>(
@@ -240,10 +253,11 @@ impl Vm {
     /// Read the verified function identity of a script closure. Its captures
     /// still belong to the current VM and are not inspected by this query.
     pub fn plain_closure_function(&self, value: Value) -> Result<FunctionId, VmError> {
-        if self.heap.read_object(value)?.kind() != ObjectKind::Closure {
+        let closure = self.heap.read_object(value)?;
+        if closure.kind() != ObjectKind::Closure {
             return Err(VmError::Contract("expected a script closure"));
         }
-        self.closure_function(value)
+        Ok(self.read_callee_from(value, closure)?.function)
     }
 
     /// Resolve a function value that carries no receiver or captured environment.
@@ -640,10 +654,7 @@ impl Vm {
         Ok(body(&mut self.heap, provided))
     }
     pub fn host_continuation(&self, ticket: HostTicket) -> Result<&[Value], VmError> {
-        let n = self.ticket(ticket)?;
-        // Open already published physical NULLs with clear initialized bits.
-        // Only values actually written by the adapter belong to this view.
-        self.initialized_prefix(n.roots, 2, n.continuation_len)
+        Ok(self.ticket(ticket)?.continuation_values(&self.slots)?)
     }
     /// Original value of the current callback or continued-wait resume input.
     pub fn host_resume_value(&self, ticket: HostTicket) -> Result<Value, VmError> {
@@ -711,6 +722,11 @@ impl Vm {
             },
         }
     }
+    pub(super) fn select_ticket(&mut self, ticket: HostTicket) -> Result<NativeFrame, VmError> {
+        self.select_task(ticket.task)?;
+        self.ticket_frame(&self.active, ticket)
+    }
+
     pub(super) fn ticket(&self, ticket: HostTicket) -> Result<NativeFrame, VmError> {
         let task = self.task(ticket.task).map_err(|_| VmError::InvalidTicket)?;
         self.ticket_frame(task, ticket)
@@ -742,9 +758,9 @@ impl Vm {
         ticket: HostTicket,
         response: HostResponse<'_>,
     ) -> Result<(), VmError> {
-        self.select_task(ticket.task)
+        let mut n = self
+            .select_ticket(ticket)
             .map_err(|_| VmError::InvalidTicket)?;
-        let mut n = self.ticket(ticket)?;
         self.prepare_native_response(&mut n, ticket, &response)?;
         match response {
             HostResponse::Ready(v) => {
@@ -816,9 +832,9 @@ impl Vm {
         kind: FaultKind,
         details: Value,
     ) -> Result<(), VmError> {
-        self.select_task(ticket.task)
+        let mut n = self
+            .select_ticket(ticket)
             .map_err(|_| VmError::InvalidTicket)?;
-        let mut n = self.ticket(ticket)?;
         self.native_fault(&mut n, kind)?;
         self.put(n.roots, 0, details)?;
         *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);

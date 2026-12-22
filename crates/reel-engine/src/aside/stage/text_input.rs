@@ -11,7 +11,7 @@ mod runtime;
 pub(super) use history::{History, HistoryState};
 pub(super) use queue::project as project_queue;
 pub(super) use runtime::describe;
-pub(in crate::aside) use runtime::{contracts, dispatch, documentation};
+pub(in crate::aside) use runtime::{Command, contracts, dispatch, documentation};
 
 pub(super) const METRICS: [&str; 4] = [
     "selection_anchor",

@@ -479,7 +479,7 @@ impl SessionVm {
             if self.translation_will_change(&operation, &catalogs) {
                 self.translation_changed()?;
             }
-            self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
+            self.respond_ready(ticket, Value::NULL)?;
             self.commit_translation(operation, catalogs);
         } else {
             let retained = match &operation {
@@ -500,7 +500,7 @@ impl SessionVm {
                 _ => Vec::new(),
             };
             let wait = ticket.wait_id();
-            if let Err(error) = self.vm.respond(ticket, HostResponse::Pending(wait)) {
+            if let Err(error) = self.respond(ticket, HostResponse::Pending(wait)) {
                 for candidate in catalogs {
                     self.translations
                         .loader
@@ -508,7 +508,7 @@ impl SessionVm {
                         .unwrap()
                         .cancel(candidate.id);
                 }
-                return Err(error.into());
+                return Err(error);
             }
             self.translations.service.retain_for_load(&retained);
             self.translations.pending.push(Pending {
@@ -518,7 +518,6 @@ impl SessionVm {
                 retained,
             });
         }
-        self.issued = None;
         Ok(())
     }
     pub(super) fn dispatch_localization(

@@ -340,6 +340,27 @@ impl SessionVm {
         });
         self.respond_ready(ticket, result)
     }
+    pub(super) fn reject_bootstrap_focus(
+        &mut self,
+        object: Value,
+    ) -> Result<Option<Value>, AdapterError> {
+        let Some(pending) = &self.window.pending else {
+            return Ok(None);
+        };
+        if pending.claimed
+            || pending.presentation.is_none()
+            || !self.vm.heap().root_value(pending.root)?.same_bits(object)
+        {
+            return Ok(None);
+        }
+        let error = self.reject_result(
+            object,
+            "cannot await a focus change before run_flow during restore",
+        )?;
+        self.release_window_result(object)?;
+        Ok(Some(error))
+    }
+
     /// Claim ready work. Focus also requires current accepted host geometry,
     /// which may have been invalidated by a resize after its script barrier.
     pub fn take_window_request(
@@ -389,24 +410,26 @@ impl SessionVm {
             };
             results::finish_task(self.vm.heap_mut(), object, outcome)?;
         }
+        self.release_window_result(object)?;
+        Ok(true)
+    }
+
+    fn release_window_result(&mut self, object: Value) -> Result<(), AdapterError> {
+        let pending = self.window.pending.as_ref().unwrap();
         if matches!(pending.request.command, WindowCommand::Focus { .. }) {
             results::attach(self.vm.heap_mut(), object, Value::NULL)?;
         }
-        self.vm.heap_mut().release_root(root)?;
+        self.vm.heap_mut().release_root(pending.root)?;
         self.window.pending = None;
         self.results.changed();
-        Ok(true)
+        Ok(())
     }
+
     fn maintain_window_result(&mut self) -> Result<(), AdapterError> {
         if let Some(pending) = &self.window.pending {
             let object = self.vm.heap().root_value(pending.root)?;
             if !pending.claimed && !results::pending(self.vm.heap_mut(), object)? {
-                if matches!(pending.request.command, WindowCommand::Focus { .. }) {
-                    results::attach(self.vm.heap_mut(), object, Value::NULL)?;
-                }
-                self.vm.heap_mut().release_root(pending.root)?;
-                self.window.pending = None;
-                self.results.changed();
+                self.release_window_result(object)?;
             }
         }
         Ok(())

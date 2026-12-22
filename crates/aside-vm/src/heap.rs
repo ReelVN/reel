@@ -873,11 +873,7 @@ impl Heap {
         self.read_object(host)?.host_payload_len()
     }
     pub fn host_payload(&self, host: Value, index: u32) -> Result<Value, HeapError> {
-        let host = self.read_object(host)?;
-        if index >= host.host_payload_len()? {
-            return Err(HeapError::OutOfBounds);
-        }
-        host.field(index + 4)
+        self.read_object(host)?.host_payload(index)
     }
     pub fn set_host_payload(
         &mut self,

@@ -32,6 +32,15 @@ pub struct DeliveryId {
     pub(super) epoch: SessionEpoch,
     pub(super) serial: u64,
 }
+
+impl DeliveryId {
+    /// Identify the task that produced this delivery. Only the VM can check
+    /// whether the delivery is still valid when reading or consuming it.
+    pub fn task(self) -> TaskId {
+        self.task
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaitId {
     pub(super) task: TaskId,

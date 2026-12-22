@@ -667,13 +667,8 @@ impl SessionVm {
             self.results.changed();
             callback.cancelling = true;
             callback.wait = None;
-            if self
-                .issued
-                .is_some_and(|ticket| ticket.task == callback.task)
-            {
-                self.issued = None;
-                self.saves.capture = None;
-            }
+            let task = callback.task;
+            self.cancel_issued(task)?;
         }
         Ok(())
     }
@@ -909,7 +904,6 @@ impl SessionVm {
             RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) => {
                 self.schedule_cursor = index + 1;
                 self.delivery = Some(delivery);
-                self.delivery_task = Some(task);
             }
             RunOutcome::Waiting(wait) => {
                 self.schedule_cursor = index + 1;
@@ -966,7 +960,6 @@ impl SessionVm {
                 }
                 RunOutcome::Fault(id) => {
                     self.delivery = Some(id);
-                    self.delivery_task = Some(task);
                 }
                 _ => {}
             }

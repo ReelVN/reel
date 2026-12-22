@@ -521,6 +521,159 @@ fn direct_concurrent_undo_rejects_without_spinning_and_the_accepted_queue_still_
 }
 
 #[test]
+fn exact_editor_retries_charge_queue_and_history_at_commit() {
+    use aside_vm::PropertyBatch;
+    use reel_ui::widgets::TextInputIntent;
+
+    // Force the journal reservation into its own slice after preparation.
+    let replacement = "更改".repeat(256);
+    let code = r#"fn opening() {
+        let status = text("status");
+        let editor = text_input(value: "old",
+            edit_filter: |edit: TextEdit| { status.y += 1; return "replacement"; },
+            on_change: || { status.x += 1; });
+        stage.replace(column { editor; status;
+            button("undo", on_click: || editor.undo());
+            button("reset", on_click: || { editor.value = "语"; editor.select_all(); });
+        });
+        narrator("waiting");
+    }"#
+    .replace("replacement", &replacement);
+    let (mut session, mut vm) = models::prepared(&code, true);
+    drive(&mut vm, &mut session);
+    let node = editor_id(&vm);
+    let edit = NodeText {
+        node,
+        event: TextInputEvent::replace_all("old", "x", 0),
+    };
+    assert!(vm.text_input(&mut session, &edit).unwrap());
+    let selection = NodeText {
+        node,
+        event: TextInputEvent::Deferred {
+            intent: Arc::new(TextInputIntent::Selection {
+                selection: TextSelection {
+                    anchor: 0,
+                    focus: 3,
+                },
+            }),
+            revision: 0,
+        },
+    };
+    assert!(vm.text_input(&mut session, &selection).unwrap());
+
+    let run = |vm: &mut SessionVm, session: &mut Session| {
+        for _ in 0..1000 {
+            let RunOutcome::HostCall(ticket) = next(vm, session) else {
+                panic!("expected editor call")
+            };
+            let filter = native_symbol(vm, ticket) == stage::text_input::filter::SYMBOL;
+            let blocked = vm
+                .dispatch(session, ticket, "en", NativeBudget::Exact(0))
+                .unwrap();
+            let NativeDispatch::BudgetYield {
+                work: 0,
+                required_work,
+            } = blocked
+            else {
+                panic!(
+                    "editor failed to report a minimum for {:?}: {blocked:?}",
+                    ticket.input
+                );
+            };
+            let RunOutcome::HostCall(retry) = next(vm, session) else {
+                panic!("missing retry ticket")
+            };
+            if ticket != retry {
+                assert!(
+                    vm.dispatch(session, ticket, "en", NativeBudget::Exact(required_work))
+                        .is_err()
+                );
+            }
+            let filter_plan =
+                if filter && matches!(retry.input, NativeInput::Continue { stage: 3, .. }) {
+                    let root = vm.vm.host_continuation(retry).unwrap()[3];
+                    if root.same_bits(Value::NULL) {
+                        assert_eq!(u64::from(required_work), PropertyBatch::INITIAL_WORK);
+                        None
+                    } else {
+                        Some(
+                            vm.vm
+                                .heap()
+                                .property_batch_required_work(PropertyBatch::from_value(root))
+                                .unwrap(),
+                        )
+                    }
+                } else {
+                    None
+                };
+            let progress = vm
+                .dispatch(session, retry, "en", NativeBudget::Exact(required_work))
+                .unwrap();
+            let work = match progress {
+                NativeDispatch::Ready { work }
+                | NativeDispatch::BudgetYield { work, .. }
+                | NativeDispatch::Decoding { work } => work,
+                other => panic!("unexpected editor progress {other:?}"),
+            };
+            assert!(
+                work > 0 && work <= required_work,
+                "{progress:?}, grant {required_work}"
+            );
+            if let Some(base) = filter_plan {
+                // Copying both fragments and remapping one selection are commit-only.
+                let extra = if matches!(progress, NativeDispatch::Ready { .. }) {
+                    ("old".len() + replacement.len()) as u64 * 2 + 8 + 16
+                } else {
+                    0
+                };
+                assert_eq!(u64::from(required_work), base + extra);
+            }
+            if matches!(progress, NativeDispatch::Ready { .. })
+                && !(filter && ticket.input == NativeInput::Entry)
+            {
+                drive(vm, session);
+                return;
+            }
+        }
+        panic!("editor did not finish at the advertised minimum");
+    };
+    run(&mut vm, &mut session);
+    assert_eq!(value(&vm, node), replacement);
+    assert_eq!(vm.stage.text_history_entries(node), Some(1));
+    let replay = input_options(&vm, node).replay.as_ref().unwrap();
+    assert_eq!(
+        replay.intent.as_ref(),
+        &TextInputIntent::Selection {
+            selection: TextSelection {
+                anchor: 0,
+                focus: replacement.len()
+            }
+        }
+    );
+    let completed = NodeText {
+        node,
+        event: TextInputEvent::ReplayCompleted(replay.id),
+    };
+    assert!(vm.text_input(&mut session, &completed).unwrap());
+    vm.click(&mut session, button(&vm, "undo")).unwrap();
+    run(&mut vm, &mut session);
+    assert_eq!(value(&vm, node), "old");
+    vm.click(&mut session, button(&vm, "reset")).unwrap();
+    run(&mut vm, &mut session);
+    assert_eq!(value(&vm, node), "语");
+    assert_eq!(
+        input_options(&vm, node).selection,
+        TextSelection {
+            anchor: 0,
+            focus: 3
+        }
+    );
+    assert_eq!(vm.stage.text_history_entries(node), None);
+    assert_eq!(text_x(&vm, "status"), 2.);
+    assert_eq!(node_y(&vm, "status"), 1.);
+}
+
+#[test]
 fn accepted_explicit_selection_maps_once_and_late_old_geometry_is_rejected() {
     use reel_ui::widgets::{TextInputIntent, TextSelection};
     for encoded in [false, true] {

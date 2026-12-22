@@ -1,6 +1,6 @@
 //! Resolve package-local native IDs against the trusted Reel dispatch table.
 use super::super::{
-    activity,
+    activity::{self, Command as ActivityCommand, Request, Start},
     dialogue::SpeechCommand,
     masks,
     media::PlaybackCall,
@@ -20,7 +20,9 @@ pub(in crate::aside) enum Route {
     Native(Kind, &'static NativeContract),
     Stage(stage::Handler),
     Configure(&'static stage::configure::Schema),
-    Unregistered,
+    // Remaining program IDs belong to the standard handler table. Its lookup
+    // also rejects any native that neither registry recognizes.
+    Standard,
 }
 
 /// What a restored interaction must reconnect to the current native call.
@@ -34,6 +36,10 @@ pub(in crate::aside) enum ReadingWait {
 impl Route {
     pub(in crate::aside) fn is_run_flow(self) -> bool {
         matches!(self, Self::Native(Kind::RunFlow, _))
+    }
+
+    pub(in crate::aside) fn is_result_await(self) -> bool {
+        matches!(self, Self::Native(Kind::Result(ResultCommand::Await), _))
     }
 
     pub(in crate::aside) fn is_narrator(self) -> bool {
@@ -101,7 +107,6 @@ pub(in crate::aside) enum Kind {
     Derive,
     Model,
     GameConfigure,
-    ActionCompose,
     Scope,
     ExitScope(ScopeExit),
     ScopeWait,
@@ -110,12 +115,12 @@ pub(in crate::aside) enum Kind {
     ScopePrefetch,
     OverrideRemove,
     ScopeAdd,
-    ActionStart,
-    ActionConstruct,
+    Activity(Request),
+    ActionConstruct(activity::action::Constructor),
+    ActionCompose(activity::action::Kind),
     WarpField,
     Emit,
     ClockNext,
-    ActivityControl(activity::Command),
     Character,
     CharacterLine,
     CharacterSpeak,
@@ -126,7 +131,7 @@ pub(in crate::aside) enum Kind {
     ReplayVoice,
     Narrator,
     Choose,
-    TextInput,
+    TextInput(stage::text_input::Command),
     StageConstruct,
 }
 
@@ -150,7 +155,9 @@ impl Bindings {
     fn link_adapter(&mut self, program: &VerifiedProgram, id: NativeId, symbol: &str, kind: Kind) {
         match kind {
             Kind::Playback(PlaybackCall::Await) => self.media_await = Some(id),
-            Kind::ActivityControl(activity::Command::Await) => self.activity_await = Some(id),
+            Kind::Activity(Request::Control(ActivityCommand::Await)) => {
+                self.activity_await = Some(id)
+            }
             Kind::CharacterSpeak => self.character_speak = program.native_function(id),
             Kind::Narrative if symbol == "reel::dialogue::clear" => {
                 self.dialogue_clear = program.native_function(id);
@@ -159,10 +166,10 @@ impl Bindings {
                 self.choice_select = program.native_function(id);
             }
             Kind::EvaluateWhen => self.evaluate_when = program.native_function(id),
-            Kind::TextInput if symbol == stage::text_input::filter::SYMBOL => {
+            Kind::TextInput(stage::text_input::Command::Filter) => {
                 self.text_filter = program.native_function(id);
             }
-            Kind::ActionStart if symbol == "reel::action::run" => {
+            Kind::Activity(Request::Start(Start::Run)) => {
                 self.action_run = program.native_function(id);
             }
             _ => {}
@@ -198,7 +205,7 @@ pub(in crate::aside) fn resolve(program: &VerifiedProgram) -> (Bindings, results
                     return Route::Stage(invoke);
                 }
             }
-            stage::configure::schema(symbol).map_or(Route::Unregistered, Route::Configure)
+            stage::configure::schema(symbol).map_or(Route::Standard, Route::Configure)
         })
         .collect();
     bindings.routes = routes;
@@ -321,7 +328,8 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::derive" => Derive,
         "reel::model" => Model,
         "reel::game::configure" => GameConfigure,
-        "reel::sequence" | "reel::parallel" => ActionCompose,
+        "reel::sequence" => ActionCompose(activity::action::Kind::Sequence),
+        "reel::parallel" => ActionCompose(activity::action::Kind::Parallel),
         "reel::warp_field" => WarpField,
         "reel::scope" | "reel::reading" | "reel::stage::show" => Scope,
         "reel::scope::cancel" => ExitScope(ScopeExit::Cancel),
@@ -332,26 +340,32 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::scope::prefetch" => ScopePrefetch,
         "reel::override::remove" => OverrideRemove,
         "reel::scope::add" => ScopeAdd,
-        "reel::action::run" | "reel::clock" | "reel::wait" => ActionStart,
-        "reel::tween" | "reel::motion" | "reel::keyframes" | "reel::blend_pose"
-        | "reel::spring" | "reel::repeat" | "reel::delay" => ActionConstruct,
+        "reel::action::run" => Activity(Request::Start(Start::Run)),
+        "reel::clock" => Activity(Request::Start(Start::Clock)),
+        "reel::wait" => Activity(Request::Start(Start::Wait)),
+        "reel::tween" => ActionConstruct(activity::action::Constructor::Tween),
+        "reel::repeat" => ActionConstruct(activity::action::Constructor::Repeat),
+        "reel::delay" => ActionConstruct(activity::action::Constructor::Delay),
+        "reel::motion" | "reel::keyframes" | "reel::blend_pose" | "reel::spring" => {
+            ActionConstruct(activity::action::Constructor::Motion)
+        }
         "reel::emit" => Emit,
         "reel::clock::next" => ClockNext,
-        "reel::activity::pause" => ActivityControl(activity::Command::Pause),
-        "reel::activity::resume" => ActivityControl(activity::Command::Resume),
-        "reel::activity::stop" => ActivityControl(activity::Command::Stop),
-        "reel::activity::finish" => ActivityControl(activity::Command::Finish),
-        "reel::activity::await" => ActivityControl(activity::Command::Await),
+        "reel::activity::pause" => Activity(Request::Control(ActivityCommand::Pause)),
+        "reel::activity::resume" => Activity(Request::Control(ActivityCommand::Resume)),
+        "reel::activity::stop" => Activity(Request::Control(ActivityCommand::Stop)),
+        "reel::activity::finish" => Activity(Request::Control(ActivityCommand::Finish)),
+        "reel::activity::await" => Activity(Request::Control(ActivityCommand::Await)),
         "reel::character" => Character,
         "reel::character::line" => CharacterLine,
         "reel::unbind" => Unbind,
         "reel::game::record" => HistoryRecord,
         "reel::game::replay_voice" => ReplayVoice,
-        "reel::text_input::select_bytes"
-        | "reel::text_input::select_all"
-        | "reel::text_input::undo"
-        | "reel::text_input::redo"
-        | stage::text_input::filter::SYMBOL => TextInput,
+        "reel::text_input::select_bytes" => TextInput(stage::text_input::Command::SelectBytes),
+        "reel::text_input::select_all" => TextInput(stage::text_input::Command::SelectAll),
+        "reel::text_input::undo" => TextInput(stage::text_input::Command::Undo),
+        "reel::text_input::redo" => TextInput(stage::text_input::Command::Redo),
+        stage::text_input::filter::SYMBOL => TextInput(stage::text_input::Command::Filter),
         "reel::stage::replace" => StageConstruct,
         name if registry::is_node_constructor(name) => StageConstruct,
         _ => return None,

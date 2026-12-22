@@ -198,6 +198,11 @@ pub(super) enum Command {
     Await,
 }
 
+pub(super) enum AwaitContext {
+    Ordinary,
+    RestoreRoot,
+}
+
 // The VM tag is stable. The local cache only needs a dense index. Derive both
 // directions of the mapping from the same declaration, without tag arithmetic.
 macro_rules! result_types {
@@ -728,27 +733,6 @@ impl Results {
             .set_host_payload(result, Slot::Target as u32, target)?;
         Ok(result)
     }
-    fn subscribe(
-        &mut self,
-        vm: &mut Vm,
-        ticket: HostTicket,
-        object: Value,
-    ) -> Result<(), AdapterError> {
-        if let Some(result) = response(vm.heap_mut(), object)? {
-            let result = match result {
-                Completion::Ready(value) => HostResponse::Ready(value),
-                Completion::Error(error) => HostResponse::Error(error),
-                _ => unreachable!(),
-            };
-            vm.respond(ticket, result)?;
-        } else {
-            reserve_queue(vm.heap(), &mut self.waits, &mut self.charge)?;
-            let wait = ticket.wait_id();
-            vm.respond(ticket, HostResponse::Pending(wait))?;
-            self.waits.push_back((wait, object));
-        }
-        Ok(())
-    }
     pub fn changed(&mut self) {
         self.dirty = true;
     }
@@ -1011,17 +995,70 @@ impl SessionVm {
                 self.respond_ready(ticket, result)
             }
             Command::CancelTask => self.cancel_task_result(session, ticket),
-            Command::Await => {
-                Self::check_wait_context(ticket)?;
-                let object = self.vm.host_arguments(ticket)?[0];
-                self.results.subscribe(&mut self.vm, ticket, object)?;
-                self.issued = None;
-                Ok(())
-            }
+            Command::Await => self.await_result(ticket, AwaitContext::Ordinary),
             Command::Resolve => self.settle_completion(ticket, State::Resolved),
             Command::Reject => self.settle_completion(ticket, State::Rejected),
             Command::Cancel => self.settle_completion(ticket, State::Cancelled),
         }
+    }
+
+    pub(super) fn await_result(
+        &mut self,
+        ticket: HostTicket,
+        context: AwaitContext,
+    ) -> Result<(), AdapterError> {
+        Self::check_wait_context(ticket)?;
+        let object = self.vm.host_arguments(ticket)?[0];
+        if let Some(result) = response(self.vm.heap_mut(), object)? {
+            let result = match result {
+                Completion::Ready(value) => HostResponse::Ready(value),
+                Completion::Error(error) => HostResponse::Error(error),
+                _ => unreachable!(),
+            };
+            return self.respond(ticket, result);
+        }
+
+        if let AwaitContext::RestoreRoot = context {
+            // Only the main task must reach run_flow before any frame can be accepted.
+            // Other waiters can still use a shared presentation after the switch.
+            let error = match kind(self.vm.heap(), object)? {
+                Kind::Presentation => Some(super::text::alloc_string(
+                    self.vm.heap_mut(),
+                    "cannot await presentation before run_flow during restore",
+                    self.read_limit,
+                )?),
+                Kind::Capture => self.reject_bootstrap_capture(object)?,
+                Kind::Window => self.reject_bootstrap_focus(object)?,
+                _ => None,
+            };
+            if let Some(error) = error {
+                return self.respond(
+                    ticket,
+                    HostResponse::Error(aside_vm::NewFault::thrown(error)),
+                );
+            }
+        }
+
+        reserve_queue(
+            self.vm.heap(),
+            &mut self.results.waits,
+            &mut self.results.charge,
+        )?;
+        let wait = ticket.wait_id();
+        self.respond(ticket, HostResponse::Pending(wait))?;
+        self.results.waits.push_back((wait, object));
+        Ok(())
+    }
+
+    pub(super) fn reject_result(
+        &mut self,
+        object: Value,
+        message: &str,
+    ) -> Result<Value, AdapterError> {
+        let error = super::text::alloc_string(self.vm.heap_mut(), message, self.read_limit)?;
+        finish_task(self.vm.heap_mut(), object, TaskResult::Rejected(error))?;
+        self.results.changed();
+        Ok(error)
     }
 
     fn cancel_task_result(

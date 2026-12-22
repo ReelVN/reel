@@ -222,7 +222,7 @@ aside_host::native_documentation! {
         "reel::scope::prefetch";
     }
 }
-use aside_vm::executor::{Continuation, FaultRetention, FrameId};
+use aside_vm::executor::FrameId;
 use aside_vm::{Heap, HeapReservation, ValueTag};
 use std::collections::VecDeque;
 
@@ -408,16 +408,7 @@ impl SessionVm {
         }
         self.cancel_task_transitions(task, Some(frame))?;
         self.activities.cancel_native(self.vm.heap_mut(), task)?;
-        if self.issued.is_some_and(|ticket| ticket.task == task) {
-            self.issued = None;
-            self.saves.capture = None;
-            if let Some(reader) = self.choice_reader.take() {
-                reader.release(self.vm.heap_mut())?;
-            }
-            if let Some(reader) = self.dialogue_reader.take() {
-                reader.release(self.vm.heap_mut())?;
-            }
-        }
+        self.cancel_issued(task)?;
         if self
             .pending
             .as_ref()
@@ -567,26 +558,14 @@ impl SessionVm {
             // The ticket, callable and native slots remain the ones just checked.
             // CallScript now writes only existing roots; it allocates no storage
             // and cannot reject an author-controlled limit after Reading commits.
-            let result = self.vm.respond(
-                ticket,
-                HostResponse::CallScript {
-                    closure: body,
-                    arguments: if takes_scope {
-                        std::slice::from_ref(&object)
-                    } else {
-                        &[]
-                    },
-                    continuation: Continuation {
-                        version: 1,
-                        stage: 0,
-                        values: &[object],
-                        faults: FaultRetention::Preserve,
-                    },
-                },
-            );
-            if let Err(error) = result {
+            let arguments = if takes_scope {
+                std::slice::from_ref(&object)
+            } else {
+                &[]
+            };
+            if let Err(error) = self.call_script(ticket, body, arguments, 0, &[object]) {
                 self.vm.heap_mut().release_root(root)?;
-                return Err(error.into());
+                return Err(error);
             }
             self.scopes.live.push_back(Scope {
                 task: ticket.task,
@@ -633,9 +612,8 @@ impl SessionVm {
             if let Some(index) = live {
                 self.close_scope(session, index)?;
             }
-            self.vm.respond(ticket, response)?;
+            self.respond(ticket, response)?;
         }
-        self.issued = None;
         Ok(())
     }
 

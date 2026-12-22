@@ -11,19 +11,29 @@ impl Heap {
         let Some(output) = self.reactive_derived_source(property)? else {
             return Ok((None, 0));
         };
-        let mut active = self.reactive_capture;
         let mut work = 1;
-        while let Some(capture) = active {
-            work += 1;
-            if capture.same_bits(output) {
-                return Err(HeapError::BindingCycle);
-            }
-            let parent = self.host_payload(capture, DerivedSlot::Parent as u32)?;
-            active = (parent.tag() != crate::ValueTag::Null).then_some(parent);
+        if self.capture_contains(output, &mut work)? {
+            return Err(HeapError::BindingCycle);
         }
         let current = self.derived_is_current_work(output, None, &mut work)?;
         Ok(((!current).then_some(output), work))
     }
+
+    // An untracked factory also owns an unfinished capture. Reading an active
+    // output is a cycle, while testing an active ancestor invalidates freshness.
+    fn capture_contains(&self, output: Value, work: &mut u64) -> Result<bool, HeapError> {
+        let mut active = self.reactive_capture;
+        while let Some(capture) = active {
+            *work += 1;
+            if capture.same_bits(output) {
+                return Ok(true);
+            }
+            let parent = self.host_payload(capture, DerivedSlot::Parent as u32)?;
+            active = (parent.tag() != crate::ValueTag::Null).then_some(parent);
+        }
+        Ok(false)
+    }
+
     /// The shared read-only prefix performs no freshness walk or cache growth.
     /// Body borrows handle plain endpoints and leave derived sources to driver.
     pub(crate) fn reactive_derived_source(
@@ -38,21 +48,17 @@ impl Heap {
             return Ok(None);
         }
         let output = self.property_source(property)?.0.host;
-        Ok(self.object(self.key(output)?)?.derived.then_some(output))
+        Ok(self.is_derived(output)?.then_some(output))
     }
 
-    fn dependency_source(&self, dependencies: Value, index: u32) -> Result<PropertyId, HeapError> {
-        let source = PropertyId {
-            host: self.sequence_get(dependencies, index)?,
-            field: self
-                .sequence_get(dependencies, index + 1)?
-                .as_int()
-                .unwrap() as u32,
-        };
-        if source.field == u32::MAX {
-            Ok(source)
+    // Both index construction and lookup follow the committed binding. Only
+    // resolved hosts enter the freshness queue, including whole-object reads.
+    fn dependency_host(&self, host: Value, selector: Value) -> Result<Value, HeapError> {
+        let field = selector.as_int().unwrap() as u32;
+        if field == u32::MAX {
+            Ok(host)
         } else {
-            Ok(self.property_source(source)?.0)
+            Ok(self.property_source(PropertyId { host, field })?.0.host)
         }
     }
 
@@ -97,10 +103,10 @@ impl Heap {
         &mut self,
         dependencies: Value,
         work: &mut u64,
-    ) -> Result<(), HeapError> {
+    ) -> Result<HeapKey, HeapError> {
         let key = self.key(dependencies)?;
         if self.dependency_payload(key)?.ancestor_revision == self.binding_revision {
-            return Ok(());
+            return Ok(key);
         }
         let Payload::Dependencies(payload) = &mut self.objects.get_mut(key).unwrap().payload else {
             unreachable!()
@@ -110,14 +116,8 @@ impl Heap {
         let mut inputs = DependencyCursor::new(dependencies);
         while let Some((host, selector)) = inputs.next(self)? {
             *work += 1;
-            let mut source = PropertyId {
-                host,
-                field: selector.as_int().unwrap() as u32,
-            };
-            if source.field != u32::MAX {
-                source = self.property_source(source)?.0;
-            }
-            if self.object(self.key(source.host)?)?.derived {
+            let source = self.dependency_host(host, selector)?;
+            if self.is_derived(source)? {
                 self.push_derived_ancestor(key, inputs.offset - 2, work)?;
             }
         }
@@ -125,7 +125,7 @@ impl Heap {
             unreachable!()
         };
         payload.ancestor_revision = self.binding_revision;
-        Ok(())
+        Ok(key)
     }
 
     /// Check committed dependencies without running or dequeuing observers.
@@ -140,11 +140,16 @@ impl Heap {
         self.derived_is_current_work(output, evaluating, &mut 0)
     }
 
-    fn queue_freshness_input(&mut self, property: PropertyId) -> Result<(), HeapError> {
-        if !self.object(self.key(property.host)?)?.derived {
+    fn queue_freshness_input(&mut self, host: Value) -> Result<(), HeapError> {
+        let property = PropertyId {
+            host,
+            field: u32::MAX,
+        };
+        let output = self.read_object(host)?;
+        if !output.object.derived {
             return self.work_push(property);
         }
-        let dependencies = self.host_payload(property.host, DerivedSlot::Dependencies as u32)?;
+        let dependencies = output.host_payload(DerivedSlot::Dependencies as u32)?;
         let key = if dependencies.same_bits(Value::NULL) {
             None
         } else {
@@ -180,9 +185,9 @@ impl Heap {
             self.binding_revision,
             self.evaluation,
         ];
-        let root = self.object(self.key(output)?)?;
-        let cached = if evaluating.is_none() && root.derived {
-            let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
+        let root = self.read_object(output)?;
+        let cached = if evaluating.is_none() && root.object.derived {
+            let dependencies = root.host_payload(DerivedSlot::Dependencies as u32)?;
             if dependencies.same_bits(Value::NULL) {
                 None
             } else {
@@ -201,57 +206,42 @@ impl Heap {
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
         self.property_work.clear();
-        self.queue_freshness_input(PropertyId {
-            host: output,
-            field: u32::MAX,
-        })?;
+        self.queue_freshness_input(output)?;
         let mut cursor = 0;
         while cursor < self.property_work.len() {
             *work += 1;
-            let (mut current, _) = self.property_work[cursor];
+            let host = self.property_work[cursor].0.host;
             cursor += 1;
-            if current.field != u32::MAX {
-                current = self.property_source(current)?.0;
-            }
-            let object = self.object(self.key(current.host)?)?;
-            if !object.derived {
+            let current = self.read_object(host)?;
+            if !current.object.derived {
                 continue;
             }
-            if object.derived_dirty
-                || evaluating.is_some_and(|v| v.same_bits(current.host))
-                || (self
-                    .host_payload(current.host, DerivedSlot::Candidate as u32)?
-                    .tag()
+            if current.object.derived_dirty
+                || evaluating.is_some_and(|value| value.same_bits(host))
+                || (current.host_payload(DerivedSlot::Candidate as u32)?.tag()
                     != crate::ValueTag::Null
-                    && self
-                        .host_payload(current.host, DerivedSlot::Evaluation as u32)?
+                    && current
+                        .host_payload(DerivedSlot::Evaluation as u32)?
                         .as_int()
                         != Some(0))
+                || self.capture_contains(host, work)?
             {
                 return Ok(false);
             }
-            // An untracked component factory also owns an unfinished capture.
-            let mut active = self.reactive_capture;
-            while let Some(value) = active {
-                *work += 1;
-                if value.same_bits(current.host) {
-                    return Ok(false);
-                }
-                let parent = self.host_payload(value, DerivedSlot::Parent as u32)?;
-                active = (parent.tag() != crate::ValueTag::Null).then_some(parent);
-            }
-            let dependencies = self.host_payload(current.host, DerivedSlot::Dependencies as u32)?;
+            let dependencies = current.host_payload(DerivedSlot::Dependencies as u32)?;
             if dependencies.tag() == crate::ValueTag::Null {
                 continue;
             }
-            self.prepare_derived_ancestors(dependencies, work)?;
-            let dependency_key = self.key(dependencies)?;
-            let count = self.dependency_payload(dependency_key)?.ancestors.len();
+            let key = self.prepare_derived_ancestors(dependencies, work)?;
+            let count = self.dependency_payload(key)?.ancestors.len();
             for index in 0..count {
                 *work += 1;
-                let i = self.dependency_payload(dependency_key)?.ancestors[index];
-                let mut next = self.dependency_source(dependencies, i)?;
-                next.field = u32::MAX;
+                let offset = self.dependency_payload(key)?.ancestors[index];
+                let inputs = self.read_object(dependencies)?;
+                let next = self.dependency_host(
+                    inputs.sequence_get(offset)?,
+                    inputs.sequence_get(offset + 1)?,
+                )?;
                 *work += 1;
                 self.queue_freshness_input(next)?;
             }

@@ -24,50 +24,38 @@ impl SessionVm {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostCall);
         let work = budget.work();
         self.check_ticket(session, ticket)?;
-        if let Some(work) = self.standard.dispatch(&mut self.vm, ticket, work)? {
-            self.issued = None;
-            return Ok(NativeDispatch::Ready { work });
-        }
         let route = self.natives.route(ticket);
-        let (kind, symbol) = match route {
-            Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
-            Route::Stage(invoke) => {
-                invoke(&mut self.stage, &mut self.vm, ticket)?;
-                self.issued = None;
-                return Ok(NativeDispatch::Ready { work: 1 });
-            }
-            Route::Configure(schema) => {
-                let progress = stage::configure::runtime::dispatch(
-                    &self.stage,
-                    &mut self.vm,
-                    ticket,
-                    schema,
-                    budget,
-                )?;
-                self.issued = None;
-                return Ok(match progress {
-                    stage::configure::runtime::Progress::Complete { work } => {
-                        NativeDispatch::Ready { work }
-                    }
-                    stage::configure::runtime::Progress::Continue {
-                        work,
-                        required_work,
-                    } => NativeDispatch::BudgetYield {
-                        work,
-                        required_work,
-                    },
-                });
-            }
-            Route::Unregistered => {
-                return Err(AdapterError::Input("unregistered session native"));
-            }
-        };
-        use Kind::*;
         if let Some(binding) = route.reading_wait()
             && let Some(progress) = self.resume_reading_point(session, ticket, binding, budget)?
         {
             return Ok(progress);
         }
+        let call = NativeCall {
+            vm: &mut self.vm,
+            ticket,
+            issued: &mut self.issued,
+        };
+        let (kind, symbol) = match route {
+            Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
+            Route::Stage(invoke) => {
+                call.deliver(|vm, ticket| invoke(&mut self.stage, vm, ticket))?;
+                return Ok(NativeDispatch::Ready { work: 1 });
+            }
+            Route::Configure(schema) => {
+                return call.deliver(|vm, ticket| {
+                    stage::configure::runtime::dispatch(&self.stage, vm, ticket, schema, budget)
+                });
+            }
+            Route::Standard => {
+                let work = call.deliver(|vm, ticket| {
+                    self.standard
+                        .dispatch(vm, ticket, work)?
+                        .ok_or(AdapterError::Input("unregistered session native"))
+                })?;
+                return Ok(NativeDispatch::Ready { work });
+            }
+        };
+        use Kind::*;
         // Multi-step and variable-cost operations return their own progress.
         match kind {
             RunFlow => return self.dispatch_run_flow(session, ticket, budget),
@@ -250,28 +238,14 @@ impl SessionVm {
                 let work = self.dispatch_layered_image(ticket)?;
                 return Ok(NativeDispatch::Ready { work });
             }
-            Derive => {
-                self.vm.respond_derive(ticket)?;
-                self.issued = None;
-            }
+            Derive => call.deliver(Vm::respond_derive)?,
             Model => {
-                let work = self.vm.respond_model(ticket, work)?;
-                self.issued = None;
+                let work = call.deliver(|vm, ticket| vm.respond_model(ticket, work))?;
                 return Ok(NativeDispatch::Ready { work });
             }
             GameConfigure => {
                 self.configure_game(session, ticket)?;
                 return Ok(NativeDispatch::Ready { work: 4 });
-            }
-            ActionCompose => {
-                let kind = if symbol == "reel::sequence" {
-                    activity::action::Kind::Sequence
-                } else {
-                    activity::action::Kind::Parallel
-                };
-                let work = activity::action::compose(&mut self.vm, ticket, kind, work)?;
-                self.issued = None;
-                return Ok(NativeDispatch::Ready { work });
             }
             Scope => self.dispatch_scope(session, ticket, symbol)?,
             ExitScope(exit) => self.dispatch_scope_exit(ticket, exit)?,
@@ -281,105 +255,27 @@ impl SessionVm {
             ScopePrefetch => self.dispatch_scope_prefetch(ticket)?,
             OverrideRemove => self.dispatch_override_remove(ticket)?,
             ScopeAdd => self.dispatch_scope_add(ticket)?,
-            ActionStart => {
-                let args = self.vm.host_arguments(ticket)?;
-                let [action, owner, paused] = [args[0], args[1], args[2]];
-                let skip = (symbol != "reel::clock").then(|| (args[3], session.reading_id));
-                let owner = if owner.tag() == aside_vm::ValueTag::Null {
-                    self.default_activity_owner(ticket.task)?
-                } else {
-                    owner
-                };
-                let launch = activity::Launch {
-                    await_native: self.natives.activity_await,
-                    describe: |heap: &mut aside_vm::Heap| match symbol {
-                        "reel::action::run" => Ok(action),
-                        "reel::clock" => activity::action::clock(heap, action),
-                        _ => activity::action::delay(heap, action),
-                    },
-                    owner,
-                    paused,
-                    skip,
-                };
-                let (done, work) = self.activities.run(
-                    &mut self.vm,
+            Activity(request) => return self.dispatch_activity(session, ticket, request, work),
+            WarpField => call.deliver(stage::warp::sample_field)?,
+            ActionCompose(kind) => {
+                let work =
+                    call.deliver(|vm, ticket| activity::action::compose(vm, ticket, kind, work))?;
+                return Ok(NativeDispatch::Ready { work });
+            }
+            ActionConstruct(constructor) => {
+                return activity::action::construct(
+                    call,
                     &self.stage,
-                    self.root_owner,
-                    ticket,
-                    launch,
-                    work,
-                )?;
-                if !done {
-                    return Ok(NativeDispatch::Decoding { work });
-                }
-                self.issued = None;
-                return Ok(NativeDispatch::Ready { work });
-            }
-            WarpField => {
-                stage::warp::sample_field(&mut self.vm, ticket)?;
-                self.issued = None;
-            }
-            ActionConstruct => {
-                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let mut work = 1;
-                let value = match symbol {
-                    "reel::delay" => activity::action::delay(heap, args[0])?,
-                    "reel::motion" | "reel::keyframes" | "reel::blend_pose" | "reel::spring" => {
-                        work = activity::action::motion::required_work(heap, symbol, args)?;
-                        if budget.with_minimum(work) < work {
-                            return Ok(NativeDispatch::BudgetYield {
-                                work: 0,
-                                required_work: work,
-                            });
-                        }
-                        activity::action::motion::build(
-                            heap,
-                            &self.stage,
-                            args,
-                            symbol,
-                            self.read_limit,
-                        )?
-                    }
-                    "reel::tween" => {
-                        activity::action::tween(heap, &self.stage, args, self.read_limit)?
-                    }
-                    "reel::repeat" => activity::action::repeat(heap, args[0], args[1])?,
-                    _ => unreachable!("registered activity constructor"),
-                };
-                set_host_type(heap, value, "reel::types::Action")?;
-                self.respond_ready(ticket, value)?;
-                return Ok(NativeDispatch::Ready { work });
+                    constructor,
+                    symbol,
+                    self.read_limit,
+                    budget,
+                );
             }
             Emit => return self.dispatch_emit(ticket, budget),
             ClockNext => {
                 Self::check_wait_context(ticket)?;
-                self.activities.next_tick(&mut self.vm, ticket)?;
-                self.issued = None;
-            }
-            ActivityControl(command) => {
-                let target = self.vm.host_arguments(ticket)?[0];
-                if results::kind(self.vm.heap(), target).ok() == Some(results::Kind::Particle) {
-                    self.control_particles(ticket, target, command)?;
-                } else if media::is_media(self.vm.heap(), target) {
-                    self.control_media(ticket, target, command)?;
-                } else {
-                    if command == activity::Command::Await {
-                        Self::check_wait_context(ticket)?;
-                    }
-                    let (done, work) = self.activities.command(
-                        &mut self.vm,
-                        &self.stage,
-                        self.root_owner,
-                        ticket,
-                        command,
-                        work,
-                    )?;
-                    if !done {
-                        return Ok(NativeDispatch::Decoding { work });
-                    }
-                    self.issued = None;
-                    return Ok(NativeDispatch::Ready { work });
-                }
+                call.deliver(|vm, ticket| self.activities.next_tick(vm, ticket))?;
             }
             Character => self.character(ticket)?,
             CharacterLine => self.character_line(ticket)?,
@@ -398,16 +294,9 @@ impl SessionVm {
                 return self.publish_narrator(session, ticket, locale, budget);
             }
             Choose => return self.dispatch_choose(session, ticket, work),
-            TextInput => {
-                let name = symbol.rsplit("::").next().unwrap();
-                let (progress, change) = stage::text_input::dispatch(
-                    &mut self.stage,
-                    &mut self.vm,
-                    ticket,
-                    name,
-                    budget,
-                )?;
-                self.issued = None;
+            TextInput(command) => {
+                let (progress, change) =
+                    stage::text_input::dispatch(&mut self.stage, call, command, budget)?;
                 if let Some((node, target, closure, value)) = change {
                     self.start_text_callback(session, node, target, closure, value)?;
                 }
@@ -417,13 +306,80 @@ impl SessionVm {
         Ok(NativeDispatch::Ready { work: 1 })
     }
 
-    pub(super) fn dispatch_choose(
+    fn dispatch_activity(
+        &mut self,
+        session: &Session,
+        ticket: HostTicket,
+        request: activity::Request,
+        work: u32,
+    ) -> Result<NativeDispatch, AdapterError> {
+        if !self.activities.native_pending() {
+            let args = self.vm.host_arguments(ticket)?;
+            match request {
+                activity::Request::Start(start) => {
+                    let [source, owner, paused] = [args[0], args[1], args[2]];
+                    let skip = (!matches!(start, activity::Start::Clock))
+                        .then(|| (args[3], session.reading_id));
+                    let owner = if owner.tag() == aside_vm::ValueTag::Null {
+                        self.default_activity_owner(ticket.task)?
+                    } else {
+                        owner
+                    };
+                    let launch = activity::Launch {
+                        start,
+                        source,
+                        owner,
+                        paused,
+                        skip,
+                        await_native: self.natives.activity_await,
+                    };
+                    self.activities.begin_run(
+                        &mut self.vm,
+                        &self.stage,
+                        self.root_owner,
+                        ticket.task,
+                        launch,
+                    )?;
+                }
+                activity::Request::Control(command) => {
+                    let target = args[0];
+                    if results::kind(self.vm.heap(), target).ok() == Some(results::Kind::Particle) {
+                        self.control_particles(ticket, target, command)?;
+                        return Ok(NativeDispatch::Ready { work: 1 });
+                    }
+                    if media::is_media(self.vm.heap(), target) {
+                        self.control_media(ticket, target, command)?;
+                        return Ok(NativeDispatch::Ready { work: 1 });
+                    }
+                    if command == activity::Command::Await {
+                        Self::check_wait_context(ticket)?;
+                    }
+                    self.activities.begin_command(
+                        &mut self.vm,
+                        self.root_owner,
+                        ticket.task,
+                        target,
+                        command,
+                    )?;
+                }
+            }
+        }
+        let call = NativeCall {
+            vm: &mut self.vm,
+            ticket,
+            issued: &mut self.issued,
+        };
+        self.activities
+            .advance_native(call, &self.stage, self.root_owner, work)
+    }
+
+    fn dispatch_choose(
         &mut self,
         session: &mut Session,
         ticket: HostTicket,
         budget: u32,
     ) -> Result<NativeDispatch, AdapterError> {
-        self.check_story_wait(session, ticket)?;
+        self.check_story_wait_context(ticket)?;
         let mut reader = if let Some(reader) = self.choice_reader.take() {
             reader
         } else {
@@ -434,20 +390,17 @@ impl SessionVm {
             let options = *options; // end the VM argument borrow before root insertion
             choice::ChoiceReader::new(self.vm.heap_mut(), options, self.root_owner)?
         };
-        match reader.step(self.vm.heap_mut(), budget) {
+        let result = match reader.step(self.vm.heap_mut(), budget) {
             Ok((false, work)) => {
                 self.choice_reader = Some(reader);
-                Ok(NativeDispatch::Decoding { work })
+                return Ok(NativeDispatch::Decoding { work });
             }
-            Ok((true, work)) => {
-                let result = self.publish_choice(session, ticket, &reader.rows);
-                reader.release(self.vm.heap_mut())?;
-                result.map(|interaction| NativeDispatch::Published { interaction, work })
-            }
-            Err(error) => {
-                reader.release(self.vm.heap_mut())?;
-                Err(error)
-            }
-        }
+            Ok((true, work)) => self
+                .publish_choice(session, ticket, &reader.rows)
+                .map(|interaction| NativeDispatch::Published { interaction, work }),
+            Err(error) => Err(error),
+        };
+        reader.release(self.vm.heap_mut())?;
+        result
     }
 }

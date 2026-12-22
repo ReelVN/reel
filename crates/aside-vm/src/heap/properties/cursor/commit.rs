@@ -100,7 +100,7 @@ impl Heap {
             self.charge_property_work(16);
             let entries = self.cursor_records(plan)?;
             let offset = index * FIELDS;
-            let property = entries.cursor_key(offset)?.0;
+            let (property, flags) = entries.cursor_key(offset)?;
             let expected = entries.cursor_integer(offset + VERSION)? as u64;
             let reactive = entries.sequence_get(offset + REACTIVE)?;
             let reactive_version = entries.cursor_integer(offset + REACTIVE_VERSION)? as u64;
@@ -113,6 +113,12 @@ impl Heap {
                     .content_version
                     != expected
             {
+                return Ok(None);
+            }
+            // Requiring writeback changes metadata without touching the field
+            // or its binding. A read-only proposal must repeat validation if
+            // the host added that constraint between slices.
+            if flags & WRITABLE == 0 && self.property_requires_write(property)? {
                 return Ok(None);
             }
         }

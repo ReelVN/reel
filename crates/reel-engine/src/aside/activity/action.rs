@@ -1,6 +1,7 @@
 //! Immutable author descriptions. Combinators share their child descriptions.
 use super::*;
-use aside_vm::executor::{Continuation, FaultRetention, NativeInput};
+use crate::aside::{NativeBudget, NativeCall, NativeDispatch, native_continuation};
+use aside_vm::executor::NativeInput;
 pub(in crate::aside) mod motion;
 
 pub(super) const KIND: u32 = 5;
@@ -86,6 +87,44 @@ fn description(
     )?)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::aside) enum Constructor {
+    Delay,
+    Tween,
+    Repeat,
+    Motion,
+}
+
+pub(in crate::aside) fn construct(
+    call: NativeCall<'_>,
+    stage: &StageBinding,
+    constructor: Constructor,
+    symbol: &str,
+    read_limit: usize,
+    budget: NativeBudget,
+) -> Result<NativeDispatch, AdapterError> {
+    let (args, heap) = call.vm.host_arguments_and_heap(call.ticket)?;
+    let mut work = 1;
+    let value = match constructor {
+        Constructor::Delay => delay(heap, args[0])?,
+        Constructor::Tween => tween(heap, stage, args, read_limit)?,
+        Constructor::Repeat => repeat(heap, args[0], args[1])?,
+        Constructor::Motion => {
+            work = motion::required_work(heap, symbol, args)?;
+            if budget.with_minimum(work) < work {
+                return Ok(NativeDispatch::BudgetYield {
+                    work: 0,
+                    required_work: work,
+                });
+            }
+            motion::build(heap, stage, args, symbol, read_limit)?
+        }
+    };
+    set_host_type(heap, value, "reel::types::Action")?;
+    call.respond(HostResponse::Ready(value))?;
+    Ok(NativeDispatch::Ready { work })
+}
+
 /// The fresh bound rest array is private to this call. Retain it directly in
 /// NativeFrame and then in the immutable description, without a second copy.
 pub(in crate::aside) fn compose(
@@ -126,16 +165,14 @@ pub(in crate::aside) fn compose(
     if index < count {
         vm.respond(
             ticket,
-            HostResponse::Continue(Continuation {
-                version: 1,
-                stage: 0,
-                values: &[
+            HostResponse::Continue(native_continuation(
+                0,
+                &[
                     children,
                     Value::int(i64::from(index)),
                     Value::float(seconds),
                 ],
-                faults: FaultRetention::Preserve,
-            }),
+            )),
         )?;
     } else {
         let value = description(vm.heap_mut(), kind, children, seconds, Value::NULL)?;
@@ -145,7 +182,7 @@ pub(in crate::aside) fn compose(
     Ok(work)
 }
 
-pub(in crate::aside) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, AdapterError> {
+pub(super) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, AdapterError> {
     let seconds = stage::number(seconds)?;
     if seconds < 0. {
         return Err(AdapterError::Input("delay seconds must be nonnegative"));
@@ -153,7 +190,7 @@ pub(in crate::aside) fn delay(heap: &mut Heap, seconds: Value) -> Result<Value, 
     description(heap, Kind::Delay, Value::NULL, seconds, Value::NULL)
 }
 
-pub(in crate::aside) fn clock(heap: &mut Heap, interval: Value) -> Result<Value, AdapterError> {
+pub(super) fn clock(heap: &mut Heap, interval: Value) -> Result<Value, AdapterError> {
     let interval = stage::number(interval)?;
     if interval <= 0. {
         return Err(AdapterError::Input("clock interval must be positive"));

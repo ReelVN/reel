@@ -6,6 +6,9 @@ use std::cell::Cell;
 // Larger proposals are resumed through the caller's rooted PropertyBatch.
 const MAX_WRITES: usize = 8;
 const MAX_PROPERTIES: usize = 32;
+const READ_WORK: u64 = 2;
+const VALIDATION_SETUP_WORK: u64 = 16;
+const SMALL_VALIDATION_GRANT: u64 = 256;
 
 fn check_limit(requested: u64, limit: u64) -> Result<u64, HeapError> {
     if requested > limit {
@@ -216,7 +219,6 @@ impl<'a> PropertyRead<'a> {
     /// Resolve candidate bindings and scalar writes, rejecting distinct values
     /// that would write the same final binding endpoint.
     pub fn read(&self, property: PropertyId) -> Result<Value, HeapError> {
-        self.tick(2)?;
         match self.plan {
             ReadPlan::Current => self.heap.host_property(property),
             ReadPlan::Proposed(_) => self.read_proposed(property),
@@ -239,6 +241,7 @@ impl<'a> PropertyRead<'a> {
     }
 
     fn read_proposed(&self, property: PropertyId) -> Result<Value, HeapError> {
+        self.tick(READ_WORK)?;
         let (source, writable) = self.source(property)?;
         let mut result = None;
         for input in self.inputs() {
@@ -257,20 +260,22 @@ impl<'a> PropertyRead<'a> {
         self.mapped_value(property, source, value)
     }
 
-    // The validator owns this lookup, including a failed read. Restore the
-    // enclosing operation's counter before settling the exact cost.
+    // A single-entry cursor has no index branches. Charge the read itself
+    // so commit still rechecks values read outside the proposal.
     fn read_index(
         &self,
         required: u64,
         lookup: impl FnOnce() -> Result<Value, HeapError>,
     ) -> Result<Value, HeapError> {
-        self.heap.property_validation_admission(required)?;
+        self.heap
+            .property_validation_admission(READ_WORK + required)?;
         let before = self.heap.property_index_work.get();
         let result = lookup();
         let used = self.heap.property_index_work.get() - before;
         self.heap.property_index_work.set(before);
         debug_assert!(used <= required);
-        self.heap.charge_property_validation_work(used)?;
+        self.heap
+            .charge_property_validation_work(READ_WORK + used)?;
         result
     }
 
@@ -561,17 +566,21 @@ impl Heap {
             {
                 return Ok(false);
             }
-            let requires_write = self.property_requires_write(prepared.property)?;
-            let worst = if requires_write {
-                limit + MAX_PROPERTIES as u64 * (MAX_WRITES as u64 + 4) + 256
+            let source_work = if self.property_requires_write(prepared.property)? {
+                limit + MAX_PROPERTIES as u64 * (MAX_WRITES as u64 + 4)
             } else {
-                256
+                0
             };
-            if work.get() + self.property_index_work.get() + worst > work_budget {
+            let remaining = work_budget
+                .saturating_sub(work.get() + self.property_index_work.get() + source_work);
+            if remaining < SMALL_VALIDATION_GRANT {
                 return Ok(false);
             }
-            work.set(work.get() + 16);
-            let (result, validation_work) = self.property_validation_budget(256, || {
+            // Keep the fast path's admission threshold. Its fixed setup and
+            // the validator's reads must fit in the same remaining slice.
+            work.set(work.get() + VALIDATION_SETUP_WORK);
+            let grant = SMALL_VALIDATION_GRANT.min(remaining - VALIDATION_SETUP_WORK);
+            let (result, validation_work) = self.property_validation_budget(grant, || {
                 self.validate_prepared_property(writes, prepared, Some(work))
             });
             work.set(work.get() + validation_work);

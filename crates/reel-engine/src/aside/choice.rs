@@ -6,7 +6,6 @@ use aside_vm::{
 
 struct Row {
     table: Value,
-    version: u64,
     lookup: TableStringLookup<'static>,
     key: Option<Value>,
 }
@@ -31,7 +30,7 @@ impl ChoiceReader {
         if info.kind != ObjectKind::Array {
             return Err(AdapterError::Input("choose requires an array"));
         }
-        let count = heap.sequence_len(array)?;
+        let count = info.len;
         if count == 0 {
             return Err(AdapterError::Input("choose requires at least one option"));
         }
@@ -63,6 +62,8 @@ impl ChoiceReader {
         if heap.info(self.array)?.content_version != self.version {
             return Err(HeapError::ConcurrentModification.into());
         }
+        // Check all retained rows on reentry, including completed ones. The VM
+        // lookup cursor checks the active table as it reads each field.
         for &(table, version) in &self.tables {
             if heap.info(table)?.content_version != version {
                 return Err(HeapError::ConcurrentModification.into());
@@ -79,16 +80,12 @@ impl ChoiceReader {
                 self.tables.push((table, version));
                 self.current = Some(Row {
                     table,
-                    version,
                     lookup,
                     key: None,
                 });
                 continue;
             }
             let row = self.current.as_mut().unwrap();
-            if heap.info(row.table)?.content_version != row.version {
-                return Err(HeapError::ConcurrentModification.into());
-            }
             let progress = heap.table_own_string_step(&mut row.lookup, budget - work)?;
             work += progress.work;
             match progress.status {

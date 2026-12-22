@@ -652,49 +652,73 @@ impl Heap {
         Ok(())
     }
 
-    /// Reserve an upper bound before publishing any replacement connection.
-    /// Every dependency edge can enter the later stack once before its owner's
-    /// dependency list is disconnected; repeated inputs need no second walk.
-    pub(super) fn prepare_derived_disconnect(&mut self, output: Value) -> Result<(), HeapError> {
-        if !self.object(self.key(output)?)?.derived {
+    // A single replacement knows which consumers will survive. A shared
+    // output only needs the initial stack slot used to check its consumers.
+    pub(super) fn prepare_direct_disconnect(
+        &mut self,
+        source: PropertyId,
+        replacement: Option<PropertyId>,
+    ) -> Result<(), HeapError> {
+        let output = self.object(self.key(source.host)?)?;
+        if !output.derived {
             return Ok(());
         }
-        self.property_work.clear();
-        self.work_push(PropertyId {
-            host: output,
-            field: 0,
-        })?;
-        let mut cursor = 0;
+        let downstream = output.reactive_subscribers;
+        if replacement.is_some_and(|next| next.same(source))
+            || (!downstream.same_bits(Value::NULL) && self.sequence_len(downstream)? != 0)
+            || self.sequence_len(self.subscribers(source)?)? > 2
+        {
+            return self.reserve_derived_disconnect(1);
+        }
+        self.prepare_derived_disconnect(source.host)
+    }
+
+    /// Reserve the whole disconnect stack before publishing a replacement.
+    /// Keep the validated prefix in property_work on success. Failed admission
+    /// abandons the pending write along with the traversal scratch.
+    pub(super) fn prepare_derived_disconnect(&mut self, output: Value) -> Result<(), HeapError> {
+        if !self.is_derived(output)? {
+            return Ok(());
+        }
+        let pending = self.property_work.len();
+        let result = self.reserve_disconnect_graph(output, pending);
+        self.property_work
+            .truncate(if result.is_ok() { pending } else { 0 });
+        result
+    }
+
+    fn reserve_disconnect_graph(&mut self, root: Value, pending: usize) -> Result<(), HeapError> {
+        let mut cursor = pending;
+        let mut output = root;
         let mut edges = 1usize;
-        while cursor < self.property_work.len() {
-            let output = self.property_work[cursor].0.host;
-            cursor += 1;
+        loop {
             let dependencies = self.host_payload(output, DerivedSlot::Dependencies as u32)?;
-            if dependencies.same_bits(Value::NULL) {
-                continue;
-            }
-            let len = self.sequence_len(dependencies)?;
-            edges = edges
-                .checked_add(len as usize / 2)
-                .ok_or(HeapError::OutOfBounds)?;
-            for index in (0..len).step_by(2) {
-                let source = self.sequence_get(dependencies, index)?;
-                if self.object(self.key(source)?)?.derived
-                    && !self
-                        .property_work
-                        .iter()
-                        .any(|(item, _)| item.host.same_bits(source))
-                {
-                    self.work_push(PropertyId {
-                        host: source,
-                        field: 0,
-                    })?;
+            if !dependencies.same_bits(Value::NULL) {
+                let len = self.sequence_len(dependencies)?;
+                edges = edges
+                    .checked_add(len as usize / 2)
+                    .ok_or(HeapError::OutOfBounds)?;
+                let mut inputs = DependencyCursor::new(dependencies);
+                while let Some((source, _)) = inputs.next(self)? {
+                    if self.is_derived(source)?
+                        && !source.same_bits(root)
+                        && !self.property_work[pending..]
+                            .iter()
+                            .any(|(item, _)| item.host.same_bits(source))
+                    {
+                        self.work_push(PropertyId {
+                            host: source,
+                            field: 0,
+                        })?;
+                    }
                 }
             }
+            let Some((next, _)) = self.property_work.get(cursor) else {
+                return self.reserve_derived_disconnect(edges);
+            };
+            output = next.host;
+            cursor += 1;
         }
-        self.reserve_derived_disconnect(edges)?;
-        self.property_work.clear();
-        Ok(())
     }
 
     /// Script-visible service collections are observed but owned by their host.

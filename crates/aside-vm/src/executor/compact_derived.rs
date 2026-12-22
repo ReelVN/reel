@@ -26,43 +26,6 @@ impl Vm {
             .as_bool()
             == Some(true))
     }
-    pub(super) fn compact_derived_location(
-        &self,
-        output: Value,
-    ) -> Result<(NativeId, Location), VmError> {
-        let function = FunctionId(
-            self.heap
-                .host_payload(output, DerivedSlot::Function as u32)?
-                .as_int()
-                .unwrap() as u32,
-        );
-        let FunctionKind::Native(native) = self.program.package().functions[function.index()].kind
-        else {
-            unreachable!()
-        };
-        let function = FunctionId(
-            self.heap
-                .host_payload(output, DerivedSlot::Origin as u32)?
-                .as_int()
-                .unwrap() as u32,
-        );
-        let pc = Pc(self
-            .heap
-            .host_payload(output, DerivedSlot::CallPc as u32)?
-            .as_int()
-            .unwrap() as u32);
-        Ok((
-            native,
-            Location {
-                code: CodeRef {
-                    function,
-                    version: self.program.package().content_version,
-                },
-                pc,
-                source: self.program.source_at(function, pc),
-            },
-        ))
-    }
     pub(super) fn enter_compact_derived(
         &mut self,
         output: Value,
@@ -101,7 +64,7 @@ impl Vm {
     }
     pub(super) fn compact_stack_entry(&self, script: ScriptFrame) -> Result<StackEntry, VmError> {
         let output = self.value(script.env, 4)?;
-        let (native, location) = self.compact_derived_location(output)?;
+        let (native, location) = self.observer_native_site(self.heap.read_object(output)?)?;
         let version = self.program.package().content_version;
         Ok(StackEntry {
             frame: script.derived_bridge.unwrap().0,
@@ -133,7 +96,7 @@ impl Vm {
         let output = self.value(script.env, 4)?;
         let closure = self.value(script.env, 0)?;
         let value = self.value(script.env, 1)?;
-        let (native, location) = self.compact_derived_location(output)?;
+        let (native, location) = self.observer_native_site(self.heap.read_object(output)?)?;
         // The original return register still roots value. Publish the closure's
         // destination before overwriting its old environment slot.
         self.put(script.env, 1, closure)?;

@@ -225,6 +225,85 @@ fn input_history_coalesces_typed_edits_and_keeps_typed_methods_and_selection() {
     }
 }
 
+#[test]
+fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() {
+            let status = text("status");
+            let editor = text_input(value: "甲乙丙丁戊己", on_change: || { status.x += 1; });
+            stage.replace(column { editor; status;
+                button("undo", on_click: || editor.undo());
+                button("redo", on_click: || editor.redo());
+            });
+            narrator("waiting");
+        }"#,
+        false,
+    );
+    drive(&mut vm, &mut session);
+    let node = editor_id(&vm);
+    let edit = NodeText {
+        node,
+        event: TextInputEvent::replace_all("甲乙丙丁戊己", "", 0),
+    };
+    assert!(vm.text_input(&mut session, &edit).unwrap());
+    drive(&mut vm, &mut session);
+
+    let next_call = |vm: &mut SessionVm, session: &mut Session| {
+        let RunOutcome::HostCall(ticket) = next(vm, session) else {
+            panic!("expected an editor native call")
+        };
+        ticket
+    };
+    vm.click(&mut session, button(&vm, "undo")).unwrap();
+    let entry = next_call(&mut vm, &mut session);
+    assert_eq!(
+        vm.dispatch(&mut session, entry, "en", NativeBudget::Exact(64))
+            .unwrap(),
+        NativeDispatch::Decoding { work: 64 }
+    );
+    // The first 16 bytes end inside the last character. Both remaining bytes
+    // must be copied once, even if the same ticket is retried several times.
+    let resumed = next_call(&mut vm, &mut session);
+    for grant in [0, 31, 32, 48] {
+        assert_eq!(
+            vm.dispatch(&mut session, resumed, "en", NativeBudget::Exact(grant))
+                .unwrap(),
+            NativeDispatch::BudgetYield {
+                work: 0,
+                required_work: 49
+            }
+        );
+        assert_eq!(next_call(&mut vm, &mut session), resumed);
+    }
+    assert_eq!(
+        vm.dispatch(&mut session, resumed, "en", NativeBudget::Exact(49))
+            .unwrap(),
+        NativeDispatch::Decoding { work: 49 }
+    );
+    let last = next_call(&mut vm, &mut session);
+    assert_eq!(
+        vm.dispatch(&mut session, last, "en", NativeBudget::RetryMinimum(0))
+            .unwrap(),
+        NativeDispatch::Decoding { work: 49 }
+    );
+    drive(&mut vm, &mut session);
+    assert!(matches!(&vm.stage().node(node).unwrap().kind,
+        NodeKind::TextInput { value, .. } if value.as_ref() == "甲乙丙丁戊己"));
+    assert_eq!(text_x(&vm, "status"), 2.);
+
+    vm.click(&mut session, button(&vm, "redo")).unwrap();
+    let empty = next_call(&mut vm, &mut session);
+    assert_eq!(
+        vm.dispatch(&mut session, empty, "en", NativeBudget::Exact(64))
+            .unwrap(),
+        NativeDispatch::Decoding { work: 32 }
+    );
+    drive(&mut vm, &mut session);
+    assert!(matches!(&vm.stage().node(node).unwrap().kind,
+        NodeKind::TextInput { value, .. } if value.is_empty()));
+    assert_eq!(text_x(&vm, "status"), 3.);
+}
+
 fn node_y(vm: &SessionVm, caption: &str) -> f64 {
     vm.stage()
         .nodes()

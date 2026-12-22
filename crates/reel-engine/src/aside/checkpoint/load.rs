@@ -7,7 +7,7 @@ use crate::{
     Session,
     aside::{
         NativeBudget, NativeDispatch, RunOutcome, SessionBudget, SessionStep, SessionVm,
-        SliceBudget,
+        SliceBudget, results::AwaitContext,
     },
     reading::checkpoint::SavedReading,
 };
@@ -197,6 +197,9 @@ impl CheckpointLoad {
                             )?);
                             self.phase = Phase::Frames;
                         }
+                    } else if route.is_result_await() && candidate.task() == Some(ticket.task) {
+                        candidate.check_ticket(session, ticket)?;
+                        candidate.await_result(ticket, AwaitContext::RestoreRoot)?;
                     } else {
                         candidate.dispatch(session, ticket, locale, native_budget)?;
                     }

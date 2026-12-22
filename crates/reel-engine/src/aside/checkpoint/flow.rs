@@ -2,9 +2,7 @@
 use crate::aside::{AdapterError, NativeBudget, NativeDispatch, Session, SessionVm};
 use aside_vm::{
     Heap, RootKind, RootToken, Value,
-    executor::{
-        Continuation, FaultRetention, FrameId, HostResponse, HostTicket, NativeInput, TaskId,
-    },
+    executor::{Continuation, FrameId, HostResponse, HostTicket, NativeInput, TaskId},
     resume::RootKey,
     typed_data::{Registry, RegistryInitCursor},
 };
@@ -35,12 +33,7 @@ pub(in crate::aside) enum FlowPreparation {
 }
 /// Current native callback state shared by new execution and verified restoration.
 pub(in crate::aside) fn flow_continuation(values: &[Value]) -> Continuation<'_> {
-    Continuation {
-        version: 1,
-        stage: 0,
-        values,
-        faults: FaultRetention::Preserve,
-    }
+    crate::aside::native_continuation(0, values)
 }
 impl FlowRuntime {
     pub(in crate::aside) fn clear_active(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
@@ -292,7 +285,7 @@ impl SessionVm {
             } else {
                 &values[..]
             };
-            if let Err(error) = self.vm.respond(
+            if let Err(error) = self.respond(
                 ticket,
                 HostResponse::CallScript {
                     closure: entry.entry,
@@ -301,7 +294,7 @@ impl SessionVm {
                 },
             ) {
                 self.flow.clear_active(self.vm.heap_mut())?;
-                return Err(error.into());
+                return Err(error);
             }
         } else {
             if !self
@@ -323,17 +316,16 @@ impl SessionVm {
             match ticket.input {
                 NativeInput::CallbackReturned => {
                     let value = self.vm.host_resume_value(ticket)?;
-                    self.vm.respond(ticket, HostResponse::Ready(value))?;
+                    self.respond_ready(ticket, value)?;
                 }
                 NativeInput::CallbackFault => {
                     let fault = self
                         .vm
                         .host_callback_fault(ticket)?
                         .ok_or(AdapterError::Input("run_flow callback fault is missing"))?;
-                    self.vm
-                        .respond(ticket, HostResponse::ForwardFault(fault.id))?;
+                    self.respond(ticket, HostResponse::ForwardFault(fault.id))?;
                 }
-                NativeInput::CallbackCancelled => self.vm.respond_language_error(
+                NativeInput::CallbackCancelled => self.respond_language_error(
                     ticket,
                     aside_vm::executor::FaultKind::Cancelled,
                     Value::NULL,
@@ -342,7 +334,6 @@ impl SessionVm {
             }
             self.flow.clear_active(self.vm.heap_mut())?;
         }
-        self.issued = None;
         Ok(NativeDispatch::Ready { work })
     }
     pub(in crate::aside) fn retire_flow_region(

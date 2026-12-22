@@ -1,6 +1,7 @@
 //! User replacements run through the existing editor task, journal and publication.
+use super::runtime::{Publication, blocked, defer};
 use super::*;
-use crate::aside::{NativeBudget, NativeDispatch, SessionVm};
+use crate::aside::{NativeBudget, NativeCall, NativeDispatch, SessionVm, native_continuation};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     NativeContract,
@@ -8,7 +9,7 @@ use aside_host::{
 };
 use aside_vm::{
     bytecode::Context,
-    executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
+    executor::{HostResponse, NativeInput},
 };
 use reel_ui::widgets::{TextEdit, TextEditKind};
 
@@ -222,33 +223,21 @@ impl SessionVm {
         Ok(Some(true))
     }
 }
-fn defer(
-    vm: &mut Vm,
-    ticket: HostTicket,
-    phase: u64,
-    roots: &[Value; 4],
-    work: u32,
-) -> Result<(NativeDispatch, Option<runtime::Change>), AdapterError> {
-    vm.respond(
-        ticket,
-        HostResponse::Continue(Continuation {
-            version: 1,
-            stage: phase,
-            values: roots,
-            faults: FaultRetention::Preserve,
-        }),
-    )?;
-    Ok((NativeDispatch::Decoding { work }, None))
-}
 pub(super) fn dispatch(
     stage: &mut StageBinding,
-    vm: &mut Vm,
-    ticket: HostTicket,
+    call: NativeCall<'_>,
     budget: NativeBudget,
 ) -> Result<(NativeDispatch, Option<runtime::Change>), AdapterError> {
+    let ticket = call.ticket;
+    let vm = &mut *call.vm;
     if matches!(ticket.input, NativeInput::CallbackFault) {
-        let fault = vm.host_callback_fault(ticket)?.unwrap();
-        vm.respond(ticket, HostResponse::ForwardFault(fault.id))?;
+        if budget.with_minimum(1) == 0 {
+            return Ok((blocked(1), None));
+        }
+        let fault = vm
+            .host_callback_fault(ticket)?
+            .expect("filter callback fault");
+        call.respond(HostResponse::ForwardFault(fault.id))?;
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     }
     let args = vm.host_arguments(ticket)?;
@@ -269,32 +258,32 @@ pub(super) fn dispatch(
         })?
         .as_bool()
         == Some(true);
-    if !original.same_bits(current) || revision(vm.heap(), receiver)? != edit.revision || read_only
-    {
-        vm.respond(ticket, HostResponse::Ready(receiver))?;
-        return Ok((NativeDispatch::Ready { work: 1 }, None));
-    }
-    if matches!(ticket.input, NativeInput::Entry) {
-        vm.respond(
-            ticket,
-            HostResponse::CallScript {
+    let stale = !original.same_bits(current)
+        || revision(vm.heap(), receiver)? != edit.revision
+        || read_only;
+    if stale || matches!(ticket.input, NativeInput::Entry) {
+        if budget.with_minimum(1) == 0 {
+            return Ok((blocked(1), None));
+        }
+        if stale {
+            call.respond(HostResponse::Ready(receiver))?;
+        } else {
+            call.respond(HostResponse::CallScript {
                 closure: filter,
                 arguments: &[proposal],
-                continuation: Continuation {
-                    version: 1,
-                    stage: 0,
-                    values: &[],
-                    faults: FaultRetention::Preserve,
-                },
-            },
-        )?;
+                continuation: native_continuation(0, &[]),
+            })?;
+        }
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     }
     let (phase, mut roots) = if matches!(ticket.input, NativeInput::CallbackReturned) {
         let result = vm.host_resume_value(ticket)?;
         if result.tag() == ValueTag::Null {
+            if budget.with_minimum(1) == 0 {
+                return Ok((blocked(1), None));
+            }
             stage.finish_text_operation(vm.heap_mut(), id, ticket.task, None)?;
-            vm.respond(ticket, HostResponse::Ready(receiver))?;
+            call.respond(HostResponse::Ready(receiver))?;
             return Ok((NativeDispatch::Ready { work: 1 }, None));
         }
         if vm.heap().info(result)?.kind != ObjectKind::String {
@@ -314,11 +303,11 @@ pub(super) fn dispatch(
     let replacement = roots[0];
     let replacement_len = vm.heap().info(replacement)?.len as usize;
     let proposed_len = vm.heap().info(text)?.len as usize;
+    let work = budget.with_minimum(64);
+    if matches!(phase, 1 | 2) && work < 64 {
+        return Ok((blocked(64), None));
+    }
     if phase == 1 {
-        let work = budget.with_minimum(64);
-        if work < 64 {
-            return defer(vm, ticket, 1, &roots, 0);
-        }
         let mut used = 16;
         let mut offset = roots[2].as_int().unwrap() as usize;
         let mut equal = replacement_len == proposed_len;
@@ -332,7 +321,7 @@ pub(super) fn dispatch(
         }
         if equal && offset < replacement_len {
             roots[2] = Value::int(offset as i64);
-            return defer(vm, ticket, 1, &roots, used);
+            return defer(call, 1, &roots, used);
         }
         roots[1] = if equal {
             candidate
@@ -340,13 +329,9 @@ pub(super) fn dispatch(
             vm.heap_mut().alloc_byte_buffer(&[])?
         };
         roots[2] = Value::bool(equal);
-        return defer(vm, ticket, if equal { 3 } else { 2 }, &roots, used);
+        return defer(call, if equal { 3 } else { 2 }, &roots, used);
     }
     if phase == 2 {
-        let work = budget.with_minimum(64);
-        if work < 64 {
-            return defer(vm, ticket, 2, &roots, 0);
-        }
         let total = vm.heap().info(original)?.len as usize - edit.range.len() + replacement_len;
         let mut offset = if roots[2].as_bool().is_some() {
             0
@@ -380,11 +365,11 @@ pub(super) fn dispatch(
         }
         if offset < total {
             roots[2] = Value::int(offset as i64);
-            return defer(vm, ticket, 2, &roots, used);
+            return defer(call, 2, &roots, used);
         }
         vm.heap_mut().seal_string(roots[1])?;
         roots[2] = Value::bool(false);
-        return defer(vm, ticket, 3, &roots, used);
+        return defer(call, 3, &roots, used);
     }
     if phase != 3 {
         return Err(AdapterError::Input("editor filter phase"));
@@ -423,43 +408,39 @@ pub(super) fn dispatch(
         + 16;
     let updates = edit_writes(receiver, value, edit.after, true, false);
     let mut prepared = None;
-    let publication =
-        runtime::publication(vm, ticket, (3, roots), &updates, budget, extra, |heap| {
-            let removed = history::EditText::Vm {
-                heap,
-                value: original,
-                start: edit.range.start,
-                length: edit.range.len(),
-            };
-            let inserted = history::EditText::Vm {
-                heap,
-                value: replacement,
-                start: 0,
-                length: replacement_len,
-            };
-            let remap = history.queue.as_ref().unwrap().prepare_remap(
-                heap,
-                edit.range.start,
-                edit.range.len(),
-                replacement_len,
-            )?;
-            prepared = Some(history.prepare(&edit, removed, inserted)?);
-            Ok(remap)
-        });
-    let (remap, work) = match publication {
-        Ok(done) => done,
-        Err(error) => {
-            if let Some(prepared) = prepared {
-                history.abort(prepared);
-            }
-            return Err(error);
+    let publication = runtime::publication(vm, &mut roots[3], &updates, budget, extra, |heap| {
+        let removed = history::EditText::Vm {
+            heap,
+            value: original,
+            start: edit.range.start,
+            length: edit.range.len(),
+        };
+        let inserted = history::EditText::Vm {
+            heap,
+            value: replacement,
+            start: 0,
+            length: replacement_len,
+        };
+        let remap = history.queue.as_ref().unwrap().prepare_remap(
+            heap,
+            edit.range.start,
+            edit.range.len(),
+            replacement_len,
+        )?;
+        prepared = Some(history.prepare(&edit, removed, inserted)?);
+        Ok(remap)
+    });
+    if !matches!(publication, Ok(Publication::Committed(..)))
+        && let Some(reservation) = prepared.take()
+    {
+        history.abort(reservation);
+    }
+    let (remap, work) = match publication? {
+        Publication::Committed(remap, work) => (remap, work),
+        Publication::Pending(progress) => {
+            call.respond(HostResponse::Continue(native_continuation(3, &roots)))?;
+            return Ok((progress, None));
         }
-    };
-    let Some(remap) = remap else {
-        if let Some(prepared) = prepared {
-            history.abort(prepared);
-        }
-        return Ok((NativeDispatch::Decoding { work }, None));
     };
     let removed = history::EditText::Vm {
         heap: vm.heap(),
@@ -475,13 +456,5 @@ pub(super) fn dispatch(
     };
     history.commit(prepared.unwrap(), &edit, removed, inserted, expected);
     stage.finish_text_operation(vm.heap_mut(), id, ticket.task, Some(remap))?;
-    let callback = vm.heap().host_property(PropertyId {
-        host: receiver,
-        field: TextInputField::OnChange.index() as u32,
-    })?;
-    vm.respond(ticket, HostResponse::Ready(receiver))?;
-    Ok((
-        NativeDispatch::Ready { work },
-        Some((id, receiver, callback, value)),
-    ))
+    runtime::respond_changed(call, id, receiver, value, work)
 }

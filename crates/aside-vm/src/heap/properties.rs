@@ -27,7 +27,7 @@ impl PropertyId {
         (key, self.field)
     }
 
-    fn same(self, other: Self) -> bool {
+    pub(super) fn same(self, other: Self) -> bool {
         self.host.same_bits(other.host) && self.field == other.field
     }
 }
@@ -76,6 +76,12 @@ impl Proposal {
             _ => Ok(value),
         }
     }
+}
+
+// Replacing an edge publishes one disconnection and one new connection.
+// Admit both revisions before changing either subscriber list.
+fn replacement_revisions(previous: Value) -> u64 {
+    1 + u64::from(!previous.same_bits(Value::NULL))
 }
 
 fn binding_number(value: Value) -> Result<f64, HeapError> {
@@ -722,6 +728,11 @@ impl Heap {
         self.validate_properties()?;
         self.prepare_properties(true)?;
         let target_meta = self.ensure_property_metadata(target)?;
+        let previous = self.sequence_get(target_meta, Slot::Binding as u32)?;
+        let revision = self.binding_revision_after(replacement_revisions(previous))?;
+        if !previous.same_bits(Value::NULL) {
+            self.prepare_direct_disconnect(self.property_ref(previous)?.0, Some(source))?;
+        }
         let list = self.ensure_subscriber_list(source)?;
         let weak = self.alloc_weakref(target.host)?;
         // Append before disconnecting the old edge; all allocations precede
@@ -731,28 +742,34 @@ impl Heap {
             self.array_pop(list)?;
             return Err(error);
         }
-        self.detach_property(target)?;
-        self.binding_changed()?;
+        self.detach_property(target, Disconnects::Prepared)?;
+        self.binding_revision = revision;
         self.set_field(target_meta, Slot::Binding as u32, reference)?;
         self.reconnect_derived(source.host)?;
         self.commit_prepared_properties(true)
     }
 
-    fn binding_changed(&mut self) -> Result<(), HeapError> {
-        self.binding_revision = self
-            .binding_revision
-            .checked_add(1)
-            .ok_or(HeapError::IdentityExhausted)?;
-        Ok(())
+    fn binding_revision_after(&self, changes: u64) -> Result<u64, HeapError> {
+        self.binding_revision
+            .checked_add(changes)
+            .ok_or(HeapError::IdentityExhausted)
     }
 
-    fn detach_property(&mut self, target: PropertyId) -> Result<(), HeapError> {
+    fn detach_property(
+        &mut self,
+        target: PropertyId,
+        disconnects: Disconnects,
+    ) -> Result<(), HeapError> {
         let binding = self.property_binding(target)?;
         if binding.same_bits(Value::NULL) {
             return Ok(());
         }
         let (source, _) = self.property_ref(binding)?;
         let list = self.subscribers(source)?;
+        let revision = self.binding_revision_after(1)?;
+        if matches!(disconnects, Disconnects::Check) {
+            self.prepare_direct_disconnect(source, None)?;
+        }
         for index in (0..self.sequence_len(list)?).step_by(2) {
             self.property_traversal_work
                 .set(self.property_traversal_work.get() + 8);
@@ -772,7 +789,7 @@ impl Heap {
             }
         }
         let entry = self.property_metadata(target)?;
-        self.binding_changed()?;
+        self.binding_revision = revision;
         self.set_field(entry, Slot::Binding as u32, Value::NULL)?;
         self.disconnect_unobserved_derived(source.host)
     }
@@ -789,7 +806,7 @@ impl Heap {
         let value = self.host_property(target)?;
         self.collect_properties(target, value)?;
         self.prepare_properties(true)?;
-        self.detach_property(target)?;
+        self.detach_property(target, Disconnects::Check)?;
         self.commit_prepared_properties(true)?;
         Ok(value)
     }
@@ -839,7 +856,7 @@ impl Heap {
     }
 
     pub(super) fn disconnect_property(&mut self, source: PropertyId) -> Result<(), HeapError> {
-        self.detach_property(source)?;
+        self.detach_property(source, Disconnects::Check)?;
         let list = self.subscribers(source)?;
         while !list.same_bits(Value::NULL) && self.sequence_len(list)? != 0 {
             if let Some((target, _)) = self.visit_subscriber(list, 0, SubscriberVisit::Prune)? {

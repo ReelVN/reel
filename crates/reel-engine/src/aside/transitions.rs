@@ -52,7 +52,7 @@ aside_host::native_documentation! {
     }
 }
 use crate::reading::ReadingId;
-use aside_vm::executor::{Continuation, FaultRetention, FrameId};
+use aside_vm::executor::FrameId;
 use aside_vm::{HeapReservation, ValueTag};
 use reel_ui::{
     frame::RetainedScene,
@@ -656,17 +656,9 @@ impl SessionVm {
             let state =
                 heap.alloc_array(&[owner, target_value, change, Value::NULL, mask_value])?;
             let root = heap.add_root(self.root_owner, RootKind::Host, state)?;
-            if let Err(error) = self.vm.respond(
-                ticket,
-                HostResponse::Continue(Continuation {
-                    version: 1,
-                    stage: 0,
-                    values: &[state],
-                    faults: FaultRetention::Preserve,
-                }),
-            ) {
+            if let Err(error) = self.continue_at(ticket, 0, &[state]) {
                 self.vm.heap_mut().release_root(root)?;
-                return Err(error.into());
+                return Err(error);
             }
             self.transitions.serial = serial;
             self.transitions.checked_lifetimes = None;
@@ -702,7 +694,7 @@ impl SessionVm {
             self.transitions.changed();
         } else if ticket.input == NativeInput::CallbackCancelled {
             let value = self.vm.heap_mut().alloc_string("TransitionCancelled")?;
-            self.vm.respond(
+            self.respond(
                 ticket,
                 HostResponse::Error(aside_vm::NewFault {
                     value,
@@ -723,7 +715,7 @@ impl SessionVm {
                 NativeInput::CallbackFault | NativeInput::WaitingFault => {
                     let fault = self.vm.host_callback_fault(ticket)?.unwrap().id;
                     self.close_transition(index)?;
-                    self.vm.respond(ticket, HostResponse::ForwardFault(fault))?;
+                    self.respond(ticket, HostResponse::ForwardFault(fault))?;
                 }
                 NativeInput::CallbackReturned => {
                     let result = self.vm.host_resume_value(ticket)?;
@@ -738,10 +730,7 @@ impl SessionVm {
                     } else {
                         TransitionPhase::NewPending
                     };
-                    entry.state.wait = Some(ticket.wait_id());
-                    self.vm
-                        .respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
-                    self.transitions.changed();
+                    self.wait_for_transition(ticket, index)?;
                 }
                 NativeInput::WaitingReturned
                     if self.transitions.live[index].state.phase
@@ -749,7 +738,7 @@ impl SessionVm {
                 {
                     let value = self.transition_value(index, RETURNED)?;
                     self.close_transition(index)?;
-                    self.vm.respond(ticket, HostResponse::Ready(value))?;
+                    self.respond_ready(ticket, value)?;
                 }
                 NativeInput::Continue { .. } | NativeInput::WaitingReturned => {
                     let phase = self.transitions.live[index].state.phase;
@@ -757,11 +746,8 @@ impl SessionVm {
                         && self.transitions.live[index].previous.is_none()
                     {
                         let request = self.results.request_presentation()?;
-                        let entry = &mut self.transitions.live[index];
-                        entry.state.presentation_request = request;
-                        entry.state.wait = Some(ticket.wait_id());
-                        self.vm
-                            .respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
+                        self.transitions.live[index].state.presentation_request = request;
+                        self.wait_for_transition(ticket, index)?;
                     } else {
                         let closure = self.transition_value(index, CHANGE)?;
                         let value = self
@@ -769,26 +755,25 @@ impl SessionVm {
                             .heap()
                             .root_value(self.transitions.live[index].state.root)?;
                         self.transitions.live[index].state.phase = TransitionPhase::Changing;
-                        self.vm.respond(
-                            ticket,
-                            HostResponse::CallScript {
-                                closure,
-                                arguments: &[],
-                                continuation: Continuation {
-                                    version: 1,
-                                    stage: 1,
-                                    values: &[value],
-                                    faults: FaultRetention::Preserve,
-                                },
-                            },
-                        )?;
+                        self.call_script(ticket, closure, &[], 1, &[value])?;
+                        self.transitions.changed();
                     }
-                    self.transitions.changed();
                 }
                 _ => return Err(AdapterError::Input("unexpected transition continuation")),
             }
         }
-        self.issued = None;
+        Ok(())
+    }
+
+    fn wait_for_transition(
+        &mut self,
+        ticket: HostTicket,
+        index: usize,
+    ) -> Result<(), AdapterError> {
+        let wait = ticket.wait_id();
+        self.transitions.live[index].state.wait = Some(wait);
+        self.respond(ticket, HostResponse::Pending(wait))?;
+        self.transitions.changed();
         Ok(())
     }
 

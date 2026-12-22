@@ -30,6 +30,57 @@ pub(super) fn find(
     Ok(None)
 }
 
+enum Comparison {
+    Known(Ordering),
+    Strings {
+        common_len: u32,
+        length_order: Ordering,
+    },
+}
+
+// Only distinct strings need a byte comparison. Lookup finishes it in one
+// call, while sorting can suspend at any byte under the native work grant.
+fn compare_identity(heap: &Heap, a: Value, b: Value) -> Result<Comparison, HeapError> {
+    if a.same_bits(b) {
+        return Ok(Comparison::Known(Ordering::Equal));
+    }
+    let order = (a.tag() as u32).cmp(&(b.tag() as u32));
+    if order != Ordering::Equal {
+        return Ok(Comparison::Known(order));
+    }
+    let order = match a.tag() {
+        ValueTag::Null => Ordering::Equal,
+        ValueTag::Bool => a.as_bool().cmp(&b.as_bool()),
+        ValueTag::Int => a.as_int().cmp(&b.as_int()),
+        ValueTag::Float => {
+            let (a, b) = (a.as_float().unwrap(), b.as_float().unwrap());
+            if a == b {
+                Ordering::Equal
+            } else {
+                a.total_cmp(&b)
+            }
+        }
+        ValueTag::Object => {
+            let left = heap.info(a)?;
+            let right = heap.info(b)?;
+            match (
+                left.kind == ObjectKind::String,
+                right.kind == ObjectKind::String,
+            ) {
+                (true, true) => {
+                    return Ok(Comparison::Strings {
+                        common_len: left.len.min(right.len),
+                        length_order: left.len.cmp(&right.len),
+                    });
+                }
+                (false, false) => heap.handle(a)?.key.cmp(&heap.handle(b)?.key),
+                (a_text, b_text) => a_text.cmp(&b_text),
+            }
+        }
+    };
+    Ok(Comparison::Known(order))
+}
+
 /// Scalars retain their type, strings compare by content and other objects by
 /// identity. Opaque engine IDs and author-owned records need no surrogate key.
 pub(super) fn compare(
@@ -38,43 +89,17 @@ pub(super) fn compare(
     b: Value,
     chunk: usize,
 ) -> Result<Ordering, HeapError> {
-    if a.same_bits(b) {
-        return Ok(Ordering::Equal);
-    }
-    let order = (a.tag() as u32).cmp(&(b.tag() as u32));
-    if order != Ordering::Equal {
-        return Ok(order);
-    }
-    match a.tag() {
-        ValueTag::Null => return Ok(Ordering::Equal),
-        ValueTag::Bool => return Ok(a.as_bool().cmp(&b.as_bool())),
-        ValueTag::Int => return Ok(a.as_int().cmp(&b.as_int())),
-        ValueTag::Float => {
-            let (a, b) = (a.as_float().unwrap(), b.as_float().unwrap());
-            return Ok(if a == b {
-                Ordering::Equal
-            } else {
-                a.total_cmp(&b)
-            });
-        }
-        ValueTag::Object => {
-            let a_text = heap.info(a)?.kind == ObjectKind::String;
-            let b_text = heap.info(b)?.kind == ObjectKind::String;
-            if a_text != b_text {
-                return Ok(a_text.cmp(&b_text));
-            }
-            if !a_text {
-                return Ok(heap.handle(a)?.key.cmp(&heap.handle(b)?.key));
-            }
-        }
-    }
-    let (a_len, b_len) = (heap.info(a)?.len, heap.info(b)?.len);
+    let (common_len, length_order) = match compare_identity(heap, a, b)? {
+        Comparison::Known(order) => return Ok(order),
+        Comparison::Strings {
+            common_len,
+            length_order,
+        } => (common_len, length_order),
+    };
     let mut offset = 0;
     let (mut left, mut right) = ([0; 256], [0; 256]);
-    while offset < a_len.min(b_len) {
-        let count = ((a_len.min(b_len) - offset) as usize)
-            .min(chunk)
-            .min(left.len());
+    while offset < common_len {
+        let count = ((common_len - offset) as usize).min(chunk).min(left.len());
         heap.read_bytes(a, offset, &mut left[..count])?;
         heap.read_bytes(b, offset, &mut right[..count])?;
         match left[..count].cmp(&right[..count]) {
@@ -82,5 +107,5 @@ pub(super) fn compare(
             order => return Ok(order),
         }
     }
-    Ok(a_len.cmp(&b_len))
+    Ok(length_order)
 }

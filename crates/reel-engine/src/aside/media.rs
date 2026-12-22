@@ -788,9 +788,8 @@ impl SessionVm {
             &mut self.media.wait_charge,
         )?;
         let wait = ticket.wait_id();
-        self.vm.respond(ticket, HostResponse::Pending(wait))?;
+        self.respond(ticket, HostResponse::Pending(wait))?;
         self.media.waits.push_back((wait, value));
-        self.issued = None;
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! Typed editor operations share the input journal and ordinary native continuation.
 use super::*;
-use crate::aside::{NativeBudget, NativeDispatch};
+use crate::aside::{NativeBudget, NativeCall, NativeDispatch, native_continuation};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     NativeContract,
@@ -8,7 +8,7 @@ use aside_host::{
 };
 use aside_vm::{
     bytecode::{BuiltinType, Const},
-    executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
+    executor::{HostResponse, NativeInput, Vm},
 };
 
 aside_host::native_documentation! {
@@ -99,107 +99,147 @@ pub(in crate::aside::stage) fn describe(api: &mut Api, members: &mut Vec<Member>
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::aside) enum Command {
+    SelectBytes,
+    SelectAll,
+    Undo,
+    Redo,
+    Filter,
+}
+
 pub(in crate::aside) type Change = (reel_ui::stage::NodeId, Value, Value, Value);
 
-fn defer(
-    vm: &mut Vm,
-    ticket: HostTicket,
+pub(super) fn blocked(required_work: u32) -> NativeDispatch {
+    NativeDispatch::BudgetYield {
+        work: 0,
+        required_work,
+    }
+}
+
+pub(super) fn defer(
+    call: NativeCall<'_>,
     stage: u64,
     values: &[Value],
     work: u32,
-) -> Result<NativeDispatch, AdapterError> {
-    vm.respond(
-        ticket,
-        HostResponse::Continue(Continuation {
-            version: 1,
-            stage,
-            values,
-            faults: FaultRetention::Preserve,
-        }),
-    )?;
-    Ok(NativeDispatch::Decoding { work })
+) -> Result<(NativeDispatch, Option<Change>), AdapterError> {
+    call.respond(HostResponse::Continue(native_continuation(stage, values)))?;
+    Ok((NativeDispatch::Decoding { work }, None))
+}
+
+pub(super) fn respond_changed(
+    call: NativeCall<'_>,
+    id: reel_ui::stage::NodeId,
+    receiver: Value,
+    value: Value,
+    work: u32,
+) -> Result<(NativeDispatch, Option<Change>), AdapterError> {
+    let callback = call.vm.heap().host_property(PropertyId {
+        host: receiver,
+        field: TextInputField::OnChange.index() as u32,
+    })?;
+    call.respond(HostResponse::Ready(receiver))?;
+    Ok((
+        NativeDispatch::Ready { work },
+        Some((id, receiver, callback, value)),
+    ))
+}
+
+pub(super) enum Publication<R> {
+    Pending(NativeDispatch),
+    Committed(R, u32),
 }
 
 /// The editor uses the same per-call property proposal as node configuration.
-/// Its builder and plan remain ordinary continuation roots through GC and saving.
+/// Only commit must also admit the journal and queued selection remapping.
 pub(super) fn publication<R>(
     vm: &mut Vm,
-    ticket: HostTicket,
-    continuation: (u64, [Value; 4]),
+    plan_root: &mut Value,
     writes: &dyn aside_vm::PropertyWrites,
     budget: NativeBudget,
     extra_work: u64,
     prepare: impl FnOnce(&Heap) -> Result<R, AdapterError>,
-) -> Result<(Option<R>, u32), AdapterError> {
+) -> Result<Publication<R>, AdapterError> {
     use aside_vm::{PropertyBatch, PropertyBatchProgress};
-    let (phase, mut roots) = continuation;
-    let mut plan = (roots[3].tag() != ValueTag::Null).then(|| PropertyBatch::from_value(roots[3]));
-    let required = match plan {
-        Some(p) => vm.heap().property_batch_required_work(p)?,
-        None => PropertyBatch::INITIAL_WORK,
+    let plan = (plan_root.tag() != ValueTag::Null).then(|| PropertyBatch::from_value(*plan_root));
+    let grant = match budget {
+        NativeBudget::Exact(work) => u64::from(work),
+        NativeBudget::RetryMinimum(work) => {
+            let required = match plan {
+                Some(plan) => vm.heap().property_batch_required_work(plan)?,
+                None => PropertyBatch::INITIAL_WORK,
+            };
+            let minimum =
+                u32::try_from(required + extra_work).map_err(|_| HeapError::OutOfBounds)?;
+            u64::from(work.max(minimum))
+        }
     };
-    let grant =
-        u64::from(budget.with_minimum(
-            u32::try_from(required + extra_work).map_err(|_| HeapError::OutOfBounds)?,
-        ));
-    if grant < required + extra_work {
-        defer(vm, ticket, phase, &roots, 0)?;
-        return Ok((None, 0));
-    }
-    let initial = if plan.is_none() {
-        PropertyBatch::INITIAL_WORK
-    } else {
-        0
+    let (plan, mut used) = match plan {
+        Some(plan) => (plan, 0),
+        None if grant < PropertyBatch::INITIAL_WORK => {
+            return Ok(Publication::Pending(blocked(
+                PropertyBatch::INITIAL_WORK as u32,
+            )));
+        }
+        None => {
+            let plan = vm.heap_mut().begin_host_publication()?;
+            *plan_root = plan.value();
+            (plan, PropertyBatch::INITIAL_WORK)
+        }
     };
-    if plan.is_none() {
-        plan = Some(vm.heap_mut().begin_host_publication()?);
-    }
-    let plan = plan.unwrap();
-    roots[3] = plan.value();
-    let progress = vm
+    let mut progress = vm
         .heap_mut()
-        .step_property_batch(plan, writes, grant - initial)?;
-    let mut prepared = None;
-    let (used, done) = match progress {
+        .step_property_batch(plan, writes, grant - used)?;
+    if let PropertyBatchProgress::Prepared {
+        work,
+        required_commit_work,
+    } = progress
+        && grant - used - work >= required_commit_work + extra_work
+    {
+        used += work;
+        let prepared = prepare(vm.heap())?;
+        progress = vm
+            .heap_mut()
+            .commit_property_batch(plan, writes, grant - used)?;
+        if let PropertyBatchProgress::Committed { work } = progress {
+            let used =
+                u32::try_from(used + work + extra_work).map_err(|_| HeapError::OutOfBounds)?;
+            return Ok(Publication::Committed(prepared, used));
+        }
+    }
+    let (work, required) = match progress {
+        PropertyBatchProgress::Preparing {
+            work,
+            required_work,
+        } => (work, required_work),
         PropertyBatchProgress::Prepared {
             work,
             required_commit_work,
-        } if grant - initial - work >= required_commit_work + extra_work => {
-            prepared = Some(prepare(vm.heap())?);
-            match vm
-                .heap_mut()
-                .commit_property_batch(plan, writes, grant - initial - work)?
-            {
-                PropertyBatchProgress::Committed { work: commit } => {
-                    (work + commit + initial + extra_work, true)
-                }
-                PropertyBatchProgress::Prepared { work: commit, .. }
-                | PropertyBatchProgress::Preparing { work: commit, .. } => {
-                    (work + commit + initial, false)
-                }
-            }
+        } => (work, required_commit_work + extra_work),
+        PropertyBatchProgress::Committed { .. } => {
+            return Err(AdapterError::Input("editor publication already committed"));
         }
-        PropertyBatchProgress::Committed { work } => (initial + work, true),
-        PropertyBatchProgress::Preparing { work, .. }
-        | PropertyBatchProgress::Prepared { work, .. } => (initial + work, false),
     };
-    let used = u32::try_from(used).map_err(|_| HeapError::OutOfBounds)?;
-    if !done {
-        defer(vm, ticket, phase, &roots, used)?;
-    }
-    Ok((if done { prepared } else { None }, used))
+    let work = u32::try_from(used + work).map_err(|_| HeapError::OutOfBounds)?;
+    let progress = if work == 0 {
+        blocked(u32::try_from(required).map_err(|_| HeapError::OutOfBounds)?)
+    } else {
+        NativeDispatch::Decoding { work }
+    };
+    Ok(Publication::Pending(progress))
 }
 
 pub(in crate::aside) fn dispatch(
     stage: &mut StageBinding,
-    vm: &mut Vm,
-    ticket: HostTicket,
-    name: &str,
+    call: NativeCall<'_>,
+    command: Command,
     budget: NativeBudget,
 ) -> Result<(NativeDispatch, Option<Change>), AdapterError> {
-    if name == "filter" {
-        return super::filter::dispatch(stage, vm, ticket, budget);
+    if matches!(command, Command::Filter) {
+        return super::filter::dispatch(stage, call, budget);
     }
+    let ticket = call.ticket;
+    let vm = &mut *call.vm;
     let receiver = vm.host_arguments(ticket)?[0];
     let id = stage.id(vm.heap(), receiver)?;
     if !matches!(
@@ -217,10 +257,9 @@ pub(in crate::aside) fn dispatch(
     );
     if stale {
         if stage.handles[&id].text_history.is_none() {
-            if budget.with_minimum(aside_vm::PropertyBatch::INITIAL_WORK as u32)
-                < aside_vm::PropertyBatch::INITIAL_WORK as u32
-            {
-                return Ok((defer(vm, ticket, 0, &[], 0)?, None));
+            let minimum = aside_vm::PropertyBatch::INITIAL_WORK as u32;
+            if budget.with_minimum(minimum) < minimum {
+                return Ok((blocked(minimum), None));
             }
             let mut marker = History::new(vm.heap(), expected)?;
             marker.state = HistoryState::Invalidated;
@@ -255,7 +294,7 @@ pub(in crate::aside) fn dispatch(
             (selected, Value::NULL)
         };
         let updates = metric_writes(receiver, requested, false, false);
-        let roots = [
+        let mut roots = [
             current,
             Value::int(requested.anchor as i64),
             Value::int(requested.focus as i64),
@@ -264,10 +303,13 @@ pub(in crate::aside) fn dispatch(
         let next_revision = revision(vm.heap(), receiver)?
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
-        let (done, work) = publication(vm, ticket, (5, roots), &updates, budget, 0, |_| Ok(()))?;
-        if done.is_none() {
-            return Ok((NativeDispatch::Decoding { work }, None));
-        }
+        let work = match publication(vm, &mut roots[3], &updates, budget, 0, |_| Ok(()))? {
+            Publication::Committed((), work) => work,
+            Publication::Pending(progress) => {
+                call.respond(HostResponse::Continue(native_continuation(5, &roots)))?;
+                return Ok((progress, None));
+            }
+        };
         set_revision(vm.heap_mut(), receiver, next_revision)?;
         let length = vm.heap().info(current)?.len as usize;
         stage
@@ -279,16 +321,16 @@ pub(in crate::aside) fn dispatch(
             .unwrap()
             .reset_published(expected, length);
         stage.mark_text_projection(id);
-        return Ok((defer(vm, ticket, 0, &[], work)?, None));
+        return defer(call, 0, &[], work);
     }
-    if name == "select_bytes" || name == "select_all" {
+    if matches!(command, Command::SelectBytes | Command::SelectAll) {
         let (original, requested, plan) = match ticket.input {
             NativeInput::Entry
             | NativeInput::Continue {
                 version: 1,
                 stage: 0,
             } => {
-                let requested = if name == "select_all" {
+                let requested = if matches!(command, Command::SelectAll) {
                     TextSelection {
                         anchor: 0,
                         focus: vm.heap().info(current)?.len as usize,
@@ -338,23 +380,26 @@ pub(in crate::aside) fn dispatch(
         let h = stage.handles[&id].text_history.as_ref();
         let (undo, redo) = h.map_or((false, false), |h| (h.can_undo(), h.can_redo()));
         let updates = metric_writes(receiver, requested, undo, redo);
-        let roots = [
+        let mut roots = [
             original,
             Value::int(requested.anchor as i64),
             Value::int(requested.focus as i64),
             plan,
         ];
-        let (done, work) = publication(vm, ticket, (4, roots), &updates, budget, 0, |_| Ok(()))?;
-        if done.is_none() {
-            return Ok((NativeDispatch::Decoding { work }, None));
-        }
+        let work = match publication(vm, &mut roots[3], &updates, budget, 0, |_| Ok(()))? {
+            Publication::Committed((), work) => work,
+            Publication::Pending(progress) => {
+                call.respond(HostResponse::Continue(native_continuation(4, &roots)))?;
+                return Ok((progress, None));
+            }
+        };
         if let Some(h) = stage.handles.get_mut(&id).unwrap().text_history.as_mut() {
             h.split();
         }
         let revision = revision(vm.heap(), receiver)?.wrapping_add(1);
         set_revision(vm.heap_mut(), receiver, revision)?;
         stage.mark_text_projection(id);
-        vm.respond(ticket, HostResponse::Ready(receiver))?;
+        call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work }, None));
     }
     if vm
@@ -368,7 +413,7 @@ pub(in crate::aside) fn dispatch(
     {
         return Err(HeapError::ReadOnly.into());
     }
-    let redo = name == "redo";
+    let redo = matches!(command, Command::Redo);
     let idle_noop = stage.handles[&id]
         .text_history
         .as_ref()
@@ -377,7 +422,10 @@ pub(in crate::aside) fn dispatch(
                 && history.queue.as_ref().is_none_or(|queue| !queue.pending())
         });
     if idle_noop {
-        vm.respond(ticket, HostResponse::Ready(receiver))?;
+        if budget.with_minimum(1) == 0 {
+            return Ok((blocked(1), None));
+        }
+        call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     }
     let queue = stage.ensure_text_queue(vm.heap(), id)?;
@@ -390,8 +438,11 @@ pub(in crate::aside) fn dispatch(
     stage.mark_text_projection(id);
     let history = stage.handles[&id].text_history.as_ref().unwrap();
     let Some(delta) = history.delta(redo) else {
+        if budget.with_minimum(1) == 0 {
+            return Ok((blocked(1), None));
+        }
         stage.finish_text_operation(vm.heap_mut(), id, ticket.task, None)?;
-        vm.respond(ticket, HostResponse::Ready(receiver))?;
+        call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     };
     let total = vm.heap().info(current)?.len as usize - delta.replaced_len(redo)
@@ -403,7 +454,7 @@ pub(in crate::aside) fn dispatch(
             stage: 0,
         } => {
             if budget.with_minimum(64) < 64 {
-                return Ok((defer(vm, ticket, 0, &[], 0)?, None));
+                return Ok((blocked(64), None));
             }
             (
                 current,
@@ -439,13 +490,23 @@ pub(in crate::aside) fn dispatch(
         return Err(HeapError::ConcurrentModification.into());
     }
     if !matches!(ticket.input, NativeInput::Continue { stage: 3, .. }) {
+        const COPY_WORK: u32 = 32;
+        const SEGMENT_WORK: u32 = 16;
         let work = budget.with_minimum(64);
-        let mut used = 32;
+        let required_work = if offset < total {
+            COPY_WORK + SEGMENT_WORK + 1
+        } else {
+            COPY_WORK
+        };
+        if work < required_work {
+            return Ok((blocked(required_work), None));
+        }
+        let mut used = COPY_WORK;
         let mut scratch = [0; 1024];
-        while offset < total && work.saturating_sub(used) > 16 {
+        while offset < total && work - used > SEGMENT_WORK {
             let count = scratch
                 .len()
-                .min((work - used - 16) as usize)
+                .min((work - used - SEGMENT_WORK) as usize)
                 .min(total - offset);
             let length = if offset < delta.start {
                 let bytes = vm.heap().byte_segment(current, offset as u32)?;
@@ -463,41 +524,33 @@ pub(in crate::aside) fn dispatch(
             };
             vm.heap_mut().bytes_append(builder, &scratch[..length])?;
             offset += length;
-            used += length as u32 + 16;
+            used += length as u32 + SEGMENT_WORK;
         }
         if offset != total {
-            return Ok((
-                defer(
-                    vm,
-                    ticket,
-                    1,
-                    &[
-                        original,
-                        builder,
-                        Value::int(offset as i64),
-                        Value::int(history_revision as i64),
-                    ],
-                    used,
-                )?,
-                None,
-            ));
-        }
-        vm.heap_mut().seal_string(builder)?;
-        return Ok((
-            defer(
-                vm,
-                ticket,
-                3,
+            return defer(
+                call,
+                1,
                 &[
                     original,
                     builder,
+                    Value::int(offset as i64),
                     Value::int(history_revision as i64),
-                    Value::NULL,
                 ],
                 used,
-            )?,
-            None,
-        ));
+            );
+        }
+        vm.heap_mut().seal_string(builder)?;
+        return defer(
+            call,
+            3,
+            &[
+                original,
+                builder,
+                Value::int(history_revision as i64),
+                Value::NULL,
+            ],
+            used,
+        );
     }
     let selected = delta.selection(redo);
     let replacement = (
@@ -519,11 +572,10 @@ pub(in crate::aside) fn dispatch(
     );
     // Prepare immutable selection replacements before the atomic publication. Old
     // frames keep their original replay values; the final queue swap allocates nothing.
-    let roots = [original, builder, Value::int(history_revision as i64), plan];
-    let (remap, work) = publication(
+    let mut roots = [original, builder, Value::int(history_revision as i64), plan];
+    let (remap, work) = match publication(
         vm,
-        ticket,
-        (3, roots),
+        &mut roots[3],
         &updates,
         budget,
         history.queue.as_ref().unwrap().entries.len() as u64 * 8,
@@ -535,9 +587,12 @@ pub(in crate::aside) fn dispatch(
                 replacement.2,
             )
         },
-    )?;
-    let Some(remap) = remap else {
-        return Ok((NativeDispatch::Decoding { work }, None));
+    )? {
+        Publication::Committed(remap, work) => (remap, work),
+        Publication::Pending(progress) => {
+            call.respond(HostResponse::Continue(native_continuation(3, &roots)))?;
+            return Ok((progress, None));
+        }
     };
     let expected = vm.heap().handle(builder)?;
     stage
@@ -549,13 +604,5 @@ pub(in crate::aside) fn dispatch(
         .unwrap()
         .moved(redo, expected);
     stage.finish_text_operation(vm.heap_mut(), id, ticket.task, Some(remap))?;
-    let callback = vm.heap().host_property(PropertyId {
-        host: receiver,
-        field: TextInputField::OnChange.index() as u32,
-    })?;
-    vm.respond(ticket, HostResponse::Ready(receiver))?;
-    Ok((
-        NativeDispatch::Ready { work },
-        Some((id, receiver, callback, builder)),
-    ))
+    respond_changed(call, id, receiver, builder, work)
 }

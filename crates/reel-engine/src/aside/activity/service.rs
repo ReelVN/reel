@@ -36,266 +36,268 @@ impl Activities {
         }
     }
 
-    pub fn run(
+    pub(in crate::aside) fn native_pending(&self) -> bool {
+        self.native.is_some()
+    }
+
+    pub(in crate::aside) fn begin_run(
         &mut self,
         vm: &mut Vm,
         stage: &StageBinding,
         root_owner: RootOwner,
-        ticket: HostTicket,
-        launch: Launch<impl FnOnce(&mut Heap) -> Result<Value, AdapterError>>,
-        budget: u32,
-    ) -> Result<(bool, u32), AdapterError> {
+        task: TaskId,
+        launch: Launch,
+    ) -> Result<(), AdapterError> {
         let Launch {
             await_native,
-            describe,
+            start,
+            source,
             owner,
             paused,
             skip,
         } = launch;
-        if self.native.is_none() {
-            let action = describe(vm.heap_mut())?;
-            let paused = paused
-                .as_bool()
-                .ok_or(AdapterError::Input("paused must be bool"))?;
-            tagged(vm.heap(), action, ACTION)?;
-            super::super::scopes::validate_owner(vm.heap(), stage, owner)?;
-            let skip_reading = if let Some((policy, reading)) = skip
-                && skip_finishes(vm.heap(), policy)?
-                && action::duration(vm.heap(), action)?.is_finite()
-            {
-                Value::int(reading.0 as i64)
-            } else {
-                Value::NULL
-            };
-            let native = await_native.ok_or(MISSING_AWAIT)?;
-            let heap = vm.heap_mut();
-            let graph = heap.alloc_array(&[])?;
-            let results = Self::alloc_terminal_results(heap)?;
-            let fields = heap.alloc_table()?;
-            let clock = action::kind(heap, action)? == action::Kind::Clock;
-            if clock {
-                init_clock_fields(heap, fields)?;
-            }
-            let serial = self
-                .serial
-                .checked_add(1)
-                .ok_or(AdapterError::Input("activity identity exhausted"))?;
-            self.serial = serial;
-            let mut slots = [Value::NULL; RootSlot::SkipReading as usize + 1];
-            slots[RootSlot::Tag as usize] = Value::int(ACTIVITY);
-            slots[RootSlot::State as usize] = Value::int(if paused {
-                State::Paused
-            } else {
-                State::Running
-            } as i64);
-            slots[RootSlot::Description as usize] = action;
-            slots[RootSlot::Owner as usize] = owner;
-            slots[RootSlot::Graph as usize] = graph;
-            slots[RootSlot::Results as usize] = results;
-            slots[RootSlot::Serial as usize] = Value::int(serial as i64);
-            slots[RootSlot::PausedAt as usize] = Value::float(self.time);
-            slots[RootSlot::Forcing as usize] = Value::bool(false);
-            slots[RootSlot::SkipReading as usize] = skip_reading;
-            let activity = alloc_activity_host(heap, fields, &slots, clock)?;
-            let root = heap.add_root(root_owner, RootKind::Host, activity)?;
-            if let Err(error) = vm.bind_awaitable(activity, native) {
-                vm.heap_mut().release_root(root)?;
-                return Err(error.into());
-            }
-            self.native = Some(NativeWork {
-                task: ticket.task,
-                root,
-                build: Some(graph::Build::new(activity)),
-                command: None,
-            });
+        let action = match start {
+            Start::Run => source,
+            Start::Clock => action::clock(vm.heap_mut(), source)?,
+            Start::Wait => action::delay(vm.heap_mut(), source)?,
+        };
+        let paused = paused
+            .as_bool()
+            .ok_or(AdapterError::Input("paused must be bool"))?;
+        tagged(vm.heap(), action, ACTION)?;
+        super::super::scopes::validate_owner(vm.heap(), stage, owner)?;
+        let skip_reading = if let Some((policy, reading)) = skip
+            && skip_finishes(vm.heap(), policy)?
+            && action::duration(vm.heap(), action)?.is_finite()
+        {
+            Value::int(reading.0 as i64)
+        } else {
+            Value::NULL
+        };
+        let native = await_native.ok_or(MISSING_AWAIT)?;
+        let heap = vm.heap_mut();
+        let graph = heap.alloc_array(&[])?;
+        let results = Self::alloc_terminal_results(heap)?;
+        let fields = heap.alloc_table()?;
+        let clock = action::kind(heap, action)? == action::Kind::Clock;
+        if clock {
+            init_clock_fields(heap, fields)?;
         }
-        self.pump_native(vm, stage, root_owner, ticket, budget)
+        let serial = self
+            .serial
+            .checked_add(1)
+            .ok_or(AdapterError::Input("activity identity exhausted"))?;
+        self.serial = serial;
+        let mut slots = [Value::NULL; RootSlot::SkipReading as usize + 1];
+        slots[RootSlot::Tag as usize] = Value::int(ACTIVITY);
+        slots[RootSlot::State as usize] = Value::int(if paused {
+            State::Paused
+        } else {
+            State::Running
+        } as i64);
+        slots[RootSlot::Description as usize] = action;
+        slots[RootSlot::Owner as usize] = owner;
+        slots[RootSlot::Graph as usize] = graph;
+        slots[RootSlot::Results as usize] = results;
+        slots[RootSlot::Serial as usize] = Value::int(serial as i64);
+        slots[RootSlot::PausedAt as usize] = Value::float(self.time);
+        slots[RootSlot::Forcing as usize] = Value::bool(false);
+        slots[RootSlot::SkipReading as usize] = skip_reading;
+        let activity = alloc_activity_host(heap, fields, &slots, clock)?;
+        let root = heap.add_root(root_owner, RootKind::Host, activity)?;
+        if let Err(error) = vm.bind_awaitable(activity, native) {
+            vm.heap_mut().release_root(root)?;
+            return Err(error.into());
+        }
+        self.native = Some(NativeWork {
+            task,
+            root,
+            phase: NativePhase::Building(graph::Build::new(activity)),
+        });
+        Ok(())
     }
 
-    pub fn command(
+    pub(in crate::aside) fn begin_command(
         &mut self,
         vm: &mut Vm,
-        stage: &StageBinding,
         root_owner: RootOwner,
-        ticket: HostTicket,
+        task: TaskId,
+        activity: Value,
         command: Command,
-        budget: u32,
-    ) -> Result<(bool, u32), AdapterError> {
-        if self.native.is_none() {
-            let activity = vm.host_arguments(ticket)?[0];
-            tagged(vm.heap(), activity, ACTIVITY)?;
-            let old = state(vm.heap(), activity)?;
-            // Reject before state, claims, counters or property writes change.
-            if command == Command::Finish
-                && !terminal(old)
-                && action::duration(
-                    vm.heap(),
-                    root_get(vm.heap(), activity, RootSlot::Description)?,
-                )?
-                .is_infinite()
-            {
-                return Err(AdapterError::Input(
-                    "continuous activity has no final value; use stop",
-                ));
-            }
-            let root = vm
-                .heap_mut()
-                .add_root(root_owner, RootKind::Host, activity)?;
-            self.native = Some(NativeWork {
-                task: ticket.task,
-                root,
-                build: None,
-                command: Some(command),
-            });
-            if !terminal(old) {
-                match command {
-                    Command::Pause => {
-                        self.set_restored_control_state(vm.heap(), activity, State::Paused)?;
-                    }
-                    Command::Resume => {
-                        self.set_restored_control_state(vm.heap(), activity, State::Running)?;
-                    }
-                    _ => {}
+    ) -> Result<(), AdapterError> {
+        tagged(vm.heap(), activity, ACTIVITY)?;
+        let old = state(vm.heap(), activity)?;
+        // Reject before state, claims, counters or property writes change.
+        if command == Command::Finish
+            && !terminal(old)
+            && action::duration(
+                vm.heap(),
+                root_get(vm.heap(), activity, RootSlot::Description)?,
+            )?
+            .is_infinite()
+        {
+            return Err(AdapterError::Input(
+                "continuous activity has no final value; use stop",
+            ));
+        }
+        let root = vm
+            .heap_mut()
+            .add_root(root_owner, RootKind::Host, activity)?;
+        self.native = Some(NativeWork {
+            task,
+            root,
+            phase: NativePhase::Control(command),
+        });
+        if !terminal(old) {
+            match command {
+                Command::Pause => {
+                    self.set_restored_control_state(vm.heap(), activity, State::Paused)?;
                 }
-                let heap = vm.heap_mut();
-                let scan = match command {
-                    Command::Pause if old == State::Running => {
-                        root_set(
-                            heap,
-                            activity,
-                            RootSlot::State,
-                            Value::int(State::Paused as i64),
-                        )?;
-                        root_set(heap, activity, RootSlot::PausedAt, Value::float(self.time))?;
-                        Some(0.)
+                Command::Resume => {
+                    self.set_restored_control_state(vm.heap(), activity, State::Running)?;
+                }
+                _ => {}
+            }
+            let heap = vm.heap_mut();
+            let scan = match command {
+                Command::Pause if old == State::Running => {
+                    root_set(
+                        heap,
+                        activity,
+                        RootSlot::State,
+                        Value::int(State::Paused as i64),
+                    )?;
+                    root_set(heap, activity, RootSlot::PausedAt, Value::float(self.time))?;
+                    Some(0.)
+                }
+                Command::Resume if old == State::Paused => {
+                    root_set(
+                        heap,
+                        activity,
+                        RootSlot::State,
+                        Value::int(State::Running as i64),
+                    )?;
+                    if let Some(reading) = self.skipping
+                        && root_get(heap, activity, RootSlot::SkipReading)?.as_int()
+                            == Some(reading.0 as i64)
+                    {
+                        self.reconciled_hosts = None;
                     }
-                    Command::Resume if old == State::Paused => {
+                    Some(
+                        self.time
+                            - root_get(heap, activity, RootSlot::PausedAt)?
+                                .as_float()
+                                .unwrap(),
+                    )
+                }
+                Command::Finish => {
+                    if old == State::Paused {
                         root_set(
                             heap,
                             activity,
                             RootSlot::State,
                             Value::int(State::Running as i64),
                         )?;
-                        if let Some(reading) = self.skipping
-                            && root_get(heap, activity, RootSlot::SkipReading)?.as_int()
-                                == Some(reading.0 as i64)
-                        {
-                            self.reconciled_hosts = None;
-                        }
-                        Some(
-                            self.time
-                                - root_get(heap, activity, RootSlot::PausedAt)?
-                                    .as_float()
-                                    .unwrap(),
-                        )
                     }
-                    Command::Finish => {
-                        if old == State::Paused {
-                            root_set(
-                                heap,
-                                activity,
-                                RootSlot::State,
-                                Value::int(State::Running as i64),
-                            )?;
-                        }
-                        root_set(heap, activity, RootSlot::Forcing, Value::bool(true))?;
-                        Some(0.)
-                    }
-                    Command::Stop => {
-                        self.begin_cleanup(heap, activity, State::Stopped, None)?;
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(shift) = scan {
-                    self.control = Some(Control {
-                        activity,
-                        command,
-                        index: 0,
-                        shift,
-                    });
+                    root_set(heap, activity, RootSlot::Forcing, Value::bool(true))?;
+                    Some(0.)
                 }
+                Command::Stop => {
+                    self.begin_cleanup(heap, activity, State::Stopped, None)?;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(shift) = scan {
+                self.control = Some(Control {
+                    activity,
+                    command,
+                    index: 0,
+                    shift,
+                });
+            }
+        }
+        self.begin_round(self.time);
+        Ok(())
+    }
+
+    // The request stays rooted through partial graph construction, scheduling,
+    // and any failed VM response. Only acceptance transfers its final result.
+    pub(in crate::aside) fn advance_native(
+        &mut self,
+        call: NativeCall<'_>,
+        stage: &StageBinding,
+        owner: RootOwner,
+        budget: u32,
+    ) -> Result<NativeDispatch, AdapterError> {
+        let vm = &mut *call.vm;
+        let operation = self.native.as_mut().expect("admitted activity");
+        debug_assert_eq!(operation.task, call.ticket.task);
+        let activity = vm.heap().root_value(operation.root)?;
+        let mut work = 0;
+        if let NativePhase::Building(build) = &mut operation.phase {
+            let (done, cost) = build.step(vm.heap_mut(), stage, budget)?;
+            work += cost;
+            if !done {
+                return Ok(NativeDispatch::Decoding { work });
+            }
+            // Allocate scheduling roots before committing any property takeover.
+            let heap = vm.heap_mut();
+            if self.jobs.is_none() {
+                self.jobs = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
+            }
+            if self.head.is_none() {
+                self.head = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
+            }
+            let first = self.first(heap)?;
+            root_set(heap, activity, RootSlot::Next, first)?;
+            if present(first) {
+                root_set(heap, first, RootSlot::Previous, activity)?;
+            }
+            heap.set_root(self.head.unwrap(), activity)?;
+            self.reconciled_hosts = None;
+            self.native.as_mut().unwrap().phase = NativePhase::Started;
+            if state(heap, activity)? == State::Running {
+                self.queue(
+                    heap,
+                    graph::node(heap, activity, 0)?,
+                    graph::Job::Activate,
+                    self.time,
+                    false,
+                )?;
             }
             self.begin_round(self.time);
         }
-        self.pump_native(vm, stage, root_owner, ticket, budget)
-    }
-
-    fn pump_native(
-        &mut self,
-        vm: &mut Vm,
-        stage: &StageBinding,
-        owner: RootOwner,
-        ticket: HostTicket,
-        budget: u32,
-    ) -> Result<(bool, u32), AdapterError> {
-        let mut operation = self.native.take().unwrap();
-        debug_assert_eq!(operation.task, ticket.task);
-        let result = (|| -> Result<(bool, u32), AdapterError> {
-            let activity = vm.heap().root_value(operation.root)?;
-            let mut work = 0;
-            if let Some(build) = &mut operation.build {
-                let (done, cost) = build.step(vm.heap_mut(), stage, budget)?;
-                work += cost;
-                if !done {
-                    return Ok((false, work));
-                }
-                // Allocate scheduling roots before committing any property takeover.
-                let heap = vm.heap_mut();
-                if self.jobs.is_none() {
-                    self.jobs = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
-                }
-                if self.head.is_none() {
-                    self.head = Some(heap.add_root(owner, RootKind::Host, Value::NULL)?);
-                }
-                let first = self.first(heap)?;
-                root_set(heap, activity, RootSlot::Next, first)?;
-                if present(first) {
-                    root_set(heap, first, RootSlot::Previous, activity)?;
-                }
-                heap.set_root(self.head.unwrap(), activity)?;
-                self.reconciled_hosts = None;
-                operation.build = None;
-                if state(heap, activity)? == State::Running {
-                    self.queue(
-                        heap,
-                        graph::node(heap, activity, 0)?,
-                        graph::Job::Activate,
-                        self.time,
-                        false,
-                    )?;
-                }
-                self.begin_round(self.time);
-            }
-            let progress = self.drain(vm, budget - work)?;
-            work += progress.work;
-            if progress.pending {
-                return Ok((false, work));
-            }
-            if operation.command.is_none() && state(vm.heap(), activity)? == State::Failed {
-                let Completion::Error(error) = Self::response(vm.heap(), activity)? else {
-                    unreachable!()
-                };
-                vm.respond(ticket, HostResponse::Error(error))?;
-            } else if operation.command == Some(Command::Await) {
-                self.subscribe(vm, ticket, activity)?;
-            } else {
-                vm.respond(ticket, HostResponse::Ready(activity))?;
-            }
-            Ok((true, work))
-        })();
-        if matches!(result, Ok((true, _))) {
-            vm.heap_mut().release_root(operation.root)?;
-            if self.head.is_none()
-                && !present(self.job_head(vm.heap())?)
-                && let Some(root) = self.jobs.take()
-            {
-                vm.heap_mut().release_root(root)?;
-            }
-        } else {
-            self.native = Some(operation);
+        let progress = self.drain(vm, budget - work)?;
+        work += progress.work;
+        if progress.pending {
+            return Ok(NativeDispatch::Decoding { work });
         }
-        result
+        let vm = call.deliver(|vm, ticket| {
+            match &self.native.as_ref().unwrap().phase {
+                NativePhase::Started if state(vm.heap(), activity)? == State::Failed => {
+                    let Completion::Error(error) = Self::response(vm.heap(), activity)? else {
+                        unreachable!()
+                    };
+                    vm.respond(ticket, HostResponse::Error(error))?;
+                }
+                NativePhase::Control(Command::Await) => self.subscribe(vm, ticket, activity)?,
+                NativePhase::Started | NativePhase::Control(_) => {
+                    vm.respond(ticket, HostResponse::Ready(activity))?
+                }
+                NativePhase::Building(_) => unreachable!("unbuilt activity"),
+            }
+            Ok::<_, AdapterError>(vm)
+        })?;
+        let operation = self.native.take().unwrap();
+        vm.heap_mut().release_root(operation.root)?;
+        if self.head.is_none()
+            && !present(self.job_head(vm.heap())?)
+            && let Some(root) = self.jobs.take()
+        {
+            vm.heap_mut().release_root(root)?;
+        }
+        Ok(NativeDispatch::Ready { work })
     }
 
     pub fn cancel_native(&mut self, heap: &mut Heap, task: TaskId) -> Result<(), AdapterError> {
