@@ -185,6 +185,7 @@ fn panel(title, children = []) {
 宿主通过注册原生函数、可观察属性、名义类型与 `Awaitable` 契约接入；Rust 宏（`#[native]`、`#[aside(rest)]`、`#[aside(context)]`、`#[derive(Properties)]`）、`bind_native`/`bind_callable` 与 `HostPropertyValidator` 详见 [宿主 SDK](aside-host.md)。
 
 - `HostPropertyValidator` 在提交前同步验证候选更新；校验失败转化为可捕获语言错误并保留旧值。访问已退休宿主对象报 `InvalidState`。
+- 宿主只需传入已持根的属性写入计划，就能查询下一步的开销。准备工作可以分片执行，提交时一次发布所有通过校验的改动。
 - 使用 VM 快照时，宿主需要在 `SnapshotRegistry` 中注册属性校验器。快照按声明的名称和版本标识校验器，恢复时须有匹配的注册项。标准库见 [aside-std](../crates/aside-std/src/lib.rs)。
 
 ## 16. 预算、回收与分片算法
@@ -214,6 +215,8 @@ Aside 支持两类持久化边界：
 - 编译器诊断使用稳定的错误码和 UTF-8 字节范围。未知命名参数的诊断指向参数名，类型不匹配的诊断指向传入的值。只有一个尚未传入的参数明确匹配时，编辑器可建议更正拼写。
 
 ## 19. 字节码与执行器契约
+
+原生注册项与可调用函数使用各自的程序内编号。没有对应函数条目的注册项仍可直接调用。验证后的程序按函数表顺序，为每个注册项索引第一个引用它的函数。
 
 二进制编码、指令集与 32 KiB 压缩执行页规范见 [Aside 字节码格式](../crates/aside-vm/src/bytecode/FORMAT.md)。核心编译器/执行器契约：
 - **参数默认值与共享 Cell**：被后续默认表达式读取或存在可变捕获的参数分配共享 `Cell`，由 `VerifiedProgram` 前缀校验；常量默认值直接加载。

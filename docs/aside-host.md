@@ -88,6 +88,7 @@ Read array elements via `Heap::sequence_len` and `Heap::sequence_get`. A `#[asid
 
 ## Bind a receiver
 
+- `VerifiedProgram::native_function(native)` returns the first callable `FunctionId` for that registration in the current program. It returns `None` for a missing or direct-call-only registration. Resolve IDs again when loading a different program.
 - `Vm::bind_native(receiver, function)` creates an immutable callable bound to `receiver` as its required first parameter (resolved once from the admitted program's `FunctionId`). Supplying the receiver again at a call site raises a duplicate-argument error.
 - `Vm::bind_callable(object, function)` makes an existing host object with properties directly callable via the same bound-method path.
 
@@ -120,7 +121,7 @@ Declaration order defines `Field::index()` and `Field::PROPERTIES`. Defaults: `n
 - `Heap::observe_host_properties(host, writable_count, readonly_count)` registers a writable observable prefix followed by read-only observable service outputs.
 - Constructors resolve property references with `property_argument` and connect them with `bind_host_property`.
 - Script/control writes use `write_host_property` (with `require_writable_property` for write-back controls); authoritative read-only service updates use `publish_host_property` or `publish_host_properties` (atomic batch validation preserving old values on rejection).
-- For budgeted multi-step publication, use `begin_host_publication()`, `property_batch_required_work`, `step_property_batch`, and `commit_property_batch`.
+- For budgeted publication, retain the plan from `begin_host_publication()` in the native continuation. Call `heap.property_batch_required_work(plan)` to size the next slice. Supply the original `PropertyWrites` to `step_property_batch` and `commit_property_batch`.
 - `retire_host` disconnects subscriptions and freezes surviving targets.
 
 ## Runnable host checks

@@ -185,6 +185,7 @@ Native parameter order is part of the host ABI. When it changes, the host update
 Hosts integrate through registered natives, observable properties, nominal types, and `Awaitable` contracts; see [Host SDK](aside-host.md) for Rust macros (`#[native]`, `#[aside(rest)]`, `#[aside(context)]`, `#[derive(Properties)]`), `bind_native`/`bind_callable`, and `HostPropertyValidator`.
 
 - `HostPropertyValidator` validates proposed updates synchronously before commit; validation failures become catchable language errors while keeping prior values intact. Accessing a retired host object raises `InvalidState`.
+- Hosts can query the cost of a property batch's next step using the rooted plan alone. Preparation can span multiple slices. A commit publishes all validated changes together.
 - For VM snapshots, register host property validators with `SnapshotRegistry`. The snapshot identifies each validator by its declared name and version. Restoration requires a matching registration. Standard libraries live in [aside-std](../crates/aside-std/src/lib.rs).
 
 ## 16. Budgets, collection, and sliced algorithms
@@ -214,6 +215,8 @@ Flat expression and postfix chains use explicit worklists and bounded recursion 
 - Compiler diagnostics use stable codes and UTF-8 byte ranges. An unknown named argument points to its name. A type mismatch points to the supplied value. The editor can suggest a spelling correction when a single unused parameter matches unambiguously.
 
 ## 19. Bytecode and executor contracts
+
+Native registrations and callable functions have distinct, program-local IDs. A registration can be called directly without a function entry. The verified program indexes the first function referring to each registration in function-table order.
 
 Wire encoding, instruction formats, and 32 KiB compressed execution pages are specified in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md). Key compiler/executor contracts:
 - **Parameter defaults & shared Cells**: Parameters read by later defaults or mutable captures allocate shared `Cell` objects verified by `VerifiedProgram` prefixes; constant defaults load directly.
