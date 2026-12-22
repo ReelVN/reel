@@ -1,8 +1,13 @@
-mod support;
+pub mod support;
 use aside_host::{FromValue, aside_compiler, aside_vm};
-use aside_vm::{RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use aside_vm::{RootOwner, Value, bytecode as bc, executor::*};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::alloc::System;
+use support::{
+    Dispatch::{Host, ReadOnlyLeaves},
+    ProgramFormat::{Asb, Direct},
+    Script, function_id,
+};
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -25,7 +30,7 @@ fn extrema(a, b) { (min(a, b), max(a, b)) }
 
 fn drive(
     vm: &mut Vm,
-    library: &mut aside_std::StandardLibrary,
+    library: &aside_std::StandardLibrary,
     task: TaskId,
     measure: bool,
 ) -> RunOutcome {
@@ -47,7 +52,6 @@ fn drive(
 
 #[test]
 fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors() {
-    let contracts = aside_std::contracts();
     let mut resolver = support::resolver();
     assert!(
         aside_compiler::analyze_module(
@@ -69,70 +73,32 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
         .is_ok(),
         "known invalid numeric arguments must fail during source analysis"
     );
-    let module = aside_compiler::analyze_module(SOURCE, &Default::default(), &mut resolver)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    for (encoded, leaves) in [false, true]
-        .into_iter()
-        .flat_map(|encoded| [false, true].map(|leaves| (encoded, leaves)))
-    {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &aside_std::api().functions,
-            aside_std::types(),
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            bc::VerifiedProgram::decode(
-                &bc::encode(compiled.program.package(), bc::Limits::default()).unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap()
-        } else {
-            compiled.program
-        };
-        let function = |name: &str| {
-            bc::FunctionId(
-                program
-                    .package()
-                    .functions
-                    .iter()
-                    .position(|f| program.package().symbols[f.name.index()] == name)
-                    .unwrap() as u32,
-            )
-        };
-        let main = function("main");
-        let invalid = function("invalid");
-        let convert = function("convert");
-        let limit = function("limit");
-        let extrema = function("extrema");
-        let mut support =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        if !leaves {
-            for native in &mut support.natives {
-                native.read_only_leaf = None;
-            }
-        }
-        let mut library = aside_std::StandardLibrary::new(&program);
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    let script = Script::compile(SOURCE);
+    for (format, dispatch) in [
+        (Direct, Host),
+        (Direct, ReadOnlyLeaves),
+        (Asb, Host),
+        (Asb, ReadOnlyLeaves),
+    ] {
+        let (mut vm, library) = script.load(format, dispatch, VmLimits::default());
+        let main = function_id(vm.program(), "main");
+        let invalid = function_id(vm.program(), "invalid");
+        let convert = function_id(vm.program(), "convert");
+        let limit = function_id(vm.program(), "limit");
+        let extrema = function_id(vm.program(), "extrema");
         assert_eq!(<f64 as FromValue>::TYPE, bc::BuiltinType::Float);
         assert!(<f64 as FromValue>::from_value(vm.heap(), Value::int(1)).is_err());
         let task = vm
-            .start(initializer, &[], RootOwner(1), bc::Context::Ordinary)
+            .start(script.initializer, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let RunOutcome::Returned(id) = drive(&mut vm, &mut library, task, false) else {
+        let RunOutcome::Returned(id) = drive(&mut vm, &library, task, false) else {
             panic!("init")
         };
         vm.discard_delivery(id).unwrap();
         let task = vm
             .start(main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let RunOutcome::Returned(id) = drive(&mut vm, &mut library, task, true) else {
+        let RunOutcome::Returned(id) = drive(&mut vm, &library, task, true) else {
             panic!("main")
         };
         let values = vm.delivery_value(id).unwrap();
@@ -203,7 +169,7 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
             let task = vm
                 .start(extrema, &args, RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            let RunOutcome::Returned(id) = drive(&mut vm, &mut library, task, false) else {
+            let RunOutcome::Returned(id) = drive(&mut vm, &library, task, false) else {
                 panic!("extrema: {args:?}")
             };
             let values = vm.delivery_value(id).unwrap();
@@ -224,10 +190,7 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
             let task = vm
                 .start(limit, &args, RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            let id = match (
-                drive(&mut vm, &mut library, task, expected.is_some()),
-                expected,
-            ) {
+            let id = match (drive(&mut vm, &library, task, expected.is_some()), expected) {
                 (RunOutcome::Returned(id), Some(expected)) => {
                     assert!(vm.delivery_value(id).unwrap().same_bits(expected));
                     id
@@ -271,7 +234,7 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
             let task = vm
                 .start(convert, &[input], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
-            let outcome = drive(&mut vm, &mut library, task, expected.is_some());
+            let outcome = drive(&mut vm, &library, task, expected.is_some());
             let id = match (outcome, expected) {
                 (RunOutcome::Returned(id), Some(expected)) => {
                     assert_eq!(vm.delivery_value(id).unwrap().as_int(), Some(expected));
@@ -296,7 +259,7 @@ fn math_preserves_numeric_contracts_without_allocation_and_reports_source_errors
         let task = vm
             .start(invalid, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let RunOutcome::Fault(id) = drive(&mut vm, &mut library, task, false) else {
+        let RunOutcome::Fault(id) = drive(&mut vm, &library, task, false) else {
             panic!("invalid")
         };
         let fault = vm.delivery_fault(id).unwrap().unwrap();

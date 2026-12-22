@@ -1,4 +1,4 @@
-use crate::{NativeError, StandardLibrary, math::Number};
+use crate::{NativeError, NativeWork, math::Number};
 use aside_host::aside_vm::{Heap, HeapError, Value, bytecode::Effects};
 use aside_host::source::named;
 use aside_host::{CallContext, native};
@@ -34,7 +34,7 @@ pub(super) fn readonly(
 /// ```
 #[native(symbol = "std::random", effects = Effects(Effects::ALLOCATE | Effects::HOST), doc_result = named(crate::source::RANDOM))]
 pub(super) fn random(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(default = null)] seed: Option<i64>,
 ) -> Result<Value, NativeError> {
     let state = seed.unwrap_or_else(|| fastrand::Rng::new().get_seed() as i64);
@@ -98,7 +98,7 @@ fn commit(heap: &mut Heap, receiver: Value, generator: fastrand::Rng) -> Result<
 /// Draw an integer in `[min, max)`. Requires `min < max` and advances this stream.
 #[native(symbol = "std::random::int", effects = Effects(Effects::WRITE))]
 pub(super) fn int(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = named(crate::source::RANDOM))] receiver: Value,
     min: i64,
     max: i64,
@@ -115,7 +115,7 @@ pub(super) fn int(
 /// Draw a floating-point number in `[0, 1)` and advance this stream.
 #[native(symbol = "std::random::float", effects = Effects(Effects::WRITE))]
 pub(super) fn float(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = named(crate::source::RANDOM))] receiver: Value,
 ) -> Result<f64, NativeError> {
     let mut generator = generator(context.vm.heap(), receiver)?;
@@ -128,7 +128,7 @@ pub(super) fn float(
 /// Bounds must be finite, increasing, and have a finite difference.
 #[native(symbol = "std::random::float_range", effects = Effects(Effects::WRITE))]
 pub(super) fn float_range(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = named(crate::source::RANDOM))] receiver: Value,
     #[aside(doc_type = aside_host::source::number())] min: Number,
     #[aside(doc_type = aside_host::source::number())] max: Number,
@@ -147,7 +147,7 @@ pub(super) fn float_range(
 /// The returned value shares the selected element's identity.
 #[native(symbol = "std::random::pick", effects = Effects(Effects::WRITE))]
 pub(super) fn pick(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = named(crate::source::RANDOM))] receiver: Value,
     #[aside(doc_type = crate::source::sequence())] items: Value,
 ) -> Result<Value, NativeError> {

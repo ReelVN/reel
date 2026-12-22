@@ -1,6 +1,6 @@
 //! Immutable scalar curves. Construction lives in the native continuation and
 //! the compiled keys live in the ordinary, traced VM heap.
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, NativeWork};
 use aside_host::aside_vm::{
     Heap, HeapError, ObjectKind, Value,
     bytecode::{BuiltinType, Effects, ReadOnlyLeaf},
@@ -39,7 +39,7 @@ aside_host::native_documentation! {
     const DOCUMENTATION;
 }
 
-pub(super) fn binding() -> NativeBinding<StandardLibrary, NativeError> {
+pub(super) fn binding() -> NativeBinding<NativeWork, NativeError> {
     NativeBinding {
         documentation: DOCUMENTATION,
         contract: NativeContract {
@@ -57,7 +57,10 @@ pub(super) fn binding() -> NativeBinding<StandardLibrary, NativeError> {
             effects: Effects(Effects::ALLOCATE),
             required_capabilities: vec![],
         },
-        invoke: |host, vm, ticket| construct(host, vm, ticket, 1).map(|_| ()),
+        invoke: |budget, vm, ticket| {
+            budget.used = construct(vm, ticket, budget.available)?;
+            Ok(())
+        },
         source_signature: |contract| {
             let mut signature = contract.external().signature.expect("curve signature");
             signature.result = aside_host::source::named(crate::source::CURVE);
@@ -140,12 +143,7 @@ fn number(heap: &Heap, keys: Value, index: u32) -> Result<f64, HeapError> {
     Ok(heap.sequence_get(keys, index)?.as_float().unwrap())
 }
 
-pub(super) fn construct(
-    _host: &mut StandardLibrary,
-    vm: &mut Vm,
-    ticket: HostTicket,
-    work: u32,
-) -> Result<u32, NativeError> {
+fn construct(vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, NativeError> {
     // The source stays rooted by the native arguments; only numeric output and
     // the version/cursor cross construction slices.
     let source = vm.host_arguments(ticket)?[0];
@@ -179,7 +177,9 @@ pub(super) fn construct(
         _ => return Err(aside_host::Error::Arguments.into()),
     };
     if info.content_version != version {
-        return Err(NativeError::ConcurrentModification);
+        return Err(NativeError::ConcurrentModification(
+            "curve keys changed during construction",
+        ));
     }
     let mut index = vm.heap().sequence_len(keys)?;
     let mut used = 0;
@@ -290,7 +290,7 @@ pub(super) fn construct(
         sample_value(heap, args[0], args[1]).ok().map(Value::float)
     } })]
 pub(super) fn sample(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::named(crate::source::CURVE))] receiver: Value,
     #[aside(doc_type = aside_host::source::number())] time: Value,
 ) -> Result<f64, NativeError> {

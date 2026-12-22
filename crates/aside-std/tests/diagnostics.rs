@@ -1,8 +1,13 @@
-mod support;
-use aside_host::{aside_compiler, aside_vm};
+pub mod support;
+use aside_host::aside_vm;
 use aside_vm::{RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use support::{
+    Dispatch::ReadOnlyLeaves,
+    ProgramFormat::{Asb, Direct},
+    Script, function_id,
+};
 
-fn drive(vm: &mut Vm, library: &mut aside_std::StandardLibrary, task: TaskId) -> DeliveryId {
+fn drive(vm: &mut Vm, library: &aside_std::StandardLibrary, task: TaskId) -> DeliveryId {
     // Exercise diagnostic construction with a small allocation allowance.
     const ALLOCATION_SLICE: u64 = 4096;
     // A literal can need a fresh object slab. Grant it for that retry only.
@@ -98,69 +103,21 @@ fn error_info_retains_shared_readonly_graph_with_repeatable_for_views() {
             true
         }
     "#;
-    let contracts = aside_std::contracts();
-    let mut resolver = support::resolver();
-    let module = aside_compiler::analyze_module(source, &Default::default(), &mut resolver)
-        .unwrap()
-        .into_module()
-        .unwrap();
-    for encoded in [false, true] {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &aside_std::api().functions,
-            aside_std::types(),
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            bc::VerifiedProgram::decode(
-                &bc::encode(compiled.program.package(), bc::Limits::default()).unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap()
-        } else {
-            compiled.program
-        };
-        let main = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|f| program.package().symbols[f.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let inspect = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|f| program.package().symbols[f.name.index()] == "inspect")
-                .unwrap() as u32,
-        );
-        let restricted = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|f| program.package().symbols[f.name.index()] == "restricted")
-                .unwrap() as u32,
-        );
-        let support =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        let mut library = aside_std::StandardLibrary::new(&program);
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    let script = Script::compile(source);
+    for format in [Direct, Asb] {
+        let (mut vm, library) = script.load(format, ReadOnlyLeaves, VmLimits::default());
+        let main = function_id(vm.program(), "main");
+        let inspect = function_id(vm.program(), "inspect");
+        let restricted = function_id(vm.program(), "restricted");
         let task = vm
-            .start(initializer, &[], RootOwner(1), bc::Context::Ordinary)
+            .start(script.initializer, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let id = drive(&mut vm, &mut library, task);
+        let id = drive(&mut vm, &library, task);
         vm.discard_delivery(id).unwrap();
         let task = vm
             .start(main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let id = drive(&mut vm, &mut library, task);
+        let id = drive(&mut vm, &library, task);
         let value = vm.delivery_value(id).unwrap();
         assert!(!value.same_bits(Value::NULL));
         let info = vm
@@ -192,7 +149,8 @@ fn error_info_retains_shared_readonly_graph_with_repeatable_for_views() {
             aside_vm::snapshot::VmSnapshot::decode(&capture.finish().unwrap().encode().unwrap())
                 .unwrap();
         let support =
-            aside_host::runtime_support(vm.program(), &contracts, aside_std::types(), &[]).unwrap();
+            aside_host::runtime_support(vm.program(), &script.contracts, aside_std::types(), &[])
+                .unwrap();
         let mut restore = Vm::restore_begin(
             &image,
             vm.program().clone(),
@@ -209,11 +167,11 @@ fn error_info_retains_shared_readonly_graph_with_repeatable_for_views() {
         {}
         let (mut resumed, map) = restore.finish().unwrap();
         let restored = map.value(value).unwrap();
-        let mut resumed_library = aside_std::StandardLibrary::new(resumed.program());
+        let resumed_library = aside_std::StandardLibrary::new(resumed.program());
         let task = resumed
             .start(inspect, &[restored], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let result = drive(&mut resumed, &mut resumed_library, task);
+        let result = drive(&mut resumed, &resumed_library, task);
         assert_eq!(
             resumed.delivery_value(result).unwrap().as_bool(),
             Some(true)

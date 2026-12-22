@@ -1,5 +1,5 @@
 //! Diagnostics for the currently executing script task.
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, NativeWork};
 use aside_host::aside_vm::{Value, bytecode::Effects};
 use aside_host::{CallContext, native};
 
@@ -34,7 +34,7 @@ use aside_host::{CallContext, native};
 /// ```
 #[native(symbol = "std::core::error_info", effects = Effects(Effects::HOST))]
 pub(super) fn error_info(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
 ) -> Result<Value, NativeError> {
     Ok(context
         .vm

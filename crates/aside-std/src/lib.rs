@@ -27,7 +27,14 @@ use aside_host::aside_vm::{
 };
 use aside_host::{Error, NativeBinding, NativeContract, NativeHandler};
 
-fn bindings() -> Vec<NativeBinding<StandardLibrary, NativeError>> {
+// One dispatch slice. Ordinary calls cost one unit. Resumable handlers report
+// the work done in this slice and keep their continuation in the VM.
+struct NativeWork {
+    available: u32,
+    used: u32,
+}
+
+fn bindings() -> Vec<NativeBinding<NativeWork, NativeError>> {
     let mut bindings = vec![
         random::random::binding(),
         random::int::binding(),
@@ -114,8 +121,7 @@ pub fn modules() -> Vec<ModuleInterface> {
 /// does not retain random objects or require GC roots. Rebuild when loading a
 /// different program, just as with the host's other linked native functions.
 pub struct StandardLibrary {
-    handlers: Vec<Option<NativeHandler<Self, NativeError>>>,
-    curve_constructor: Option<aside_host::aside_vm::bytecode::NativeId>,
+    handlers: Vec<Option<NativeHandler<NativeWork, NativeError>>>,
 }
 
 impl StandardLibrary {
@@ -134,21 +140,14 @@ impl StandardLibrary {
                     .map(|binding| binding.invoke)
             })
             .collect();
-        let curve_constructor = package
-            .natives
-            .iter()
-            .position(|native| package.symbols[native.symbol.index()] == "std::math::curve")
-            .map(|index| aside_host::aside_vm::bytecode::NativeId(index as u32));
-        Self {
-            handlers,
-            curve_constructor,
-        }
+        Self { handlers }
     }
 
+    /// VMs running the same program can share this handler table. Each VM owns its state.
     /// Returns the consumed work, or None for another host's native.
     /// Invalid script input becomes a catchable fault at the native call site.
     pub fn dispatch(
-        &mut self,
+        &self,
         vm: &mut Vm,
         ticket: HostTicket,
         work: u32,
@@ -156,26 +155,25 @@ impl StandardLibrary {
         let Some(handler) = self.handlers.get(ticket.native.index()).copied().flatten() else {
             return Ok(None);
         };
-        let result = if self.curve_constructor == Some(ticket.native) {
-            curve::construct(self, vm, ticket, work)
-        } else {
-            handler(self, vm, ticket).map(|()| 1)
+        let mut budget = NativeWork {
+            available: work,
+            used: 1,
         };
-        let mut kind = FaultKind::Type;
-        let message = match result {
-            Ok(work) => return Ok(Some(work)),
-            Err(NativeError::ConcurrentModification) => {
-                kind = FaultKind::ConcurrentModification;
-                std::borrow::Cow::Borrowed("curve keys changed during construction")
-            }
-            Err(NativeError::Input(message)) => std::borrow::Cow::Borrowed(message),
-            Err(NativeError::Message(message)) => std::borrow::Cow::Owned(message),
-            Err(NativeError::Host(Error::Heap(HeapError::TypeMismatch | HeapError::WrongKind))) => {
-                std::borrow::Cow::Borrowed("invalid argument type")
-            }
-            Err(NativeError::Host(error)) => return Err(error),
+        let Err(error) = handler(&mut budget, vm, ticket) else {
+            return Ok(Some(budget.used));
         };
-        let value = vm.heap_mut().alloc_string(&message)?;
+        let (kind, message) = match error {
+            NativeError::ConcurrentModification(message) => {
+                (FaultKind::ConcurrentModification, message)
+            }
+            NativeError::Input(message) => (FaultKind::Type, message),
+            NativeError::Message(ref message) => (FaultKind::Type, message.as_str()),
+            NativeError::Host(Error::Heap(HeapError::TypeMismatch | HeapError::WrongKind)) => {
+                (FaultKind::Type, "invalid argument type")
+            }
+            NativeError::Host(error) => return Err(error),
+        };
+        let value = vm.heap_mut().alloc_string(message)?;
         vm.respond(
             ticket,
             HostResponse::Error(NewFault {
@@ -190,7 +188,7 @@ impl StandardLibrary {
 
 #[derive(Debug)]
 enum NativeError {
-    ConcurrentModification,
+    ConcurrentModification(&'static str),
     Host(Error),
     Input(&'static str),
     Message(String),

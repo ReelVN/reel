@@ -1,5 +1,5 @@
 //! Decimal formatting uses Rust's conversion directly into the budgeted VM heap.
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, NativeWork};
 use aside_host::aside_vm::{Heap, HeapError, ObjectKind, Value, bytecode::Effects};
 use aside_host::{CallContext, native};
 use std::fmt::{self, Write};
@@ -54,7 +54,7 @@ fn mode(heap: &Heap, value: Value) -> Result<Mode, NativeError> {
 /// ```
 #[native(symbol = "std::number::format", abi = 1, effects = Effects(Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::String)]
 pub(super) fn format(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] value: Value,
     #[aside(default = 2)] precision: i64,
     #[aside(name = "mode", default = "fixed", doc_type = aside_host::aside_compiler::semantic::TypeHint::String)]

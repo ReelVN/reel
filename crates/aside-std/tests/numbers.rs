@@ -1,6 +1,10 @@
-mod support;
-use aside_host::{aside_compiler, aside_vm};
-use aside_vm::{RootOwner, SessionEpoch, bytecode as bc, executor::*};
+pub mod support;
+use aside_host::aside_vm::{RootOwner, bytecode as bc, executor::*};
+use support::{
+    Dispatch::ReadOnlyLeaves,
+    ProgramFormat::{Asb, Direct},
+    Script, function_id,
+};
 
 #[test]
 fn decimal_formatting_rounds_actual_values_and_preserves_integer_precision_source_asb() {
@@ -45,47 +49,13 @@ fn decimal_formatting_rounds_actual_values_and_preserves_integer_precision_sourc
             if errors != 7 { throw "invalid formatting arguments accepted"; }
         }
     "#;
-    let contracts = aside_std::contracts();
-    let module =
-        aside_compiler::analyze_module(source, &Default::default(), &mut support::resolver())
-            .unwrap()
-            .into_module()
-            .unwrap();
-    for encoded in [false, true] {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &aside_std::api().functions,
-            aside_std::types(),
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            bc::VerifiedProgram::decode(
-                &bc::encode(compiled.program.package(), bc::Limits::default()).unwrap(),
-                bc::Limits::default(),
-            )
-            .unwrap()
-        } else {
-            compiled.program
-        };
-        let main = bc::FunctionId(
-            program
-                .package()
-                .functions
-                .iter()
-                .position(|function| program.package().symbols[function.name.index()] == "main")
-                .unwrap() as u32,
-        );
-        let support =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        let mut library = aside_std::StandardLibrary::new(&program);
-        let mut limits = VmLimits::default();
-        limits.heap.max_mutation_bytes = 7;
-        let mut vm = Vm::load(program, support, limits, SessionEpoch(1)).unwrap();
-        for function in [initializer, main] {
+    let script = Script::compile(source);
+    let mut limits = VmLimits::default();
+    limits.heap.max_mutation_bytes = 7;
+    for format in [Direct, Asb] {
+        let (mut vm, library) = script.load(format, ReadOnlyLeaves, limits);
+        let main = function_id(vm.program(), "main");
+        for function in [script.initializer, main] {
             let task = vm
                 .start(function, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
@@ -99,7 +69,7 @@ fn decimal_formatting_rounds_actual_values_and_preserves_integer_precision_sourc
                         vm.discard_delivery(delivery).unwrap();
                         break;
                     }
-                    other => panic!("formatting source/ASB={encoded}: {other:?}"),
+                    other => panic!("formatting {format:?}: {other:?}"),
                 }
             }
         }

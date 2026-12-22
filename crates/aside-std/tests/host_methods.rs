@@ -1,8 +1,8 @@
 //! Exercise curve host methods across VM slices and garbage collections.
-mod support;
+pub mod support;
 
-use aside_host::{aside_compiler, aside_vm};
-use aside_vm::{GcBudget, GcPhase, RootOwner, SessionEpoch, Value, bytecode as bc, executor::*};
+use aside_host::aside_vm::{GcBudget, GcPhase, RootOwner, Value, bytecode as bc, executor::*};
+use support::{Dispatch, ProgramFormat::Asb, Script, function_id};
 
 const SOURCE: &str = r#"
 use std::math::curve;
@@ -73,34 +73,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(leaves: bool) -> Self {
-        let contracts = aside_std::contracts();
-        let module =
-            aside_compiler::analyze_module(SOURCE, &Default::default(), &mut support::resolver())
-                .unwrap()
-                .into_module()
-                .unwrap();
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &aside_std::api().functions,
-            aside_std::types(),
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let init = compiled.entry;
-        let encoded = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-        let program = bc::VerifiedProgram::decode(&encoded, bc::Limits::default()).unwrap();
-        let mut support =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        if !leaves {
-            for native in &mut support.natives {
-                native.read_only_leaf = None;
-            }
-        }
-        let library = aside_std::StandardLibrary::new(&program);
-        let vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    fn new(script: &Script, dispatch: Dispatch) -> Self {
+        let (vm, library) = script.load(Asb, dispatch, VmLimits::default());
         let mut fixture = Self {
             vm,
             library,
@@ -108,11 +82,11 @@ impl Fixture {
         };
         let init = fixture
             .vm
-            .start(init, &[], RootOwner(1), bc::Context::Ordinary)
+            .start(script.initializer, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
         let init = fixture.finish(init, false);
         fixture.vm.discard_delivery(init).unwrap();
-        let construct = fixture.function("construct");
+        let construct = function_id(fixture.vm.program(), "construct");
         let task = fixture
             .vm
             .start(construct, &[], RootOwner(1), bc::Context::Ordinary)
@@ -126,16 +100,6 @@ impl Fixture {
             fixture.vm.heap().get_field(array, 2).unwrap(),
         ];
         fixture
-    }
-
-    fn function(&self, name: &str) -> bc::FunctionId {
-        let p = self.vm.program().package();
-        bc::FunctionId(
-            p.functions
-                .iter()
-                .position(|f| p.symbols[f.name.index()] == name)
-                .unwrap() as u32,
-        )
     }
 
     fn finish(&mut self, task: TaskId, sliced: bool) -> DeliveryId {
@@ -187,7 +151,7 @@ impl Fixture {
     }
 
     fn run(&mut self, name: &str, n: i64, sliced: bool) -> (f64, u64) {
-        let function = self.function(name);
+        let function = function_id(self.vm.program(), name);
         let value = self.values[match name {
             "motion" => 1,
             "authored_motion" => 2,
@@ -230,8 +194,9 @@ fn oracle(name: &str, n: i64) -> f64 {
 
 #[test]
 fn curve_method_workloads_preserve_values_across_slices_and_gc() {
-    for leaves in [false, true] {
-        let mut fixture = Fixture::new(leaves);
+    let script = Script::compile(SOURCE);
+    for dispatch in [Dispatch::Host, Dispatch::ReadOnlyLeaves] {
+        let mut fixture = Fixture::new(&script, dispatch);
         for sliced in [false, true] {
             for name in ["direct", "retained", "motion", "authored_motion"] {
                 fixture.collect();
@@ -239,9 +204,12 @@ fn curve_method_workloads_preserve_values_across_slices_and_gc() {
                 assert_eq!(
                     value,
                     oracle(name, 293),
-                    "{name} sliced={sliced} leaves={leaves}"
+                    "{name} sliced={sliced} dispatch={dispatch:?}"
                 );
-                assert_eq!(native_entries, if leaves { 0 } else { 293 });
+                assert_eq!(
+                    native_entries,
+                    if dispatch == Dispatch::Host { 293 } else { 0 }
+                );
             }
         }
     }

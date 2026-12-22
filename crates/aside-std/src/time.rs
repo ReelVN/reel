@@ -1,5 +1,5 @@
 //! Civil time uses Jiff; scheduling remains the embedder's responsibility.
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, NativeWork};
 use aside_host::aside_vm::{Value, bytecode::Effects};
 use aside_host::{CallContext, native};
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
@@ -20,7 +20,7 @@ fn datetime(timestamp: i64, timezone: Option<String>) -> Result<ZonedDateTime, N
 /// Return the current UTC Unix timestamp in whole seconds.
 #[native(symbol = "std::time::now", effects = Effects(Effects::HOST))]
 pub(super) fn now(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
 ) -> Result<i64, NativeError> {
     Ok(Timestamp::now().as_second())
 }
@@ -40,7 +40,7 @@ pub(super) fn now(
 /// ```
 #[native(symbol = "std::time::parts", effects = Effects(Effects::HOST | Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::Table)]
 pub(super) fn parts(
-    #[aside(context)] context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     timestamp: i64,
     #[aside(default = null)] timezone: Option<String>,
 ) -> Result<Value, NativeError> {
@@ -77,7 +77,7 @@ pub(super) fn parts(
 /// ```
 #[native(symbol = "std::time::format", effects = Effects(Effects::HOST | Effects::ALLOCATE))]
 pub(super) fn format(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     timestamp: i64,
     #[aside(default = "%Y-%m-%d %H:%M")] pattern: String,
     #[aside(default = null)] timezone: Option<String>,

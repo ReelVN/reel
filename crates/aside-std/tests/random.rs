@@ -1,8 +1,13 @@
-mod support;
-use aside_host::{aside_compiler, aside_vm};
-use aside_vm::{GcBudget, GcPhase, RootOwner, SessionEpoch, bytecode as bc, executor::*};
+pub mod support;
+use aside_host::aside_vm;
+use aside_vm::{GcBudget, GcPhase, RootOwner, bytecode as bc, executor::*};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::alloc::System;
+use support::{
+    Dispatch::ReadOnlyLeaves,
+    ProgramFormat::{Asb, Direct},
+    Script, function_id,
+};
 
 // One test owns this process, so native allocation measurements are isolated.
 #[global_allocator]
@@ -59,7 +64,7 @@ fn invalid(rng) { rng.int(3, 3); }
 fn resume(rng) { rng.int(0, 100) }
 "#;
 
-fn drive(vm: &mut Vm, library: &mut aside_std::StandardLibrary, task: TaskId) -> RunOutcome {
+fn drive(vm: &mut Vm, library: &aside_std::StandardLibrary, task: TaskId) -> RunOutcome {
     for _ in 0..100_000 {
         let outcome = vm
             .run_slice(
@@ -102,62 +107,24 @@ fn drive(vm: &mut Vm, library: &mut aside_std::StandardLibrary, task: TaskId) ->
 
 #[test]
 fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_gc() {
-    let contracts = aside_std::contracts();
-    let mut resolver = support::resolver();
-    let module = aside_compiler::analyze_module(
-        SOURCE,
-        &aside_compiler::AnalysisOptions::default(),
-        &mut resolver,
-    )
-    .unwrap()
-    .into_module()
-    .unwrap();
-    for encoded in [false, true] {
-        let compiled = aside_host::lower(
-            &module,
-            &contracts,
-            &aside_std::api().functions,
-            aside_std::types(),
-            &[],
-            Default::default(),
-        )
-        .unwrap();
-        let initializer = compiled.entry;
-        let program = if encoded {
-            let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-            bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap()
-        } else {
-            compiled.program
-        };
-        let function = |name: &str| {
-            bc::FunctionId(
-                program
-                    .package()
-                    .functions
-                    .iter()
-                    .position(|f| program.package().symbols[f.name.index()] == name)
-                    .unwrap() as u32,
-            )
-        };
-        let main = function("main");
-        let forbidden = function("forbidden");
-        let invalid = function("invalid");
-        let resume = function("resume");
-        let support =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        let mut library = aside_std::StandardLibrary::new(&program);
-        let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
+    let script = Script::compile(SOURCE);
+    for format in [Direct, Asb] {
+        let (mut vm, library) = script.load(format, ReadOnlyLeaves, VmLimits::default());
+        let main = function_id(vm.program(), "main");
+        let forbidden = function_id(vm.program(), "forbidden");
+        let invalid = function_id(vm.program(), "invalid");
+        let resume = function_id(vm.program(), "resume");
         let task = vm
-            .start(initializer, &[], RootOwner(1), bc::Context::Ordinary)
+            .start(script.initializer, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let RunOutcome::Returned(delivery) = drive(&mut vm, &mut library, task) else {
+        let RunOutcome::Returned(delivery) = drive(&mut vm, &library, task) else {
             panic!("initializer");
         };
         vm.discard_delivery(delivery).unwrap();
         let task = vm
             .start(main, &[], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let outcome = drive(&mut vm, &mut library, task);
+        let outcome = drive(&mut vm, &library, task);
         let RunOutcome::Returned(delivery) = outcome else {
             let fault = match outcome {
                 RunOutcome::Fault(id) => vm.delivery_fault(id).unwrap(),
@@ -206,7 +173,7 @@ fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_
             ),
         ] {
             let task = vm.start(function, &[rng], RootOwner(1), context).unwrap();
-            let outcome = drive(&mut vm, &mut library, task);
+            let outcome = drive(&mut vm, &library, task);
             let RunOutcome::Fault(failure) = outcome else {
                 panic!("expected {kind:?}: {outcome:?}");
             };
@@ -219,7 +186,7 @@ fn independent_library_preserves_streams_methods_and_faults_across_bytecode_and_
         let task = vm
             .start(resume, &[rng], RootOwner(1), bc::Context::Ordinary)
             .unwrap();
-        let RunOutcome::Returned(last) = drive(&mut vm, &mut library, task) else {
+        let RunOutcome::Returned(last) = drive(&mut vm, &library, task) else {
             panic!("resume");
         };
         assert_eq!(

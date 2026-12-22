@@ -1,5 +1,5 @@
 //! Pure scalar math delegates to Rust's floating-point implementation.
-use crate::{NativeError, StandardLibrary};
+use crate::{NativeError, NativeWork};
 use aside_host::aside_vm::{
     Heap, HeapError, Value, ValueTag,
     bytecode::{BuiltinType, Effects, ReadOnlyLeaf},
@@ -41,7 +41,7 @@ macro_rules! unary {
                 Number::read(args[0]).ok().map(|value| Value::float(value.$name()))
             } })]
         fn $name(
-            #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+            #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
             #[aside(doc_type = aside_host::source::number())] value: Number,
         ) -> Result<f64, NativeError> {
             Ok(value.$name())
@@ -117,7 +117,7 @@ impl Number {
         Some(Value::float(Number::read(args[0]).ok()?.atan2(Number::read(args[1]).ok()?)))
     } })]
 fn atan2(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] y: Number,
     #[aside(doc_type = aside_host::source::number())] x: Number,
 ) -> Result<f64, NativeError> {
@@ -131,7 +131,7 @@ fn atan2(
         Some(Value::float(Number::read(args[0]).ok()?.hypot(Number::read(args[1]).ok()?)))
     } })]
 fn hypot(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] x: Number,
     #[aside(doc_type = aside_host::source::number())] y: Number,
 ) -> Result<f64, NativeError> {
@@ -145,7 +145,7 @@ fn hypot(
         Some(Value::float(Number::read(args[0]).ok()?.pow(Number::read(args[1]).ok()?)))
     } })]
 fn pow(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] base: Number,
     #[aside(doc_type = aside_host::source::number())] exponent: Number,
 ) -> Result<f64, NativeError> {
@@ -160,7 +160,7 @@ fn pow(
         Some(Value::float(a.mix(b, weight)))
     } })]
 fn mix(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] a: Number,
     #[aside(doc_type = aside_host::source::number())] b: Number,
     #[aside(doc_type = aside_host::source::number())] weight: Number,
@@ -179,7 +179,7 @@ fn mix(
         Some(Value::float(edge0.smoothstep(edge1, value)))
     } })]
 fn smoothstep(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] edge0: Number,
     #[aside(doc_type = aside_host::source::number())] edge1: Number,
     #[aside(doc_type = aside_host::source::number())] value: Number,
@@ -197,7 +197,7 @@ fn smoothstep(
         Some(Value::float(value.modulo(divisor)))
     } })]
 fn modulo(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] value: Number,
     #[aside(doc_type = aside_host::source::number())] divisor: Number,
 ) -> Result<f64, NativeError> {
@@ -212,7 +212,7 @@ fn modulo(
         extremum(args[0], args[1], Ordering::Greater).ok()
     } })]
 fn min(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] a: Value,
     #[aside(doc_type = aside_host::source::number())] b: Value,
 ) -> Result<Value, NativeError> {
@@ -227,7 +227,7 @@ fn min(
         extremum(args[0], args[1], Ordering::Less).ok()
     } })]
 fn max(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] a: Value,
     #[aside(doc_type = aside_host::source::number())] b: Value,
 ) -> Result<Value, NativeError> {
@@ -264,7 +264,7 @@ fn extremum(a: Value, b: Value, replace: Ordering) -> Result<Value, NativeError>
         clamp_value(args[0], args[1], args[2]).ok()
     } })]
 fn clamp(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] value: Value,
     #[aside(doc_type = aside_host::source::number())] minimum: Value,
     #[aside(doc_type = aside_host::source::number())] maximum: Value,
@@ -307,7 +307,7 @@ fn clamp_value(value: Value, minimum: Value, maximum: Value) -> Result<Value, Na
         to_int_value(args[0]).ok().map(Value::int)
     } })]
 fn to_int(
-    #[aside(context)] _context: &mut CallContext<'_, StandardLibrary>,
+    #[aside(context)] _context: &mut CallContext<'_, NativeWork>,
     #[aside(doc_type = aside_host::source::number())] value: Value,
 ) -> Result<i64, NativeError> {
     to_int_value(value)
@@ -329,7 +329,7 @@ fn to_int_value(value: Value) -> Result<i64, NativeError> {
     Ok(value as i64)
 }
 
-pub(super) fn bindings() -> Vec<NativeBinding<StandardLibrary, NativeError>> {
+pub(super) fn bindings() -> Vec<NativeBinding<NativeWork, NativeError>> {
     vec![
         sin::binding(),
         cos::binding(),

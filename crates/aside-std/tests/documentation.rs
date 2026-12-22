@@ -1,10 +1,10 @@
-mod support;
+pub mod support;
 use aside_host::{aside_compiler, aside_vm};
-use aside_vm::{RootOwner, SessionEpoch, bytecode as bc, executor::*};
+use aside_vm::{RootOwner, bytecode as bc, executor::*};
+use support::{Dispatch::ReadOnlyLeaves, ProgramFormat::Asb, Script, function_id};
 
 #[test]
 fn source_documentation_examples_execute_against_registered_signatures() {
-    let contracts = aside_std::contracts();
     for entry in aside_std::documentation() {
         assert!(
             !entry.markdown.trim().is_empty(),
@@ -29,31 +29,10 @@ fn source_documentation_examples_execute_against_registered_signatures() {
             let module = analyzed
                 .into_module()
                 .unwrap_or_else(|error| panic!("{context}: {error:?}"));
-            let compiled = aside_host::lower(
-                &module,
-                &contracts,
-                &aside_std::api().functions,
-                aside_std::types(),
-                &[],
-                Default::default(),
-            )
-            .unwrap();
-            let initializer = compiled.entry;
-            let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-            let program = bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap();
-            let main = bc::FunctionId(
-                program
-                    .package()
-                    .functions
-                    .iter()
-                    .position(|function| program.package().symbols[function.name.index()] == "main")
-                    .expect("documentation examples declare main") as u32,
-            );
-            let support =
-                aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-            let mut library = aside_std::StandardLibrary::new(&program);
-            let mut vm = Vm::load(program, support, VmLimits::default(), SessionEpoch(1)).unwrap();
-            for function in [initializer, main] {
+            let script = Script::lower(&module);
+            let (mut vm, library) = script.load(Asb, ReadOnlyLeaves, VmLimits::default());
+            let main = function_id(vm.program(), "main");
+            for function in [script.initializer, main] {
                 let task = vm
                     .start(function, &[], RootOwner(1), bc::Context::Ordinary)
                     .unwrap();

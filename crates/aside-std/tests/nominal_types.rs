@@ -1,9 +1,14 @@
-mod support;
+pub mod support;
 use aside_host::{aside_compiler, aside_vm};
 use aside_vm::{
     GcBudget, GcPhase, RootOwner, SessionEpoch, bytecode as bc,
     executor::*,
     snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot},
+};
+use support::{
+    Dispatch::ReadOnlyLeaves,
+    ProgramFormat::{Asb, Direct},
+    Script, function_id,
 };
 
 const SOURCE: &str = r#"
@@ -74,45 +79,12 @@ fn restore(vm: &mut Vm, task: TaskId, epoch: &mut u64) -> TaskId {
 
 #[test]
 fn standard_nominal_methods_and_generic_tuple_survive_asb_gc_and_every_slice_restore() {
-    let module =
-        aside_compiler::analyze_module(SOURCE, &Default::default(), &mut support::resolver())
-            .unwrap()
-            .into_module()
-            .unwrap();
-    let contracts = aside_std::contracts();
-    let compiled = aside_host::lower(
-        &module,
-        &contracts,
-        &aside_std::api().functions,
-        aside_std::types(),
-        &[],
-        Default::default(),
-    )
-    .unwrap();
-    let entry = bc::FunctionId(
-        compiled
-            .program
-            .package()
-            .functions
-            .iter()
-            .position(|function| {
-                compiled.program.package().symbols[function.name.index()] == "main"
-            })
-            .unwrap() as u32,
-    );
-    let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-    for (encoded, snapshots) in [(false, false), (true, true)] {
-        let program = if encoded {
-            bc::VerifiedProgram::decode(&bytes, bc::Limits::default()).unwrap()
-        } else {
-            compiled.program.clone()
-        };
-        let runtime =
-            aside_host::runtime_support(&program, &contracts, aside_std::types(), &[]).unwrap();
-        let mut vm = Vm::load(program, runtime, VmLimits::default(), SessionEpoch(1)).unwrap();
-        let mut library = aside_std::StandardLibrary::new(vm.program());
+    let script = Script::compile(SOURCE);
+    let entry = function_id(&script.program, "main");
+    for (format, snapshots) in [(Direct, false), (Asb, true)] {
+        let (mut vm, mut library) = script.load(format, ReadOnlyLeaves, VmLimits::default());
         let mut epoch = 1;
-        for function in [compiled.entry, entry] {
+        for function in [script.initializer, entry] {
             let mut task = vm
                 .start(function, &[], RootOwner(1), bc::Context::Ordinary)
                 .unwrap();
