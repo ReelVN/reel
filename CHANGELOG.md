@@ -4,6 +4,30 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+- Fixed WGPU screenshots that could omit drawing between effects or crash when effects were batched with other layers.
+- WGPU now honors planned crops for batched effects that use their own source textures. A full-size texture allocation could exceed the offscreen memory budget and prevent the frame from rendering.
+- Rust hosts can use `DeliveryId::task()` to identify the task that returned a value or raised a fault. The VM still checks validity when the host reads or consumes the delivery.
+- Text edits now respect `NativeBudget::Exact` when resuming undo or redo. If an edit cannot advance, `NativeDispatch::BudgetYield` reports the minimum work for its next step. Rust hosts should resume through `SessionVm::step` and use the ticket it returns, which may be the same one.
+- Rust hosts keep the previous subscription if rebinding or unbinding a property exhausts the binding revision counter or runs out of memory to disconnect a derived value. Prepared batches restart if a new `require_writable_property` constraint conflicts with a read-only source.
+- Property validators now recheck values read from other host objects before committing a single-field batch. Each `PropertyRead::read` counts against the validation budget.
+- Rust hosts now call `heap.property_batch_required_work(plan)` without a second argument. Preparation and commit still take the original writes.
+- Rust hosts implementing `LogicalReferences` now implement `CaptureReferences` for saving and `RestoreReferences` for loading. Pass a mutable adapter to `TypedRestore::step`. The `capture_field`, `connect` and `finish` methods also receive the object's `&LogicalReference`. The save format is unchanged.
+- Rust hosts can use `VerifiedProgram::native_function` to find a native registration's first callable function without scanning the function table.
+- Rust hosts can use `StaticSoundQueue::segment_storage_bytes` to budget for queued segment entries separately from PCM.
+- Rust callers can read `distribution::Exported.kind` to identify the output layout. Include `kind` when constructing or fully destructuring `Exported`. CLI JSON output is unchanged.
+- `StandardLibrary::dispatch` now borrows the handler table immutably. VMs running the same linked program can share it.
+- `StoryRuntime::driver_mut()` now returns `Option`. It returns `None` during a save capture and leaves the save running. Rust hosts that need to deliver input immediately should call `driver_mut_interrupting_capture()`.
+- Rust hosts can call `AsideSessionUi::with_media_for_all_sessions(factory)` once to install media for the first session and each new game or restored save. `StoryRuntime::set_media_factory` and `with_media_factory` still affect only future sessions.
+- Rust integrations should call `EffectShaderDescriptor::supports_coverage` in place of the removed `OutputTail::supports_coverage`. The descriptor also exposes `matches_program_layout` and `checked_payload_len`. Existing shader files keep the same format.
+- Rust editor integrations can select the target with `source::api_for_target` and ask `BuiltinCatalog::completion_members` for suggestions when binding is incomplete.
+- Rust hosts can deliver each claimed save or capture response once. Duplicate deliveries return `false` even while the VM is rebuilding the result. `capture_pending` now reports whether the host can still deliver a response.
+- Animations and timers no longer jump ahead when a save capture fails or input interrupts it. Suspending the player during capture no longer counts the pause twice.
+- Fixed a missed redraw when an older frame failed to reload image pixels after the scene had changed.
+- Loading a save no longer stalls when the main task directly awaits a pending presentation, screenshot, or focus change before `run_flow`. Scripts can catch the error at `await`. An uncaught error stops the load and keeps the current session active.
+- Let idle scenes sleep while a script waits for an asset read. The shared loader keeps results available even when another part of the player processes the worker notification first. Custom loaders can use `AssetLoader::needs_poll` for local work or continue to wake the host explicitly.
+- The compiler now checks the `owner` argument of `video.play(...)` and `scroll.reveal_child(...)` against the same types as their underlying functions. Pass a node, a scope, or `null`.
+- Fix `page_stack.with(...)` and `tab_bar.with(...)` so they can update the selected value and layout together, like other stage nodes.
+
 ## 0.4.19 — 2026-12-15
 
 - Add `text_fit: "wrap_shrink"`. Text wraps at the authored size first, then shrinks only if it still overflows. The whole paragraph, including ruby and rich text, keeps the same size and breaks throughout reveal. Existing `none` and `shrink` behavior is unchanged. Rust hosts matching `TextFit` exhaustively must handle `WrapShrink`.
