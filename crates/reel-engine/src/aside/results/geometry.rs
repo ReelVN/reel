@@ -147,9 +147,7 @@ impl SessionVm {
             crate::aside::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
         }
         let result = self.request_geometry(target, relative, owner, None)?;
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, result)
     }
 
     pub(in crate::aside) fn request_geometry(

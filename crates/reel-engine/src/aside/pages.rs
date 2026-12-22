@@ -8,7 +8,7 @@ mod api;
 mod prediction;
 mod stack;
 mod tabs;
-pub(super) use api::{contracts, describe, documentation};
+pub(super) use api::{contracts, describe, documentation, is_stack_operation};
 pub(super) use prediction::NavigationPrediction;
 
 #[derive(aside_host::Properties)]
@@ -98,7 +98,7 @@ fn put(h: &mut Heap, a: Value, i: impl Into<u32>, v: Value) -> Result<(), HeapEr
     h.set_field(a, i.into(), v)
 }
 fn state(h: &Heap, root: Value) -> Result<Value, HeapError> {
-    h.derived_state(h.host_payload(root, 3)?)
+    h.derived_state(h.host_payload(root, stage::node_payload::VIEW_OR_INPUT)?)
 }
 fn field(h: &Heap, root: Value, i: u32) -> Result<Value, HeapError> {
     h.host_property(PropertyId {
@@ -179,11 +179,11 @@ pub(super) fn tab_group(
     )>,
     AdapterError,
 > {
-    let parent = h.host_payload(value, 2)?;
+    let parent = h.host_payload(value, stage::node_payload::PARENT)?;
     if parent.tag() == ValueTag::Null {
         return Ok(None);
     }
-    let output = h.host_payload(parent, 3)?;
+    let output = h.host_payload(parent, stage::node_payload::VIEW_OR_INPUT)?;
     if output.tag() == ValueTag::Null {
         return Ok(None);
     }
@@ -283,10 +283,10 @@ impl SessionVm {
         }
         if symbol == "reel::tab_bar::observe_label" {
             self.tab_label(t)?;
-        } else if symbol.starts_with("reel::page_stack::") {
-            self.page_operation(session, t, symbol)?;
-        } else {
+        } else if matches!(symbol, "reel::page_stack" | "reel::tab_bar") {
             return self.page_composition(session, t, symbol == "reel::tab_bar", budget);
+        } else {
+            self.page_operation(session, t, symbol)?;
         }
         self.issued = None;
         Ok(NativeDispatch::Ready { work: 1 })
@@ -333,7 +333,7 @@ impl SessionVm {
                     Value::int(0),
                 ])?;
                 heap.set_derived_state(output, s)?;
-                heap.set_host_payload(root, 3, output)?;
+                heap.set_host_payload(root, stage::node_payload::VIEW_OR_INPUT, output)?;
                 if !tab {
                     self.attach_page_methods(root)?;
                 }

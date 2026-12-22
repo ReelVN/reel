@@ -72,7 +72,7 @@ impl SessionVm {
     fn tab_destination(&self, control: NodeId) -> Result<Option<Destination>, AdapterError> {
         let h = self.vm.heap();
         let option = self.stage.value(h, control)?;
-        let tab_bar = h.host_payload(option, 2)?;
+        let tab_bar = h.host_payload(option, stage::node_payload::PARENT)?;
         // A custom callback owns its navigation decision. A direct assignment
         // to the shared selected value identifies the normal native target.
         if field(h, tab_bar, TabField::OnSelect.index() as u32)?.tag() != ValueTag::Null {

@@ -208,7 +208,7 @@ impl StageBinding {
                             .checked_add(1)
                             .ok_or(HeapError::IdentityExhausted)?;
                         text_input::publish(heap, host, None, selected, false, false)?;
-                        heap.set_host_payload(host, 4, Value::int(revision as i64))?;
+                        text_input::set_revision(heap, host, revision)?;
                         binding.text_history = None;
                     } else if binding
                         .text_history

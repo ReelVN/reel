@@ -92,55 +92,63 @@ aside_host::native_documentation! {
         "reel::tab_bar";
     }
 }
+const STACK_OPERATIONS: [&str; 6] = [
+    "get",
+    "ensure",
+    "evict",
+    "produce",
+    "select",
+    "commit_selection",
+];
+
+pub(in crate::aside) fn is_stack_operation(symbol: &str) -> bool {
+    symbol
+        .strip_prefix("reel::page_stack::")
+        .is_some_and(|name| STACK_OPERATIONS.contains(&name))
+}
+
 pub(in crate::aside) fn contracts() -> Vec<NativeContract> {
-    let mut contracts: Vec<_> = [
-        "get",
-        "ensure",
-        "evict",
-        "produce",
-        "select",
-        "commit_selection",
-    ]
-    .into_iter()
-    .map(|name| NativeContract {
-        symbol: format!("reel::page_stack::{name}"),
-        abi_version: 1,
-        parameters: if matches!(name, "produce" | "commit_selection") {
-            vec![NativeParameter {
-                name: "request".into(),
-                ty: BuiltinType::Any,
-                default: None,
-            }]
-        } else {
-            vec![
-                NativeParameter {
-                    name: "stack".into(),
+    let mut contracts: Vec<_> = STACK_OPERATIONS
+        .into_iter()
+        .map(|name| NativeContract {
+            symbol: format!("reel::page_stack::{name}"),
+            abi_version: 1,
+            parameters: if matches!(name, "produce" | "commit_selection") {
+                vec![NativeParameter {
+                    name: "request".into(),
                     ty: BuiltinType::Any,
                     default: None,
-                },
-                NativeParameter {
-                    name: "key".into(),
-                    ty: BuiltinType::Any,
-                    default: None,
-                },
-            ]
-        },
-        result: BuiltinType::Any,
-        effects: Effects(
-            Effects::ALLOCATE
-                | Effects::HOST
-                | match name {
-                    "get" => 0,
-                    "commit_selection" => Effects::WRITE | Effects::WAIT,
-                    _ => Effects::WRITE,
-                },
-        ),
-        standard_derived_commit: false,
-        read_only_leaf: None,
-        rest: None,
-        required_capabilities: vec!["reel.stage".into()],
-    })
-    .collect();
+                }]
+            } else {
+                vec![
+                    NativeParameter {
+                        name: "stack".into(),
+                        ty: BuiltinType::Any,
+                        default: None,
+                    },
+                    NativeParameter {
+                        name: "key".into(),
+                        ty: BuiltinType::Any,
+                        default: None,
+                    },
+                ]
+            },
+            result: BuiltinType::Any,
+            effects: Effects(
+                Effects::ALLOCATE
+                    | Effects::HOST
+                    | match name {
+                        "get" => 0,
+                        "commit_selection" => Effects::WRITE | Effects::WAIT,
+                        _ => Effects::WRITE,
+                    },
+            ),
+            standard_derived_commit: false,
+            read_only_leaf: None,
+            rest: None,
+            required_capabilities: vec!["reel.stage".into()],
+        })
+        .collect();
     contracts.push(NativeContract {
         symbol: "reel::tab_bar::observe_label".into(),
         abi_version: 1,

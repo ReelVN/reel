@@ -1,13 +1,13 @@
 //! User replacements run through the existing editor task, journal and publication.
 use super::*;
-use crate::aside::{NativeBudget, NativeDispatch, SessionVm};
+use crate::aside::{NativeBudget, NativeDispatch, SessionVm, dispatch};
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     NativeContract, NativeParameter,
     source::{Api, Member, NamedType, named, nullable},
 };
 use aside_vm::{
-    bytecode::{BuiltinType, Context, Effects, FunctionId, FunctionKind},
+    bytecode::{BuiltinType, Context, Effects},
     executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput, Vm},
 };
 use reel_ui::widgets::{TextEdit, TextEditKind};
@@ -73,34 +73,103 @@ pub(super) fn contract() -> NativeContract {
         required_capabilities: vec!["reel.stage".into()],
     }
 }
-fn get(heap: &Heap, edit: Value, field: usize) -> Result<Value, HeapError> {
-    Ok(heap.table_entry(heap.host_fields(edit)?, field as u32)?.1)
-}
-fn internal(heap: &Heap, edit: Value) -> Result<TextEdit, HeapError> {
-    let value = |i| -> Result<usize, HeapError> {
-        Ok(heap.host_payload(edit, i)?.as_int().unwrap() as usize)
+
+fn alloc_proposal(
+    heap: &mut Heap,
+    original: Value,
+    value: &str,
+    inserted: &str,
+    edit: &TextEdit,
+) -> Result<Value, AdapterError> {
+    // Reuse the authoritative old value and allocate the ordinary candidate once.
+    let candidate = crate::aside::text::alloc_string(heap, value, 1024)?;
+    let text = if inserted.len() == value.len() {
+        candidate
+    } else {
+        crate::aside::text::alloc_string(heap, inserted, 1024)?
     };
-    Ok(TextEdit {
-        range: get(heap, edit, 3)?.as_int().unwrap() as usize
-            ..get(heap, edit, 4)?.as_int().unwrap() as usize,
+    let fields = heap.alloc_table()?;
+    let values = [
+        original,
+        candidate,
+        text,
+        Value::int(edit.range.start as i64),
+        Value::int(edit.range.end as i64),
+    ];
+    for (index, value) in values.into_iter().enumerate() {
+        let key = heap.alloc_string(FIELDS[index])?;
+        heap.table_store(fields, index as u32, key, value)?;
+    }
+    let kind = match edit.kind {
+        TextEditKind::Insert => 0,
+        TextEditKind::Backspace => 1,
+        TextEditKind::Delete => 2,
+        TextEditKind::Transaction => 3,
+    };
+    let payload = [
+        Value::int(edit.revision as i64),
+        Value::int(edit.before.anchor as i64),
+        Value::int(edit.before.focus as i64),
+        Value::int(edit.after.anchor as i64),
+        Value::int(edit.after.focus as i64),
+        Value::int(kind),
+    ];
+    Ok(heap.alloc_immutable_host(fields, &payload)?)
+}
+
+struct Proposal {
+    original: Value,
+    candidate: Value,
+    text: Value,
+    edit: TextEdit,
+}
+
+fn read_proposal(heap: &Heap, proposal: Value) -> Result<Proposal, HeapError> {
+    let fields = heap.host_fields(proposal)?;
+    let mut values = [Value::NULL; FIELDS.len()];
+    for (index, value) in values.iter_mut().enumerate() {
+        *value = heap.table_entry(fields, index as u32)?.1;
+    }
+    let [original, candidate, text, start, end] = values;
+    let mut payload = [0; 6];
+    for (index, value) in payload.iter_mut().enumerate() {
+        *value = heap.host_payload(proposal, index as u32)?.as_int().unwrap();
+    }
+    let [
+        revision,
+        before_anchor,
+        before_focus,
+        after_anchor,
+        after_focus,
+        kind,
+    ] = payload;
+    let edit = TextEdit {
+        range: start.as_int().unwrap() as usize..end.as_int().unwrap() as usize,
         before: TextSelection {
-            anchor: value(1)?,
-            focus: value(2)?,
+            anchor: before_anchor as usize,
+            focus: before_focus as usize,
         },
         after: TextSelection {
-            anchor: value(3)?,
-            focus: value(4)?,
+            anchor: after_anchor as usize,
+            focus: after_focus as usize,
         },
-        kind: match value(5)? {
+        kind: match kind {
             0 => TextEditKind::Insert,
             1 => TextEditKind::Backspace,
             2 => TextEditKind::Delete,
             _ => TextEditKind::Transaction,
         },
-        revision: value(0)? as u64,
+        revision: revision as u64,
         replay: None,
+    };
+    Ok(Proposal {
+        original,
+        candidate,
+        text,
+        edit,
     })
 }
+
 impl SessionVm {
     /// The ordinary no-filter input path does not allocate a journal or a task.
     pub(in crate::aside) fn start_filtered_edit(
@@ -139,66 +208,13 @@ impl SessionVm {
             return Ok(Some(false));
         }
         let (_, inserted) = replacement(previous, value, edit)?;
-        let current = self.vm.heap().host_property(PropertyId {
-            host: target,
-            field: 0,
-        })?;
-        // Reuse the authoritative old value and allocate the ordinary candidate once.
-        let candidate = crate::aside::text::alloc_string(self.vm.heap_mut(), value, 1024)?;
-        let text = if inserted.len() == value.len() {
-            candidate
-        } else {
-            crate::aside::text::alloc_string(self.vm.heap_mut(), inserted, 1024)?
-        };
-        let fields = self.vm.heap_mut().alloc_table()?;
-        for (i, value) in [
-            current,
-            candidate,
-            text,
-            Value::int(edit.range.start as i64),
-            Value::int(edit.range.end as i64),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let key = self.vm.heap_mut().alloc_string(FIELDS[i])?;
-            self.vm
-                .heap_mut()
-                .table_store(fields, i as u32, key, value)?;
-        }
-        let kind = match edit.kind {
-            TextEditKind::Insert => 0,
-            TextEditKind::Backspace => 1,
-            TextEditKind::Delete => 2,
-            TextEditKind::Transaction => 3,
-        };
-        let proposal = self.vm.heap_mut().alloc_immutable_host(
-            fields,
-            &[
-                Value::int(edit.revision as i64),
-                Value::int(edit.before.anchor as i64),
-                Value::int(edit.before.focus as i64),
-                Value::int(edit.after.anchor as i64),
-                Value::int(edit.after.focus as i64),
-                Value::int(kind),
-            ],
-        )?;
+        let current = self.vm.heap().host_property(value_property(target))?;
+        let proposal = alloc_proposal(self.vm.heap_mut(), current, value, inserted, edit)?;
         self.stage.types.mark(self.vm.heap_mut(), proposal, TYPE)?;
         let function = if let Some(function) = self.stage.text_filter_function {
             function
         } else {
-            let p = self.vm.program().package();
-            let function = p
-                .functions
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| {
-                    let FunctionKind::Native(n) = f.kind else {
-                        return None;
-                    };
-                    (p.symbols[p.natives[n.index()].symbol.index()] == SYMBOL)
-                        .then_some(FunctionId(i as u32))
-                })
+            let function = dispatch::native_function(self.vm.program(), SYMBOL)
                 .ok_or(AdapterError::Input("missing editor filter adapter"))?;
             self.stage.text_filter_function = Some(function);
             function
@@ -254,14 +270,13 @@ pub(super) fn dispatch(
     let args = vm.host_arguments(ticket)?;
     let (receiver, proposal, filter) = (args[0], args[1], args[2]);
     let id = stage.id(vm.heap(), receiver)?;
-    let original = get(vm.heap(), proposal, 0)?;
-    let candidate = get(vm.heap(), proposal, 1)?;
-    let text = get(vm.heap(), proposal, 2)?;
-    let mut edit = internal(vm.heap(), proposal)?;
-    let current = vm.heap().host_property(PropertyId {
-        host: receiver,
-        field: 0,
-    })?;
+    let Proposal {
+        original,
+        candidate,
+        text,
+        mut edit,
+    } = read_proposal(vm.heap(), proposal)?;
+    let current = vm.heap().host_property(value_property(receiver))?;
     let read_only = vm
         .heap()
         .host_property(PropertyId {
@@ -422,7 +437,7 @@ pub(super) fn dispatch(
         + history.queue.as_ref().unwrap().entries.len() as u64 * 8
         + (history.entries.len() - history.position) as u64 * 8
         + 16;
-    let updates = runtime::writes(receiver, Some(value), edit.after, true, false);
+    let updates = edit_writes(receiver, value, edit.after, true, false);
     let mut prepared = None;
     let publication =
         runtime::publication(vm, ticket, (3, roots), &updates, budget, extra, |heap| {

@@ -4,11 +4,15 @@ use super::{AdapterError, FaultKind, HostTicket, Session, SessionVm};
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Member, NamedType, named};
-    api.refine("reel::completion", named("reel::types::Completion"), &[]);
+    let owner = &[("owner", super::scopes::owner_type())];
+    api.refine("reel::completion", named("reel::types::Completion"), owner);
     api.refine(
         "reel::spawn",
         named("reel::types::Task"),
-        &[("work", TypeHint::Closure)],
+        &[
+            ("work", TypeHint::Closure),
+            ("owner", super::scopes::owner_type()),
+        ],
     );
     for symbol in ["reel::spawn", "reel::scope::spawn"] {
         api.native_mut(symbol).starts_task();
@@ -21,7 +25,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     api.refine(
         "reel::stage::presented",
         named("reel::types::Presentation"),
-        &[],
+        owner,
     );
     for name in ["resolve", "reject", "cancel"] {
         api.refine(&format!("reel::completion::{name}"), TypeHint::Bool, &[]);
@@ -131,7 +135,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     .extends(base);
     focus.await_result = Some(TypeHint::Bool);
     api.types.push(focus);
-    api.refine("reel::when", named("reel::types::Condition"), &[]);
+    api.refine("reel::when", named("reel::types::Condition"), owner);
     geometry::types::describe(api);
 }
 
@@ -971,9 +975,7 @@ impl SessionVm {
             let frames = Value::int(self.results.accepted_frames);
             let seconds = Value::float(self.logical_time());
             let sample = self.vm.heap_mut().alloc_tuple(&[frames, seconds])?;
-            self.vm.respond(ticket, HostResponse::Ready(sample))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, sample);
         }
         let arguments = self.vm.host_arguments(ticket)?;
         let object = if symbol == "reel::scope::spawn" {
@@ -1002,18 +1004,14 @@ impl SessionVm {
             super::scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
             let result = self.results.create(&mut self.vm, owner, Kind::Task)?;
             self.start_owned_task(session, None, object, &[], Some(result))?;
-            self.vm.respond(ticket, HostResponse::Ready(result))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, result);
         }
         if symbol == "reel::task::cancel" {
             if kind(self.vm.heap(), object)? != Kind::Task {
                 return Err(AdapterError::Input("expected task"));
             }
             let pending = state(self.vm.heap_mut(), object)? == State::Pending;
-            self.vm
-                .respond(ticket, HostResponse::Ready(Value::bool(pending)))?;
-            self.issued = None;
+            self.respond_ready(ticket, Value::bool(pending))?;
             if pending {
                 let index = self
                     .tasks

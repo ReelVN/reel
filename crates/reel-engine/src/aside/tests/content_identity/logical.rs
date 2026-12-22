@@ -3,7 +3,7 @@ use aside_vm::resume::{
     ContinuationDescriptor, FlowKey, FrameDescriptor, PointKey, ResumeLimits, ResumeSite, ReturnKey,
 };
 
-const A: &str = r#"
+const ORIGINAL_STORY: &str = r#"
 use std::resume::{state,root,flow,point};
 class World {let mut score:int=0;}
 state(World,"world");root(start,"game");
@@ -16,7 +16,7 @@ fn story(value:World){
 fn start(value:World=model(World())){run_flow(story,value);}
 fn opening(){start();}
 "#;
-const B: &str = r#"
+const CURRENT_STORY: &str = r#"
 use std::resume::{state,root,flow,point};
 fn unrelated(){flow("unrelated");17}
 class CurrentWorld {let extra:int=99;let mut score:int=0;}
@@ -34,21 +34,10 @@ fn current_start(value:CurrentWorld=model(CurrentWorld())){run_flow(current_stor
 fn opening(){current_start();}
 "#;
 
-fn prepared_logical(code: &str, version: u64, mode: usize) -> (Session, SessionVm) {
+fn prepared_logical(code: &str, version: u64, format: StoryFormat) -> (Session, SessionVm) {
     let mut story = source::compile_story(code, "logical_identity", version, "opening").unwrap();
-    if mode != 0 {
-        let mut package = story.program.package().clone();
-        if mode == 2 {
-            for function in &mut package.functions {
-                function.source_map = bc::CompactSourceMap::default();
-            }
-            package.sources.clear();
-        }
-        story.program = bc::VerifiedProgram::decode(
-            &bc::encode(&package, Default::default()).unwrap(),
-            Default::default(),
-        )
-        .unwrap();
+    if let Some(bytes) = encoded_story(&story, format) {
+        story.program = bc::VerifiedProgram::decode(&bytes, Default::default()).unwrap();
         story.resume = story
             .program
             .verify_resume(
@@ -58,14 +47,9 @@ fn prepared_logical(code: &str, version: u64, mode: usize) -> (Session, SessionV
             )
             .unwrap();
     }
-    let (initializer, entry) = (story.initializer, story.entry);
-    let mut session = session();
-    let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
-    vm.start(&session, initializer).unwrap();
-    models::drive(&mut vm, &mut session, false);
-    vm.start(&session, entry).unwrap();
-    (session, vm)
+    start_story(story)
 }
+
 fn line_ticket(vm: &mut SessionVm, session: &mut Session) -> HostTicket {
     loop {
         let RunOutcome::HostCall(ticket) = next(vm, session) else {
@@ -99,8 +83,8 @@ fn nominal_character_calls_keep_mutable_receiver_identity_and_registered_target_
         fn start(value:World=model(World())){run_flow(story,value);}
         fn opening(){start();}
     "#;
-    for mode in [0, 2] {
-        let (mut session, mut vm) = prepared_logical(code, 31, mode);
+    for format in [Source, StrippedAsb] {
+        let (mut session, mut vm) = prepared_logical(code, 31, format);
         assert!(
             vm.vm
                 .program()
@@ -140,23 +124,25 @@ fn nominal_character_calls_keep_mutable_receiver_identity_and_registered_target_
         assert!(vm.task().is_none());
     }
 }
-fn logical_play(code: &str, version: u64, mode: usize) -> Vec<Observation> {
-    let (mut session, mut vm) = prepared_logical(code, version, mode);
-    let mut observations = Vec::new();
-    for _ in 0..2 {
+
+fn logical_play(code: &str, version: u64, format: StoryFormat) -> [Observation; 2] {
+    let (mut session, mut vm) = prepared_logical(code, version, format);
+    let observations = std::array::from_fn(|_| {
         let ticket = line_ticket(&mut vm, &mut session);
         assert!(matches!(
             vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap(),
             NativeDispatch::Published { .. }
         ));
-        observations.push(observe(&session));
+        let line = observe(&session);
         advance(&mut session);
-    }
+        line
+    });
     models::drive(&mut vm, &mut session, false);
     assert!(vm.task().is_none());
     observations
 }
+
 fn expected_descriptor() -> ContinuationDescriptor {
     ContinuationDescriptor {
         frames: vec![
@@ -174,43 +160,37 @@ fn expected_descriptor() -> ContinuationDescriptor {
 
 #[test]
 fn unmarked_dialogue_and_parent_calls_receive_logical_identities() {
-    let partial = logical_play(&A.replace("point(\"first\");", ""), 1, 2);
-    assert!(partial[0].ids[0].starts_with("flow:v1:"));
-    assert!(partial[1].ids[0].starts_with("flow:v1:"));
-
-    let unmarked = logical_play(&A.replace("point(\"line\");", ""), 1, 2);
-    assert!(
-        unmarked
-            .iter()
-            .all(|line| line.ids[0].starts_with("flow:v1:"))
-    );
+    for marker in [r#"point("first");"#, r#"point("line");"#] {
+        let code = ORIGINAL_STORY.replace(marker, "");
+        assert_ne!(code, ORIGINAL_STORY, "missing marker {marker}");
+        for line in logical_play(&code, 1, StrippedAsb) {
+            assert!(
+                line.ids[0].starts_with("flow:v1:"),
+                "without {marker}: {line:?}"
+            );
+        }
+    }
 }
 
 #[test]
 fn stable_identity_uses_root_and_logical_return_path_across_current_code_layouts() {
-    let old = logical_play(A, 1, 0);
+    let old = logical_play(ORIGINAL_STORY, 1, Source);
     assert_ne!(old[0].ids, old[1].ids);
     assert!(old[0].ids[0].starts_with("flow:v1:"));
-    for mode in [0, 1, 2] {
-        let current = logical_play(B, 27, mode);
-        assert_eq!(
-            old.iter().map(|o| &o.ids).collect::<Vec<_>>(),
-            current.iter().map(|o| &o.ids).collect::<Vec<_>>()
-        );
+    let other_root = CURRENT_STORY.replace("\"game\"", "\"other-game\"");
+    let other_point = CURRENT_STORY.replace("point(\"line\")", "point(\"other-line\")");
+    let other_path = CURRENT_STORY.replace("point(\"second\")", "point(\"other-return\")");
+    for format in [Source, Asb, StrippedAsb] {
+        let current = logical_play(CURRENT_STORY, 27, format);
+        for (previous, updated) in old.iter().zip(&current) {
+            assert_eq!(previous.ids, updated.ids, "{format:?}");
+        }
         assert_ne!(old[0].text, current[0].text);
-        let root = logical_play(&B.replace("\"game\"", "\"other-game\""), 27, mode);
+        let root = logical_play(&other_root, 27, format);
         assert_ne!(current[0].ids, root[0].ids);
-        let point = logical_play(
-            &B.replace("point(\"line\")", "point(\"other-line\")"),
-            27,
-            mode,
-        );
+        let point = logical_play(&other_point, 27, format);
         assert_ne!(current[0].ids, point[0].ids);
-        let path = logical_play(
-            &B.replace("point(\"second\")", "point(\"other-return\")"),
-            27,
-            mode,
-        );
+        let path = logical_play(&other_path, 27, format);
         assert_eq!(current[0].ids, path[0].ids);
         assert_ne!(current[1].ids, path[1].ids);
     }
@@ -218,8 +198,8 @@ fn stable_identity_uses_root_and_logical_return_path_across_current_code_layouts
 
 #[test]
 fn issued_and_waiting_share_the_stack_proof_and_borrow_stable_keys() {
-    for mode in [0, 2] {
-        let (mut session, mut vm) = prepared_logical(A, 1, mode);
+    for format in [Source, StrippedAsb] {
+        let (mut session, mut vm) = prepared_logical(ORIGINAL_STORY, 1, format);
         let ticket = line_ticket(&mut vm, &mut session);
         let (task, boundary) = vm.flow_boundary().unwrap();
         let table = vm.resume_table().clone();
@@ -277,12 +257,31 @@ fn issued_and_waiting_share_the_stack_proof_and_borrow_stable_keys() {
         assert!(required_work as u64 >= bound.work);
         assert!(session.view().interaction.is_none());
         assert_eq!(vm.issued, Some(ticket));
-        assert!(
-            matches!(vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(required_work - 1)).unwrap(), NativeDispatch::BudgetYield {work: 0, required_work: n} if n == required_work)
+        assert_eq!(
+            vm.dispatch(
+                &mut session,
+                ticket,
+                "en",
+                NativeBudget::Exact(required_work - 1)
+            )
+            .unwrap(),
+            NativeDispatch::BudgetYield {
+                work: 0,
+                required_work
+            }
         );
-        assert!(
-            matches!(vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(required_work)).unwrap(), NativeDispatch::Published {work, ..} if work <= required_work)
-        );
+        let NativeDispatch::Published { work, .. } = vm
+            .dispatch(
+                &mut session,
+                ticket,
+                "en",
+                NativeBudget::Exact(required_work),
+            )
+            .unwrap()
+        else {
+            panic!("exact minimum must publish")
+        };
+        assert!(work <= required_work);
         assert!(vm.vm.resume_descriptor_bound(&table, ticket).is_err());
         let capture = vm.vm.capture_resume(&table, task, boundary).unwrap();
         assert_eq!(capture.descriptor(), &expected);
@@ -291,11 +290,11 @@ fn issued_and_waiting_share_the_stack_proof_and_borrow_stable_keys() {
 
 #[test]
 fn checkpoint_rejects_an_undeclared_interaction_at_its_current_source_position() {
-    let code = A.replace(
+    let code = ORIGINAL_STORY.replace(
         "point(\"line\");narrator(\"Original text\");",
         "let ignored = [narrator(\"Original text\")];",
     );
-    let (mut session, mut vm) = prepared_logical(&code, 1, 0);
+    let (mut session, mut vm) = prepared_logical(&code, 1, Source);
     let ticket = line_ticket(&mut vm, &mut session);
     vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
         .unwrap();

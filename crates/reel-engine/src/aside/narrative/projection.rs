@@ -491,11 +491,11 @@ impl RowBuilder {
         &self,
         heap: &mut Heap,
         input: &RowInput<'_>,
-    ) -> Result<[Value; 5], AdapterError> {
+    ) -> Result<LineValues, AdapterError> {
         let id = heap.sequence_get(self.values, 0)?;
-        let name = heap.sequence_get(self.values, 1)?;
-        let speaker = heap.sequence_get(self.values, 2)?;
-        let content = heap.sequence_get(self.values, 3)?;
+        let speaker_name = heap.sequence_get(self.values, 1)?;
+        let speaker_id = heap.sequence_get(self.values, 2)?;
+        let content_id = heap.sequence_get(self.values, 3)?;
         let source = heap.sequence_get(self.values, 4)?;
         let text = if input.content().styled().markup().is_some() {
             let plain = heap.sequence_get(self.values, 5)?;
@@ -503,7 +503,13 @@ impl RowBuilder {
         } else {
             source
         };
-        Ok([id, speaker, name, content, text])
+        Ok(LineValues {
+            id,
+            speaker_id,
+            speaker_name,
+            content_id,
+            text,
+        })
     }
 }
 
@@ -522,22 +528,8 @@ fn project_dialogue_row(
     if !row_builder.step_fields(heap, &input, chunk)? {
         return Ok(None);
     }
-    let [id, speaker, name, content, text] = row_builder.line_fields(heap, &input)?;
-    let row = record(
-        heap,
-        &[
-            ("id", id),
-            ("speaker_name", name),
-            ("text", text),
-            ("reveal", Value::int(line.reveal().visible_bytes.end as i64)),
-            ("speaker_id", speaker),
-            ("content_id", content),
-            ("ready", Value::bool(line.playback_complete())),
-            ("read", Value::bool(line.previously_read())),
-            ("advance_requested", Value::bool(line.advance_requested())),
-        ],
-        &[],
-    )?;
+    let fields = row_builder.line_fields(heap, &input)?;
+    let row = fields.dialogue_record(heap, line)?;
     heap.array_pop(roots)?;
     *builder = None;
     Ok(Some(row))

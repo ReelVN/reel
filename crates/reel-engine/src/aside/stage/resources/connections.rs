@@ -64,7 +64,7 @@ pub(super) fn admit(
         .unwrap_or(Value::NULL);
     let bindings = heap.alloc_array(&[])?;
     let pending = heap.alloc_array(&[next, bindings])?;
-    heap.set_host_payload(value, 5, pending)?;
+    heap.set_host_payload(value, node_payload::RESTORE_OR_OVERRIDES, pending)?;
     stage.restoring_resources.head = Some(heap.handle(value)?);
     Ok(())
 }
@@ -75,7 +75,10 @@ pub(super) fn connect_binding(
     reference: Value,
 ) -> Result<(), TypedDataError> {
     heap.property_ref(reference)?;
-    let bindings = heap.sequence_get(heap.host_payload(value, 5)?, BINDINGS)?;
+    let bindings = heap.sequence_get(
+        heap.host_payload(value, node_payload::RESTORE_OR_OVERRIDES)?,
+        BINDINGS,
+    )?;
     heap.array_push(bindings, Value::int(i64::from(field)))?;
     heap.array_push(bindings, reference)?;
     Ok(())
@@ -98,7 +101,7 @@ pub(super) fn finish_step(
             .properties
             .get(field as usize)
             .is_none_or(|property| property.writable);
-        if writable && !(shape == shape::Shape::Video && field == 0) {
+        if writable && !shape.is_video_source(field as usize) {
             let property = PropertyId { host: value, field };
             heap.validate_property_write(property, heap.host_property(property)?)
                 .map_err(|error| TypedDataError::Field {
@@ -113,7 +116,7 @@ pub(super) fn finish_step(
         stage.restoring_resources.field += 1;
         return Ok(false);
     }
-    let pending = heap.host_payload(value, 5)?;
+    let pending = heap.host_payload(value, node_payload::RESTORE_OR_OVERRIDES)?;
     let bindings = heap.sequence_get(pending, BINDINGS)?;
     let index = stage.restoring_resources.binding;
     if index < heap.sequence_len(bindings)? {
@@ -129,7 +132,7 @@ pub(super) fn finish_step(
         return Ok(false);
     }
     let next = heap.sequence_get(pending, NEXT)?;
-    heap.set_host_payload(value, 5, Value::NULL)?;
+    heap.set_host_payload(value, node_payload::RESTORE_OR_OVERRIDES, Value::NULL)?;
     stage.restoring_resources.head = if next.tag() == ValueTag::Null {
         None
     } else {

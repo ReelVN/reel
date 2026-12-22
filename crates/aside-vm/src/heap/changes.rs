@@ -1,5 +1,5 @@
 //! Bounded, non-owning mutation history for host projections.
-use super::{Heap, HeapError, HeapHandle, HeapId, HeapKey, SessionEpoch, Value};
+use super::{Heap, HeapError, HeapHandle, HeapId, HeapKey, Object, SessionEpoch, Value};
 use slotmap::Key;
 
 const CAPACITY: usize = 512;
@@ -21,7 +21,21 @@ struct Log {
 #[derive(Default)]
 pub(crate) struct Changes(Option<Box<Log>>);
 impl Changes {
-    pub(crate) fn record(&mut self, key: HeapKey, watched: bool) {
+    /// Record one content write using the slot already borrowed by the writer.
+    /// The writer owns structural changes and reactive invalidation.
+    #[inline]
+    pub(crate) fn record_content_write(
+        &mut self,
+        key: HeapKey,
+        object: &mut Object,
+        mutation_revision: &mut u64,
+    ) {
+        object.content_version = object.content_version.wrapping_add(1);
+        self.record(key, object.watched);
+        *mutation_revision = mutation_revision.wrapping_add(1);
+    }
+
+    pub(super) fn record(&mut self, key: HeapKey, watched: bool) {
         if watched {
             let log = self
                 .0

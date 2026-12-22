@@ -156,6 +156,48 @@ pub(super) fn validate(heap: &Heap, index: u32, value: Value) -> Result<(), Heap
         validate_layout_property(heap, index - prefix, value)
     }
 }
+
+/// A gesture or explicit position takes control even at the same offset.
+/// Layout may correct only the position that was measured.
+pub(in crate::aside) enum OffsetWrite {
+    TakeOver(PropertyId),
+    Correction { property: PropertyId, previous: f64 },
+}
+
+impl OffsetWrite {
+    fn correction(property: PropertyId, current: f64, requested: f64) -> Option<Self> {
+        (current == requested).then_some(Self::Correction {
+            property,
+            previous: current,
+        })
+    }
+
+    /// Row remeasurement also yields to any activity controlling the final
+    /// source of a bound scroll position.
+    pub(in crate::aside) fn for_anchor(
+        heap: &Heap,
+        property: PropertyId,
+        previous: f64,
+    ) -> Result<Option<Self>, AdapterError> {
+        let current = number(heap.host_property(property)?)?;
+        let Some(write) = Self::correction(property, current, previous) else {
+            return Ok(None);
+        };
+        let source = heap.property_source(property)?.0;
+        Ok((heap.property_claim(source)?.tag() == ValueTag::Null).then_some(write))
+    }
+
+    pub(in crate::aside) fn apply(self, heap: &mut Heap, offset: f64) -> Result<bool, HeapError> {
+        let (property, take_over) = match self {
+            Self::TakeOver(property) => (property, true),
+            Self::Correction { previous, .. } if offset == previous => return Ok(false),
+            Self::Correction { property, .. } => (property, false),
+        };
+        heap.write_host_property(property, Value::float(offset), take_over)?;
+        Ok(true)
+    }
+}
+
 impl StageBinding {
     pub(super) fn initialize_scroll_metrics(
         &mut self,
@@ -195,14 +237,17 @@ impl StageBinding {
         {
             let property = PropertyId { host, field };
             let current = number(heap.host_property(property)?)?;
+            let write = if event.input {
+                OffsetWrite::TakeOver(property)
+            } else if let Some(write) = OffsetWrite::correction(property, current, requested) {
+                write
+            } else {
+                continue;
+            };
             if field == ScrollField::Y.index() as u32 {
-                accepted_y = event.input || current == requested;
+                accepted_y = true;
             }
-            // A newer script write wins over feedback from the previous projection.
-            if (event.input || current == requested) && (event.input || current != actual) {
-                heap.write_host_property(property, Value::float(actual), event.input)?;
-                changed = true;
-            }
+            changed |= write.apply(heap, actual)?;
         }
         let metrics = binding.interaction_offset + interaction::Field::NAMES.len() as u32;
         for (i, value) in [

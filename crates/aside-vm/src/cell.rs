@@ -181,9 +181,8 @@ impl Heap {
             unreachable!()
         };
         state.value = Some(value);
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         if obj.model {
             self.invalidate_reactive(cell, Some(0))?;
         }

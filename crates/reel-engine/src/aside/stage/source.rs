@@ -22,25 +22,31 @@ fn property(owner: &str, doc: PropertyDocumentation) -> Member {
     member
 }
 
+const VIDEO_SOURCE: aside_host::Property = aside_host::Property {
+    writable: false,
+    doc_type: Some(|| TypeHint::String),
+    ..appearance::ImageField::PROPERTIES[appearance::ImageField::Source.index()]
+};
+
 pub(super) fn properties(shape: Option<Shape>) -> Vec<PropertyDocumentation> {
     let specific = shape.map_or(Fields::EMPTY, Shape::fields);
     let prefix = specific.properties.len();
     let mut properties = Vec::with_capacity(prefix + NodeProperty::PROPERTIES.len());
     for fields in [specific, Fields::of::<NodeProperty>()] {
-        properties.extend(
-            fields
-                .properties
-                .iter()
-                .enumerate()
-                .map(|(index, property)| PropertyDocumentation {
+        for (index, property) in fields.properties.iter().enumerate() {
+            let doc = if shape.is_some_and(|shape| shape.is_video_source(properties.len())) {
+                PropertyDocumentation {
+                    property: &VIDEO_SOURCE,
+                    markdown: "The video asset path. The property is read-only after construction.",
+                }
+            } else {
+                PropertyDocumentation {
                     property,
                     markdown: (fields.documentation)(index),
-                }),
-        );
-    }
-    if shape == Some(Shape::Video) {
-        properties[appearance::ImageField::Source.index()].markdown =
-            "The video asset path. The property is read-only after construction.";
+                }
+            };
+            properties.push(doc);
+        }
     }
     if matches!(shape, Some(Shape::TextInput | Shape::TextArea)) {
         let shared = &mut properties[prefix..];
@@ -169,9 +175,6 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             hints.push(("children", nullable(TypeHint::Array)));
         }
         api.refine(&symbol, named(type_name), &hints);
-        if shape == Shape::Video {
-            api.refine(&symbol, named(type_name), &[("source", TypeHint::String)]);
-        }
         if type_name == node_name || api.types.iter().any(|ty| ty.name == type_name) {
             continue;
         }
@@ -203,6 +206,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                     ("margin_start", aside_host::source::number()),
                     ("margin_end", aside_host::source::number()),
                     ("duration", aside_host::source::number()),
+                    ("owner", crate::aside::scopes::owner_type()),
                 ],
             );
             members.push(Member::method(
@@ -225,16 +229,13 @@ pub(in crate::aside) fn describe(api: &mut Api) {
             text_input::describe(api, &mut members);
         }
         if shape == Shape::Video {
-            let source = members
-                .iter_mut()
-                .find(|member| member.declaration.symbol.name == "source")
-                .unwrap();
-            source.declaration.symbol.ty = TypeHint::String;
-            source.write_type = None;
             api.refine(
                 "reel::video::play",
                 named("reel::types::Playback"),
-                &[("node", named(type_name))],
+                &[
+                    ("node", named(type_name)),
+                    ("owner", crate::aside::scopes::owner_type()),
+                ],
             );
             members.push(Member::method(
                 api.native("reel::video::play").clone().bound("play"),

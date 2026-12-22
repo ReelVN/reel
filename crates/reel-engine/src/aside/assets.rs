@@ -1,5 +1,5 @@
 //! Owned asset results reuse the shared result/wait and immutable byte storage.
-use super::{AdapterError, HostResponse, HostTicket, SessionVm, results, text};
+use super::{AdapterError, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
 use aside_vm::{
     HeapReservation, RootKind, RootToken, Value, ValueTag,
@@ -16,13 +16,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         named("reel::types::AssetRead"),
         &[
             ("path", TypeHint::String),
-            (
-                "owner",
-                nullable(TypeHint::Union(vec![
-                    named("reel::types::Node"),
-                    named("reel::types::Scope"),
-                ])),
-            ),
+            ("owner", super::scopes::owner_type()),
         ],
     );
     api.refine(
@@ -213,15 +207,13 @@ impl SessionVm {
     pub fn asset_reads_pending(&self) -> bool {
         !self.revoked && self.asset_reads.active()
     }
-    /// In-flight IO sleeps on the asset worker's wake signal. Only submission
-    /// and already-returned buffers need another bounded main-thread turn.
+    /// The VM owns submission and incremental copies. Once submitted, only the
+    /// loader knows whether the request needs work before the next host wake.
     pub fn asset_reads_need_work(&self) -> bool {
-        !self.revoked
-            && self
-                .asset_reads
-                .pending
-                .iter()
-                .any(|pending| pending.load.is_none())
+        let reads = &self.asset_reads;
+        self.asset_reads_pending()
+            && (reads.pending.iter().any(|pending| pending.load.is_none())
+                || reads.loader.as_deref().is_some_and(AssetLoader::needs_poll))
     }
 
     pub(super) fn dispatch_asset_prefetch(
@@ -231,9 +223,7 @@ impl SessionVm {
         let value = self.vm.host_arguments(ticket)?[0];
         let paths = read_prefetch_sources(self.vm.heap(), value, self.read_limit)?;
         self.asset_reads.prefetch.set_global(paths);
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, Value::NULL)
     }
 
     pub(super) fn dispatch_asset_read(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -269,9 +259,7 @@ impl SessionVm {
             offset: 0,
             version: None,
         });
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, result)
     }
 
     /// Poll bounded producer work and copy at most one configured VM mutation

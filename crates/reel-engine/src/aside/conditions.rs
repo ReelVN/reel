@@ -29,9 +29,7 @@ impl SessionVm {
                     let result = self.vm.heap().derived_state(output)?;
                     if !results::pending(self.vm.heap_mut(), result)? {
                         self.vm.heap_mut().disconnect_derived(output)?;
-                        self.vm.respond(ticket, HostResponse::Ready(result))?;
-                        self.issued = None;
-                        return Ok(());
+                        return self.respond_ready(ticket, result);
                     }
                     (output, result)
                 } else {
@@ -48,30 +46,9 @@ impl SessionVm {
                     let result =
                         self.results
                             .create_condition(&mut self.vm, self.root_owner, owner)?;
-                    let evaluator = self
-                        .vm
-                        .program()
-                        .package()
-                        .functions
-                        .iter()
-                        .enumerate()
-                        .find_map(|(index, function)| {
-                            if let aside_vm::bytecode::FunctionKind::Native(native) = function.kind
-                                && self.vm.program().package().symbols[self
-                                    .vm
-                                    .program()
-                                    .package()
-                                    .natives[native.index()]
-                                .symbol
-                                .index()]
-                                    == "reel::when::evaluate"
-                            {
-                                Some(FunctionId(index as u32))
-                            } else {
-                                None
-                            }
-                        })
-                        .ok_or(AdapterError::Input("condition evaluator missing"))?;
+                    let evaluator =
+                        dispatch::native_function(self.vm.program(), "reel::when::evaluate")
+                            .ok_or(AdapterError::Input("condition evaluator missing"))?;
                     let checked = self.vm.bind_native(predicate, evaluator)?;
                     let output = self.vm.heap_mut().alloc_derived(checked)?;
                     self.vm.heap_mut().set_derived_state(output, result)?;

@@ -1,6 +1,6 @@
 use super::activities::advance_clock;
 use super::*;
-use crate::aside::data::{TypedCapture, TypedDocument, TypedRestore};
+use crate::aside::data::{TypedCapture, TypedDataError, TypedDocument, TypedRestore};
 use aside_vm::typed_data::{Registry, RegistryInitCursor};
 use std::sync::Arc;
 
@@ -425,6 +425,10 @@ fn durable_derived_property_reports_its_path_and_capture_cancel_releases_root() 
             Err(error) => break error,
         }
     };
+    let TypedDataError::Field { path, .. } = &error else {
+        panic!("expected a derived property error, got {error:?}");
+    };
+    assert_eq!(path, "node.x");
     assert!(error.to_string().contains("node.x"), "{error}");
     assert!(
         error.to_string().contains("current view factory"),

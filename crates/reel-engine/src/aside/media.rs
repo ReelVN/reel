@@ -516,9 +516,7 @@ impl SessionVm {
             let record = self.vm.heap().host_payload(value, Slot::Position as u32)?;
             self.vm.heap_mut().observe_read(record, Some(0))?;
             let position = position(self.vm.heap(), value)?;
-            self.vm.respond(ticket, HostResponse::Ready(position))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, position);
         }
         let args = self.vm.host_arguments(ticket)?;
         if symbol == "reel::playback::level" {

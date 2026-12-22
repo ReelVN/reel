@@ -149,6 +149,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
         &[
             ("node", named("reel::types::Node")),
             ("relative_to", nullable(named("reel::types::Node"))),
+            ("owner", crate::aside::scopes::owner_type()),
         ],
     );
 }

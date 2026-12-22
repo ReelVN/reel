@@ -1,46 +1,9 @@
 use super::*;
 use reel_ui::stage::NodeProps;
 
+#[track_caller]
 pub(super) fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) =
-                    vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
-                {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
-                collect(vm);
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
-                "box style fault: {:?}, value: {:?}",
-                vm.vm.delivery_fault(id).unwrap(),
-                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
-            ),
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("box style resource: {error:?}")
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("box style did not settle");
+    drive_stage(vm, session, 100_000, 1, StageGc::AfterDispatch);
 }
 
 fn props(vm: &SessionVm) -> &NodeProps {

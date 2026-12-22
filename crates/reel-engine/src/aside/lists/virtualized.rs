@@ -80,7 +80,7 @@ fn node(h: &Heap, s: Value) -> Result<Value, HeapError> {
     get(h, s, S::Node)
 }
 fn state(h: &Heap, host: Value) -> Result<Value, HeapError> {
-    h.derived_state(h.host_payload(host, 3)?)
+    h.derived_state(h.host_payload(host, stage::node_payload::VIEW_OR_INPUT)?)
 }
 fn count(h: &Heap, s: Value) -> Result<u32, HeapError> {
     h.sequence_len(get(h, s, S::Order)?)
@@ -92,7 +92,11 @@ pub(in crate::aside) fn project(h: &Heap, host: Value) -> Result<VirtualListView
     for i in (5..h.sequence_len(projection)?).step_by(3) {
         let child = h.sequence_get(projection, i)?;
         rows.push(VirtualRow {
-            node: NodeId(h.host_payload(child, 0)?.as_int().unwrap() as u64),
+            node: NodeId(
+                h.host_payload(child, stage::node_payload::ID)?
+                    .as_int()
+                    .unwrap() as u64,
+            ),
             index: h.sequence_get(projection, i + 1)?.as_int().unwrap() as usize,
             offset: stage::number(h.sequence_get(projection, i + 2)?)?,
         });
@@ -297,9 +301,7 @@ impl SessionVm {
                     .is_err()
                 {
                     self.vm.heap_mut().disconnect_derived(output)?;
-                    self.vm.respond(t, HostResponse::Ready(Value::NULL))?;
-                    self.issued = None;
-                    return Ok(());
+                    return self.respond_ready(t, Value::NULL);
                 }
                 if output.same_bits(get(self.vm.heap(), s, S::Window)?) {
                     self.virtual_window(t, s)?;
@@ -376,7 +378,11 @@ impl SessionVm {
                 let s = self.vm.heap_mut().alloc_array(&values)?;
                 self.vm.heap_mut().set_derived_state(output, s)?;
                 self.vm.heap_mut().set_derived_state(window, s)?;
-                self.vm.heap_mut().set_host_payload(host, 3, window)?;
+                self.vm.heap_mut().set_host_payload(
+                    host,
+                    stage::node_payload::VIEW_OR_INPUT,
+                    window,
+                )?;
                 self.stage.make_virtual(self.vm.heap(), host)?;
                 (output, s)
             };

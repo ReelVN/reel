@@ -21,9 +21,7 @@ impl SessionVm {
                     let node = self.vm.heap().derived_state(output)?;
                     if self.stage.id(self.vm.heap(), node).is_err() {
                         self.vm.heap_mut().disconnect_derived(output)?;
-                        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-                        self.issued = None;
-                        return Ok(());
+                        return self.respond_ready(ticket, Value::NULL);
                     }
                     (output, node)
                 } else {
@@ -39,7 +37,7 @@ impl SessionVm {
                     )?;
                     let output = heap.alloc_derived(build)?;
                     heap.set_derived_state(output, node)?;
-                    heap.set_host_payload(node, 3, output)?;
+                    heap.set_host_payload(node, stage::node_payload::VIEW_OR_INPUT, output)?;
                     (output, node)
                 };
                 self.vm

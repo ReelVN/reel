@@ -2,13 +2,18 @@
 use super::*;
 use aside_vm::{HeapReservation, executor::TaskId};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
+    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
     result::{RejectCode, RejectReason},
 };
 use reel_ui::widgets::{
     TextInputEditingLimits, TextInputIntent, TextInputReplay, TextInputReplayId,
 };
 use std::collections::VecDeque;
+
+const REPLAY_OVERHEAD: usize = size_of::<TextInputIntent>()
+    + size_of::<TextInputReplay>()
+    + size_of::<BudgetTicket>()
+    + size_of::<[usize; 8]>();
 
 pub(in crate::aside) struct Queue {
     pub active: Option<TaskId>,
@@ -43,18 +48,14 @@ impl Queue {
     }
 
     fn pool(limits: TextInputEditingLimits) -> BudgetPool {
-        let overhead = (size_of::<TextInputIntent>()
-            + size_of::<TextInputReplay>()
-            + size_of::<reel_core::budget::BudgetTicket>()
-            + size_of::<[usize; 8]>()) as u64;
+        // Remapped selections can coexist with replays retained by an older frame.
+        let replay_slots = (limits.max_events as u64).saturating_mul(2);
         BudgetPool::new(
             BudgetCategory::CpuInput,
             QueueLimits {
-                max_requests: u32::try_from(limits.max_events.saturating_mul(2))
-                    .unwrap_or(u32::MAX),
-                max_bytes: (limits.max_text_bytes as u64).saturating_add(
-                    overhead.saturating_mul((limits.max_events as u64).saturating_mul(2)),
-                ),
+                max_requests: u32::try_from(replay_slots).unwrap_or(u32::MAX),
+                max_bytes: (limits.max_text_bytes as u64)
+                    .saturating_add((REPLAY_OVERHEAD as u64).saturating_mul(replay_slots)),
             },
         )
     }
@@ -70,20 +71,16 @@ impl Queue {
     }
 
     pub fn push(&mut self, intent: Arc<TextInputIntent>) -> Result<(), AdapterError> {
-        let text_bytes = self.text_bytes;
+        let text_bytes = intent.text_bytes();
         if self.entries.len() >= self.limits.max_events
-            || intent.text_bytes() > self.limits.max_text_bytes.saturating_sub(text_bytes)
+            || text_bytes > self.limits.max_text_bytes.saturating_sub(self.text_bytes)
         {
             return Err(AdapterError::InputQueue(RejectReason::new(
                 RejectCode::Busy,
                 "asynchronous text editing queue is full",
             )));
         }
-        let bytes = intent.text_bytes()
-            + size_of::<TextInputIntent>()
-            + size_of::<TextInputReplay>()
-            + size_of::<reel_core::budget::BudgetTicket>()
-            + size_of::<[usize; 8]>();
+        let bytes = text_bytes + REPLAY_OVERHEAD;
         let ticket = self
             .pool
             .reserve(bytes as u64)
@@ -108,7 +105,7 @@ impl Queue {
             .next_sequence
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
-        self.text_bytes += intent.text_bytes();
+        self.text_bytes += text_bytes;
         self.entries.push_back(Arc::new(TextInputReplay::new(
             TextInputReplayId {
                 generation: self.original_revision,
@@ -178,13 +175,9 @@ impl Queue {
                     anchor: map(selection.anchor),
                     focus: map(selection.focus),
                 };
-                let bytes = size_of::<TextInputIntent>()
-                    + size_of::<TextInputReplay>()
-                    + size_of::<reel_core::budget::BudgetTicket>()
-                    + size_of::<[usize; 8]>();
                 let ticket = self
                     .pool
-                    .reserve(bytes as u64)
+                    .reserve(REPLAY_OVERHEAD as u64)
                     .map_err(AdapterError::InputQueue)?;
                 entries.push((
                     index,
@@ -236,7 +229,7 @@ impl StageBinding {
         node: reel_ui::stage::NodeId,
     ) -> Result<&mut Queue, AdapterError> {
         let host = self.value(heap, node)?;
-        let current = heap.host_property(PropertyId { host, field: 0 })?;
+        let current = heap.host_property(value_property(host))?;
         let binding = self.handles.get_mut(&node).unwrap();
         if binding.text_history.is_none() {
             binding.text_history = Some(History::new(heap, heap.handle(current)?)?);
@@ -334,7 +327,7 @@ impl StageBinding {
             }
         }
         let revision = revision(heap, host)?.wrapping_add(1);
-        heap.set_host_payload(host, 4, Value::int(revision as i64))?;
+        set_revision(heap, host, revision)?;
         binding.projection_dirty = true;
         self.last_sync = None;
         Ok(())

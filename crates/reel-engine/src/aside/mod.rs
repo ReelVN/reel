@@ -655,6 +655,12 @@ impl SessionVm {
         Ok(())
     }
 
+    fn respond_ready(&mut self, ticket: HostTicket, value: Value) -> Result<(), AdapterError> {
+        self.vm.respond(ticket, HostResponse::Ready(value))?;
+        self.issued = None;
+        Ok(())
+    }
+
     fn check_wait(&self, session: &Session, ticket: HostTicket) -> Result<(), AdapterError> {
         self.check_ticket(session, ticket)?;
         Self::check_wait_context(ticket)
@@ -842,8 +848,7 @@ impl SessionVm {
             let handle = self.speech_handle(interaction)?;
             publication.commit(session);
             self.sync_narrative(session)?;
-            self.vm.respond(ticket, HostResponse::Ready(handle))?;
-            self.issued = None;
+            self.respond_ready(ticket, handle)?;
         }
         if session.skipping_effects().is_some() {
             voice.clear();
@@ -974,7 +979,8 @@ impl SessionVm {
                 || last.skipping != skipping
         }) {
             fn push_unique<'a>(merged: &mut Vec<&'a str>, path: &'a str) {
-                if merged.len() < visual_plan::RESUME_LOOKUP_LIMIT && !merged.contains(&path) {
+                const PREDICTED_IMAGE_LIMIT: usize = 16;
+                if merged.len() < PREDICTED_IMAGE_LIMIT && !merged.contains(&path) {
                     merged.push(path);
                 }
             }

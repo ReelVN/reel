@@ -142,7 +142,7 @@ aside_host::native_documentation! {
 }
 use super::*;
 use crate::{ChoiceId, InputAction, InteractionView};
-use aside_vm::{Heap, HeapHandle, PropertyId, ValueTag, bytecode::FunctionKind};
+use aside_vm::{Heap, HeapHandle, PropertyId, ValueTag};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -161,7 +161,10 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     api.refine(
         "reel::game::replay_voice",
         TypeHint::Null,
-        &[("voice", super::dialogue::voice_type())],
+        &[
+            ("voice", super::dialogue::voice_type()),
+            ("owner", super::scopes::owner_type()),
+        ],
     );
     api.refine(
         "reel::reading::clear_history",
@@ -403,6 +406,39 @@ enum LineField {
     Read,
     AdvanceRequested,
 }
+
+struct LineValues {
+    id: Value,
+    speaker_id: Value,
+    speaker_name: Value,
+    content_id: Value,
+    text: Value,
+}
+
+impl LineValues {
+    fn dialogue_record(
+        self,
+        heap: &mut Heap,
+        line: &crate::DialogueLine,
+    ) -> Result<Value, AdapterError> {
+        record(
+            heap,
+            &[
+                ("id", self.id),
+                ("speaker_name", self.speaker_name),
+                ("text", self.text),
+                ("reveal", Value::int(line.reveal().visible_bytes.end as i64)),
+                ("speaker_id", self.speaker_id),
+                ("content_id", self.content_id),
+                ("ready", Value::bool(line.playback_complete())),
+                ("read", Value::bool(line.previously_read())),
+                ("advance_requested", Value::bool(line.advance_requested())),
+            ],
+            &[],
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum ChoiceField {
@@ -487,21 +523,7 @@ impl Narrative {
         types: &super::source::HostTypes,
     ) -> Result<Self, AdapterError> {
         let method = |name: &str| {
-            vm.program()
-                .package()
-                .functions
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| match f.kind {
-                    FunctionKind::Native(n)
-                        if vm.program().package().symbols
-                            [vm.program().package().natives[n.index()].symbol.index()]
-                            == name =>
-                    {
-                        Some(FunctionId(i as u32))
-                    }
-                    _ => None,
-                })
+            dispatch::native_function(vm.program(), name)
                 .ok_or(AdapterError::Input("narrative callable missing"))
         };
         let clear = method("reel::dialogue::clear")?;
@@ -718,28 +740,16 @@ impl Narrative {
                     let rows = heap.alloc_array(&[])?;
                     let ids = array(heap)?;
                     for line in dialogue.lines() {
-                        let id = history::line_id(heap, line.id())?;
-                        let speaker = line
-                            .speaker_id()
-                            .map_or(Ok(Value::NULL), |id| text::alloc_string(heap, id, chunk))?;
-                        let content = text::alloc_string(heap, line.content_id(), chunk)?;
-                        let name = text::alloc_string(heap, line.speaker_name(), chunk)?;
-                        let text = super::rich_text::alloc(heap, line.content().styled(), chunk)?;
-                        let row = record(
-                            heap,
-                            &[
-                                ("id", id),
-                                ("speaker_name", name),
-                                ("text", text),
-                                ("reveal", Value::int(line.reveal().visible_bytes.end as i64)),
-                                ("speaker_id", speaker),
-                                ("content_id", content),
-                                ("ready", Value::bool(line.playback_complete())),
-                                ("read", Value::bool(line.previously_read())),
-                                ("advance_requested", Value::bool(line.advance_requested())),
-                            ],
-                            &[],
-                        )?;
+                        let values = LineValues {
+                            id: history::line_id(heap, line.id())?,
+                            speaker_id: line.speaker_id().map_or(Ok(Value::NULL), |id| {
+                                text::alloc_string(heap, id, chunk)
+                            })?,
+                            content_id: text::alloc_string(heap, line.content_id(), chunk)?,
+                            speaker_name: text::alloc_string(heap, line.speaker_name(), chunk)?,
+                            text: super::rich_text::alloc(heap, line.content().styled(), chunk)?,
+                        };
+                        let row = values.dialogue_record(heap, line)?;
                         heap.array_push(rows, row)?;
                         heap.array_push(
                             ids,
@@ -1255,8 +1265,6 @@ impl SessionVm {
         if sync {
             model.sync(self.vm.heap_mut(), session, self.read_limit)?;
         }
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, value)
     }
 }

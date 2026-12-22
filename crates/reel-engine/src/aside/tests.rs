@@ -50,6 +50,7 @@ mod scopes;
 mod source_inline;
 mod source_types;
 mod speech_flow;
+mod stage_driver;
 mod state_declarations;
 mod tasks;
 mod text_editing;
@@ -59,6 +60,8 @@ mod typed_data;
 mod video;
 mod virtual_lists;
 mod window;
+
+use stage_driver::{StageGc, drive_stage};
 
 const STORY: &str = "use reel::*; pub fn opening() { narrator(\"你好\"); narrator(\"again\"); }";
 fn session() -> Session {
@@ -133,6 +136,27 @@ fn collect(vm: &mut SessionVm) {
     }
 }
 
+#[track_caller]
+fn next_scene_line<'a>(vm: &mut SessionVm, session: &'a mut Session) -> Option<&'a str> {
+    loop {
+        let ticket = match next(vm, session) {
+            RunOutcome::HostCall(ticket) => ticket,
+            RunOutcome::Returned(_) => return None,
+            other => panic!("unexpected scene outcome: {other:?}"),
+        };
+        let dispatch = vm
+            .dispatch(session, ticket, "en", NativeBudget::Exact(8))
+            .unwrap();
+        if let NativeDispatch::Published { interaction, .. } = dispatch {
+            let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
+                panic!("expected dialogue at {interaction:?}")
+            };
+            assert_eq!(line.id(), interaction);
+            return Some(line.text());
+        }
+    }
+}
+
 #[test]
 fn default_reel_environment_respects_author_scopes_and_explicit_aliases() {
     let code = r#"use reel::text as reel_text;
@@ -153,33 +177,15 @@ fn default_reel_environment_respects_author_scopes_and_explicit_aliases() {
             true
         }"#;
     let (mut session, mut vm) = setup(code, Context::Ordinary);
-    let mut waits = 0;
-    loop {
-        match next(&mut vm, &mut session) {
-            RunOutcome::HostCall(ticket) => {
-                if let NativeDispatch::Published { interaction, .. } = vm
-                    .dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
-                    .unwrap()
-                {
-                    vm.sync_stage(&session).unwrap();
-                    assert!(vm.stage().nodes().any(|node| {
-                        node.kind == reel_ui::stage::NodeKind::Text("Reel".into())
-                    }));
-                    waits += 1;
-                    let owner = session.root_owner();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                }
-            }
-            RunOutcome::Returned(_) => break,
-            other => panic!("default environment script: {other:?}"),
-        }
-    }
-    assert_eq!(waits, 1);
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("ready"));
+    vm.sync_stage(&session).unwrap();
+    assert!(
+        vm.stage()
+            .nodes()
+            .any(|node| node.kind == reel_ui::stage::NodeKind::Text("Reel".into()))
+    );
+    reveal_and_advance(&mut session);
+    assert_eq!(next_scene_line(&mut vm, &mut session), None);
     assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
     vm.finish(&mut session).unwrap();
     assert!(
@@ -221,84 +227,57 @@ fn image_nodes_validate_before_writing_and_preserve_identity_and_origin() {
             stage.replace(stack());
             try { p.source = "retired.png"; return false; } catch e { return true; }
         }"#;
-    let (mut session, mut vm) = setup(code, Context::Ordinary);
-    let mut identity = None;
-    let mut waits = 0;
-    loop {
-        match next(&mut vm, &mut session) {
-            RunOutcome::HostCall(ticket) => {
-                if let NativeDispatch::Published { interaction, .. } = vm
-                    .dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
-                    .unwrap()
-                {
-                    collect(&mut vm);
-                    vm.sync_stage(&session).unwrap();
-                    let node = vm
-                        .stage()
-                        .nodes()
-                        .find(|node| matches!(node.kind, NodeKind::Image { .. }))
-                        .unwrap();
-                    assert_eq!(*identity.get_or_insert(node.id), node.id);
-                    let NodeKind::Image {
-                        source: source_name,
-                        fit,
-                        origin,
-                        ..
-                    } = &node.kind
-                    else {
-                        unreachable!()
-                    };
-                    assert_eq!(origin.as_deref(), Some("story:3:21"));
-                    assert_eq!(
-                        source_name.key(),
-                        if waits == 0 {
-                            "original.png"
-                        } else {
-                            "replacement.jpg"
-                        }
-                    );
-                    assert_eq!(
-                        *fit,
-                        if waits == 0 {
-                            ObjectFit::Contain
-                        } else {
-                            ObjectFit::Cover
-                        }
-                    );
-                    assert_eq!(node.props.width, Some(200.));
-                    assert_eq!(
-                        [
-                            node.props.rotation,
-                            node.props.scale_x,
-                            node.props.scale_y,
-                            node.props.anchor_x,
-                            node.props.anchor_y
-                        ],
-                        if waits == 0 {
-                            [450., -2., 0., 1.5, -1.]
-                        } else {
-                            [-90., 0.5, 3., 0.5, 0.]
-                        }
-                    );
-                    assert_eq!(
-                        node.props.height,
-                        if waits == 0 { None } else { Some(160.) }
-                    );
-                    waits += 1;
-                    let owner = session.root_owner();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                }
+
+    #[track_caller]
+    fn check_image<'a>(
+        vm: &'a SessionVm,
+        path: &str,
+        expected_fit: ObjectFit,
+    ) -> &'a reel_ui::stage::StageNode {
+        for node in vm.stage().nodes() {
+            if let NodeKind::Image {
+                source,
+                fit,
+                origin,
+                ..
+            } = &node.kind
+            {
+                assert_eq!(origin.as_deref(), Some("story:3:21"));
+                assert_eq!(source.key(), path);
+                assert_eq!(*fit, expected_fit);
+                assert_eq!(node.props.width, Some(200.));
+                return node;
             }
-            RunOutcome::Returned(_) => break,
-            other => panic!("image script: {other:?}"),
         }
+        panic!("expected an image for {path}")
     }
-    assert_eq!(waits, 2);
+
+    let (mut session, mut vm) = setup(code, Context::Ordinary);
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("first"));
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    let original = check_image(&vm, "original.png", ObjectFit::Contain);
+    let original_id = original.id;
+    let props = &original.props;
+    assert_eq!(props.height, None);
+    assert_eq!(props.rotation, 450.);
+    assert_eq!((props.scale_x, props.scale_y), (-2., 0.));
+    assert_eq!((props.anchor_x, props.anchor_y), (1.5, -1.));
+    reveal_and_advance(&mut session);
+
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("second"));
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    let updated = check_image(&vm, "replacement.jpg", ObjectFit::Cover);
+    assert_eq!(updated.id, original_id);
+    let props = &updated.props;
+    assert_eq!(props.height, Some(160.));
+    assert_eq!(props.rotation, -90.);
+    assert_eq!((props.scale_x, props.scale_y), (0.5, 3.));
+    assert_eq!((props.anchor_x, props.anchor_y), (0.5, 0.));
+    reveal_and_advance(&mut session);
+
+    assert_eq!(next_scene_line(&mut vm, &mut session), None);
     assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
     vm.finish(&mut session).unwrap();
 }
@@ -907,122 +886,112 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         }
     "##;
     let (mut session, mut vm) = setup(code, Context::Ordinary);
-    let mut first_root = None;
-    let mut heading_id = None;
-    let mut publications = 0;
-    let mut retained_old_root = None;
-    let mut old_child = None;
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Detached"));
+    vm.sync_stage(&session).unwrap();
+    assert!(vm.stage().root().is_none());
+    assert_eq!(vm.stage().nodes().count(), 2);
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    // The child returned by its factory keeps the otherwise unreferenced parent alive.
+    assert_eq!(vm.stage().nodes().count(), 2);
+    reveal_and_advance(&mut session);
+
+    // Retain only the parent before mounting. Its retired children must still be collectible.
+    let (retained_root, old_child) = loop {
+        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            panic!("expected the first stage replacement")
+        };
+        let package = vm.vm.program().package();
+        let symbol = package.natives[ticket.native.index()].symbol;
+        let handles = if package.symbols[symbol.index()] == "reel::stage::replace" {
+            let root = vm.vm.host_arguments(ticket).unwrap()[0];
+            let children = vm.vm.heap().host_payload(root, 1).unwrap();
+            let card = vm.vm.heap().sequence_get(children, 0).unwrap();
+            let children = vm.vm.heap().host_payload(card, 1).unwrap();
+            let child = vm.vm.heap().sequence_get(children, 4).unwrap();
+            let weak_child = vm.vm.heap().downgrade(child).unwrap();
+            let retained = vm
+                .vm
+                .heap_mut()
+                .add_root(vm.root_owner, RootKind::Host, root)
+                .unwrap();
+            Some((retained, weak_child))
+        } else {
+            None
+        };
+        let dispatch = vm
+            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
+            .unwrap();
+        assert!(!matches!(dispatch, NativeDispatch::Published { .. }));
+        if let Some(handles) = handles {
+            break handles;
+        }
+    };
+
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("First"));
+    vm.sync_stage(&session).unwrap();
+    let first_root = vm.stage().root().unwrap();
+    let root = vm.stage().node(first_root).unwrap();
+    let card = vm.stage().node(root.children[0]).unwrap();
+    assert_eq!(card.props.gap, 8.);
+    assert_eq!(card.children.len(), 5);
+    let heading_id = card.children[0];
+    assert_eq!(
+        vm.stage().node(card.children[4]).unwrap().kind,
+        NodeKind::Text("Three".into())
+    );
+    collect(&mut vm);
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(
+        vm.stage().node(heading_id).unwrap().kind,
+        NodeKind::Text("Before".into())
+    );
+    reveal_and_advance(&mut session);
+
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Hidden"));
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage().root(), Some(first_root));
+    let heading = vm.stage().node(heading_id).unwrap();
+    assert!(!heading.props.visible);
+    assert_eq!(heading.props.opacity, 1.);
+    assert_eq!(heading.props.color, [255, 128, 64, 255]);
+    assert_eq!(heading.props.width, None);
+    reveal_and_advance(&mut session);
+
+    assert_eq!(next_scene_line(&mut vm, &mut session), Some("Second"));
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage().root(), Some(first_root));
+    let heading = vm.stage().node(heading_id).unwrap();
+    assert!(heading.props.visible);
+    assert_eq!(heading.kind, NodeKind::Text("After".into()));
+    assert_eq!(heading.props.x, 24.);
+    assert_eq!(heading.props.opacity, 0.5);
+    reveal_and_advance(&mut session);
+
     loop {
-        match next(&mut vm, &mut session) {
-            RunOutcome::HostCall(ticket) => {
-                let package = vm.vm.program().package();
-                if retained_old_root.is_none()
-                    && package.symbols[package.natives[ticket.native.index()].symbol.index()]
-                        == "reel::stage::replace"
-                {
-                    let root = vm.vm.host_arguments(ticket).unwrap()[0];
-                    let children = vm.vm.heap().host_payload(root, 1).unwrap();
-                    let card = vm.vm.heap().sequence_get(children, 0).unwrap();
-                    let children = vm.vm.heap().host_payload(card, 1).unwrap();
-                    let child = vm.vm.heap().sequence_get(children, 4).unwrap();
-                    old_child = Some(vm.vm.heap().downgrade(child).unwrap());
-                    // A retained old parent must not retain its retired children.
-                    retained_old_root = Some(
-                        vm.vm
-                            .heap_mut()
-                            .add_root(vm.root_owner, RootKind::Host, root)
-                            .unwrap(),
-                    );
-                }
-                let dispatch = match vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
-                {
-                    Ok(dispatch) => dispatch,
-                    Err(error) => {
-                        assert!(matches!(error, AdapterError::Heap(HeapError::RetiredHost)));
-                        let kind = error.native_fault_kind().unwrap();
-                        assert_eq!(kind, FaultKind::InvalidState);
-                        vm.reject_native(&session, ticket, error).unwrap();
-                        continue;
-                    }
-                };
-                if let NativeDispatch::Published { interaction, .. } = dispatch {
-                    vm.sync_stage(&session).unwrap();
-                    if publications == 0 {
-                        assert!(vm.stage().root().is_none());
-                        assert_eq!(vm.stage().nodes().count(), 2);
-                        collect(&mut vm);
-                        vm.sync_stage(&session).unwrap();
-                        // The child returned from its component factory keeps
-                        // the otherwise unreferenced parent alive through GC.
-                        assert_eq!(vm.stage().nodes().count(), 2);
-                    } else if publications == 1 {
-                        let root = vm.stage().root().unwrap();
-                        first_root = Some(root);
-                        let card = vm
-                            .stage()
-                            .node(vm.stage().node(root).unwrap().children[0])
-                            .unwrap();
-                        assert_eq!(card.props.gap, 8.);
-                        assert_eq!(card.children.len(), 5);
-                        heading_id = Some(card.children[0]);
-                        assert_eq!(
-                            vm.stage().node(card.children[4]).unwrap().kind,
-                            NodeKind::Text("Three".into())
-                        );
-                        collect(&mut vm);
-                        vm.sync_stage(&session).unwrap();
-                        assert_eq!(
-                            vm.stage().node(heading_id.unwrap()).unwrap().kind,
-                            NodeKind::Text("Before".into())
-                        );
-                    } else if publications == 2 {
-                        assert_eq!(vm.stage().root(), first_root);
-                        let heading = vm.stage().node(heading_id.unwrap()).unwrap();
-                        assert!(!heading.props.visible);
-                        assert_eq!(heading.props.opacity, 1.);
-                        assert_eq!(heading.props.color, [255, 128, 64, 255]);
-                        assert_eq!(heading.props.width, None);
-                    } else {
-                        let root = vm.stage().root().unwrap();
-                        assert_eq!(Some(root), first_root);
-                        let heading = vm.stage().node(heading_id.unwrap()).unwrap();
-                        assert!(heading.props.visible);
-                        assert_eq!(heading.kind, NodeKind::Text("After".into()));
-                        assert_eq!(heading.props.x, 24.);
-                        assert_eq!(heading.props.opacity, 0.5);
-                    }
-                    publications += 1;
-                    let owner = session.root_owner();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                    session
-                        .handle_local_input(owner, InputAction::Advance(interaction))
-                        .unwrap();
-                }
-            }
+        let ticket = match next(&mut vm, &mut session) {
+            RunOutcome::HostCall(ticket) => ticket,
             RunOutcome::Returned(_) => break,
             other => panic!("unexpected scene outcome: {other:?}"),
+        };
+        match vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(8)) {
+            Ok(NativeDispatch::Published { .. }) => panic!("unexpected dialogue after replacement"),
+            Ok(_) => {}
+            Err(error) => {
+                assert!(matches!(error, AdapterError::Heap(HeapError::RetiredHost)));
+                assert_eq!(error.native_fault_kind(), Some(FaultKind::InvalidState));
+                vm.reject_native(&session, ticket, error).unwrap();
+            }
         }
     }
-    assert_eq!(publications, 4);
     assert_eq!(vm.retain_return(&session).unwrap().as_bool(), Some(true));
     collect(&mut vm);
     vm.sync_stage(&session).unwrap();
     assert_eq!(vm.stage().nodes().count(), 1);
-    assert!(vm.vm.heap().root_value(retained_old_root.unwrap()).is_ok());
-    assert!(
-        vm.vm
-            .heap_mut()
-            .upgrade(old_child.unwrap())
-            .unwrap()
-            .is_none()
-    );
-    vm.vm
-        .heap_mut()
-        .release_root(retained_old_root.unwrap())
-        .unwrap();
-    assert!(vm.stage().node(first_root.unwrap()).is_none());
+    assert!(vm.vm.heap().root_value(retained_root).is_ok());
+    assert!(vm.vm.heap_mut().upgrade(old_child).unwrap().is_none());
+    vm.vm.heap_mut().release_root(retained_root).unwrap();
+    assert!(vm.stage().node(first_root).is_none());
     assert_eq!(
         vm.stage().node(vm.stage().root().unwrap()).unwrap().kind,
         NodeKind::Text("Replacement".into())

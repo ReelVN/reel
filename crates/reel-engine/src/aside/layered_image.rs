@@ -307,7 +307,11 @@ impl SessionVm {
                         .heap_mut()
                         .alloc_array(&[node, defaults, slots, descriptions])?;
                 self.vm.heap_mut().set_derived_state(output, state)?;
-                self.vm.heap_mut().set_host_payload(node, 3, output)?;
+                self.vm.heap_mut().set_host_payload(
+                    node,
+                    stage::node_payload::VIEW_OR_INPUT,
+                    output,
+                )?;
                 (output, state)
             };
             let work = Work {

@@ -3,7 +3,6 @@ use super::*;
 use aside_vm::HeapReservation;
 
 const TAG: i64 = crate::aside::host_tag::HostTag::Override as i64;
-pub(super) const NODE_SLOT: u32 = 5;
 const TARGET: u32 = 1;
 const INDICES: u32 = 2;
 const REFERENCES: u32 = 3;
@@ -110,7 +109,7 @@ impl Cache {
         Ok(())
     }
     pub(super) fn changed(&self, heap: &Heap, node: Value) -> Result<bool, HeapError> {
-        let state = heap.host_payload(node, NODE_SLOT)?;
+        let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
         let selected = heap.sequence_get(state, SELECTED)?;
         if heap.sequence_len(heap.sequence_get(state, LAYERS)?)? != 0 {
             for (index, old) in self.versions[..COUNT].iter().enumerate() {
@@ -130,7 +129,7 @@ impl Cache {
         Ok(false)
     }
     pub(super) fn accept(&mut self, heap: &Heap, node: Value) -> Result<(), HeapError> {
-        let state = heap.host_payload(node, NODE_SLOT)?;
+        let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
         let selected = heap.sequence_get(state, SELECTED)?;
         for (index, old) in self.versions[..COUNT].iter_mut().enumerate() {
             *old = version(heap, selected, index as u32)?;
@@ -151,7 +150,7 @@ pub(super) fn visit_dependencies(
     node: Value,
     mut visit: impl FnMut(&mut Heap, Value) -> Result<(), AdapterError>,
 ) -> Result<(), AdapterError> {
-    let state = heap.host_payload(node, NODE_SLOT)?;
+    let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
     let selected = heap.sequence_get(state, SELECTED)?;
     if heap.sequence_len(heap.sequence_get(state, LAYERS)?)? != 0 {
         for index in 0..COUNT as u32 {
@@ -173,7 +172,7 @@ pub(super) fn apply_offsets(
     node: Value,
     props: &mut NodeProps,
 ) -> Result<(), AdapterError> {
-    let state = heap.host_payload(node, NODE_SLOT)?;
+    let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
     if state.tag() != ValueTag::Null {
         let offsets = heap.sequence_get(state, OFFSETS)?;
         for index in 0..heap.sequence_len(offsets)? {
@@ -194,7 +193,7 @@ fn version(heap: &Heap, selected: Value, index: u32) -> Result<u64, HeapError> {
 }
 
 pub(super) fn selection(heap: &Heap, node: Value) -> Result<Value, HeapError> {
-    let state = heap.host_payload(node, NODE_SLOT)?;
+    let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
     if state.tag() == ValueTag::Null {
         Ok(Value::NULL)
     } else {
@@ -373,7 +372,7 @@ impl StageBinding {
                 heap.array_push(references, reference)?;
             }
         }
-        let mut state = heap.host_payload(node, NODE_SLOT)?;
+        let mut state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
         let mut cache = None;
         if state.tag() == ValueTag::Null {
             let selected = heap.alloc_array(&[Value::NULL; COUNT])?;
@@ -421,7 +420,7 @@ impl StageBinding {
                 )?;
             }
         }
-        heap.set_host_payload(node, NODE_SLOT, state)?;
+        heap.set_host_payload(node, node_payload::RESTORE_OR_OVERRIDES, state)?;
         let binding = self.handles.get_mut(&id).unwrap();
         if cache.is_some() {
             binding.overrides = cache;
@@ -443,7 +442,7 @@ impl StageBinding {
         }
         let node = heap.host_payload(token, TARGET)?;
         let id = self.id(heap, node)?;
-        let state = heap.host_payload(node, NODE_SLOT)?;
+        let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
         let selected = heap.sequence_get(state, SELECTED)?;
         let is_offset = heap.host_payload(token, KIND)?.as_int() == Some(Kind::Offset as i64);
         let layers = heap.sequence_get(state, if is_offset { OFFSETS } else { LAYERS })?;
@@ -487,7 +486,7 @@ impl StageBinding {
         if heap.sequence_len(heap.sequence_get(state, LAYERS)?)? == 0
             && heap.sequence_len(heap.sequence_get(state, OFFSETS)?)? == 0
         {
-            heap.set_host_payload(node, NODE_SLOT, Value::NULL)?;
+            heap.set_host_payload(node, node_payload::RESTORE_OR_OVERRIDES, Value::NULL)?;
             binding.overrides = None;
         }
         binding.projection_dirty = true;
@@ -498,7 +497,7 @@ impl StageBinding {
 }
 
 pub(super) fn retire(heap: &mut Heap, node: Value) -> Result<(), HeapError> {
-    let state = heap.host_payload(node, NODE_SLOT)?;
+    let state = heap.host_payload(node, node_payload::RESTORE_OR_OVERRIDES)?;
     if state.tag() != ValueTag::Null {
         for slot in [LAYERS, OFFSETS] {
             let layers = heap.sequence_get(state, slot)?;

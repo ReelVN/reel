@@ -1,5 +1,5 @@
 //! One serialized native-window request, with portable state supplied by its host.
-use super::{AdapterError, HostResponse, HostTicket, SessionVm, observable, results, stage, text};
+use super::{AdapterError, HostTicket, SessionVm, observable, results, stage, text};
 use aside_vm::{Heap, RootKind, RootToken, Value, ValueTag};
 use reel_core::window::{WindowConfiguration, WindowInfo};
 use reel_ui::input::FocusVisibility;
@@ -178,9 +178,7 @@ impl SessionVm {
     ) -> Result<(), AdapterError> {
         if symbol == "reel::window::info" {
             let state = value(self.vm.heap_mut(), &self.window.info)?;
-            self.vm.respond(ticket, HostResponse::Ready(state))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, state);
         }
         if symbol == "reel::stage::pointer" {
             if self.vm.heap().reactive_evaluating() {
@@ -193,9 +191,7 @@ impl SessionVm {
                 )?,
                 None => Value::NULL,
             };
-            self.vm.respond(ticket, HostResponse::Ready(state))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, state);
         }
         self.maintain_window_result()?;
         if self.window.pending.is_some() {
@@ -326,9 +322,7 @@ impl SessionVm {
                 result,
                 results::TaskResult::Returned(Value::bool(false)),
             )?;
-            self.vm.respond(ticket, HostResponse::Ready(result))?;
-            self.issued = None;
-            return Ok(());
+            return self.respond_ready(ticket, result);
         }
         let presentation = match command {
             WindowCommand::Focus { target, .. } => {
@@ -356,9 +350,7 @@ impl SessionVm {
             claimed: false,
             presentation,
         });
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, result)
     }
     /// Claim ready work. Focus also requires current accepted host geometry,
     /// which may have been invalidated by a resize after its script barrier.
@@ -490,6 +482,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("height", nullable(number())),
             ("fullscreen", nullable(TypeHint::Bool)),
             ("vsync", nullable(TypeHint::Bool)),
+            ("owner", super::scopes::owner_type()),
         ],
     );
     api.refine("reel::stage::pointer", nullable(TypeHint::Table), &[]);
@@ -498,6 +491,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         named("reel::types::FocusOperation"),
         &[
             ("target", nullable(named("reel::types::Node"))),
+            ("owner", super::scopes::owner_type()),
             ("visibility", TypeHint::String),
         ],
     );

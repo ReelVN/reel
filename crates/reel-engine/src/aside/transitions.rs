@@ -24,6 +24,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("mask_invert", TypeHint::Bool),
             ("mask_x", number()),
             ("mask_y", number()),
+            ("owner", super::scopes::owner_type()),
             ("skip", activity::skip_type()),
         ],
     );

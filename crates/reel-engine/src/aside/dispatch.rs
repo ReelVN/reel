@@ -4,6 +4,20 @@ mod routes;
 use self::routes::Kind;
 pub(super) use self::routes::{Route, resolve};
 use super::*;
+use aside_vm::bytecode::FunctionKind;
+
+/// Resolve a single native callable in function order for this program.
+pub(super) fn native_function(program: &VerifiedProgram, symbol: &str) -> Option<FunctionId> {
+    let package = program.package();
+    let index = package.functions.iter().position(|function| {
+        let FunctionKind::Native(native) = function.kind else {
+            return false;
+        };
+        let name = package.natives[native.index()].symbol;
+        package.symbols[name.index()] == symbol
+    })?;
+    Some(FunctionId(index as u32))
+}
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
@@ -84,8 +98,7 @@ impl SessionVm {
                     self.read_limit,
                     origin,
                 )?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work })
             }
             ScrollbarOffset => {
@@ -97,8 +110,7 @@ impl SessionVm {
                     amount,
                     symbol.ends_with("scroll_by"),
                 )?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Pages => self.dispatch_pages(session, ticket, symbol, budget),
@@ -107,8 +119,7 @@ impl SessionVm {
                 let entry = self.vm.unbound_function(value)?;
                 source::validate_entry(self.vm.program(), entry)
                     .map_err(|_| AdapterError::Input("game.start requires an ordinary function with no captures or required parameters"))?;
-                self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-                self.issued = None;
+                self.respond_ready(ticket, Value::NULL)?;
                 self.start_requested = Some(entry);
                 Ok(NativeDispatch::Ready { work: 1 })
             }
@@ -141,8 +152,7 @@ impl SessionVm {
             Save => self.dispatch_save(session, ticket, symbol, work),
             Persistent => self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
-                self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-                self.issued = None;
+                self.respond_ready(ticket, Value::NULL)?;
                 self.exit_requested = true;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
@@ -152,8 +162,7 @@ impl SessionVm {
                 self.stage
                     .types
                     .mark(heap, value, "reel::types::LinearGradient")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             InteractionAppearance => {
@@ -162,15 +171,13 @@ impl SessionVm {
                 self.stage
                     .types
                     .mark(heap, value, "reel::types::Appearance")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             ImageSkin => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = stage::image_skin::create(&self.stage, heap, args)?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Texture => {
@@ -179,8 +186,7 @@ impl SessionVm {
                 self.stage
                     .types
                     .mark(self.vm.heap_mut(), value, "reel::types::Texture")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             TextureSampling => Err(AdapterError::Input(
@@ -201,8 +207,7 @@ impl SessionVm {
                 self.stage
                     .types
                     .mark(self.vm.heap_mut(), value, "reel::types::Effect")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             FragmentSampling => Err(AdapterError::Input(
@@ -212,8 +217,7 @@ impl SessionVm {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
                 let value = masks::create(heap, &symbol[12..], args, self.read_limit)?;
                 self.stage.types.mark(heap, value, "reel::types::Mask")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Rich => {
@@ -253,8 +257,7 @@ impl SessionVm {
                     &source.replace('[', "[["),
                     self.read_limit,
                 )?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Log => {
@@ -262,8 +265,7 @@ impl SessionVm {
                 let value = self.vm.host_arguments(ticket)?[0];
                 let text = text::read_string(self.vm.heap(), value, self.read_limit)?;
                 let _ = writeln!(std::io::stderr().lock(), "{text}");
-                self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-                self.issued = None;
+                self.respond_ready(ticket, Value::NULL)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Localization => {
@@ -448,8 +450,7 @@ impl SessionVm {
                     _ => unreachable!("registered activity constructor"),
                 };
                 self.stage.types.mark(heap, value, "reel::types::Action")?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work })
             }
             Emit => self.dispatch_emit(ticket, budget),
@@ -516,8 +517,7 @@ impl SessionVm {
             Unbind => {
                 let reference = self.vm.host_arguments(ticket)?[0];
                 let value = self.vm.heap_mut().unbind_property(reference)?;
-                self.vm.respond(ticket, HostResponse::Ready(value))?;
-                self.issued = None;
+                self.respond_ready(ticket, value)?;
                 Ok(NativeDispatch::Ready { work: 1 })
             }
             Say => self.dispatch_say(session, ticket, locale, budget),

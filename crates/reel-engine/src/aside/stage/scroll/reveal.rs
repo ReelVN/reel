@@ -1,6 +1,6 @@
 //! Turn an accepted viewport measurement into an ordinary offset write or tween.
 use super::*;
-use crate::aside::SessionVm;
+use crate::aside::{SessionVm, dispatch};
 use aside_vm::executor::{Continuation, FaultRetention, HostResponse, HostTicket, NativeInput};
 
 aside_host::native_documentation! {
@@ -84,7 +84,7 @@ impl SessionVm {
                     let target = number(heap.sequence_get(plan, i as u32 + 4)?)?;
                     if current != target && (current == requested || current == rendered) {
                         if duration == 0. {
-                            heap.write_host_property(property, Value::float(target), true)?;
+                            OffsetWrite::TakeOver(property).apply(heap, target)?;
                         } else {
                             goals[count..count + 3].copy_from_slice(&[
                                 Value::int(i64::from(property.field)),
@@ -128,19 +128,7 @@ impl SessionVm {
         arguments: &[Value],
         stage: u64,
     ) -> Result<(), AdapterError> {
-        use aside_vm::bytecode::{FunctionId, FunctionKind};
-        let package = self.vm.program().package();
-        let function = package
-            .functions
-            .iter()
-            .enumerate()
-            .find_map(|(i, f)| {
-                let FunctionKind::Native(id) = f.kind else {
-                    return None;
-                };
-                (package.symbols[package.natives[id.index()].symbol.index()] == name)
-                    .then_some(FunctionId(i as u32))
-            })
+        let function = dispatch::native_function(self.vm.program(), name)
             .ok_or(AdapterError::Input("scroll reveal adapter missing"))?;
         let closure = self.vm.bind_native(receiver, function)?;
         self.vm.respond(

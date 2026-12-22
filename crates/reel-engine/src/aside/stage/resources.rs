@@ -203,7 +203,10 @@ impl LogicalReferences for SceneCapture<'_> {
         let id = stage.id(heap, value)?;
         let shape = stage.handles[&id].shape;
         if index as usize == shape.field_count() {
-            return Ok(("children".into(), heap.host_payload(value, 1)?));
+            return Ok((
+                "children".into(),
+                heap.host_payload(value, node_payload::CHILDREN)?,
+            ));
         }
         if index as usize > shape.field_count() {
             return connections::capture_binding(
@@ -394,7 +397,7 @@ impl LogicalReferences for SceneRestore<'_> {
         let id = stage.id(heap, value)?;
         if name == "children" {
             heap.sequence_len(field)?;
-            heap.set_host_payload(value, 1, field)?;
+            heap.set_host_payload(value, node_payload::CHILDREN, field)?;
             return Ok(());
         }
         if let Some(name) = name.strip_prefix("binding.") {
@@ -539,7 +542,7 @@ impl LogicalReferences for SceneRestore<'_> {
             *cursor += 1;
             return Ok(false);
         }
-        let children = heap.host_payload(value, 1)?;
+        let children = heap.host_payload(value, node_payload::CHILDREN)?;
         let index = *cursor - 1;
         if index == heap.sequence_len(children)? {
             return Ok(true);
@@ -550,7 +553,7 @@ impl LogicalReferences for SceneRestore<'_> {
             .scene
             .add(id, child_id, index as usize)
             .map_err(AdapterError::from)?;
-        heap.set_host_payload(child, 2, value)?;
+        heap.set_host_payload(child, node_payload::PARENT, value)?;
         *cursor += 1;
         Ok(false)
     }
@@ -620,14 +623,10 @@ impl StageBinding {
         type_name: &str,
     ) -> Result<(NodeId, Value), AdapterError> {
         let id = self.scene.next_identity()?;
-        let payload = [
-            Value::int(id.0 as i64),
-            children,
-            Value::NULL,
-            Value::NULL,
-            Value::int(0),
-            Value::NULL,
-        ];
+        let mut payload = [Value::NULL; node_payload::LEN];
+        payload[node_payload::ID as usize] = Value::int(id.0 as i64);
+        payload[node_payload::CHILDREN as usize] = children;
+        payload[node_payload::COUNTER as usize] = Value::int(0);
         let value = heap.alloc_composable_host(fields, &payload, Some(shape.validator()))?;
         self.types.mark(heap, value, type_name)?;
         Ok((id, value))

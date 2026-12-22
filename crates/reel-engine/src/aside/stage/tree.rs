@@ -41,13 +41,13 @@ impl StageBinding {
                 .map_err(|_| AdapterError::Input("child index must be nonnegative"))?,
             None => child_count,
         };
-        let children = heap.host_payload(receiver, 1)?;
+        let children = heap.host_payload(receiver, node_payload::CHILDREN)?;
         self.scene
             .add_with::<AdapterError>(parent_id, child_id, index, || {
                 insert_edge(heap, children, index as u32, child)?;
                 Ok(())
             })?;
-        heap.set_host_payload(child, 2, receiver)?;
+        heap.set_host_payload(child, node_payload::PARENT, receiver)?;
         if matches!(self.scene.node(child_id).unwrap().kind, NodeKind::Popup(view) if view.hint.is_some())
         {
             self.sync_tooltips(heap, parent_id)?;
@@ -85,7 +85,7 @@ pub(in crate::aside) fn move_child(
         .host
         .scene
         .reparent_with::<AdapterError>(id, parent, Some(index), |_, from, to| {
-            let edges = heap.host_payload(receiver, 1)?;
+            let edges = heap.host_payload(receiver, node_payload::CHILDREN)?;
             move_edge(heap, edges, from as u32, to as u32)?;
             Ok(())
         })?;
@@ -112,9 +112,9 @@ impl StageBinding {
             return Ok(());
         }
         let id = self.id(heap, receiver)?;
-        let parent = heap.host_payload(receiver, 2)?;
+        let parent = heap.host_payload(receiver, node_payload::PARENT)?;
         if parent.tag() != ValueTag::Null {
-            let edges = heap.host_payload(parent, 1)?;
+            let edges = heap.host_payload(parent, node_payload::CHILDREN)?;
             let len = heap.sequence_len(edges)?;
             let index = (0..len)
                 .rev()
@@ -173,6 +173,6 @@ pub(in crate::aside) fn clear(
     let id = context.host.id(heap, receiver)?;
     let edges = heap.alloc_array(&[])?;
     let retired = context.host.scene.clear_children(id)?;
-    heap.set_host_payload(receiver, 1, edges)?;
+    heap.set_host_payload(receiver, node_payload::CHILDREN, edges)?;
     context.host.retire(heap, retired)
 }

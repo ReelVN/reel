@@ -40,16 +40,16 @@ pub(in crate::aside) fn reparent(
         parent_id,
         index,
         |previous, from, to| {
-            let destination = heap.host_payload(parent, 1)?;
+            let destination = heap.host_payload(parent, node_payload::CHILDREN)?;
             if previous == parent_id {
                 tree::move_edge(heap, destination, from as u32, to as u32)?;
             } else {
-                let previous_parent = heap.host_payload(receiver, 2)?;
-                let source = heap.host_payload(previous_parent, 1)?;
+                let previous_parent = heap.host_payload(receiver, node_payload::PARENT)?;
+                let source = heap.host_payload(previous_parent, node_payload::CHILDREN)?;
                 // Admit the only growing edge before detaching the child.
                 tree::insert_edge(heap, destination, to as u32, receiver)?;
                 tree::remove_edge(heap, source, from as u32)?;
-                heap.set_host_payload(receiver, 2, parent)?;
+                heap.set_host_payload(receiver, node_payload::PARENT, parent)?;
             }
             Ok(())
         },

@@ -2,7 +2,7 @@
 use super::{FieldIndex, Schema};
 use crate::aside::{
     AdapterError, NativeBudget,
-    stage::{NodeProperty, StageBinding, shape::Shape},
+    stage::{NodeProperty, StageBinding},
 };
 use aside_host::PropertySchema;
 use aside_vm::executor::FaultKind;
@@ -53,33 +53,6 @@ impl PropertyWrites for Writes<'_> {
     }
 }
 
-fn accepts(schema: &Schema, shape: Shape) -> bool {
-    match schema.type_name {
-        "reel::types::Node" => true,
-        "reel::types::FlowNode" => matches!(shape, Shape::Row | Shape::Column),
-        "reel::types::GridNode" => shape == Shape::Grid,
-        "reel::types::TextNode" => shape == Shape::Text,
-        "reel::types::TextInputNode" => matches!(shape, Shape::TextInput | Shape::TextArea),
-        "reel::types::ImageNode" => shape == Shape::Image,
-        "reel::types::LayeredImageNode" => shape == Shape::LayeredImage,
-        "reel::types::VideoNode" => shape == Shape::Video,
-        "reel::types::ParticlesNode" => shape == Shape::Particles,
-        "reel::types::ButtonNode" => shape == Shape::Button,
-        "reel::types::InputNode" => shape == Shape::Input,
-        "reel::types::SliderNode" => shape == Shape::Slider,
-        "reel::types::ProgressBarNode" => shape == Shape::ProgressBar,
-        "reel::types::ScrollBarNode" => shape == Shape::ScrollBar,
-        "reel::types::ToggleNode" => matches!(shape, Shape::Switch | Shape::Checkbox),
-        "reel::types::RadioNode" => shape == Shape::Radio,
-        "reel::types::ScrollNode" => shape == Shape::Scroll,
-        "reel::types::PopupNode" => shape == Shape::Popup,
-        "reel::types::TooltipNode" => shape == Shape::Tooltip,
-        "reel::types::CameraNode" => shape == Shape::Camera,
-        "reel::types::CameraPlaneNode" => shape == Shape::CameraPlane,
-        _ => false,
-    }
-}
-
 fn reject(
     vm: &mut Vm,
     ticket: HostTicket,
@@ -122,7 +95,7 @@ pub(in crate::aside) fn dispatch(
         Err(_) => return reject(vm, ticket, HeapError::WrongKind, 1),
     };
     let node = &stage.handles[&id];
-    if !accepts(schema, node.shape) {
+    if !schema.accepts(node.shape) {
         return reject(vm, ticket, HeapError::WrongKind, 1);
     }
     let common_offset = node.interaction_offset - NodeProperty::PROPERTIES.len() as u32;

@@ -280,7 +280,7 @@ impl History {
         active: Option<Value>,
         chunk: usize,
     ) -> Result<Value, AdapterError> {
-        let (id, name, text, speaker, content) = if let Some(active) = active {
+        let fields = if let Some(active) = active {
             let row = heap.sequence_get(active, line.id().index() as u32)?;
             let get = |field: LineField| {
                 heap.host_property(PropertyId {
@@ -288,36 +288,34 @@ impl History {
                     field: field as u32,
                 })
             };
-            let values = (
-                get(LineField::Id)?,
-                get(LineField::SpeakerName)?,
-                get(LineField::Text)?,
-                get(LineField::SpeakerId)?,
-                get(LineField::ContentId)?,
-            );
+            let mut fields = LineValues {
+                id: get(LineField::Id)?,
+                speaker_name: get(LineField::SpeakerName)?,
+                text: get(LineField::Text)?,
+                speaker_id: get(LineField::SpeakerId)?,
+                content_id: get(LineField::ContentId)?,
+            };
             let Some(InteractionView::Dialogue(display)) = session.view().interaction else {
                 unreachable!("active history group belongs to the displayed dialogue")
             };
-            let text = if display.lines()[line.id().index()].content() == line.content() {
-                values.2
-            } else {
-                super::super::rich_text::alloc(heap, line.content().styled(), chunk)?
-            };
-            (values.0, values.1, text, values.3, values.4)
+            if display.lines()[line.id().index()].content() != line.content() {
+                fields.text = super::super::rich_text::alloc(heap, line.content().styled(), chunk)?;
+            }
+            fields
         } else {
-            (
-                line_id(heap, line.id())?,
-                text::alloc_string(heap, line.speaker_name(), chunk)?,
-                super::super::rich_text::alloc(heap, line.content().styled(), chunk)?,
-                line.speaker_id().map_or(Ok(Value::NULL), |name| {
+            LineValues {
+                id: line_id(heap, line.id())?,
+                speaker_name: text::alloc_string(heap, line.speaker_name(), chunk)?,
+                text: super::super::rich_text::alloc(heap, line.content().styled(), chunk)?,
+                speaker_id: line.speaker_id().map_or(Ok(Value::NULL), |name| {
                     text::alloc_string(heap, name, chunk)
                 })?,
-                text::alloc_string(heap, line.content().id(), chunk)?,
-            )
+                content_id: text::alloc_string(heap, line.content().id(), chunk)?,
+            }
         };
         let media = self.prepare_line_media(heap, line, chunk)?;
         while !media.step(heap, line, chunk)? {}
-        self.line_record(heap, [id, speaker, name, content, text], &media)
+        self.line_record(heap, fields, &media)
     }
 
     pub(super) fn prepare_line_media(
@@ -352,7 +350,7 @@ impl History {
     pub(super) fn line_record(
         &mut self,
         heap: &mut Heap,
-        [id, speaker, name, content, text]: [Value; 5],
+        fields: LineValues,
         media: &LineMedia,
     ) -> Result<Value, AdapterError> {
         let voice = if heap.sequence_len(media.voices)? == 0 {
@@ -363,11 +361,11 @@ impl History {
         self.keys.record(
             heap,
             &[
-                ("id", id),
-                ("speaker_id", speaker),
-                ("speaker_name", name),
-                ("content_id", content),
-                ("text", text),
+                ("id", fields.id),
+                ("speaker_id", fields.speaker_id),
+                ("speaker_name", fields.speaker_name),
+                ("content_id", fields.content_id),
+                ("text", fields.text),
                 ("voice", voice),
                 ("voices", media.voices),
                 ("portrait", media.portrait),

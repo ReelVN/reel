@@ -12,6 +12,13 @@ pub struct AssetData {
 /// Nonblocking access to the same logical assets used by images and media.
 /// Restored requests may pin a content version already read before capture.
 pub trait AssetLoader {
+    /// Whether a submitted request needs a host turn for local work or delivery.
+    /// Keep this check nonblocking. Loaders driven entirely by explicit host
+    /// wakes can leave it false while requests are in flight.
+    fn needs_poll(&self) -> bool {
+        false
+    }
+
     /// Pump the shared service once before polling this producer round.
     fn maintain(&mut self) {}
     fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<u64, String>;

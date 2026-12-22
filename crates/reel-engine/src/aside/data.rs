@@ -160,13 +160,13 @@ pub(super) struct Capture {
 }
 impl Capture {
     pub fn new(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
-        Self::new_inner(heap, value, None)
+        Self::new_inner(heap, value, None).map_err(GraphError::into_plain)
     }
     fn new_inner(
         heap: &Heap,
         value: Value,
         context: Option<&typed::Context<'_>>,
-    ) -> Result<Self, AdapterError> {
+    ) -> Result<Self, GraphError> {
         let mut capture = Self {
             document: DataDocument {
                 root: Atom::Null,
@@ -192,7 +192,7 @@ impl Capture {
         heap: &Heap,
         value: Value,
         context: Option<&typed::Context<'_>>,
-    ) -> Result<Atom, AdapterError> {
+    ) -> Result<Atom, GraphError> {
         Ok(match value.tag() {
             ValueTag::Null => Atom::Null,
             ValueTag::Bool => Atom::Bool(value.as_bool().unwrap()),
@@ -214,13 +214,7 @@ impl Capture {
                 } else {
                     context
                         .and_then(|c| c.references.capture(heap, value))
-                        .transpose()
-                        .map_err(|e| {
-                            if let Some(context) = context {
-                                context.error.replace(Some(e));
-                            }
-                            AdapterError::Input("logical reference capture failed")
-                        })?
+                        .transpose()?
                 };
                 let len = if let Some(reference) = &reference {
                     reference.fields
@@ -239,7 +233,7 @@ impl Capture {
                         _ => {
                             return Err(AdapterError::Input(
                                 "persistent data requires data values; convert buffers, executable values and host resources first",
-                            ));
+                            ).into());
                         }
                     }
                 };
@@ -271,11 +265,11 @@ impl Capture {
                         ObjectKind::Array => {
                             let element = heap
                                 .array_data_type(value, context.map(|ctx| ctx.registry))
-                                .map_err(|error| {
-                                    if let Some(context) = context {
-                                        context.error.replace(Some(error.into()));
-                                    }
-                                    AdapterError::Input("array element type is not persistent")
+                                .map_err(|error| match context {
+                                    Some(_) => GraphError::Typed(error.into()),
+                                    None => GraphError::Data(AdapterError::Input(
+                                        "array element type is not persistent",
+                                    )),
                                 })?;
                             if let Some(element) = element {
                                 self.charge.resize(
@@ -314,10 +308,7 @@ impl Capture {
                             reference,
                             &mut self.charge,
                         )
-                        .map_err(|e| {
-                            context.error.replace(Some(e.into()));
-                            AdapterError::Input("typed State capture contract failed")
-                        })?;
+                        .map_err(TypedDataError::from)?;
                 }
                 self.ids
                     .try_reserve(1)
@@ -425,6 +416,7 @@ impl Capture {
         chunk: usize,
     ) -> Result<(bool, u32), AdapterError> {
         self.step_inner(heap, work, chunk, None)
+            .map_err(GraphError::into_plain)
     }
     fn step_inner(
         &mut self,
@@ -432,7 +424,7 @@ impl Capture {
         work: u32,
         chunk: usize,
         context: Option<&typed::Context<'_>>,
-    ) -> Result<(bool, u32), AdapterError> {
+    ) -> Result<(bool, u32), GraphError> {
         for used in 1..=work {
             if self.cursor == self.sources.len() {
                 if self.binding_cursor < self.bindings.len() {
@@ -444,9 +436,9 @@ impl Capture {
                 }
                 let source = &self.sources[self.validation];
                 if heap.info(source.value)?.content_version != source.version {
-                    return Err(AdapterError::Input(
-                        "persistent data changed during capture",
-                    ));
+                    return Err(
+                        AdapterError::Input("persistent data changed during capture").into(),
+                    );
                 }
                 self.validation += 1;
                 continue;
@@ -454,9 +446,7 @@ impl Capture {
             let source = &self.sources[self.cursor];
             let info = heap.info(source.value)?;
             if info.content_version != source.version {
-                return Err(AdapterError::Input(
-                    "persistent data changed during capture",
-                ));
+                return Err(AdapterError::Input("persistent data changed during capture").into());
             }
             let object = source.object as usize;
             if info.kind == ObjectKind::PropertyRef {
@@ -492,13 +482,10 @@ impl Capture {
                     let (key, value) = if resource {
                         let context = context
                             .ok_or(AdapterError::Input("logical resource adapter is missing"))?;
-                        let (name, field) = context
-                            .references
-                            .capture_field(heap, value, offset as u32)
-                            .map_err(|e| {
-                                context.error.replace(Some(e));
-                                AdapterError::Input("logical resource field capture failed")
-                            })?;
+                        let (name, field) =
+                            context
+                                .references
+                                .capture_field(heap, value, offset as u32)?;
                         (self.resource_name(name)?, field)
                     } else if info.kind == ObjectKind::Instance {
                         let field = heap.instance_field(value, offset as u32)?;
@@ -510,10 +497,7 @@ impl Capture {
                         if let (Some(state), Some(context)) = (&mut self.typed, context) {
                             state
                                 .field(heap, context, value, offset, &mut self.charge)
-                                .map_err(|e| {
-                                    context.error.replace(Some(e.into()));
-                                    AdapterError::Input("typed State field contract failed")
-                                })?;
+                                .map_err(TypedDataError::from)?;
                             self.capture_model_binding(heap, context, field.cell, object, offset)?;
                         }
                         (key, heap.cell_read(field.cell)?)
@@ -524,25 +508,24 @@ impl Capture {
                         let (key, value) = heap.table_entry(value, offset as u32)?;
                         (self.atom(heap, key, context)?, value)
                     };
-                    let value = self.atom(heap, value, context).inspect_err(|e| {
-                        let Some(context) = context else {
-                            return;
-                        };
-                        if context.error.borrow().is_some() {
-                            return;
+                    let value = match self.atom(heap, value, context) {
+                        Ok(value) => value,
+                        Err(GraphError::Data(error)) if context.is_some() => {
+                            let name = if let Atom::Object(id) = key
+                                && let Object::String(bytes) = &self.document.objects[id as usize]
+                            {
+                                String::from_utf8_lossy(bytes).into_owned()
+                            } else {
+                                format!("[{offset}]")
+                            };
+                            return Err(TypedDataError::Field {
+                                path: format!("object[{object}].{name}"),
+                                reason: error.to_string(),
+                            }
+                            .into());
                         }
-                        let key_name = match key {
-                            Atom::Object(id) => match &self.document.objects[id as usize] {
-                                Object::String(v) => String::from_utf8_lossy(v).into_owned(),
-                                _ => format!("[{offset}]"),
-                            },
-                            _ => format!("[{offset}]"),
-                        };
-                        context.error.replace(Some(typed::TypedDataError::Field {
-                            path: format!("object[{object}].{key_name}"),
-                            reason: e.to_string(),
-                        }));
-                    })?;
+                        Err(error) => return Err(error),
+                    };
                     let Object::Table(entries) = &mut self.document.objects[object] else {
                         unreachable!()
                     };
@@ -581,6 +564,49 @@ impl Capture {
         drop((sources, ids, names, resource_names));
         charge.resize(document.retained_bytes() + (2 * size_of::<usize>()) as u64 + extra)?;
         Ok((Arc::new(document), charge))
+    }
+}
+
+// A heap failure in the plain graph is a data error. Typed handlers classify
+// their own failures, including heap errors from schema reconstruction.
+enum GraphError {
+    Data(AdapterError),
+    Typed(TypedDataError),
+}
+
+impl From<aside_vm::HeapError> for GraphError {
+    fn from(error: aside_vm::HeapError) -> Self {
+        Self::Data(AdapterError::Heap(error))
+    }
+}
+
+impl From<AdapterError> for GraphError {
+    fn from(error: AdapterError) -> Self {
+        Self::Data(error)
+    }
+}
+
+impl From<TypedDataError> for GraphError {
+    fn from(error: TypedDataError) -> Self {
+        Self::Typed(error)
+    }
+}
+
+impl GraphError {
+    fn into_plain(self) -> AdapterError {
+        match self {
+            Self::Data(error) => error,
+            Self::Typed(_) => unreachable!("plain data has no typed handlers"),
+        }
+    }
+}
+
+impl From<GraphError> for TypedDataError {
+    fn from(error: GraphError) -> Self {
+        match error {
+            GraphError::Data(error) => Self::Data(error),
+            GraphError::Typed(error) => error,
+        }
     }
 }
 
@@ -625,6 +651,7 @@ impl Restore {
     }
     pub fn step(&mut self, heap: &mut Heap, work: u32, chunk: usize) -> Result<bool, AdapterError> {
         self.step_inner(heap, work, chunk, None)
+            .map_err(GraphError::into_plain)
     }
     fn step_inner(
         &mut self,
@@ -632,16 +659,13 @@ impl Restore {
         work: u32,
         chunk: usize,
         mut context: Option<(&mut typed::RestoreState, &typed::Context<'_>)>,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<bool, GraphError> {
         let values = heap.root_value(self.root)?;
         for _ in 0..work {
             let len = heap.sequence_len(values)? as usize;
             if len < self.document.objects.len() {
                 let special = if let Some((state, context)) = context.as_mut() {
-                    state.allocate(heap, len as u32, context).map_err(|e| {
-                        state.error = Some(e);
-                        AdapterError::Input("typed State allocation failed")
-                    })?
+                    state.allocate(heap, len as u32, context)?
                 } else {
                     None
                 };
@@ -654,7 +678,9 @@ impl Restore {
                         Object::Table(_) => heap.alloc_table()?,
                         Object::TypedArray(array) => {
                             let registry = context.as_ref().map(|(_, ctx)| ctx.registry);
-                            let restored = heap.alloc_restored_array(&array.element, registry)?;
+                            let restored = heap
+                                .alloc_restored_array(&array.element, registry)
+                                .map_err(AdapterError::from)?;
                             if self.typed_arrays.len() == self.typed_arrays.capacity() {
                                 let growth = self.typed_arrays.capacity().max(4);
                                 self._charge.resize(
@@ -686,10 +712,7 @@ impl Restore {
                         continue;
                     }
                     if let Some((state, context)) = context.as_mut()
-                        && !state.complete(heap, values, context).map_err(|e| {
-                            state.error = Some(e);
-                            AdapterError::Input("typed State finalization failed")
-                        })?
+                        && !state.complete(heap, values, context)?
                     {
                         continue;
                     }
@@ -709,21 +732,14 @@ impl Restore {
                     _ => {}
                 }
                 if let Some((state, _)) = context.as_mut() {
-                    state.seal(heap, values, self.cursor as u32).map_err(|e| {
-                        state.error = Some(e);
-                        AdapterError::Input("typed State sealing failed")
-                    })?;
+                    state.seal(heap, values, self.cursor as u32)?;
                 }
                 self.cursor += 1;
                 continue;
             }
             if let (Some((state, context)), Object::Table(entries)) = (context.as_mut(), object)
-                && let Some(done) = state
-                    .fill(heap, values, self.cursor as u32, entries, context)
-                    .map_err(|e| {
-                        state.error = Some(e);
-                        AdapterError::Input("typed State field restoration failed")
-                    })?
+                && let Some(done) =
+                    state.fill(heap, values, self.cursor as u32, entries, context)?
             {
                 if done {
                     self.cursor += 1;

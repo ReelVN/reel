@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) const IMAGE_LIMIT: usize = 8;
-pub(super) const RESUME_LOOKUP_LIMIT: usize = 16;
+const RESUME_LOOKUP_LIMIT: usize = 16;
 
 const HEADER_BYTES: usize = 4;
 const RECORD_BYTES: usize = 12;

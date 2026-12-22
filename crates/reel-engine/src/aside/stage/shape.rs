@@ -123,6 +123,11 @@ impl Shape {
         self.prefix() + NodeProperty::PROPERTIES.len()
     }
 
+    // Video shares the image layout, but its asset path is fixed at construction.
+    pub(super) fn is_video_source(self, index: usize) -> bool {
+        self == Self::Video && index == appearance::ImageField::Source.index()
+    }
+
     pub(super) fn names(self) -> impl Iterator<Item = &'static str> {
         self.fields()
             .names
@@ -303,7 +308,7 @@ impl Shape {
                 }
             }),
             Self::Video => descriptor!("reel.video", |h, host, i, v| {
-                if i == 0 {
+                if Shape::Video.is_video_source(i as usize) {
                     Err(HeapError::ReadOnly)
                 } else {
                     property_values::validate_image_update(h, host, i, v)

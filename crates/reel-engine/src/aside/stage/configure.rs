@@ -6,6 +6,7 @@ use aside_host::{
     source::{Api, Member, named},
 };
 use aside_vm::bytecode::{BuiltinType, Const, Effects};
+use smallvec::SmallVec;
 use std::{collections::BTreeSet, sync::OnceLock};
 
 /// A schema field's actual location in the host property's ordered storage.
@@ -28,6 +29,16 @@ pub(in crate::aside) struct Schema {
     pub symbol: String,
     pub type_name: &'static str,
     pub fields: Vec<Field>,
+    /// The base Node schema also accepts shapes without a public constructor.
+    receivers: Option<SmallVec<[Shape; 2]>>,
+}
+
+impl Schema {
+    fn accepts(&self, shape: Shape) -> bool {
+        self.receivers
+            .as_ref()
+            .is_none_or(|shapes| shapes.contains(&shape))
+    }
 }
 
 pub(in crate::aside) fn schemas() -> &'static [Schema] {
@@ -47,10 +58,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                 let fields = source::properties(shape)
                     .into_iter()
                     .enumerate()
-                    .filter(|(_, doc)| {
-                        doc.property.writable
-                            && !(shape == Some(Shape::Video) && doc.property.name == "source")
-                    })
+                    .filter(|(_, doc)| doc.property.writable)
                     .enumerate()
                     .map(|(parameter, (index, documentation))| Field {
                         parameter: parameter as u32 + 1,
@@ -66,6 +74,13 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                     symbol: format!("reel::{constructor}::with"),
                     type_name,
                     fields,
+                    receivers: shape.map(|_| {
+                        registry::NODE_CONSTRUCTORS
+                            .iter()
+                            .filter(|node| node.type_name == type_name)
+                            .map(|node| node.shape)
+                            .collect()
+                    }),
                 })
             })
             .collect()
@@ -175,4 +190,19 @@ const DOCUMENTATION: &str = "Set the supplied writable properties together and r
 
 pub(in crate::aside) fn documentation(symbol: &str) -> Option<&'static str> {
     schema(symbol).map(|_| DOCUMENTATION)
+}
+
+#[test]
+fn configuration_receivers_follow_the_registered_node_types() {
+    for node in registry::NODE_CONSTRUCTORS {
+        for schema in schemas() {
+            assert_eq!(
+                schema.accepts(node.shape),
+                schema.type_name == "reel::types::Node" || schema.type_name == node.type_name,
+                "{} on {}",
+                schema.symbol,
+                node.name
+            );
+        }
+    }
 }

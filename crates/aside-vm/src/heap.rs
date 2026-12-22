@@ -899,9 +899,8 @@ impl Heap {
             unreachable!("validated host storage")
         };
         values.set(index + 4, value);
-        object.content_version = object.content_version.wrapping_add(1);
-        self.changes.record(key, object.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, object, &mut self.mutation_revision);
         Ok(())
     }
     pub(crate) fn validate_host_property(
@@ -959,9 +958,8 @@ impl Heap {
                 values.set(index, Value::NULL);
             }
         }
-        object.content_version = object.content_version.wrapping_add(1);
-        self.changes.record(key, object.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, object, &mut self.mutation_revision);
         self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);
         self.invalidate_reactive(host, None)
     }
@@ -1137,9 +1135,8 @@ impl Heap {
             Payload::Cell(_) => unreachable!(),
             _ => unreachable!(),
         }
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         self.invalidate_reactive(target, None)?;
         Ok(())
     }
@@ -1173,9 +1170,8 @@ impl Heap {
             values.push(value);
         }
         obj.charged += extra;
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1219,9 +1215,8 @@ impl Heap {
         values.push(name);
         values.push(value);
         obj.charged += extra;
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         Ok(())
     }
@@ -1248,9 +1243,8 @@ impl Heap {
             return Ok(None);
         };
         obj.charged -= freed;
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.freed(freed);
         self.invalidate_reactive(target, None)?;
@@ -1271,9 +1265,8 @@ impl Heap {
             values.set(a, right);
             values.set(b, left);
         }
-        obj.content_version = obj.content_version.wrapping_add(1);
-        self.changes.record(key, obj.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, obj, &mut self.mutation_revision);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1306,9 +1299,8 @@ impl Heap {
         }
         obj.charged += chunks * BYTE_CHUNK_BYTES;
         if !input.is_empty() {
-            obj.content_version = obj.content_version.wrapping_add(1);
-            self.changes.record(key, obj.watched);
-            self.mutation_revision = self.mutation_revision.wrapping_add(1);
+            self.changes
+                .record_content_write(key, obj, &mut self.mutation_revision);
         }
         self.invalidate_reactive(target, None)?;
         Ok(())

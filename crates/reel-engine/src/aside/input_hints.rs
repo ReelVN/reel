@@ -1,5 +1,5 @@
 //! Observable presentation hints for the host's current input devices.
-use super::{AdapterError, HostResponse, HostTicket, SessionVm, observable};
+use super::{AdapterError, HostTicket, SessionVm, observable};
 use aside_vm::{Heap, RootKind, RootToken, Value};
 use reel_ui::input::{GamepadLayout, InputHints};
 
@@ -168,8 +168,6 @@ impl SessionVm {
             self.input_hints.root = Some(heap.add_root(self.root_owner, RootKind::Host, value)?);
             value
         };
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, value)
     }
 }

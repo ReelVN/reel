@@ -153,9 +153,8 @@ impl Heap {
         a.charged = charge;
         for key in [target, prepared] {
             let object = self.objects.get_mut(key).unwrap();
-            object.content_version = object.content_version.wrapping_add(1);
-            self.changes.record(key, object.watched);
-            self.mutation_revision = self.mutation_revision.wrapping_add(1);
+            self.changes
+                .record_content_write(key, object, &mut self.mutation_revision);
             object.structure_version = object.structure_version.wrapping_add(1);
             if self.gc.phase == crate::GcPhase::Mark {
                 object.scan = 0;
@@ -347,9 +346,8 @@ impl Heap {
         } else {
             values.set(index + 1, value);
         }
-        object.content_version = object.content_version.wrapping_add(1);
-        self.changes.record(key, object.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, object, &mut self.mutation_revision);
         object.charged += extra;
         if observable {
             let field = if model {
@@ -378,9 +376,8 @@ impl Heap {
             unreachable!()
         };
         values.set(position * 2 + 1, value);
-        object.content_version = object.content_version.wrapping_add(1);
-        self.changes.record(key, object.watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes
+            .record_content_write(key, object, &mut self.mutation_revision);
         self.invalidate_reactive(table, Some(field))
     }
 }

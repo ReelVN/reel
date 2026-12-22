@@ -29,7 +29,6 @@ aside_host::native_documentation! {
         "reel::emit";
     }
 }
-use aside_vm::executor::HostResponse;
 use aside_vm::{Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::{
     NodeId, NodeKind,
@@ -58,9 +57,6 @@ pub(super) enum ParticleField {
     SizeScale,
 }
 pub(super) const PREFIX: &[&str] = <ParticleField as aside_host::PropertySchema>::NAMES;
-/// Shared node payload: 0 identity, 1 children, 2 parent, 3 derived view;
-/// particles alone add 4, the next deterministic emission sequence.
-const SEQUENCE: u32 = 4;
 
 pub(super) fn emission_parameters() -> Vec<aside_host::NativeParameter> {
     use aside_vm::bytecode::{BuiltinType, Const};
@@ -113,12 +109,12 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     let parameters = emission_parameters();
     let hints = parameters
         .iter()
-        .filter(|parameter| parameter.name != "owner")
         .map(|parameter| {
             (
                 parameter.name.as_str(),
                 match parameter.name.as_str() {
                     "node" => named("reel::types::ParticlesNode"),
+                    "owner" => super::scopes::owner_type(),
                     "burst" => TypeHint::Int,
                     "size_curve" | "opacity_curve" => nullable(named("std::math::Curve")),
                     "duration" | "size_end" => nullable(number()),
@@ -537,7 +533,7 @@ impl SessionVm {
         let sequence = (self
             .vm
             .heap()
-            .host_payload(target, SEQUENCE)?
+            .host_payload(target, stage::node_payload::COUNTER)?
             .as_int()
             .unwrap() as u64)
             .checked_add(1)
@@ -650,9 +646,11 @@ impl SessionVm {
             .vm
             .heap_mut()
             .add_root(self.root_owner, RootKind::Host, result)?;
-        self.vm
-            .heap_mut()
-            .set_host_payload(target, SEQUENCE, Value::int(sequence as i64))?;
+        self.vm.heap_mut().set_host_payload(
+            target,
+            stage::node_payload::COUNTER,
+            Value::int(sequence as i64),
+        )?;
         if let Some(value) = completed {
             results::finish_task(
                 self.vm.heap_mut(),
@@ -681,8 +679,7 @@ impl SessionVm {
         if self.particles.live.is_empty() {
             self.particles.clear();
         }
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
+        self.respond_ready(ticket, result)?;
         Ok(super::NativeDispatch::Ready {
             work: required_work,
         })
@@ -765,8 +762,6 @@ impl SessionVm {
         if self.particles.live.is_empty() {
             self.particles.clear();
         }
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, result)
     }
 }

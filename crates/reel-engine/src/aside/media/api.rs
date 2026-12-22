@@ -96,8 +96,11 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_host::source::{Member, NamedType, named, nullable, number};
     let playback_type = named("reel::types::Playback");
     let audio_type = named("reel::types::AudioPlayback");
-    api.refine("reel::audio::play", audio_type.clone(), &[]);
-    api.refine("reel::video::play", playback_type.clone(), &[]);
+    api.refine(
+        "reel::audio::play",
+        audio_type.clone(),
+        &[("owner", crate::aside::scopes::owner_type())],
+    );
     for (method, result) in [
         ("position", TypeHint::Float),
         ("level", TypeHint::Float),

@@ -1,9 +1,9 @@
 //! Character values and grouped ADV dialogue use the existing session wait.
 use super::{
-    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text, text,
+    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, dispatch,
+    rich_text, text,
 };
 use crate::{DialogueLineInput, HistoryInput, Session};
-use aside_vm::bytecode::{FunctionId, FunctionKind};
 use aside_vm::executor::{
     Completion as VmCompletion, Continuation, FaultRetention, HostResponse, HostTicket, NativeInput,
 };
@@ -339,8 +339,7 @@ impl SessionVm {
         if matches!(ticket.input, NativeInput::WaitingReturned) {
             // The original argument remains rooted by this native frame while the
             // interaction waits. Returning it preserves identity without a host root.
-            self.vm.respond(ticket, HostResponse::Ready(receiver))?;
-            self.issued = None;
+            self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         session.open_dialogue(id)?;
@@ -369,8 +368,7 @@ impl SessionVm {
                     .enforce_limits(session.history_limits());
                 self.sync_history_media(session, id)?;
             }
-            self.vm.respond(ticket, HostResponse::Ready(receiver))?;
-            self.issued = None;
+            self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         if matches!(ticket.input, NativeInput::Entry) && matches!(command, SpeechCommand::Wait) {
@@ -480,8 +478,7 @@ impl SessionVm {
                 .iter()
                 .all(crate::DialogueLine::playback_complete)
             {
-                self.vm.respond(ticket, HostResponse::Ready(receiver))?;
-                self.issued = None;
+                self.respond_ready(ticket, receiver)?;
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
             PendingInteractionKind::Reveal
@@ -592,8 +589,7 @@ impl SessionVm {
         // A script can already hold game.history() and read it immediately
         // after record returns, before yielding to a frame or another service.
         self.sync_narrative(session)?;
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
+        self.respond_ready(ticket, Value::NULL)?;
         Ok(NativeDispatch::Ready { work })
     }
 
@@ -611,30 +607,14 @@ impl SessionVm {
                 "character id must be a nonempty string",
             ));
         }
-        let method = |symbol: &str| -> Result<FunctionId, AdapterError> {
-            let p = self.vm.program().package();
-            p.functions
-                .iter()
-                .enumerate()
-                .find_map(|(i, f)| match f.kind {
-                    FunctionKind::Native(n)
-                        if p.symbols[p.natives[n.index()].symbol.index()] == symbol =>
-                    {
-                        Some(FunctionId(i as u32))
-                    }
-                    _ => None,
-                })
-                .ok_or(AdapterError::Input("character callable missing"))
-        };
-        let call = method("reel::character::speak")?;
+        let call = dispatch::native_function(self.vm.program(), "reel::character::speak")
+            .ok_or(AdapterError::Input("character callable missing"))?;
         let heap = self.vm.heap_mut();
         let value = allocate_character_resource(heap)?;
         connect_character_resource(heap, value, "id", id)?;
         connect_character_resource(heap, value, "name", name)?;
         self.vm.bind_callable(value, call)?;
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, value)
     }
 
     pub(super) fn character_line(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -652,9 +632,7 @@ impl SessionVm {
         self.stage
             .types
             .mark(heap, value, "reel::types::CharacterLine")?;
-        self.vm.respond(ticket, HostResponse::Ready(value))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, value)
     }
 
     pub(super) fn character_speak(

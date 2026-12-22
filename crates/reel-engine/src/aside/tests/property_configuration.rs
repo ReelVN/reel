@@ -130,6 +130,21 @@ fn with_source_asb_preserves_identity_presence_and_final_binding_graph() {
 }
 
 #[test]
+fn page_stack_and_tab_bar_with_update_the_original_node() {
+    let code = r#"fn opening() {
+        let pages = page_stack(items: [{key: "one", build: || text("One")}]);
+        let tabs = tab_bar(items: [{key: "one", label: "One"}]);
+        pages.with(value: "one", width: 320);
+        tabs.with(value: "one", width: 240);
+        pages.value == "one" && pages.width == 320 && tabs.value == "one" && tabs.width == 240
+    }"#;
+    for encoded in [false, true] {
+        let (mut session, mut vm) = models::prepared(code, encoded);
+        run_configuration(&mut session, &mut vm, NativeBudget::RetryMinimum(4096));
+    }
+}
+
+#[test]
 fn scroll_projects_boundary_policy_and_logical_position() {
     use reel_ui::widgets::ScrollOverscroll;
     let code = r#"fn opening() {

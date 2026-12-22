@@ -221,7 +221,7 @@ impl StageBinding {
                 scroll::ScrollField::Y.index()
             } as u32,
         };
-        h.write_host_property(property, Value::float(offset), true)?;
+        scroll::OffsetWrite::TakeOver(property).apply(h, offset)?;
         Ok(Value::float(offset))
     }
     pub(in crate::aside) fn change_scrollbar(

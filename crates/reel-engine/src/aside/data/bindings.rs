@@ -34,7 +34,7 @@ impl Capture {
         host: Value,
         owner: usize,
         position: usize,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<(), GraphError> {
         if !heap.data_is_observable(host)? {
             return Ok(());
         }
@@ -54,10 +54,7 @@ impl Capture {
             unreachable!()
         };
         let before = entries.capacity();
-        typed::reserve_slot(entries, &mut self.charge).map_err(|error| {
-            context.error.replace(Some(error));
-            AdapterError::Input("logical binding target allocation failed")
-        })?;
+        typed::reserve_slot(entries, &mut self.charge)?;
         self.document.payload_bytes += (entries.capacity() - before) * size_of::<(Atom, Atom)>();
         // Use the serialized table position, never a runtime field ID that may have
         // gaps after remove(). State positions are remapped by schema on restore.
@@ -70,7 +67,7 @@ impl Capture {
         &mut self,
         heap: &Heap,
         context: &typed::Context<'_>,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<(), GraphError> {
         let index = self.bindings[self.binding_cursor];
         let source = &self.sources[index];
         let object = source.object;
@@ -79,11 +76,7 @@ impl Capture {
             .typed
             .as_ref()
             .unwrap()
-            .binding_source(heap, context, value)
-            .map_err(|e| {
-                context.error.replace(Some(e));
-                AdapterError::Input("logical property capture failed")
-            })?;
+            .binding_source(heap, context, value)?;
         let owner = self.atom(heap, owner, Some(context))?;
         let key = self.resource_name("source")?;
         let Object::Table(entries) = &mut self.document.objects[object as usize] else {
@@ -93,11 +86,7 @@ impl Capture {
         self.typed
             .as_mut()
             .unwrap()
-            .record_property(object, property, &mut self.charge)
-            .map_err(|e| {
-                context.error.replace(Some(e));
-                AdapterError::Input("logical property capture failed")
-            })?;
+            .record_property(object, property, &mut self.charge)?;
         self.binding_cursor += 1;
         Ok(())
     }

@@ -69,7 +69,6 @@ const HANDLERS: [&str; 5] = [
 ];
 // Input-only payload: [installed declaration, retiring declaration]. Each
 // declaration is an array of [name, bindings, full, press, change, release, cancel].
-const NODE_SLOT: u32 = 3;
 const CURRENT: u32 = 0;
 const RETIRING: u32 = 1;
 type Row = [Value; 7];
@@ -343,7 +342,7 @@ pub(super) fn initialize(
 ) -> Result<Box<State>, AdapterError> {
     let snapshot = freeze(heap, declaration.rows)?;
     let payload = heap.alloc_array(&[snapshot, Value::NULL])?;
-    heap.set_host_payload(node, NODE_SLOT, payload)?;
+    heap.set_host_payload(node, node_payload::VIEW_OR_INPUT, payload)?;
     Ok(Box::new(State {
         source: Source::read(heap, fields)?,
         values: values(&declaration.bindings),
@@ -382,7 +381,7 @@ pub(super) fn replace(
     }
     let declaration = read_actions(heap, source, true)?;
     let snapshot = freeze(heap, declaration.rows)?;
-    let payload = heap.host_payload(node, NODE_SLOT)?;
+    let payload = heap.host_payload(node, node_payload::VIEW_OR_INPUT)?;
     let held: BTreeMap<_, _> = state
         .values
         .iter()
@@ -523,7 +522,7 @@ impl StageBinding {
             .input
             .as_mut()
             .unwrap();
-        let payload = heap.host_payload(target, NODE_SLOT)?;
+        let payload = heap.host_payload(target, node_payload::VIEW_OR_INPUT)?;
         let (snapshot, index, phase, value, release_retiring) = if *bindings == action.bindings {
             let Some(value) = state.values.get_mut(&action.action) else {
                 return Ok(None);

@@ -1,5 +1,5 @@
 //! Session requests; the host owns storage and commits restored candidates.
-use super::{AdapterError, HostResponse, HostTicket, SessionVm, observable, results, text};
+use super::{AdapterError, HostTicket, SessionVm, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
 use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
 use serde::{Deserialize, Serialize};
@@ -149,11 +149,18 @@ pub enum SaveResult {
     Value(Value),
 }
 
+enum RequestState {
+    Queued(SaveOperation),
+    Claimed,
+    // The VM keeps the operation and fallback rooted until its FIFO entry settles.
+    Restoring,
+}
+
 struct Pending {
     serial: u64,
     root: RootToken,
     fallback: Option<RootToken>,
-    operation: Option<SaveOperation>,
+    state: RequestState,
     _charge: Option<HeapReservation>,
 }
 #[derive(Default)]
@@ -255,7 +262,12 @@ fn complete(
 
 impl SessionVm {
     pub fn has_save_requests(&self) -> bool {
-        !self.revoked && self.saves.pending.iter().any(|p| p.operation.is_some())
+        !self.revoked
+            && self
+                .saves
+                .pending
+                .iter()
+                .any(|p| matches!(p.state, RequestState::Queued(_)))
     }
 
     /// Whether the current story has opted into retaining history checkpoints.
@@ -298,8 +310,7 @@ impl SessionVm {
                     && session.view().history.find_interaction(group).is_some(),
             )
         };
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
+        self.respond_ready(ticket, result)?;
         Ok(NativeDispatch::Ready { work: 1 })
     }
     pub(super) fn dispatch_save_availability(
@@ -321,9 +332,7 @@ impl SessionVm {
         let available = active.is_some_and(|(task, boundary, _)| {
             self.vm.can_capture_resume(&self.resume, task, boundary)
         });
-        self.vm
-            .respond(ticket, HostResponse::Ready(Value::bool(available)))?;
-        self.issued = None;
+        self.respond_ready(ticket, Value::bool(available))?;
         Ok(NativeDispatch::Ready { work })
     }
 
@@ -489,12 +498,10 @@ impl SessionVm {
             serial,
             root,
             fallback,
-            operation: Some(operation),
+            state: RequestState::Queued(operation),
             _charge: charge,
         });
-        self.vm.respond(ticket, HostResponse::Ready(object))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, object)
     }
 
     /// Claim once, in submission order. Claimed writes belong to the host service.
@@ -506,17 +513,23 @@ impl SessionVm {
             .saves
             .pending
             .iter_mut()
-            .find(|p| p.operation.is_some())?;
+            .find(|p| matches!(p.state, RequestState::Queued(_)))?;
+        let RequestState::Queued(operation) =
+            std::mem::replace(&mut pending.state, RequestState::Claimed)
+        else {
+            unreachable!()
+        };
         Some(SaveRequest {
             id: SaveRequestId {
                 session: self.identity,
                 serial: pending.serial,
             },
-            operation: pending.operation.take().unwrap(),
+            operation,
         })
     }
 
-    /// Returns false for an old session or a result already delivered.
+    /// Accept one response to a claimed request. Further deliveries return false
+    /// even while the VM is rebuilding the first response.
     pub fn complete_save_request(
         &mut self,
         id: SaveRequestId,
@@ -529,7 +542,7 @@ impl SessionVm {
             .saves
             .pending
             .iter()
-            .position(|p| p.serial == id.serial)
+            .position(|p| p.serial == id.serial && matches!(p.state, RequestState::Claimed))
         else {
             return Ok(false);
         };
@@ -542,6 +555,7 @@ impl SessionVm {
             .and_then(|()| data::Restore::new(self.vm.heap_mut(), self.root_owner, data));
             match prepared {
                 Ok(restore) => {
+                    self.saves.pending[index].state = RequestState::Restoring;
                     self.saves.restores.push_back((id, restore));
                     return Ok(true);
                 }
@@ -550,12 +564,18 @@ impl SessionVm {
         } else {
             result
         };
+        self.settle_save(index, result)?;
+        Ok(true)
+    }
+
+    fn settle_save(&mut self, index: usize, result: SaveResult) -> Result<(), AdapterError> {
+        let pending = &self.saves.pending[index];
         complete(
             &mut self.vm,
-            self.saves.pending[index].root,
+            pending.root,
             result,
             self.read_limit,
-            self.saves.pending[index].fallback,
+            pending.fallback,
         )?;
         self.saves.pending.remove(index);
         self.results.changed();
@@ -563,7 +583,7 @@ impl SessionVm {
             self.saves.pending.shrink_to_fit();
             self.saves.charge = None;
         }
-        Ok(true)
+        Ok(())
     }
 
     pub fn save_results_pending(&self) -> bool {
@@ -575,31 +595,30 @@ impl SessionVm {
         let Some((id, mut restore)) = self.saves.restores.pop_front() else {
             return Ok(());
         };
-        match restore.step(self.vm.heap_mut(), work, self.read_limit) {
+        let value = match restore.step(self.vm.heap_mut(), work, self.read_limit) {
             Ok(false) => {
                 self.saves.restores.push_front((id, restore));
+                return Ok(());
             }
-            result => {
-                let value = match result {
-                    Ok(true) => restore.value_root(self.vm.heap_mut(), self.root_owner),
-                    Err(error) => Err(error),
-                    Ok(false) => unreachable!(),
-                };
-                restore.release(self.vm.heap_mut())?;
-                match value {
-                    Ok(root) => {
-                        let value = self.vm.heap().root_value(root)?;
-                        let result = self.complete_save_request(id, SaveResult::Value(value));
-                        self.vm.heap_mut().release_root(root)?;
-                        result?;
-                    }
-                    Err(error) => {
-                        self.complete_save_request(id, SaveResult::Failed(error.to_string()))?;
-                    }
-                }
+            Ok(true) => restore.value_root(self.vm.heap_mut(), self.root_owner),
+            Err(error) => Err(error),
+        };
+        restore.release(self.vm.heap_mut())?;
+        let index = self
+            .saves
+            .pending
+            .iter()
+            .position(|p| p.serial == id.serial && matches!(p.state, RequestState::Restoring))
+            .expect("a queued restore retains its pending operation");
+        match value {
+            Ok(root) => {
+                let value = self.vm.heap().root_value(root)?;
+                let result = self.settle_save(index, SaveResult::Value(value));
+                self.vm.heap_mut().release_root(root)?;
+                result
             }
+            Err(error) => self.settle_save(index, SaveResult::Failed(error.to_string())),
         }
-        Ok(())
     }
 }
 

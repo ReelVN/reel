@@ -330,9 +330,7 @@ impl SessionVm {
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
                 if self.stage.id(self.vm.heap(), node).is_err() {
                     self.vm.heap_mut().disconnect_derived(output)?;
-                    self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-                    self.issued = None;
-                    return Ok(());
+                    return self.respond_ready(ticket, Value::NULL);
                 }
                 (output, state)
             } else {
@@ -354,7 +352,11 @@ impl SessionVm {
                 let entries = self.vm.heap_mut().alloc_array(&[])?;
                 let state = self.vm.heap_mut().alloc_array(&[node, entries])?;
                 self.vm.heap_mut().set_derived_state(output, state)?;
-                self.vm.heap_mut().set_host_payload(node, 3, output)?;
+                self.vm.heap_mut().set_host_payload(
+                    node,
+                    stage::node_payload::VIEW_OR_INPUT,
+                    output,
+                )?;
                 (output, state)
             };
             let work = Work {

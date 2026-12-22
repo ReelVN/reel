@@ -2,6 +2,16 @@
 //! Nominal methods are shared; each handle retains only its lifetime state.
 use super::*;
 
+/// Source type for operations that use the same lifetime rules as `validate_owner`.
+pub(super) fn owner_type() -> aside_compiler::semantic::TypeHint {
+    use aside_compiler::semantic::TypeHint;
+    use aside_host::source::{named, nullable};
+    nullable(TypeHint::Union(vec![
+        named("reel::types::Node"),
+        named("reel::types::Scope"),
+    ]))
+}
+
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{Member, NamedType, named, nullable};
@@ -474,10 +484,7 @@ impl SessionVm {
             }
         }
         // Complete this call before maintenance can revoke its own callback region.
-        self.vm
-            .respond(ticket, HostResponse::Ready(Value::bool(requested)))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, Value::bool(requested))
     }
 
     pub(super) fn dispatch_scope(
@@ -637,9 +644,7 @@ impl SessionVm {
             [scope, node, properties],
             self.read_limit,
         )?;
-        self.vm.respond(ticket, HostResponse::Ready(token))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, token)
     }
 
     pub(super) fn dispatch_scope_offset(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -650,9 +655,7 @@ impl SessionVm {
             return Err(AdapterError::Input("offset requires a scope"));
         }
         let token = self.stage.create_offset(self.vm.heap_mut(), arguments)?;
-        self.vm.respond(ticket, HostResponse::Ready(token))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, token)
     }
 
     pub(super) fn dispatch_override_remove(
@@ -662,9 +665,7 @@ impl SessionVm {
         let token = self.vm.host_arguments(ticket)?[0];
         self.stage.remove_layer(self.vm.heap_mut(), token)?;
         self.activities.after_script();
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, Value::NULL)
     }
 
     pub(super) fn dispatch_scope_add(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -683,9 +684,7 @@ impl SessionVm {
             return Err(AdapterError::Input("scope.add requires a scope"));
         }
         self.add_scope_node(scope, parent, node, index)?;
-        self.vm.respond(ticket, HostResponse::Ready(node))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, node)
     }
 
     fn add_scope_node(
@@ -733,8 +732,6 @@ impl SessionVm {
                 break;
             }
         }
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, Value::NULL)
     }
 }

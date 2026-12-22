@@ -65,13 +65,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     let launch = [
-        (
-            "owner",
-            aside_host::source::nullable(TypeHint::Union(vec![
-                named("reel::types::Node"),
-                named("reel::types::Scope"),
-            ])),
-        ),
+        ("owner", super::scopes::owner_type()),
         ("paused", TypeHint::Bool),
         ("skip", skip_type()),
     ];
@@ -106,7 +100,10 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     api.refine(
         "reel::clock",
         named("reel::types::Clock"),
-        &[("interval", number())],
+        &[
+            ("interval", number()),
+            ("owner", super::scopes::owner_type()),
+        ],
     );
     api.refine(
         "reel::clock::next",

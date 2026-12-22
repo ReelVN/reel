@@ -1,57 +1,12 @@
-use super::*;
+use super::{buttons::button, *};
 use reel_ui::{
-    stage::{NodeId, NodeKind, NodePopupDismiss},
+    stage::{NodeKind, NodePopupDismiss},
     widgets::{PopupDismiss, PopupPlacement},
 };
 
+#[track_caller]
 fn pump(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..10_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) =
-                    vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(32))
-                {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("popup fault: {:?}", vm.vm.delivery_fault(id).unwrap())
-            }
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("popup resource: {error:?}")
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("popup tasks did not suspend");
-}
-
-fn button(vm: &SessionVm, label: &str) -> NodeId {
-    vm.stage()
-        .nodes()
-        .find(|node| {
-            matches!(&node.kind,
-        NodeKind::Button { label: Some(text), .. } if text == label)
-        })
-        .unwrap()
-        .id
+    drive_stage(vm, session, 10_000, 32, StageGc::Never);
 }
 
 #[test]

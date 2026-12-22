@@ -1,4 +1,4 @@
-use super::*;
+use super::{buttons::button, *};
 mod queue;
 use reel_ui::{
     stage::{NodeId, NodeKind, NodeText},
@@ -231,13 +231,6 @@ fn node_y(vm: &SessionVm, caption: &str) -> f64 {
         .y
 }
 
-fn button(vm: &SessionVm, caption: &str) -> NodeId {
-    vm.stage()
-        .nodes()
-        .find(|n| matches!(&n.kind, NodeKind::Button { label: Some(t), .. } if t == caption))
-        .unwrap()
-        .id
-}
 fn text_x(vm: &SessionVm, caption: &str) -> f64 {
     vm.stage()
         .nodes()
@@ -247,44 +240,7 @@ fn text_x(vm: &SessionVm, caption: &str) -> f64 {
         .x
 }
 
+#[track_caller]
 fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..100_000 {
-        match vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap()
-        {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                if let Err(error) =
-                    vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
-                {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
-            }
-            SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
-            SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
-                "editing fault: {:?} {:?}",
-                vm.vm.delivery_fault(id).unwrap(),
-                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
-            ),
-            SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
-                panic!("editing resource: {error:?}")
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                collect(vm);
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("editing did not settle");
+    drive_stage(vm, session, 100_000, 1, StageGc::AfterProjection);
 }

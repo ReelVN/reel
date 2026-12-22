@@ -146,9 +146,7 @@ impl SessionVm {
         ])?;
         put(self.vm.heap_mut(), s, S::Target, target)?;
         self.virtual_target_demand(s)?;
-        self.vm.respond(ticket, HostResponse::Ready(result))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, result)
     }
     pub(super) fn virtual_target_demand(&mut self, s: Value) -> Result<(), AdapterError> {
         let request = int(self.vm.heap(), s, S::Request)? + 1;
@@ -241,17 +239,20 @@ impl SessionVm {
         }
         let t = get(self.vm.heap(), s, S::Target)?;
         let scroll = get(self.vm.heap(), s, S::Scroll)?;
+        let scroll_y = (scroll.tag() != ValueTag::Null).then_some(aside_vm::PropertyId {
+            host: scroll,
+            field: stage::scroll::ScrollField::Y.index() as u32,
+        });
         let geometry = self.virtual_geometry(s)?;
-        if scroll.tag() != ValueTag::Null && geometry.is_none() {
+        if scroll_y.is_some() && geometry.is_none() {
             return Ok(true);
         }
         let old_offset = num(self.vm.heap(), s, S::Offset)?;
         let expected = field(self.vm.heap(), t, T::Expected)?;
-        if scroll.tag() != ValueTag::Null && expected.tag() != ValueTag::Null {
-            let actual = self.vm.heap().host_property(aside_vm::PropertyId {
-                host: scroll,
-                field: stage::scroll::ScrollField::Y.index() as u32,
-            })?;
+        if let Some(property) = scroll_y
+            && expected.tag() != ValueTag::Null
+        {
+            let actual = self.vm.heap().host_property(property)?;
             if stage::number(actual)? != stage::number(expected)? {
                 self.virtual_target_cancel(s)?;
                 return Ok(false);
@@ -277,7 +278,7 @@ impl SessionVm {
             _ => bottom - viewport,
         };
         let scale = geometry.map_or(1., |geometry| geometry.scale);
-        let limit = if scroll.tag() == ValueTag::Null {
+        let limit = if scroll_y.is_none() {
             let padding = gap_padding(self.vm.heap(), s)?;
             (total(self.vm.heap(), s)? + padding * 2. - viewport).max(0.)
         } else {
@@ -293,15 +294,8 @@ impl SessionVm {
             (old_offset + (next - start) / scale).clamp(0., limit)
         };
         let next = start + (offset - old_offset) * scale;
-        if scroll.tag() != ValueTag::Null {
-            self.vm.heap_mut().write_host_property(
-                aside_vm::PropertyId {
-                    host: scroll,
-                    field: stage::scroll::ScrollField::Y.index() as u32,
-                },
-                Value::float(offset),
-                true,
-            )?;
+        if let Some(property) = scroll_y {
+            stage::scroll::OffsetWrite::TakeOver(property).apply(self.vm.heap_mut(), offset)?;
             self.vm
                 .heap_mut()
                 .set_field(t, T::Expected as u32, Value::float(offset))?;

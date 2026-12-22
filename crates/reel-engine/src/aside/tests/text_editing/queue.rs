@@ -179,6 +179,10 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             next.intent.as_ref(),
             &TextInputIntent::Paste("accepted".into())
         );
+        let pool = vm.stage.text_queue_budget(node).unwrap();
+        let retained = pool.usage();
+        assert_eq!(retained.tickets, 1);
+        assert!(retained.bytes > next.intent.text_bytes() as u64);
         assert!(
             vm.text_input(
                 &mut session,
@@ -192,6 +196,14 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
         assert_eq!(vm.vm.heap().mutation_revision(), before);
         assert!(!options(&vm).pending_edit);
         assert!(options(&vm).replay.is_none());
+        assert_eq!(
+            pool.usage(),
+            retained,
+            "the previous frame still owns the replay"
+        );
+        drop(next);
+        assert_eq!(pool.usage().tickets, 0);
+        assert_eq!(pool.usage().bytes, 0);
         assert_eq!(value(&vm, node), "committed");
     }
 }

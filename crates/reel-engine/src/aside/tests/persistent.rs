@@ -31,6 +31,38 @@ pub(super) fn pending_write_version(
 }
 
 #[test]
+fn persistent_read_keeps_the_first_response_while_rebuilding_the_value() {
+    let code = r#"fn opening() {
+        let data = await persistent.read("progress", default: "missing");
+        if data[0] != 17 { throw "lost the accepted progress"; }
+    }"#;
+    let (mut session, mut vm) = models::prepared(code, false);
+    let roots = vm.vm.heap().stats().roots;
+    models::drive(&mut vm, &mut session, false);
+    let request = vm.take_save_request().unwrap();
+    let data = |byte| SaveResult::Data(Some(DataDocument::from_bytes(vec![byte]).into()));
+    assert!(vm.complete_save_request(request.id, data(17)).unwrap());
+    vm.maintain_save_results(1).unwrap();
+    assert!(vm.save_results_pending());
+    assert!(
+        !vm.complete_save_request(request.id, SaveResult::Failed("late error".into()))
+            .unwrap()
+    );
+    assert!(!vm.complete_save_request(request.id, data(99)).unwrap());
+
+    collect(&mut vm);
+    vm.maintain_save_results(64).unwrap();
+    assert!(!vm.save_results_pending());
+    assert!(
+        !vm.complete_save_request(request.id, SaveResult::Data(None))
+            .unwrap()
+    );
+    models::drive(&mut vm, &mut session, false);
+    assert!(vm.task().is_none());
+    assert_eq!(vm.vm.heap().stats().roots, roots);
+}
+
+#[test]
 fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values_source_asb() {
     let code = r#"
         class Base {

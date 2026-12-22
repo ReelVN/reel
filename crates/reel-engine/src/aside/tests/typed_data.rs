@@ -1,7 +1,7 @@
 use super::*;
 use crate::aside::data::{LogicalReference, LogicalReferences, TypedDataError};
 use crate::aside::data::{NoReferences, TypedCapture, TypedDocument, TypedRestore};
-use aside_vm::typed_data::{FieldKey, Identities, Registry, TypeKey};
+use aside_vm::typed_data::{FieldKey, Identities, Registry, SchemaError, TypeKey};
 use std::sync::Arc;
 
 fn key(name: &str) -> TypeKey {
@@ -240,13 +240,18 @@ fn state_contract_rejects_changed_types_duplicate_keys_and_impure_new_defaults()
     let old_registry = registry(&mut old, class, Identities::default());
     let document = capture(&mut old, value, &old_registry);
     old_registry.release(old.vm.heap_mut()).unwrap();
-    for (declaration, expected) in [
-        ("let mut score:string=\"wrong\";", "type changed"),
+    for (declaration, field, expected) in [
+        ("let mut score:string=\"wrong\";", "score", "type changed"),
         (
             "let mut score:int=0;let added=unsafe_default();",
+            "added",
             "default requires",
         ),
-        ("let mut score:int=0;let added:int;", "no pure data default"),
+        (
+            "let mut score:int=0;let added:int;",
+            "added",
+            "no pure data default",
+        ),
     ] {
         let code = format!(
             "fn unsafe_default(){{throw \"must not execute\";}}class Profile{{{declaration}}}fn opening(){{persistent.write(\"class\",Profile);}}"
@@ -271,6 +276,10 @@ fn state_contract_rejects_changed_types_duplicate_keys_and_impure_new_defaults()
                 }
             }
         };
+        let TypedDataError::Schema(SchemaError::Field { key, .. }) = &error else {
+            panic!("expected a field error, got {error:?}");
+        };
+        assert_eq!(key.name, field);
         assert!(error.to_string().contains(expected), "{error}");
         registry.release(vm.vm.heap_mut()).unwrap();
     }
@@ -303,6 +312,53 @@ fn state_contract_rejects_changed_types_duplicate_keys_and_impure_new_defaults()
     };
     assert!(error.to_string().contains("reuse"));
     registry.release(vm.vm.heap_mut()).unwrap();
+}
+
+#[test]
+fn capture_adds_a_field_path_only_when_the_value_has_no_schema_error() {
+    let failure = |member: &str| {
+        let source = format!(
+            r#"
+            class Unregistered {{}}
+            class Scene {{ let mut member: any = null; }}
+            fn opening() {{
+                let scene = Scene();
+                scene.member = {member};
+                persistent.write("scene", scene);
+            }}
+            "#
+        );
+        let (_, mut vm, _, value) = persistent::pending_write(&source, false);
+        let owner = vm.root_owner;
+        let roots = vm.vm.heap().stats().roots;
+        let class = Registry::instance_class(vm.vm.heap(), value).unwrap();
+        let registry = registry(&mut vm, class, Identities::default());
+        let heap = vm.vm.heap_mut();
+        let mut capture = TypedCapture::new(heap, owner, value).unwrap();
+        let error = capture
+            .step(heap, &registry, &NoReferences, 2, 4096)
+            .unwrap_err();
+        capture.cancel(heap).unwrap();
+        registry.release(heap).unwrap();
+        assert_eq!(heap.stats().roots, roots);
+        error
+    };
+
+    let error = failure("|| null");
+    let TypedDataError::Field { path, reason } = error else {
+        panic!("expected the containing field, got {error:?}");
+    };
+    assert_eq!(path, "object[0].member");
+    assert!(
+        reason.contains("persistent data requires data values"),
+        "{reason}"
+    );
+
+    let error = failure("Unregistered()");
+    let TypedDataError::Schema(SchemaError::State { key, .. }) = error else {
+        panic!("expected the unregistered class, got {error:?}");
+    };
+    assert_eq!(key.name, "Unregistered");
 }
 
 #[test]
@@ -383,11 +439,11 @@ impl LogicalReferences for References {
     }
 }
 
-#[test]
-fn logical_reference_adapter_replaces_native_handles_and_preserves_aliases() {
-    let mut heap = aside_vm::Heap::new(SessionEpoch(1), Default::default()).unwrap();
-    let owner = RootOwner(7);
-    let registry = Registry::new(&mut heap, owner, Identities::default()).unwrap();
+fn capture_native_aliases(
+    heap: &mut aside_vm::Heap,
+    owner: RootOwner,
+) -> (Arc<TypedDocument>, aside_vm::HeapHandle) {
+    let registry = Registry::new(heap, owner, Identities::default()).unwrap();
     let fields = heap.alloc_table().unwrap();
     let native = heap.alloc_host(fields, &[], None).unwrap();
     let original = heap.handle(native).unwrap();
@@ -396,14 +452,56 @@ fn logical_reference_adapter_replaces_native_handles_and_preserves_aliases() {
     let references = References {
         source: Some(original),
     };
-    let mut capture = TypedCapture::new(&mut heap, owner, root).unwrap();
-    while !capture.step(&heap, &registry, &references, 1, 1).unwrap().0 {}
-    let (document, charge) = capture.finish(&mut heap).unwrap();
-    registry.release(&mut heap).unwrap();
+    let mut capture = TypedCapture::new(heap, owner, root).unwrap();
+    while !capture.step(heap, &registry, &references, 1, 1).unwrap().0 {}
+    let (document, charge) = capture.finish(heap).unwrap();
+    registry.release(heap).unwrap();
     let mut bytes = Vec::new();
     document.write_to(&mut bytes).unwrap();
     drop((document, charge));
     let document = Arc::new(TypedDocument::decode(&bytes).unwrap());
+    (document, original)
+}
+
+#[test]
+fn restore_distinguishes_heap_exhaustion_in_plain_data_and_native_allocation() {
+    let mut heap = aside_vm::Heap::new(SessionEpoch(1), Default::default()).unwrap();
+    let owner = RootOwner(7);
+    let (document, _) = capture_native_aliases(&mut heap, owner);
+    let failure = |max_objects| {
+        let limits = aside_vm::HeapLimits {
+            max_objects,
+            ..Default::default()
+        };
+        let mut current = aside_vm::Heap::new(SessionEpoch(2), limits).unwrap();
+        let registry = Registry::new(&mut current, owner, Identities::default()).unwrap();
+        let mut restore = TypedRestore::new(&mut current, owner, document.clone()).unwrap();
+        let references = References { source: None };
+        let error = restore
+            .step(&mut current, &registry, &references, 2, 1)
+            .unwrap_err();
+        restore.release(&mut current).unwrap();
+        registry.release(&mut current).unwrap();
+        assert_eq!(current.stats().roots, 0);
+        error
+    };
+    // Registry and restore each root an array. The next slots hold the saved
+    // array and the adapter's fields, respectively.
+    assert!(matches!(
+        failure(2),
+        TypedDataError::Data(AdapterError::Heap(HeapError::ObjectCapacity))
+    ));
+    assert!(matches!(
+        failure(3),
+        TypedDataError::Schema(SchemaError::Heap(HeapError::ObjectCapacity))
+    ));
+}
+
+#[test]
+fn logical_reference_adapter_replaces_native_handles_and_preserves_aliases() {
+    let mut heap = aside_vm::Heap::new(SessionEpoch(1), Default::default()).unwrap();
+    let owner = RootOwner(7);
+    let (document, original) = capture_native_aliases(&mut heap, owner);
     let mut current = aside_vm::Heap::new(SessionEpoch(2), Default::default()).unwrap();
     let registry = Registry::new(&mut current, owner, Identities::default()).unwrap();
     let references = References { source: None };

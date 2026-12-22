@@ -359,7 +359,7 @@ impl SessionVm {
                 return Ok(false);
             }
             let host = self.stage.value(self.vm.heap(), input.node)?;
-            let current_revision = self.vm.heap().host_payload(host, 4)?.as_int().unwrap() as u64;
+            let current_revision = stage::text_input::revision(self.vm.heap(), host)?;
             if matches!(
                 intent.as_ref(),
                 reel_ui::widgets::TextInputIntent::Selection { .. }

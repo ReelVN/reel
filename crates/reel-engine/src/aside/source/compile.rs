@@ -1,7 +1,8 @@
 //! Source-only analysis and lowering against the shared Reel schema.
 use super::{
-    CatalogProducts, CompiledEffect, CompiledStory, EffectProducts, HOST_BUILD_TARGET, SourceError,
-    api, audio, contracts, effects, translations, types,
+    BUILD_MODULE, CatalogProducts, CompiledEffect, CompiledStory, EffectProducts,
+    HOST_BUILD_TARGET, SourceError, TARGET_EXPORT, api, audio, contracts, effects, translations,
+    types,
 };
 use crate::aside::registry;
 use aside_compiler::{
@@ -111,14 +112,19 @@ pub(super) fn environment(target: &str) -> (SourceEnvironment, Vec<ExternalSymbo
     for module in &api().modules {
         resolver.insert(module.clone());
     }
-    resolver
-        .modules
-        .get_mut("reel::build")
-        .expect("registered build module")
-        .exports[0]
-        .constant = Some(Arc::new(aside_compiler::semantic::CompileConstant::Utf8(
-        target.into(),
-    )));
+    if target != HOST_BUILD_TARGET {
+        let export = resolver
+            .modules
+            .get_mut(BUILD_MODULE)
+            .expect("registered build module")
+            .exports
+            .iter_mut()
+            .find(|export| export.name == TARGET_EXPORT)
+            .expect("registered build target");
+        export.constant = Some(Arc::new(aside_compiler::semantic::CompileConstant::Utf8(
+            target.into(),
+        )));
+    }
     (SourceEnvironment(resolver), api().globals.clone())
 }
 

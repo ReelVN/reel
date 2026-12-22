@@ -1,5 +1,5 @@
 //! Resolve package-local native IDs against the trusted Reel dispatch table.
-use super::super::{registry, source, stage};
+use super::super::{pages, registry, source, stage};
 use aside_host::NativeContract;
 use aside_vm::bytecode::VerifiedProgram;
 use std::collections::HashMap;
@@ -119,7 +119,7 @@ fn classify(symbol: &str) -> Option<Kind> {
         "reel::scrollbar" => Scrollbar,
         "reel::scrollbar::scroll_by" | "reel::scrollbar::scroll_to" => ScrollbarOffset,
         "reel::page_stack" | "reel::tab_bar" => Pages,
-        name if name.starts_with("reel::page_stack::") => Pages,
+        name if pages::is_stack_operation(name) => Pages,
         "reel::tab_bar::observe_label" => Pages,
         "reel::game::start" => GameStart,
         "reel::stage::capture" => Capture,
@@ -253,4 +253,18 @@ fn classify(symbol: &str) -> Option<Kind> {
         name if registry::is_node_constructor(name) => StageConstruct,
         _ => return None,
     })
+}
+
+#[test]
+fn every_reel_contract_has_exactly_one_route() {
+    for contract in source::contracts() {
+        let symbol = contract.symbol.as_str();
+        if symbol.starts_with("reel::") {
+            assert_ne!(
+                classify(symbol).is_some(),
+                stage::configure::schema(symbol).is_some(),
+                "expected exactly one native or configuration handler for {symbol}"
+            );
+        }
+    }
 }

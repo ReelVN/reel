@@ -1,5 +1,14 @@
 use super::*;
-use reel_ui::{frame::ImageColorAdjustment, stage::NodeKind};
+use reel_ui::{
+    frame::ImageColorAdjustment,
+    stage::{NodeKind, StageNode},
+};
+
+fn image<'a>(vm: &'a SessionVm, key: &str) -> Option<&'a StageNode> {
+    vm.stage()
+        .nodes()
+        .find(|node| matches!(&node.kind, NodeKind::Image { source, .. } if source.key() == key))
+}
 
 fn adjustment(vm: &SessionVm, image: bool) -> ImageColorAdjustment {
     vm.stage()
@@ -17,40 +26,13 @@ fn adjustment(vm: &SessionVm, image: bool) -> ImageColorAdjustment {
         .unwrap()
 }
 
+#[track_caller]
 fn drive(vm: &mut SessionVm, session: &mut Session) {
-    for _ in 0..10000 {
-        let step = vm
-            .step(
-                session,
-                SessionBudget::RetryMinimum(SliceBudget {
-                    instructions: 7,
-                    ..Default::default()
-                }),
-                || 0,
-            )
-            .unwrap();
-        match step {
-            SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                // Configuration validates its complete property table atomically.
-                let result = vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1));
-                if let Err(error) = result {
-                    vm.reject_native(session, ticket, error).unwrap();
-                }
-                collect(vm);
-            }
-            SessionStep::Vm(RunOutcome::Fault(id)) => {
-                panic!("color fault: {:?}", vm.vm.delivery_fault(id))
-            }
-            SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))
-                if !vm.has_runnable_tasks() && !vm.activities_pending() =>
-            {
-                vm.sync_stage(session).unwrap();
-                return;
-            }
-            _ => {}
-        }
-    }
-    panic!("color fixture did not settle");
+    drive_stage(vm, session, 10_000, 1, StageGc::AfterDispatch);
+    assert!(matches!(
+        session.view().interaction,
+        Some(crate::InteractionView::Dialogue(_))
+    ));
 }
 
 #[test]
@@ -93,60 +75,33 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
         state.changed=false;
         narrator("defaults");
     }"#;
-    let image = |vm: &SessionVm| {
-        vm.stage().nodes().find(|node|matches!(&node.kind,NodeKind::Image {source,..} if source.key()=="still.png")).unwrap().clone()
-    };
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         drive(&mut vm, &mut session);
-        let initial = image(&vm);
-        let NodeKind::Image {
-            adjustment,
-            source_rect,
-            sampling,
-            ..
-        } = initial.kind
-        else {
-            unreachable!()
-        };
-        assert_eq!(adjustment, ImageColorAdjustment::default());
-        assert_eq!(source_rect, None);
-        assert_eq!(sampling, reel_ui::peniko::ImageQuality::Medium);
-        assert_eq!(initial.props.x, 7.);
-        assert_eq!(initial.props.width, Some(80.));
-        let initial_id = initial.id;
-        for changed in [true, false] {
-            let id = session.view().interaction.unwrap().id();
-            for _ in 0..2 {
-                session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                    .unwrap();
+        let initial_id = image(&vm, "still.png").unwrap().id;
+        for (step, changed) in [false, true, false].into_iter().enumerate() {
+            if step > 0 {
+                reveal_and_advance(&mut session);
+                drive(&mut vm, &mut session);
             }
-            drive(&mut vm, &mut session);
-            let current = image(&vm);
+            let current = image(&vm, "still.png").unwrap();
             assert_eq!(current.id, initial_id);
+            assert_eq!(current.props.width, Some(80.));
             let NodeKind::Image {
                 adjustment,
                 source_rect,
                 sampling,
                 ..
-            } = current.kind
+            } = &current.kind
             else {
                 unreachable!()
             };
-            assert_eq!(
-                sampling,
-                if changed {
-                    reel_ui::peniko::ImageQuality::Low
-                } else {
-                    reel_ui::peniko::ImageQuality::Medium
-                }
-            );
             if changed {
                 assert_eq!(current.props.x, 12.);
-                assert_eq!(source_rect, Some(Rect::new(4., 5., 20., 37.)));
+                assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Low);
+                assert_eq!(*source_rect, Some(Rect::new(4., 5., 20., 37.)));
                 assert_eq!(
-                    adjustment,
+                    *adjustment,
                     ImageColorAdjustment {
                         saturation: 0.5,
                         gain: [2., 0.5, 1.],
@@ -155,8 +110,9 @@ fn layered_images_use_shared_image_defaults_and_keep_slots_across_updates() {
                 );
             } else {
                 assert_eq!(current.props.x, 7.);
-                assert_eq!(source_rect, None);
-                assert_eq!(adjustment, ImageColorAdjustment::default());
+                assert_eq!(*sampling, reel_ui::peniko::ImageQuality::Medium);
+                assert_eq!(*source_rect, None);
+                assert_eq!(*adjustment, ImageColorAdjustment::default());
             }
         }
     }
@@ -200,12 +156,7 @@ fn layered_color_tracks_each_field_across_equal_overrides_and_slot_reuse() {
                 .enumerate()
         {
             if step > 0 {
-                let id = session.view().interaction.unwrap().id();
-                for _ in 0..2 {
-                    session
-                        .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                        .unwrap();
-                }
+                reveal_and_advance(&mut session);
             }
             drive(&mut vm, &mut session);
             let current = vm
@@ -263,21 +214,11 @@ fn layered_image_observes_slot_bindings_and_in_place_descriptor_edits() {
     .enumerate()
     {
         if index != 0 {
-            let current = session.view().interaction.unwrap().id();
-            for _ in 0..2 {
-                session
-                    .handle_local_input(session.root_owner(), InputAction::Advance(current))
-                    .unwrap();
-            }
+            reveal_and_advance(&mut session);
         }
         drive(&mut vm, &mut session);
-        let find = |key| {
-            vm.stage().nodes().find(
-                |node| matches!(&node.kind, NodeKind::Image { source, .. } if source.key() == key),
-            )
-        };
-        let body = find("body.png").unwrap();
-        let face = find("face.png");
+        let body = image(&vm, "body.png").unwrap();
+        let face = image(&vm, "face.png");
         assert_eq!(body.props.x, x);
         assert_eq!(face.map(|n| n.props.visible), visible);
         if let Some(face) = face {
@@ -334,12 +275,7 @@ fn image_colors_validate_atomically_and_bind_for_images_and_video() {
                 offset: [0., 0.2, 0.]
             }
         );
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
+        reveal_and_advance(&mut session);
         drive(&mut vm, &mut session);
         assert_eq!(
             adjustment(&vm, true),
@@ -390,12 +326,7 @@ fn image_source_rect_binds_and_validates_from_source_and_asb() {
         ];
         assert_eq!(rectangles(&vm), expected);
         let identities = vm.stage().nodes().map(|n| n.id).collect::<Vec<_>>();
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            session
-                .handle_local_input(session.root_owner(), InputAction::Advance(id))
-                .unwrap();
-        }
+        reveal_and_advance(&mut session);
         drive(&mut vm, &mut session);
         assert_eq!(
             rectangles(&vm),

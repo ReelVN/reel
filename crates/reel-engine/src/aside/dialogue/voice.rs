@@ -3,10 +3,7 @@ use crate::{
     audio::{AudioGroup, AudioRate, AudioRequest},
 };
 use arrayvec::ArrayVec;
-use aside_vm::{
-    Heap, ObjectKind, Value, ValueTag,
-    executor::{HostResponse, TaskId},
-};
+use aside_vm::{Heap, ObjectKind, Value, ValueTag, executor::TaskId};
 use std::time::Duration;
 
 const TRACK_LIMIT: usize = 8;
@@ -100,8 +97,7 @@ impl SessionVm {
         scopes::validate_owner(self.vm.heap(), &self.stage, owner)?;
         let work = 1 + requests.len() as u32;
         self.set_dialogue_voices(ticket.task, owner, requests)?;
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
+        self.respond_ready(ticket, Value::NULL)?;
         Ok(NativeDispatch::Ready { work })
     }
 

@@ -294,7 +294,6 @@ fn metadata_bytes(m: &Metadata) -> usize {
 pub(super) struct Context<'a> {
     pub registry: &'a Registry,
     pub references: &'a dyn LogicalReferences,
-    pub error: std::cell::RefCell<Option<TypedDataError>>,
 }
 #[derive(Default)]
 pub(super) struct CaptureState {
@@ -494,38 +493,22 @@ impl TypedCapture {
         let context = Context {
             registry,
             references,
-            error: std::cell::RefCell::new(None),
         };
         let mut remaining = work;
         if self.inner.is_none() {
             if remaining == 0 {
                 return Ok((false, 0));
             }
-            self.inner = Some(
-                Capture::new_inner(heap, value, Some(&context)).map_err(|e| {
-                    context
-                        .error
-                        .borrow_mut()
-                        .take()
-                        .unwrap_or(TypedDataError::Data(e))
-                })?,
-            );
+            self.inner = Some(Capture::new_inner(heap, value, Some(&context))?);
             remaining -= 1;
         }
-        let result = self
-            .inner
-            .as_mut()
-            .unwrap()
-            .step_inner(heap, remaining, chunk, Some(&context))
-            .map_err(|e| {
-                context
-                    .error
-                    .borrow_mut()
-                    .take()
-                    .unwrap_or(TypedDataError::Data(e))
-            })?;
-        self.done = result.0;
-        Ok((result.0, result.1 + (work - remaining)))
+        let (done, used) =
+            self.inner
+                .as_mut()
+                .unwrap()
+                .step_inner(heap, remaining, chunk, Some(&context))?;
+        self.done = done;
+        Ok((done, used + (work - remaining)))
     }
     pub fn finish(
         mut self,
@@ -600,7 +583,6 @@ pub(super) struct RestoreState {
     default: Option<DefaultBuild>,
     default_field: u32,
     owner: RootOwner,
-    pub error: Option<TypedDataError>,
     connecting: bool,
     next_instance: u32,
     sealing_field: u32,
@@ -1022,7 +1004,6 @@ impl TypedRestore {
                 default: None,
                 default_field: 0,
                 owner,
-                error: None,
                 connecting: false,
                 next_instance: 0,
                 sealing_field: 0,
@@ -1059,12 +1040,10 @@ impl TypedRestore {
         let context = Context {
             registry,
             references,
-            error: std::cell::RefCell::new(None),
         };
-        let done = self
-            .inner
-            .step_inner(heap, remaining, chunk, Some((&mut self.state, &context)))
-            .map_err(|e| self.state.error.take().unwrap_or(TypedDataError::Data(e)))?;
+        let done =
+            self.inner
+                .step_inner(heap, remaining, chunk, Some((&mut self.state, &context)))?;
         self.done = done;
         Ok(done)
     }

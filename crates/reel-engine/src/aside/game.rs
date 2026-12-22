@@ -66,7 +66,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     );
     api.refine("reel::game::exit", TypeHint::Null, &[]);
 }
-use aside_vm::{Value, ValueTag, executor::HostResponse};
+use aside_vm::{Value, ValueTag};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -215,8 +215,6 @@ impl SessionVm {
             }
             self.game = Arc::new(next);
         }
-        self.vm.respond(ticket, HostResponse::Ready(Value::NULL))?;
-        self.issued = None;
-        Ok(())
+        self.respond_ready(ticket, Value::NULL)
     }
 }

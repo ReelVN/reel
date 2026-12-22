@@ -207,44 +207,6 @@ pub(super) fn publication<R>(
     Ok((if done { prepared } else { None }, used))
 }
 
-pub(super) fn writes(
-    host: Value,
-    value: Option<Value>,
-    selected: TextSelection,
-    undo: bool,
-    redo: bool,
-) -> [(PropertyId, Value); 5] {
-    let field = metrics();
-    [
-        (
-            PropertyId { host, field },
-            Value::int(selected.anchor as i64),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 1,
-            },
-            Value::int(selected.focus as i64),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 2,
-            },
-            Value::bool(undo),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 3,
-            },
-            Value::bool(redo),
-        ),
-        (PropertyId { host, field: 0 }, value.unwrap_or(Value::NULL)),
-    ]
-}
-
 pub(in crate::aside) fn dispatch(
     stage: &mut StageBinding,
     vm: &mut Vm,
@@ -263,10 +225,7 @@ pub(in crate::aside) fn dispatch(
     ) {
         return Err(HeapError::TypeMismatch.into());
     }
-    let current = vm.heap().host_property(PropertyId {
-        host: receiver,
-        field: 0,
-    })?;
+    let current = vm.heap().host_property(value_property(receiver))?;
     let expected = vm.heap().handle(current)?;
     let binding = &stage.handles[&id];
     let stale = binding.text_history.as_ref().map_or_else(
@@ -312,7 +271,7 @@ pub(in crate::aside) fn dispatch(
             }
             (selected, Value::NULL)
         };
-        let updates = writes(receiver, None, requested, false, false);
+        let updates = metric_writes(receiver, requested, false, false);
         let roots = [
             current,
             Value::int(requested.anchor as i64),
@@ -322,20 +281,11 @@ pub(in crate::aside) fn dispatch(
         let next_revision = revision(vm.heap(), receiver)?
             .checked_add(1)
             .ok_or(HeapError::IdentityExhausted)?;
-        let (done, work) = publication(
-            vm,
-            ticket,
-            (5, roots),
-            &[updates[0], updates[1], updates[2], updates[3]],
-            budget,
-            0,
-            |_| Ok(()),
-        )?;
+        let (done, work) = publication(vm, ticket, (5, roots), &updates, budget, 0, |_| Ok(()))?;
         if done.is_none() {
             return Ok((NativeDispatch::Decoding { work }, None));
         }
-        vm.heap_mut()
-            .set_host_payload(receiver, 4, Value::int(next_revision as i64))?;
+        set_revision(vm.heap_mut(), receiver, next_revision)?;
         let length = vm.heap().info(current)?.len as usize;
         stage
             .handles
@@ -404,22 +354,14 @@ pub(in crate::aside) fn dispatch(
         }
         let h = stage.handles[&id].text_history.as_ref();
         let (undo, redo) = h.map_or((false, false), |h| (h.can_undo(), h.can_redo()));
-        let updates = writes(receiver, None, requested, undo, redo);
+        let updates = metric_writes(receiver, requested, undo, redo);
         let roots = [
             original,
             Value::int(requested.anchor as i64),
             Value::int(requested.focus as i64),
             plan,
         ];
-        let (done, work) = publication(
-            vm,
-            ticket,
-            (4, roots),
-            &[updates[0], updates[1], updates[2], updates[3]],
-            budget,
-            0,
-            |_| Ok(()),
-        )?;
+        let (done, work) = publication(vm, ticket, (4, roots), &updates, budget, 0, |_| Ok(()))?;
         if done.is_none() {
             return Ok((NativeDispatch::Decoding { work }, None));
         }
@@ -427,8 +369,7 @@ pub(in crate::aside) fn dispatch(
             h.split();
         }
         let revision = revision(vm.heap(), receiver)?.wrapping_add(1);
-        vm.heap_mut()
-            .set_host_payload(receiver, 4, Value::int(revision as i64))?;
+        set_revision(vm.heap_mut(), receiver, revision)?;
         stage.mark_text_projection(id);
         vm.respond(ticket, HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work }, None));
@@ -586,9 +527,9 @@ pub(in crate::aside) fn dispatch(
     } else {
         history.position - 1
     };
-    let updates = writes(
+    let updates = edit_writes(
         receiver,
-        Some(builder),
+        builder,
         selected,
         next != 0,
         next < history.entries.len(),

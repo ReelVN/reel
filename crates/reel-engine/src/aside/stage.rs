@@ -444,6 +444,20 @@ struct NodeFields {
     bindings: smallvec::SmallVec<[u32; 4]>,
 }
 
+// Private VM payload shared by newly created and restored stage nodes.
+pub(super) mod node_payload {
+    pub const LEN: usize = 6;
+    pub const ID: u32 = 0;
+    pub const CHILDREN: u32 = 1;
+    pub const PARENT: u32 = 2;
+    // Derived output for views, lists, pages and layered images, or an input snapshot.
+    pub const VIEW_OR_INPUT: u32 = 3;
+    // Selection revision on editable text, emission sequence on particles.
+    pub const COUNTER: u32 = 4;
+    // Pending connections during restore. Once cleared, this holds live overrides and offsets.
+    pub const RESTORE_OR_OVERRIDES: u32 = 5;
+}
+
 pub(super) struct StageBinding {
     #[cfg(test)]
     pub(super) sync_count: u64,
@@ -661,13 +675,13 @@ impl StageBinding {
             heap.array_push(references, child)?;
             // Admission precedes retirement: a failed mount keeps the old tree.
             self.scene.add(id, child_id, old.len())?;
-            heap.set_host_payload(child, 2, container)?;
+            heap.set_host_payload(child, node_payload::PARENT, container)?;
         }
         for child in old {
             let retired = self.scene.remove(child)?;
             self.retire(heap, retired)?;
         }
-        heap.set_host_payload(container, 1, references)?;
+        heap.set_host_payload(container, node_payload::CHILDREN, references)?;
         Ok(())
     }
 
@@ -695,7 +709,10 @@ impl StageBinding {
         let mut tooltip_added = false;
         for i in 0..heap.sequence_len(references)? {
             let child = heap.sequence_get(references, i)?;
-            if !heap.host_payload(child, 2)?.same_bits(container) {
+            if !heap
+                .host_payload(child, node_payload::PARENT)?
+                .same_bits(container)
+            {
                 let id = self.id(heap, child)?;
                 match self.handles[&id].shape {
                     shape::Shape::Radio => {
@@ -704,10 +721,10 @@ impl StageBinding {
                     shape::Shape::Tooltip => tooltip_added = true,
                     _ => {}
                 }
-                heap.set_host_payload(child, 2, container)?;
+                heap.set_host_payload(child, node_payload::PARENT, container)?;
             }
         }
-        heap.set_host_payload(container, 1, references)?;
+        heap.set_host_payload(container, node_payload::CHILDREN, references)?;
         let retired = self.scene.reconcile_children(parent, children)?;
         self.retire(heap, retired)?;
         if tooltip_added {
@@ -719,7 +736,7 @@ impl StageBinding {
     pub(super) fn id(&self, heap: &Heap, value: Value) -> Result<NodeId, AdapterError> {
         heap.host_fields(value)?;
         let id = NodeId(
-            heap.host_payload(value, 0)?
+            heap.host_payload(value, node_payload::ID)?
                 .as_int()
                 .ok_or(AdapterError::Input("expected stage node"))? as u64,
         );
@@ -923,7 +940,7 @@ impl StageBinding {
         // alive. Explicit retirement clears both directions of these edges.
         for index in 0..heap.sequence_len(references)? {
             let child = heap.sequence_get(references, index)?;
-            heap.set_host_payload(child, 2, value)?;
+            heap.set_host_payload(child, node_payload::PARENT, value)?;
         }
         self.handles.insert(
             id,
@@ -997,9 +1014,9 @@ impl StageBinding {
             if let Some(binding) = self.handles.remove(&id)
                 && let Ok(value) = heap.import_handle(binding.handle)
             {
-                let view = heap.host_payload(value, 3)?;
+                let view = heap.host_payload(value, node_payload::VIEW_OR_INPUT)?;
                 if binding.input.is_some() {
-                    heap.set_host_payload(value, 3, Value::NULL)?;
+                    heap.set_host_payload(value, node_payload::VIEW_OR_INPUT, Value::NULL)?;
                 } else if view.tag() != ValueTag::Null {
                     heap.disconnect_derived(view)?;
                 }

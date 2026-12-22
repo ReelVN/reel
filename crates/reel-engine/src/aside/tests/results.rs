@@ -23,6 +23,37 @@ fn click(vm: &mut SessionVm, session: &mut Session, label: &str) {
 }
 
 #[test]
+fn capture_keeps_the_first_response_and_releases_its_restore_root() {
+    let code = r#"fn opening() {
+        let image = await stage.capture();
+        if image[0] != 17 { throw "the captured image was replaced"; }
+    }"#;
+    let (mut session, mut vm) = prepared(code, false);
+    let roots = vm.vm.heap().stats().roots;
+    drive(&mut vm, &mut session, false);
+    let id = vm.take_capture_request().unwrap().unwrap().id;
+    assert!(vm.capture_pending(id).unwrap());
+    assert!(vm.complete_capture_request(id, Ok(vec![17])).unwrap());
+    assert!(!vm.capture_pending(id).unwrap());
+    vm.maintain_capture_results(1).unwrap();
+    assert!(vm.capture_results_pending());
+    let duplicate = vm.complete_capture_request(id, Ok(vec![99])).unwrap();
+    let late_failure = vm
+        .complete_capture_request(id, Err("late error".into()))
+        .unwrap();
+
+    collect(&mut vm);
+    vm.maintain_capture_results(64).unwrap();
+    assert!(!vm.capture_results_pending());
+    assert_eq!(vm.vm.heap().stats().roots, roots);
+    assert!(!duplicate);
+    assert!(!late_failure);
+    assert!(!vm.complete_capture_request(id, Ok(vec![88])).unwrap());
+    drive(&mut vm, &mut session, false);
+    assert!(vm.task().is_none());
+}
+
+#[test]
 fn sampling_counts_accepted_frames_without_requesting_a_draw() {
     let code = r#"fn opening() {
         let (before, start) = stage.frame_sample();

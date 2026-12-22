@@ -212,7 +212,7 @@ pub(super) fn slider_kind(heap: &Heap, fields: Value) -> Result<NodeKind, Adapte
         if let Err(HeapError::RetiredHost) = heap.host_fields(value) {
             return Ok(None);
         }
-        heap.host_payload(value, 0)?
+        heap.host_payload(value, node_payload::ID)?
             .as_int()
             .map(|id| Some(NodeId(id as u64)))
             .ok_or(AdapterError::Input("slider art must be a stage node"))
@@ -358,7 +358,7 @@ impl StageBinding {
             return Ok(None);
         }
         if matches!(node.kind, NodeKind::Radio { tabs: Some(_), .. }) {
-            let parent = heap.host_payload(target, 2)?;
+            let parent = heap.host_payload(target, node_payload::PARENT)?;
             let callback = heap.host_property(PropertyId {
                 host: parent,
                 field: super::super::pages::TabField::OnSelect.index() as u32,

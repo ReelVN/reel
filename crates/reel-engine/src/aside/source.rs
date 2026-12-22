@@ -111,6 +111,8 @@ pub struct TranslationMessage {
 }
 
 static SOURCE_API: OnceLock<Api> = OnceLock::new();
+const BUILD_MODULE: &str = "reel::build";
+const TARGET_EXPORT: &str = "target";
 const HOST_BUILD_TARGET: &str = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
     "web"
 } else {
@@ -126,7 +128,7 @@ pub fn contracts() -> &'static [aside_host::NativeContract] {
 /// Precise source types and English declarations shared by compilation and editors.
 /// The immutable registry is constructed once for the process.
 pub fn api() -> &'static Api {
-    SOURCE_API.get_or_init(build_api)
+    SOURCE_API.get_or_init(|| api_for_target(HOST_BUILD_TARGET))
 }
 
 /// Trusted nominal registrations derived from the same source type declarations.
@@ -136,7 +138,7 @@ pub fn types() -> &'static [bc::HostTypeSupport] {
     static TYPES: OnceLock<Vec<bc::HostTypeSupport>> = OnceLock::new();
     TYPES.get_or_init(|| match SOURCE_API.get() {
         Some(api) => api.registrations(),
-        None => build_api().registrations(),
+        None => api_for_target(HOST_BUILD_TARGET).registrations(),
     })
 }
 
@@ -417,9 +419,9 @@ fn compiler_intrinsic(
     declaration
 }
 
-/// The author CLI and runtime share this resolver and trusted native registry.
-/// `content_version` is supplied by the asset/module resolver, not a save ID.
-fn build_api() -> Api {
+/// Build an independent editor schema with the selected `build.target` value.
+/// Use [`api`] to share the host's default declarations across compilations.
+pub fn api_for_target(target: &str) -> Api {
     let contracts = contracts();
     let mut api = Api {
         functions: documentation()
@@ -466,37 +468,18 @@ fn build_api() -> Api {
         aside_host::source::named("Binding"),
         &[("compute", aside_compiler::semantic::TypeHint::Closure)],
     );
-    let owner = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Union(vec![
-        aside_host::source::named("reel::types::Node"),
-        aside_host::source::named("reel::types::Scope"),
-    ]));
-    for declaration in &mut api.functions {
-        let symbol = aside_host::source::canonical(&declaration.symbol);
-        if !matches!(
-            symbol.as_str(),
-            "reel::scope" | "reel::reading" | "reel::stage::move_pointer"
-        ) && let Some(signature) = &mut declaration.symbol.signature
-        {
-            for parameter in &mut signature.parameters {
-                if parameter.name == "owner" {
-                    parameter.ty = owner.clone();
-                }
-            }
-        }
-    }
     let references = contracts
         .iter()
         .map(registry::NativeContract::reference)
         .collect::<Vec<_>>();
     let exports = contracts
         .iter()
-        .map(|contract| {
+        .zip(&references)
+        .map(|(contract, reference)| {
             let mut external = api
                 .functions
                 .iter()
-                .find(|declaration| {
-                    declaration.symbol.reference.as_deref() == Some(&contract.reference())
-                })
+                .find(|declaration| declaration.symbol.reference.as_deref() == Some(reference))
                 .map(|declaration| declaration.symbol.clone())
                 .unwrap_or_else(|| contract.external());
             external.must_use_result = registry::is_node_constructor(&contract.symbol);
@@ -508,14 +491,14 @@ fn build_api() -> Api {
         .collect::<Vec<_>>();
     let mut resolver = MemoryResolver::default();
     let target = Declaration::constant(
-        "reel::build",
+        BUILD_MODULE,
         "1",
-        "target",
-        aside_compiler::semantic::CompileConstant::Utf8(HOST_BUILD_TARGET.into()),
+        TARGET_EXPORT,
+        aside_compiler::semantic::CompileConstant::Utf8(target.into()),
         "The build target selected by --resource-target, such as windows, linux, macos or vita. Use ordinary if conditions to select platform effects or settings at compilation; unselected branches produce no executable body. Resource overlays use the same target. window.info().platform reports the running player instead.",
     );
     resolver.insert(ModuleInterface {
-        canonical_path: "reel::build".into(),
+        canonical_path: BUILD_MODULE.into(),
         version: "1".into(),
         exports: vec![target.symbol.clone()],
     });
@@ -550,11 +533,8 @@ fn build_api() -> Api {
         prelude.push(declaration.symbol.clone());
         api.functions.push(declaration);
     }
-    let build = Declaration::namespace(
-        "reel::build",
-        "1",
-        "Values fixed when the game is compiled.",
-    );
+    let build =
+        Declaration::namespace(BUILD_MODULE, "1", "Values fixed when the game is compiled.");
     prelude.push(build.symbol.clone());
     api.namespaces.push(build);
     for (module, documentation) in [

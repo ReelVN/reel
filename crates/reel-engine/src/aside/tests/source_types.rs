@@ -391,6 +391,32 @@ fn speech_literal_wait_results_and_bound_methods_execute_from_source_and_asb() {
 }
 
 #[test]
+fn bound_stage_methods_check_the_owner_at_the_call_site() {
+    for call in [
+        "clip.play(owner: 42)",
+        "viewport.reveal_child(child, owner: 42)",
+    ] {
+        let code = format!(
+            "use reel::types::{{VideoNode, ScrollNode, Node}};
+             fn show(clip: VideoNode, viewport: ScrollNode, child: Node) {{ {call}; }}"
+        );
+        let Err(source::SourceError::Analysis(error)) =
+            source::compile_module(&code, "main", "src/main.aside", 1)
+        else {
+            panic!("expected an invalid owner in {call}");
+        };
+        assert!(
+            error.diagnostics.iter().any(|diagnostic| {
+                let range = diagnostic.range;
+                &code[usize::from(range.start())..usize::from(range.end())] == "42"
+            }),
+            "{call}: {:?}",
+            error.diagnostics
+        );
+    }
+}
+
+#[test]
 fn focus_declaration_accepts_owned_nodes_and_awaits_bool() {
     source::compile_module(
         r#"use reel::types::{Node,Scope,FocusOperation,WindowOperation};

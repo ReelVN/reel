@@ -42,8 +42,14 @@ pub(super) fn selection(heap: &Heap, host: Value) -> Result<TextSelection, HeapE
             .unwrap() as usize,
     })
 }
-pub(super) fn revision(heap: &Heap, host: Value) -> Result<u64, HeapError> {
-    Ok(heap.host_payload(host, 4)?.as_int().unwrap() as u64)
+pub(in crate::aside) fn revision(heap: &Heap, host: Value) -> Result<u64, HeapError> {
+    Ok(heap
+        .host_payload(host, node_payload::COUNTER)?
+        .as_int()
+        .unwrap() as u64)
+}
+pub(super) fn set_revision(heap: &mut Heap, host: Value, revision: u64) -> Result<(), HeapError> {
+    heap.set_host_payload(host, node_payload::COUNTER, Value::int(revision as i64))
 }
 pub(super) fn project(heap: &Heap, host: Value, kind: &mut NodeKind) -> Result<(), HeapError> {
     if let NodeKind::TextInput { options, .. } = kind {
@@ -51,6 +57,42 @@ pub(super) fn project(heap: &Heap, host: Value, kind: &mut NodeKind) -> Result<(
         options.selection_revision = revision(heap, host)?;
     }
     Ok(())
+}
+
+fn value_property(host: Value) -> PropertyId {
+    PropertyId {
+        host,
+        field: TextInputField::Value.index() as u32,
+    }
+}
+
+fn metric_writes(
+    host: Value,
+    selection: TextSelection,
+    undo: bool,
+    redo: bool,
+) -> [(PropertyId, Value); METRICS.len()] {
+    let metric = |offset| PropertyId {
+        host,
+        field: metrics() + offset,
+    };
+    [
+        (metric(0), Value::int(selection.anchor as i64)),
+        (metric(1), Value::int(selection.focus as i64)),
+        (metric(2), Value::bool(undo)),
+        (metric(3), Value::bool(redo)),
+    ]
+}
+
+fn edit_writes(
+    host: Value,
+    value: Value,
+    selection: TextSelection,
+    undo: bool,
+    redo: bool,
+) -> [(PropertyId, Value); METRICS.len() + 1] {
+    let [anchor, focus, undo, redo] = metric_writes(host, selection, undo, redo);
+    [anchor, focus, undo, redo, (value_property(host), value)]
 }
 
 pub(super) fn publish(
@@ -61,46 +103,11 @@ pub(super) fn publish(
     undo: bool,
     redo: bool,
 ) -> Result<(), HeapError> {
-    let field = metrics();
-    let mut writes = [
-        (
-            PropertyId { host, field },
-            Value::int(selection.anchor as i64),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 1,
-            },
-            Value::int(selection.focus as i64),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 2,
-            },
-            Value::bool(undo),
-        ),
-        (
-            PropertyId {
-                host,
-                field: field + 3,
-            },
-            Value::bool(redo),
-        ),
-        (
-            PropertyId {
-                host,
-                field: TextInputField::Value.index() as u32,
-            },
-            Value::NULL,
-        ),
-    ];
-    if let Some(value) = value {
-        writes[4].1 = value;
-        heap.publish_host_properties(&writes)
-    } else {
-        heap.publish_host_properties(&[writes[0], writes[1], writes[2], writes[3]])
+    match value {
+        Some(value) => {
+            heap.publish_host_properties(&edit_writes(host, value, selection, undo, redo))
+        }
+        None => heap.publish_host_properties(&metric_writes(host, selection, undo, redo)),
     }
 }
 
@@ -343,14 +350,7 @@ impl StageBinding {
                 })?
                 .as_bool()
                 == Some(false)
-            && matches_text(
-                heap,
-                heap.host_property(PropertyId {
-                    host: target,
-                    field: 0,
-                })?,
-                value,
-            )?)
+            && matches_text(heap, heap.host_property(value_property(target))?, value)?)
     }
     pub(in crate::aside) fn text_input(
         &mut self,
