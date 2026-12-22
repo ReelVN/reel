@@ -94,49 +94,60 @@ pub(super) fn source_glyph<'a>(scene: &'a Scene, c: &Command) -> Option<&'a reco
         None
     }
 }
-pub(super) fn context_text<'a>(scene: &'a Scene, c: &Command, field: u8) -> Option<&'a str> {
+fn context_text<'a>(scene: &'a Scene, c: &Command, field: CopyField) -> Option<&'a str> {
     let Command::PushContext(id) = c else {
         return None;
     };
     let ctx = scene.context(*id).as_ref(scene);
     match field {
-        6 => match ctx.kind {
+        CopyField::ContextName => match ctx.kind {
             imaging::ContextKindRef::Named(s) => Some(s),
             _ => None,
         },
-        7 => match ctx.value {
+        CopyField::ContextValue => match ctx.value {
             imaging::ContextValueRef::Str(s) => Some(s),
             _ => None,
         },
-        8 => ctx.source.map(|s| s.file),
+        CopyField::SourceFile => ctx.source.map(|s| s.file),
         _ => None,
     }
 }
-pub(super) fn field_size(scene: &Scene, c: &Command, field: u8, index: usize) -> Option<usize> {
+pub(super) fn field_size(
+    scene: &Scene,
+    c: &Command,
+    field: CopyField,
+    index: usize,
+) -> Option<usize> {
     match field {
-        0 => match source_geometry(scene, c)? {
+        CopyField::PathElements => match source_geometry(scene, c)? {
             Geometry::Path(p) if index < p.elements().len() => Some(size_of::<PathEl>()),
             _ => None,
         },
-        1 => (index < source_stroke(scene, c)?.dash_pattern.len()).then_some(size_of::<f64>()),
-        2 => match source_brush(scene, c)? {
+        CopyField::DashPattern => {
+            (index < source_stroke(scene, c)?.dash_pattern.len()).then_some(size_of::<f64>())
+        }
+        CopyField::GradientStops => match source_brush(scene, c)? {
             imaging::Brush::Gradient(g) if index < g.stops.len() => {
                 Some(size_of::<peniko::ColorStop>())
             }
             _ => None,
         },
-        3 => (index < source_glyph(scene, c)?.glyphs.len()).then_some(size_of::<record::Glyph>()),
-        4 => (index < source_glyph(scene, c)?.normalized_coords.len())
+        CopyField::Glyphs => {
+            (index < source_glyph(scene, c)?.glyphs.len()).then_some(size_of::<record::Glyph>())
+        }
+        CopyField::NormalizedCoords => (index < source_glyph(scene, c)?.normalized_coords.len())
             .then_some(size_of::<imaging::NormalizedCoord>()),
-        5 => {
+        CopyField::Filters => {
             if let Command::PushGroup(id) = c {
                 (index < filter_chain(scene.group(*id))?.len()).then_some(size_of::<Filter>())
             } else {
                 None
             }
         }
-        6..=8 => (index < context_text(scene, c, field)?.len()).then_some(1),
-        _ => None,
+        CopyField::ContextName | CopyField::ContextValue | CopyField::SourceFile => {
+            (index < context_text(scene, c, field)?.len()).then_some(1)
+        }
+        CopyField::Done => None,
     }
 }
 pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Result<(), BuildError> {
@@ -147,7 +158,7 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
         kind: BuildErrorKind::InvalidRecord,
     };
     match job.field {
-        0 => {
+        CopyField::PathElements => {
             let Geometry::Path(source) = source_geometry(scene, c).unwrap() else {
                 unreachable!()
             };
@@ -178,14 +189,14 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             }
             target.push(el);
         }
-        1 => {
+        CopyField::DashPattern => {
             let dash = source_stroke(scene, c).unwrap().dash_pattern[i];
             if !valid_dash(dash) {
                 return Err(error());
             }
             target_stroke(op).unwrap().dash_pattern.push(dash);
         }
-        2 => {
+        CopyField::GradientStops => {
             let imaging::Brush::Gradient(source) = source_brush(scene, c).unwrap() else {
                 unreachable!()
             };
@@ -198,7 +209,7 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             }
             target.stops.push(stop);
         }
-        3 => {
+        CopyField::Glyphs => {
             let glyph = source_glyph(scene, c).unwrap().glyphs[i];
             if !valid_glyph(glyph) {
                 return Err(error());
@@ -208,14 +219,14 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             };
             g.glyphs.push(glyph);
         }
-        4 => {
+        CopyField::NormalizedCoords => {
             let FrameOp::Draw(FrameDraw::GlyphRun(g)) = op else {
                 unreachable!()
             };
             g.normalized_coords
                 .push(source_glyph(scene, c).unwrap().normalized_coords[i]);
         }
-        5 => {
+        CopyField::Filters => {
             let Command::PushGroup(id) = c else {
                 unreachable!()
             };
@@ -228,29 +239,30 @@ pub(super) fn copy_field(scene: &Scene, c: &Command, job: &mut CopyJob) -> Resul
             }
             g.filters.push(filter);
         }
-        field => {
-            let byte = context_text(scene, c, field).unwrap().as_bytes()[i];
+        CopyField::ContextName | CopyField::ContextValue | CopyField::SourceFile => {
+            let byte = context_text(scene, c, job.field).unwrap().as_bytes()[i];
             let FrameOp::PushContext(ctx) = op else {
                 unreachable!()
             };
-            let target = match field {
-                6 => {
+            let target = match job.field {
+                CopyField::ContextName => {
                     let FrameContextKind::Named(t) = &mut ctx.kind else {
                         unreachable!()
                     };
                     t
                 }
-                7 => {
+                CopyField::ContextValue => {
                     let FrameContextValue::Str(t) = &mut ctx.value else {
                         unreachable!()
                     };
                     t
                 }
-                8 => &mut ctx.source.as_mut().unwrap().file,
+                CopyField::SourceFile => &mut ctx.source.as_mut().unwrap().file,
                 _ => unreachable!(),
             };
             target.0.push(byte);
         }
+        CopyField::Done => unreachable!("completed copy job has no more elements"),
     }
     Ok(())
 }

@@ -64,7 +64,7 @@ impl Building {
                 break;
             }
             if self.job.as_ref().is_some_and(|job| {
-                job.field < COPY_FIELDS_END
+                job.field != CopyField::Done
                     && matches!(job.command.op, FrameOp::Draw(FrameDraw::Sprites(_)))
             }) {
                 if !self.copy_sprites(&mut p, &b)? {
@@ -74,7 +74,7 @@ impl Building {
             }
             if self.job.is_some() {
                 // Payload elements advance in place; move the full command only at commit.
-                if self.job.as_ref().unwrap().field < COPY_FIELDS_END {
+                if self.job.as_ref().unwrap().field != CopyField::Done {
                     let c = self.cursors.last().expect("active cursor");
                     let resolve_units = c.path.len() as u64 + 1;
                     if !b.spend(&mut p, resolve_units, 0) {
@@ -87,7 +87,7 @@ impl Building {
                     // Glyph payloads are contiguous immutable input. Resolve the scene once
                     // per admitted batch while preserving the same per-element work/byte
                     // charges and continuation position used by one-element slices.
-                    if job.field == 3
+                    if job.field == CopyField::Glyphs
                         && let Some(run) = source_glyph(scene, cmd)
                         && job.index < run.glyphs.len()
                     {
@@ -127,7 +127,7 @@ impl Building {
                         job.index += 1;
                     } else {
                         let job = self.job.as_mut().unwrap();
-                        job.field += 1;
+                        job.field = job.field.next();
                         job.index = 0;
                     }
                     continue;
@@ -580,9 +580,9 @@ impl Building {
             },
             // Mesh offsets are shared and already admitted in full.
             field: if allocation == 0 || image_warp.is_some() {
-                COPY_FIELDS_END
+                CopyField::Done
             } else {
-                0
+                CopyField::PathElements
             },
             index: 0,
             ink,

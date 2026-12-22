@@ -1,8 +1,16 @@
-use crate::stage::effect::{EffectDefinitionId, EffectInstance, EffectType, EffectValue};
+use crate::stage::effect::{
+    EffectDefinitionId, EffectInstance, EffectProgram, EffectType, EffectValue,
+};
 use std::ops::Range;
 
 /// Interface version shared by exported fragments and production source bindings.
 pub const EFFECT_SHADER_ABI: u32 = 1;
+
+const FIXED_HEADER_BYTES: usize = 108;
+
+fn header_len(has_footprint: bool) -> usize {
+    FIXED_HEADER_BYTES + 16 * usize::from(has_footprint)
+}
 
 /// A malformed or over-budget prepared shader envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +253,20 @@ impl EffectShaderDescriptor {
                 .is_none_or(|o| (o as usize) < raw.len())
             && self.shader_key == self.content_key(raw)
     }
+    /// Total encoded payload length, including the header, optional source
+    /// footprint, one type byte per parameter and all raw code segments.
+    /// Returns `None` if the parameter count or total length overflows.
+    pub fn checked_payload_len(
+        parameter_count: usize,
+        source_footprint: Option<EffectSourceFootprint>,
+        raw_len: usize,
+    ) -> Option<usize> {
+        u32::try_from(parameter_count).ok()?;
+        header_len(source_footprint.is_some())
+            .checked_add(parameter_count)?
+            .checked_add(raw_len)
+    }
+
     /// Encode the little-endian prepared shader envelope followed by complete
     /// target fragment bytes. REELSHD2 gives every optional code segment its own
     /// boundary; zero denotes an absent segment.
@@ -252,12 +274,9 @@ impl EffectShaderDescriptor {
         if !self.matches_bytes(raw) {
             return Err(EffectShaderPayloadError::Invalid);
         }
-        let capacity = 108usize
-            .checked_add(16 * usize::from(self.source_footprint.is_some()))
-            .ok_or(EffectShaderPayloadError::Limit)?
-            .checked_add(self.parameters.len())
-            .and_then(|v| v.checked_add(raw.len()))
-            .ok_or(EffectShaderPayloadError::Limit)?;
+        let capacity =
+            Self::checked_payload_len(self.parameters.len(), self.source_footprint, raw.len())
+                .ok_or(EffectShaderPayloadError::Limit)?;
         let mut bytes = Vec::with_capacity(capacity);
         bytes.extend_from_slice(b"REELSHD2");
         bytes.extend_from_slice(&self.abi.to_le_bytes());
@@ -297,7 +316,11 @@ impl EffectShaderDescriptor {
         if bytes.len() > max_payload_bytes {
             return Err(Limit);
         }
-        if bytes.len() < 108 || &bytes[..8] != b"REELSHD2" || bytes[14] > 1 || bytes[15] > 1 {
+        if bytes.len() < FIXED_HEADER_BYTES
+            || &bytes[..8] != b"REELSHD2"
+            || bytes[14] > 1
+            || bytes[15] > 1
+        {
             return Err(Invalid);
         }
         let source_sampler = bytes[14] != 0;
@@ -334,13 +357,14 @@ impl EffectShaderDescriptor {
         {
             return Err(Invalid);
         }
-        let schema = 108 + 16 * usize::from(bytes[15] != 0);
+        let schema = header_len(bytes[15] != 0);
         if bytes.len() < schema {
             return Err(Invalid);
         }
         let source_footprint = (bytes[15] != 0).then(|| EffectSourceFootprint {
             logical_halo: std::array::from_fn(|i| {
-                u32::from_le_bytes(bytes[108 + i * 4..112 + i * 4].try_into().unwrap())
+                let start = FIXED_HEADER_BYTES + i * 4;
+                u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap())
             }),
         });
         if source_footprint.is_some() && (!source_sampler || output != EffectType::Vec4) {
@@ -375,6 +399,11 @@ impl EffectShaderDescriptor {
             start..bytes.len(),
         ))
     }
+    /// An alpha coverage variant needs color output and one spare portable
+    /// sampler. Each backend also checks its device's binding limits.
+    pub fn supports_coverage(output: EffectType, textures: u32, source_sampler: bool) -> bool {
+        output == EffectType::Vec4 && textures.saturating_add(u32::from(source_sampler)) < 16
+    }
     /// Validate the portable interface before registering its immutable bytes.
     pub fn is_valid(&self) -> bool {
         self.abi == EFFECT_SHADER_ABI
@@ -396,23 +425,27 @@ impl EffectShaderDescriptor {
             })
             && self.coverage_offset.is_none_or(|offset| {
                 offset > 0
-                    && self.output == EffectType::Vec4
-                    && self.textures.saturating_add(u32::from(self.source_sampler)) < 16
+                    && Self::supports_coverage(self.output, self.textures, self.source_sampler)
             })
             && self.parameters.len() <= u32::MAX as usize
             && matches!(self.output, EffectType::Float | EffectType::Vec4)
+    }
+    /// Compare texture count, output type and parameter types in declaration
+    /// order. Callers check definition identity and shader validity separately.
+    pub fn matches_program_layout(&self, program: &EffectProgram) -> bool {
+        self.textures as usize == program.textures().len()
+            && self.output == program.nodes()[program.output().0 as usize].ty
+            && self
+                .parameters
+                .iter()
+                .copied()
+                .eq(program.parameters().iter().map(|p| p.ty))
     }
     /// Check the original typed definition when an author instance is prepared.
     pub fn matches_instance(&self, instance: &EffectInstance) -> bool {
         self.is_valid()
             && self.definition == instance.definition()
-            && self.textures as usize == instance.textures().len()
-            && self.output == instance.program().nodes()[instance.program().output().0 as usize].ty
-            && self.parameters.iter().copied().eq(instance
-                .program()
-                .parameters()
-                .iter()
-                .map(|p| p.ty))
+            && self.matches_program_layout(instance.program())
             && self.accepts(instance.values())
     }
     /// Validate restored frame values against the shader's fixed slot schema.
@@ -454,6 +487,18 @@ fn byte_type(value: u8) -> Option<EffectType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_length_checks_the_parameter_field_and_total_byte_count() {
+        let len = EffectShaderDescriptor::checked_payload_len;
+        assert_eq!(len(0, None, 0), Some(108));
+        assert_eq!(len(1, None, usize::MAX - 109), Some(usize::MAX));
+        assert_eq!(len(1, None, usize::MAX - 108), None);
+        if let Some(too_many) = (u32::MAX as usize).checked_add(1) {
+            assert_eq!(len(too_many, None, 1), None);
+        }
+    }
+
     #[test]
     fn current_envelope_roundtrips_with_and_without_diagonal_code() {
         let original_raw = b"ordinarymaskedfull";

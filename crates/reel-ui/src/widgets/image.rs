@@ -169,29 +169,10 @@ impl Image {
     #[inline]
     pub fn new(image_data: impl Into<ImageBrush>) -> Self {
         let image_data = image_data.into();
-        let sampling = image_data.sampler.quality;
         Self {
+            sampling: image_data.sampler.quality,
             image_data: Some(image_data),
-            resource: None,
-            tiles: Vec::new(),
-            tiled_size: Size::ZERO,
-            source_rect: None,
-            sampling,
-            alpha_layout: Default::default(),
-            slice: None,
-            slice_scale: 1.,
-            slice_center: true,
-            decorative: false,
-            alt_text: None,
-            color: Color::WHITE,
-            repeat: [false; 2],
-            tile_scale: 1.,
-            corner_colors: None,
-            corners: None,
-            warp: None,
-            adjustment: Default::default(),
-            content_size: Size::ZERO,
-            paint_visible: true,
+            ..Self::tiled(Size::ZERO, Vec::new())
         }
     }
 
@@ -238,9 +219,10 @@ impl Image {
     /// Draw a decoded host resource without manufacturing an RGBA image.
     pub fn from_resource(lease: ResourceLease) -> Self {
         let [w, h] = lease.image_size().expect("image resource");
-        let mut image = Self::tiled(Size::new(w.into(), h.into()), Vec::new());
-        image.resource = Some(lease);
-        image
+        Self {
+            resource: Some(lease),
+            ..Self::tiled(Size::new(w.into(), h.into()), Vec::new())
+        }
     }
 
     /// Replacing a same-sized decoded frame invalidates paint, not layout.
@@ -684,18 +666,13 @@ impl Image {
     }
 
     fn sampler(&self) -> crate::peniko::ImageSampler {
+        let [x_extend, y_extend] = self
+            .repeat
+            .map(|repeat| if repeat { Extend::Repeat } else { Extend::Pad });
         crate::peniko::ImageSampler {
             quality: self.sampling,
-            x_extend: if self.repeat[0] {
-                Extend::Repeat
-            } else {
-                Extend::Pad
-            },
-            y_extend: if self.repeat[1] {
-                Extend::Repeat
-            } else {
-                Extend::Pad
-            },
+            x_extend,
+            y_extend,
             ..Default::default()
         }
     }
@@ -709,16 +686,9 @@ impl Image {
         if let Some(image) = &self.image_data {
             let mut brush = image.clone();
             if self.repeat != [false; 2] {
-                brush.sampler.x_extend = if self.repeat[0] {
-                    Extend::Repeat
-                } else {
-                    Extend::Pad
-                };
-                brush.sampler.y_extend = if self.repeat[1] {
-                    Extend::Repeat
-                } else {
-                    Extend::Pad
-                };
+                let sampler = self.sampler();
+                brush.sampler.x_extend = sampler.x_extend;
+                brush.sampler.y_extend = sampler.y_extend;
             }
             painter
                 .fill(bounds, &brush)

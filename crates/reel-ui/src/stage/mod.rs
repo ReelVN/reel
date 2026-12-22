@@ -755,6 +755,13 @@ impl Stage {
     ) -> impl ExactSizeIterator<Item = NodeId> + DoubleEndedIterator + '_ {
         self.detached_roots.iter().copied()
     }
+    fn require_detached(&self, id: NodeId) -> Result<(), StageError> {
+        let node = self.nodes.get(&id).ok_or(StageError::RetiredNode)?;
+        if node.parent.is_some() || self.root == Some(id) {
+            return Err(StageError::AlreadyParented);
+        }
+        Ok(())
+    }
     fn remove_detached_root(&mut self, id: NodeId) {
         if let Ok(index) = self.detached_roots.binary_search(&id) {
             self.detached_roots.remove(index);
@@ -841,6 +848,17 @@ impl Stage {
         if id.0 <= self.next_id {
             return Err(StageError::DuplicateChild);
         }
+        self.insert_detached(id, kind, props, Vec::new());
+        Ok(())
+    }
+
+    fn insert_detached(
+        &mut self,
+        id: NodeId,
+        kind: NodeKind,
+        props: NodeProps,
+        children: Vec<NodeId>,
+    ) {
         self.next_id = id.0;
         self.popup_count += usize::from(matches!(kind, NodeKind::Popup(_)));
         self.nodes.insert(
@@ -849,13 +867,12 @@ impl Stage {
                 id,
                 kind,
                 props,
-                children: Vec::new(),
+                children,
                 parent: None,
             }
             .into(),
         );
         self.detached_roots.push(id);
-        Ok(())
     }
 
     /// Keep explicitly supplied component roots in authored order. An expression
@@ -915,34 +932,18 @@ impl Stage {
         children: Vec<NodeId>,
     ) -> Result<NodeId, StageError> {
         let mut seen = BTreeSet::new();
-        for child in &children {
-            let node = self.nodes.get(child).ok_or(StageError::RetiredNode)?;
-            if node.parent.is_some() || self.root == Some(*child) {
-                return Err(StageError::AlreadyParented);
-            }
-            if !seen.insert(*child) {
+        for &child in &children {
+            self.require_detached(child)?;
+            if !seen.insert(child) {
                 return Err(StageError::DuplicateChild);
             }
         }
         let id = self.next_identity()?;
-        self.next_id = id.0;
         self.adopt_roots(&seen);
         for child in &children {
             self.nodes.get_mut(child).unwrap().parent = Some(id);
         }
-        self.popup_count += usize::from(matches!(kind, NodeKind::Popup(_)));
-        self.nodes.insert(
-            id,
-            StageNode {
-                id,
-                kind,
-                props,
-                children,
-                parent: None,
-            }
-            .into(),
-        );
-        self.detached_roots.push(id);
+        self.insert_detached(id, kind, props, children);
         Ok(id)
     }
 
@@ -995,10 +996,7 @@ impl Stage {
         if index > container.children.len() {
             return Err(StageError::Index.into());
         }
-        let node = self.nodes.get(&child).ok_or(StageError::RetiredNode)?;
-        if node.parent.is_some() || self.root == Some(child) {
-            return Err(StageError::AlreadyParented.into());
-        }
+        self.require_detached(child)?;
         self.check_cycle(parent, child)?;
         prepare()?;
         self.nodes
@@ -1182,15 +1180,7 @@ impl Stage {
         if self.root == Some(root) {
             return Ok(Vec::new());
         }
-        if self
-            .nodes
-            .get(&root)
-            .ok_or(StageError::RetiredNode)?
-            .parent
-            .is_some()
-        {
-            return Err(StageError::AlreadyParented);
-        }
+        self.require_detached(root)?;
         let retired = self.clear();
         self.root = Some(root);
         self.remove_detached_root(root);
@@ -1201,16 +1191,7 @@ impl Stage {
 
     /// Retire a detached subtree whose script owner has disappeared.
     pub fn discard(&mut self, root: NodeId) -> Result<Vec<NodeId>, StageError> {
-        if self
-            .nodes
-            .get(&root)
-            .ok_or(StageError::RetiredNode)?
-            .parent
-            .is_some()
-            || self.root == Some(root)
-        {
-            return Err(StageError::AlreadyParented);
-        }
+        self.require_detached(root)?;
         self.remove_detached_root(root);
         Ok(self.remove_trees(vec![root]))
     }

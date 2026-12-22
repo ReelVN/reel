@@ -577,12 +577,44 @@ struct MaskMapping {
     local: record::MaskId,
     index: usize,
 }
-const COPY_FIELDS_END: u8 = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum CopyField {
+    PathElements,
+    DashPattern,
+    GradientStops,
+    Glyphs,
+    NormalizedCoords,
+    Filters,
+    ContextName,
+    ContextValue,
+    SourceFile,
+    Done,
+}
+
+impl CopyField {
+    // Resolving each field consumes work even when it has no elements.
+    fn next(self) -> Self {
+        match self {
+            Self::PathElements => Self::DashPattern,
+            Self::DashPattern => Self::GradientStops,
+            Self::GradientStops => Self::Glyphs,
+            Self::Glyphs => Self::NormalizedCoords,
+            Self::NormalizedCoords => Self::Filters,
+            Self::Filters => Self::ContextName,
+            Self::ContextName => Self::ContextValue,
+            Self::ContextValue => Self::SourceFile,
+            Self::SourceFile => Self::Done,
+            Self::Done => unreachable!("completed copy job is ready to commit"),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct CopyJob {
     command: FrameCommand,
-    field: u8,
+    field: CopyField,
     index: usize,
     ink: InkBounds,
     descend: Option<(record::MaskId, usize)>,
