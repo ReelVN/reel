@@ -5,14 +5,17 @@ use reel_core::{
     result::{RejectCode, RejectReason, Rejected},
     wake::WakeSignal,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::{Duration, Instant};
 use std::{
     collections::BTreeMap,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
 };
 
 struct Task<R> {
@@ -24,13 +27,18 @@ struct Control {
     cancelled: AtomicBool,
     promoted: AtomicBool,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ClientId(u64);
+impl ClientId {
+    const OWNER: Self = Self(0);
+}
 struct Event<E> {
-    client: u64,
+    client: ClientId,
     event: E,
 }
 struct Active {
     control: Arc<Control>,
-    client: u64,
+    client: ClientId,
 }
 #[derive(Clone)]
 struct Client {
@@ -48,10 +56,10 @@ impl Client {
 struct State<R, E> {
     queue: Queue<Task<R>, Event<E>>,
     active: BTreeMap<u64, Active>,
-    clients: BTreeMap<u64, Client>,
+    clients: BTreeMap<ClientId, Client>,
     wakes: Arc<[Client]>,
     #[cfg(not(target_arch = "wasm32"))]
-    next_client: u64,
+    next_client: NonZeroU64,
     #[cfg(not(target_arch = "wasm32"))]
     max_clients: u32,
     handler: Option<Arc<Handler<R, E>>>,
@@ -79,10 +87,11 @@ pub(super) fn check_completion(ticket: &BudgetTicket) -> Result<(), RejectReason
 }
 
 /// A bounded background queue, shared by all clients of the adapter.
+/// Dropping the original handle closes admission and cancels all active work.
 pub(crate) struct Worker<R, E> {
     state: Shared<R, E>,
     cancel_event: fn(&mut E),
-    client: u64,
+    client: ClientId,
 }
 impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
     pub fn new(
@@ -112,10 +121,10 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
                 Mutex::new(State {
                     queue: Queue::with_realtime_reserve(limits, realtime_slots),
                     active: BTreeMap::new(),
-                    clients: BTreeMap::from([(0, client.clone())]),
+                    clients: BTreeMap::from([(ClientId::OWNER, client.clone())]),
                     wakes: Arc::from([client]),
                     #[cfg(not(target_arch = "wasm32"))]
-                    next_client: 1,
+                    next_client: NonZeroU64::MIN,
                     #[cfg(not(target_arch = "wasm32"))]
                     max_clients: limits.max_requests,
                     handler: Some(Arc::new(handler)),
@@ -128,7 +137,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
                 Condvar::new(),
             )),
             cancel_event,
-            client: 0,
+            client: ClientId::OWNER,
         }
     }
     pub(super) fn with_parallelism(self, workers: usize) -> Self {
@@ -141,6 +150,7 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
         self
     }
     /// Shares the worker, queue and handler without starting another thread.
+    /// Dropping the returned client cancels only its own work.
     /// Client registrations are bounded by the lane's request ceiling.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn client(&self, wake: WakeSignal) -> Result<Self, RejectReason> {
@@ -154,8 +164,8 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
                 "IO reader limit reached",
             ));
         }
-        let client = state.next_client;
-        state.next_client = client.checked_add(1).ok_or_else(|| {
+        let client = ClientId(state.next_client.get());
+        state.next_client = state.next_client.checked_add(1).ok_or_else(|| {
             RejectReason::new(
                 RejectCode::ServiceFault,
                 "IO client identity space exhausted",
@@ -430,10 +440,8 @@ impl<R: Send + 'static, E: Send + 'static> Worker<R, E> {
 impl<R, E> Drop for Worker<R, E> {
     fn drop(&mut self) {
         let mut state = self.state.0.lock().unwrap();
-        if self.client == 0 {
+        let handler = if self.client == ClientId::OWNER {
             state.closed = true;
-        }
-        let handler = if state.closed {
             state.handler.take()
         } else {
             None

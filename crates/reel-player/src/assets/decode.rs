@@ -6,9 +6,11 @@ use image::DynamicImage;
 use reel_core::{
     budget::{BudgetCategory, OwnedBytes, QueueLimits},
     identity::WorkId,
+    prepared_raster::RasterHeader,
     queue::{charge, invalid},
     request_ids::RequestIds,
     result::{RejectCode, RejectReason, Rejected, Terminal},
+    texture::TextureHeader,
     wake::WakeSignal,
     work::*,
 };
@@ -35,6 +37,56 @@ pub(super) fn available_image_threads() -> usize {
 }
 
 const IMAGE_PROBE_NAME: &str = "image.probe";
+
+// Version 1 distinguishes prepared headers and ordinary images by byte length.
+pub(super) enum ProbeResult {
+    Prepared(PreparedPixels),
+    Image {
+        size: [u32; 2],
+        rgba: u64,
+        decoded: u64,
+    },
+}
+
+impl ProbeResult {
+    const IMAGE_LEN: usize = 24;
+    pub(super) const MAX_LEN: usize = {
+        assert!(RasterHeader::LEN < Self::IMAGE_LEN && Self::IMAGE_LEN < TextureHeader::LEN);
+        TextureHeader::LEN
+    };
+
+    fn encode_image([width, height]: [u32; 2], rgba: u64, decoded: u64) -> Vec<u8> {
+        let mut data = Vec::with_capacity(Self::IMAGE_LEN);
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(&rgba.to_le_bytes());
+        data.extend_from_slice(&decoded.to_le_bytes());
+        data
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() == TextureHeader::LEN {
+            let header = TextureHeader::decode(bytes).map_err(|e| e.to_string())?;
+            return Ok(Self::Prepared(PreparedPixels::Texture(header)));
+        }
+        if let Ok(bytes) = <&[u8; RasterHeader::LEN]>::try_from(bytes) {
+            let header =
+                RasterHeader::decode(bytes).ok_or("invalid prepared raster probe result")?;
+            return Ok(Self::Prepared(PreparedPixels::Raster(header)));
+        }
+        if bytes.len() != Self::IMAGE_LEN {
+            return Err("invalid image probe result".into());
+        }
+        Ok(Self::Image {
+            size: [
+                u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+                u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            ],
+            rgba: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            decoded: u64::from_le_bytes(bytes[16..].try_into().unwrap()),
+        })
+    }
+}
 
 pub fn image_probe() -> WorkKind {
     WorkKind {
@@ -168,7 +220,7 @@ fn decode_artwork(
         .ok_or("image size overflow")?;
     let decoded = decoder.total_bytes() + workspace;
     if probe {
-        return Ok(image_shape([width, height], rgba, decoded));
+        return Ok(ProbeResult::encode_image([width, height], rgba, decoded));
     }
     let full_image_fits = decoded
         .checked_add(rgba)
@@ -183,15 +235,6 @@ fn decode_artwork(
         .map_err(|e| e.to_string())?
         .into_rgba8()
         .into_raw())
-}
-
-fn image_shape([width, height]: [u32; 2], rgba: u64, decoded: u64) -> Vec<u8> {
-    let mut data = Vec::with_capacity(24);
-    data.extend_from_slice(&width.to_le_bytes());
-    data.extend_from_slice(&height.to_le_bytes());
-    data.extend_from_slice(&rgba.to_le_bytes());
-    data.extend_from_slice(&decoded.to_le_bytes());
-    data
 }
 
 fn jpeg(input: &[u8], probe: bool, temporary: u64, output: u64) -> Option<Result<Vec<u8>, String>> {
@@ -219,7 +262,7 @@ fn jpeg(input: &[u8], probe: bool, temporary: u64, output: u64) -> Option<Result
     let rgba = pixels * 4;
     let decoded = pixels * 3;
     if probe {
-        return Some(Ok(image_shape(size, rgba, decoded)));
+        return Some(Ok(ProbeResult::encode_image(size, rgba, decoded)));
     }
     Some((|| {
         if rgba > output || decoded + rgba > temporary {
@@ -260,7 +303,8 @@ impl WorkExecutor for ImageExecutor {
             if request.input.ticket().category() != BudgetCategory::CpuInput
                 || request.reservations.output.category() != BudgetCategory::CpuOutput
                 || request.reservations.temporary.category() != BudgetCategory::Temporary
-                || (request.kind == image_probe() && request.reservations.output.bytes() < 24)
+                || (request.kind == image_probe()
+                    && request.reservations.output.bytes() < ProbeResult::IMAGE_LEN as u64)
             {
                 return Err(invalid("image input/output/temporary reservations invalid"));
             }
@@ -312,4 +356,26 @@ impl WorkExecutor for ImageExecutor {
     fn drain(&mut self, out: &mut Vec<WorkEvent>, limit: usize) {
         self.worker.drain(out, limit);
     }
+}
+
+#[test]
+fn image_probe_v1_preserves_the_external_byte_layout_and_peak() {
+    use super::{AssetKind, Load};
+
+    let mut bytes = [
+        0, 1, 0, 0, 2, 0, 0, 0, // 256 by 2
+        0, 8, 0, 0, 0, 0, 0, 0, // RGBA output
+        1, 0, 0, 0, 1, 0, 0, 0, // decoder workspace above 4 GiB
+    ];
+    let decoded = (1_u64 << 32) + 1;
+    assert_eq!(ProbeResult::encode_image([256, 2], 2048, decoded), bytes);
+    let mut load = Load::named("sample".into(), AssetKind::Image);
+    load.apply_probe(&bytes).unwrap();
+    assert_eq!(load.size, [256, 2]);
+    assert_eq!(load.output, 2048);
+    assert_eq!(load.temporary, decoded + 2048);
+
+    assert!(load.apply_probe(&bytes[..23]).is_err());
+    bytes[16..].fill(0xff);
+    assert_eq!(load.apply_probe(&bytes).unwrap_err(), "image size overflow");
 }

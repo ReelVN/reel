@@ -459,14 +459,8 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
             raw,
         )
         .unwrap();
-        let directory = std::env::temp_dir().join(format!(
-            "reel-effect-admission-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let fixture = tempfile::tempdir().unwrap();
+        let directory = fixture.path();
         let path = directory.join(&source);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, descriptor.encode_payload(raw).unwrap()).unwrap();
@@ -502,7 +496,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
         let mut ui = SessionUi::new(super::tests::session())
             .unwrap()
             .with_asset_options(AssetOptions {
-                root: directory.clone(),
+                root: directory.to_owned(),
                 ..Default::default()
             });
         let (send, wake) = mpsc::channel();
@@ -619,7 +613,7 @@ fn effect_shader_admission_reuses_io_and_leases_for_parameter_changes() {
         drop(bridge);
         drop(ui);
         std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir_all(directory).unwrap();
+        fixture.close().unwrap();
     }
 }
 fn image_pipeline(

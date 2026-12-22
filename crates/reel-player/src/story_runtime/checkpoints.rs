@@ -164,13 +164,13 @@ fn dialogue(runtime: &StoryRuntime) -> (String, usize, String) {
     )
 }
 fn reveal_some(runtime: &mut StoryRuntime, count: usize) {
-    let session = runtime.driver_mut().unwrap().ui_mut().session_mut();
+    let driver = runtime.driver_mut_interrupting_capture().unwrap();
+    let session = driver.ui_mut().session_mut();
     let id = session.view().interaction.unwrap().id();
     session
         .reveal_more(session.root_owner(), id, count)
         .unwrap();
     runtime.wake_input();
-    drain(runtime);
 }
 fn advance(runtime: &mut StoryRuntime) {
     let session = runtime.driver_mut().unwrap().ui_mut().session_mut();
@@ -190,17 +190,19 @@ fn advance(runtime: &mut StoryRuntime) {
     runtime.wake_input();
     drain(runtime);
 }
-fn saved(storage: Arc<DirectorySaves>) -> (String, usize, String) {
-    saved_with(&source(false), storage)
-}
 
-fn saved_with(code: &str, storage: Arc<DirectorySaves>) -> (String, usize, String) {
+fn save_old_page(
+    code: &str,
+    storage: &Arc<DirectorySaves>,
+    expected_history_len: usize,
+) -> (String, usize, String) {
     let mut old = runtime(code, 1, storage.clone());
     drain(&mut old);
     let mut screen = Screen::new(&old);
     assert!(screen.present(&mut old));
     drain(&mut old);
     reveal_some(&mut old, 8);
+    drain(&mut old);
     let before = dialogue(&old);
     assert_eq!(before.0, OLD_LINE);
     assert_eq!(before.1, 8);
@@ -209,7 +211,10 @@ fn saved_with(code: &str, storage: Arc<DirectorySaves>) -> (String, usize, Strin
     drain(&mut old);
     has_text(&old, "saved");
     assert_eq!(storage.list().unwrap().len(), 1);
-    assert_eq!(old.driver().ui().session().view().history.len(), 1);
+    assert_eq!(
+        old.driver().ui().session().view().history.len(),
+        expected_history_len
+    );
     close(&mut old);
     before
 }
@@ -237,8 +242,8 @@ fn starting_a_new_session_inherits_history_policy_and_allows_entry_override() {
         );
         let mut current = runtime(&code, 1, storage);
         drain(&mut current);
-        assert_eq!(current.driver().ui().session().identity().epoch, Epoch(2));
         let session = current.driver().ui().session();
+        assert_eq!(session.identity().epoch, Epoch(2));
         let expected = reel_engine::HistoryLimits {
             max_lines: override_limit.unwrap_or(3),
             max_bytes: if override_limit.is_some() {
@@ -262,18 +267,7 @@ fn loading_a_checkpoint_uses_current_history_policy_and_allows_root_override() {
         "flow(\"chapter\");",
         r#"flow("chapter"); for i in 0..8 { game.record(f"Earlier {i}"); }"#,
     );
-    let mut old = runtime(&old_code, 1, storage.clone());
-    drain(&mut old);
-    let mut screen = Screen::new(&old);
-    assert!(screen.present(&mut old));
-    drain(&mut old);
-    reveal_some(&mut old, 8);
-    assert!(screen.present(&mut old));
-    screen.click(&mut old, 40.);
-    drain(&mut old);
-    has_text(&old, "saved");
-    assert_eq!(old.driver().ui().session().view().history.len(), 9);
-    close(&mut old);
+    save_old_page(&old_code, &storage, 9);
 
     for root_override in [false, true] {
         let code = if root_override {
@@ -300,8 +294,8 @@ fn loading_a_checkpoint_uses_current_history_policy_and_allows_root_override() {
         assert!(screen.present(&mut current));
         screen.click(&mut current, 140.);
         drain(&mut current);
-        assert_ne!(current.driver().ui().session().identity(), identity);
         let session = current.driver().ui().session();
+        assert_ne!(session.identity(), identity);
         let expected = reel_engine::HistoryLimits {
             max_lines: if root_override { 5 } else { 3 },
             max_bytes: if root_override { 32768 } else { 65536 },
@@ -326,7 +320,7 @@ fn disk_checkpoint_rebuilds_current_root_and_resumes_saved_page_into_new_suffix(
             .replace("point(\"chapter\");", "")
             .replace("point(\"suffix\");", "")
     };
-    let before = saved_with(&automatic(source(false)), storage.clone());
+    let before = save_old_page(&automatic(source(false)), &storage, 1);
     let code = automatic(source(true))
         .replace("World", "CurrentWorld")
         .replace(
@@ -432,6 +426,7 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
     assert!(screen.present(&mut runtime));
     drain(&mut runtime);
     reveal_some(&mut runtime, usize::MAX);
+    drain(&mut runtime);
     assert!(screen.present(&mut runtime));
     drain(&mut runtime);
     advance(&mut runtime);
@@ -455,13 +450,98 @@ fn history_jump_restores_data_at_an_earlier_dialogue_and_truncates_the_transcrip
 }
 
 #[test]
+fn restored_root_can_catch_frame_errors_and_keep_independent_requests() {
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
+    let before = save_old_page(&source(false), &storage, 1);
+    let code = source(true)
+        .replace("use std::resume", "use std::core; use std::resume")
+        .replace(
+            "stage.replace(page);run_flow",
+            r#"
+            let target=button("Target",focusable:true);
+            page.add(target);
+            let status=model({value:"waiting for frame"});
+            page.add(text(value:derive(||status.value),y:200));
+            stage.replace(page);
+
+            let expect_error=|request| {
+                try { await request; }
+                catch error {
+                    if core.error_info().code!="Thrown" {throw error;}
+                    return;
+                }
+                throw "frame was accepted during restore";
+            };
+            let frame=stage.presented();
+            let _=spawn(|| {await frame;status.value="frame accepted";});
+            expect_error(frame);
+
+            let other=stage.capture(width:7);
+            let capture=stage.capture(width:9);
+            expect_error(capture);
+            expect_error(capture);
+            if capture.cancel() {throw "capture still pending";}
+
+            let focus=stage.focus(target);
+            expect_error(focus);
+            if focus.cancel() {throw "focus still pending";}
+            let clear=stage.focus(null);
+            expect_error(clear);
+            if clear.cancel() {throw "clear still pending";}
+
+            let cancelled=stage.presented();
+            cancelled.cancel();
+            try {await cancelled;throw "cancelled frame accepted";}
+            catch error {if core.error_info().code!="Cancelled" {throw error;}}
+            let ready=completion();
+            let _=spawn(|| {ready.resolve(17);});
+            if await ready != 17 {throw "lost ready completion";}
+            run_flow
+        "#,
+        );
+    let mut current = runtime(&code, 27, storage.clone());
+    current.set_frame_capture_enabled(true);
+    current.set_window_control_enabled(true);
+    drain(&mut current);
+    let identity = current.driver().ui().session().identity();
+    let mut screen = Screen::new(&current);
+    assert!(screen.present(&mut current));
+    screen.click(&mut current, 140.);
+    drain(&mut current);
+    assert_ne!(current.driver().ui().session().identity(), identity);
+    assert_eq!(dialogue(&current), before);
+    has_text(&current, "waiting for frame");
+
+    let adapter = current.driver_mut().unwrap().adapter_mut();
+    let other = adapter.take_capture_request().unwrap().unwrap();
+    assert_eq!(other.width, Some(7));
+    assert!(adapter.take_capture_request().unwrap().is_none());
+    assert!(
+        adapter
+            .complete_capture_request(other.id, Err("test capture".into()))
+            .unwrap()
+    );
+
+    assert!(screen.present(&mut current));
+    drain(&mut current);
+    has_text(&current, "frame accepted");
+    assert!(!current.driver().adapter().has_window_requests());
+    close(&mut current);
+}
+
+#[test]
 fn incompatible_saved_point_keeps_live_session_and_committed_slot() {
     let folder = tempfile::tempdir().unwrap();
     let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
-    saved(storage.clone());
+    save_old_page(&source(false), &storage, 1);
     let mut stored = Vec::new();
     storage.read("slot").unwrap().write_to(&mut stored).unwrap();
     for code in [
+        source(true).replace(
+            "stage.replace(page);run_flow",
+            "stage.replace(page);await stage.capture();run_flow",
+        ),
         source(true).replace("point(\"line\")", "point(\"changed-line\")"),
         source(true)
             .replace("let mut points:int=7", "let mut points:string=\"changed\"")
@@ -497,6 +577,20 @@ fn incompatible_saved_point_keeps_live_session_and_committed_slot() {
     assert!(folder.path().read_dir().unwrap().next().is_none());
 }
 
+fn begin_slot_save(story: &mut StoryRuntime) {
+    let mut screen = Screen::new(story);
+    assert!(screen.present(story));
+    drain(story);
+    screen.click(story, 40.);
+    for _ in 0..1000 {
+        if story.capturing() {
+            return;
+        }
+        story.tick(SliceBudget::default(), || 0).unwrap();
+    }
+    panic!("the save request did not begin capturing the story");
+}
+
 #[test]
 fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
     let folder = tempfile::tempdir().unwrap();
@@ -504,19 +598,15 @@ fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
     let mut story = runtime(&source(false), 1, storage.clone());
     drain(&mut story);
     let identity = story.driver().ui().session().identity();
-    let mut screen = Screen::new(&story);
-    assert!(screen.present(&mut story));
-    drain(&mut story);
-    screen.click(&mut story, 40.);
-    for _ in 0..1000 {
-        if story.capturing() {
-            break;
-        }
-        story.tick(SliceBudget::default(), || 0).unwrap();
-    }
+    begin_slot_save(&mut story);
+    assert!(story.driver_mut().is_none());
     assert!(story.capturing());
+
     reveal_some(&mut story, 8);
     assert!(!story.capturing());
+    // A frame may be accepted before the next tick supplies a host timestamp.
+    assert_eq!(story.clock.at(100_000_000), 0);
+    drain(&mut story);
     assert_eq!(story.driver().ui().session().identity(), identity);
     assert_eq!(dialogue(&story).0, OLD_LINE);
     assert_eq!(dialogue(&story).1, 8);
@@ -525,4 +615,47 @@ fn input_cancels_frozen_capture_and_keeps_the_live_reading() {
     assert!(storage.list().unwrap().is_empty());
     close(&mut story);
     assert!(folder.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn a_failed_capture_excludes_frozen_time_before_the_story_resumes() {
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
+    let mut story = runtime(&source(false), 1, storage);
+    // Admit the save, then reject its first slice on the checkpoint byte limit.
+    let service = story.saves.take().unwrap().service;
+    story.set_saves(RuntimeSaves::new(service, 1));
+    drain(&mut story);
+    begin_slot_save(&mut story);
+
+    story.tick(SliceBudget::default(), || 100_000_000).unwrap();
+    assert!(!story.capturing());
+    assert_eq!(story.clock.at(100_000_000), 0);
+    assert_eq!(
+        story.clock.deadline(Duration::from_millis(250)).0,
+        350_000_000
+    );
+    assert_eq!(story.clock.at(400_000_000), 300_000_000);
+    drain(&mut story);
+    has_text(&story, "save failed");
+    close(&mut story);
+}
+
+#[test]
+fn suspension_in_the_middle_of_a_save_freezes_story_time_only_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let storage = Arc::new(DirectorySaves::new(folder.path(), 64 << 20));
+    let mut story = runtime(&source(false), 1, storage);
+    drain(&mut story);
+    begin_slot_save(&mut story);
+
+    // The first 100 ms belong to capture. The next second belongs to suspension.
+    story.suspend(100_000_000).unwrap();
+    assert!(!story.capturing());
+    story.resume(1_100_000_000);
+    story
+        .tick(SliceBudget::default(), || 1_100_000_000)
+        .unwrap();
+    assert_eq!(story.clock.at(1_400_000_000), 300_000_000);
+    close(&mut story);
 }

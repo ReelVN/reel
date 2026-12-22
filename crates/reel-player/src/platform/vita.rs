@@ -371,7 +371,7 @@ fn run_story_on(
         limits,
     )?
     .with_asset_context(assets, options.catalogs.clone())
-    .with_media(make_media())?;
+    .with_media_for_all_sessions(make_media)?;
     let mut player = Player::new(driver, backend, &mut native.host, &options)?;
     if let Some(runtime) = player.story_mut() {
         let root = options
@@ -387,7 +387,6 @@ fn run_story_on(
             signal,
         );
         runtime.set_saves(crate::saves::RuntimeSaves::new(service, options.save_bytes));
-        runtime.set_media_factory(make_media);
     }
     drop(mounting);
     native.drive(&mut player)

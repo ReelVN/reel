@@ -75,7 +75,7 @@ impl SceneWidget {
             cross,
         )
     }
-    pub(super) fn layout_flow(&mut self, ctx: &mut LayoutCtx<'_>, size: Size) {
+    pub(super) fn layout_flow(&mut self, ctx: &mut LayoutCtx<'_>, size: Size, inner: Size) {
         let kind = &self.node.kind;
         let row = matches!(kind, NodeKind::Row(_));
         let flow_axis = if row {
@@ -101,10 +101,6 @@ impl SceneWidget {
             size,
         );
         let padding = self.node.props.padding;
-        let inner = Size::new(
-            (size.width - 2. * padding).max(0.),
-            (size.height - 2. * padding).max(0.),
-        );
         // Align within each line using already stored widget boxes; no positions array is retained.
         let cross_axis = flow_axis.cross();
         let wrapped = match kind {
@@ -178,22 +174,8 @@ impl SceneWidget {
                 ctx.place_child(child, Point::ORIGIN);
                 continue;
             }
-            let dimension = |axis, maximum: Option<f64>| {
-                let length = inner.get_coord(axis);
-                if node.props.stretch.axis(axis) {
-                    LenDef::Fixed(Length::px(length))
-                } else {
-                    LenDef::FitContent(Length::px(maximum.map_or(length, |max| max.min(length))))
-                }
-            };
-            let chosen = ctx.compute_size(
-                child,
-                SizeDef::new(
-                    dimension(Axis::Horizontal, node.props.max_width),
-                    dimension(Axis::Vertical, node.props.max_height),
-                ),
-                inner.into(),
-            );
+            let definition = node.constrained_size(inner, SizeDef::fit(inner));
+            let chosen = ctx.compute_size(child, definition, inner.into());
             let offset = Point::new(
                 padding + (inner.width - chosen.width).max(0.) * node.props.align_x,
                 padding + (inner.height - chosen.height).max(0.) * node.props.align_y,

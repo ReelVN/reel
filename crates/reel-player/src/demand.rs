@@ -63,31 +63,24 @@ impl Demand {
             None
         }
     }
-    pub(crate) fn has_work(self) -> bool {
-        self.draw().is_some()
-    }
     pub(crate) fn preparing(&mut self) {
         self.model = Model::Preparing;
     }
-    pub(crate) fn waiting_for_pixels(&mut self, draw: Draw) {
+    pub(crate) fn waiting(&mut self, draw: Draw) {
         if draw == Draw::Current {
             self.model = Model::Waiting;
         }
         self.exposure = Exposure::Waiting;
     }
     pub(crate) fn refused(&mut self, draw: Draw, error: FailureKind) {
-        if draw == Draw::Current {
-            self.model = if error == FailureKind::Pressure {
-                Model::Waiting
-            } else {
-                Model::Blocked
-            };
+        if error == FailureKind::Pressure {
+            self.waiting(draw);
+            return;
         }
-        self.exposure = if error == FailureKind::Pressure {
-            Exposure::Waiting
-        } else {
-            Exposure::None
-        };
+        if draw == Draw::Current {
+            self.model = Model::Blocked;
+        }
+        self.exposure = Exposure::None;
     }
     pub(crate) fn presented(&mut self, draw: Draw) {
         if draw == Draw::Current {
@@ -114,11 +107,11 @@ mod tests {
         let mut demand = Demand::default();
         demand.preparing();
         demand.completed(true);
-        assert!(!demand.has_work());
+        assert!(demand.draw().is_none());
         demand.exposed();
         assert_eq!(demand.draw(), Some(Draw::Accepted));
         demand.presented(Draw::Accepted);
-        assert!(!demand.has_work());
+        assert!(demand.draw().is_none());
         demand.invalidate();
         assert_eq!(demand.draw(), Some(Draw::Current));
     }
@@ -131,7 +124,7 @@ mod tests {
             for _ in 0..100 {
                 demand.exposed();
                 demand.completed(false);
-                assert!(!demand.has_work());
+                assert!(demand.draw().is_none());
             }
             demand.completed(true);
             assert_eq!(demand.draw(), Some(Draw::Current));
@@ -144,7 +137,7 @@ mod tests {
             demand.refused(Draw::Current, error);
             for _ in 0..100 {
                 demand.completed(true);
-                assert!(!demand.has_work());
+                assert!(demand.draw().is_none());
                 demand.exposed();
                 assert_eq!(demand.draw(), Some(Draw::Accepted));
                 demand.presented(Draw::Accepted);
@@ -158,13 +151,13 @@ mod tests {
     fn successful_idle_expose_redraws_once_without_poll_loop() {
         let mut demand = Demand::default();
         demand.presented(Draw::Current);
-        assert!(!demand.has_work());
+        assert!(demand.draw().is_none());
         demand.exposed();
         assert_eq!(demand.draw(), Some(Draw::Current));
         demand.presented(Draw::Current);
         for _ in 0..100 {
             demand.completed(true);
-            assert!(!demand.has_work());
+            assert!(demand.draw().is_none());
         }
     }
     #[test]
@@ -174,11 +167,11 @@ mod tests {
         demand.exposed();
         demand.refused(Draw::Accepted, FailureKind::Pressure);
         demand.exposed();
-        assert!(!demand.has_work());
+        assert!(demand.draw().is_none());
         demand.completed(true);
         assert_eq!(demand.draw(), Some(Draw::Accepted));
         demand.presented(Draw::Accepted);
         assert_eq!(demand.model, Model::Blocked);
-        assert!(!demand.has_work());
+        assert!(demand.draw().is_none());
     }
 }

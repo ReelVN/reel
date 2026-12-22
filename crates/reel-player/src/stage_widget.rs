@@ -30,6 +30,7 @@ use std::sync::{Arc, LazyLock};
 /// navigation completes outside the synchronous keyboard/pointer dispatch span.
 #[derive(Debug)]
 pub(crate) struct NavigationSelection(pub NodeChange);
+mod changes;
 mod feedback;
 mod flow;
 mod image_demand;
@@ -149,17 +150,34 @@ struct SceneImages {
     tiled_size: Option<Size>,
     tiles: Vec<reel_ui::widgets::ImageTile>,
 }
-impl PartialEq for SceneImages {
-    fn eq(&self, other: &Self) -> bool {
+impl SceneImages {
+    fn same_effects(&self, other: &Self) -> bool {
         self.effect == other.effect
             && self.mask_effect == other.mask_effect
-            && self.image_resource.as_ref().map(ResourceLease::handle)
-                == other.image_resource.as_ref().map(ResourceLease::handle)
-            && self
-                .mask_images
-                .iter()
-                .map(ResourceLease::handle)
-                .eq(other.mask_images.iter().map(ResourceLease::handle))
+            && (Arc::ptr_eq(&self.mask_images, &other.mask_images)
+                || self
+                    .mask_images
+                    .iter()
+                    .map(ResourceLease::handle)
+                    .eq(other.mask_images.iter().map(ResourceLease::handle)))
+    }
+
+    fn same_resource(&self, other: &Self) -> bool {
+        self.image_resource.as_ref().map(ResourceLease::handle)
+            == other.image_resource.as_ref().map(ResourceLease::handle)
+    }
+
+    fn resource_size(&self) -> Option<[u32; 2]> {
+        self.image_resource
+            .as_ref()
+            .and_then(ResourceLease::image_size)
+    }
+}
+
+impl PartialEq for SceneImages {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_resource(other)
+            && self.same_effects(other)
             && self.layout_size == other.layout_size
             && self.tiled_size == other.tiled_size
             && self.tiles.len() == other.tiles.len()
@@ -207,9 +225,7 @@ impl SceneNode {
         }
         let size = self
             .images
-            .image_resource
-            .as_ref()
-            .and_then(|r| r.image_size())
+            .resource_size()
             .map(|[w, h]| Size::new(w.into(), h.into()))
             .or(self.images.tiled_size)
             .or(self.images.layout_size)
@@ -253,7 +269,7 @@ impl StageView {
                         ..
                     },
                 ) => a == x && b == y && c == z,
-                (a, b) => !SceneWidget::content_changed(a, b),
+                (a, b) => !changes::kind_content_changed(a, b),
             };
             old.node.id == id
                 && same_kind
@@ -488,11 +504,7 @@ impl StageView {
                 if Arc::ptr_eq(a, b) {
                     continue;
                 }
-                if a.node.id != b.node.id
-                    || SceneWidget::content_changed(&a.node.kind, &b.node.kind)
-                    || a.node.props.visible != b.node.props.visible
-                    || a.node.props.enabled != b.node.props.enabled
-                {
+                if a.node.id != b.node.id || changes::content_changed(&a.node, &b.node) {
                     return false;
                 }
                 if !Arc::ptr_eq(&a.children, &b.children) {
@@ -566,66 +578,6 @@ impl StageView {
                 .collect(),
         )
     }
-    #[cfg(test)]
-    pub fn resolve_images(
-        &mut self,
-        images: &BTreeMap<String, ResourceLease>,
-        format: EffectShaderFormat,
-    ) -> Result<(), String> {
-        let mut leases = Vec::new();
-        let mut handles = std::collections::BTreeSet::new();
-        resolve_image_nodes(&mut self.root, |node, visible| {
-            let mut resolved = SceneImages::default();
-            if !visible {
-                return resolved;
-            }
-            for (effect, destination) in [
-                (&node.node.props.effect, &mut resolved.effect),
-                (&node.node.props.mask_effect, &mut resolved.mask_effect),
-            ] {
-                *destination = effect
-                    .as_ref()
-                    .and_then(|effect| ResolvedEffect::resolve(effect, images, format));
-                for lease in destination.iter().flat_map(ResolvedEffect::leases) {
-                    if handles.insert(lease.handle()) {
-                        leases.push(lease.clone());
-                    }
-                }
-            }
-            if let Some((source, _)) = image_source(&node.node.kind) {
-                let lease = &images[source];
-                resolved.image_resource = Some(lease.clone());
-                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
-                if handles.insert(paint.handle()) {
-                    leases.push(paint.clone());
-                }
-            }
-            if let Some(lease) = image_resource(&node.node.kind) {
-                resolved.image_resource = Some(lease.clone());
-                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
-                if handles.insert(paint.handle()) {
-                    leases.push(paint.clone());
-                }
-            }
-            if let Some(mask) = &node.node.props.mask {
-                resolved.mask_images = mask
-                    .sources()
-                    .iter()
-                    .map(|source| {
-                        let lease = &images[source.as_ref()];
-                        if handles.insert(lease.handle()) {
-                            leases.push(lease.clone());
-                        }
-                        lease.clone()
-                    })
-                    .collect();
-            }
-            resolved
-        });
-        self.resources = leases.into();
-        self.refresh_popups();
-        Ok(())
-    }
     pub fn resolve_metadata(&mut self, images: &crate::images::Images) -> Result<(), String> {
         self.resolve_metadata_for(images, true)
     }
@@ -651,6 +603,18 @@ impl StageView {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::UiImageResolve);
         let mut leases = Vec::new();
         let mut resources = std::collections::BTreeSet::new();
+        let mut retain = |lease: &ResourceLease| {
+            if resources.insert(lease.handle()) {
+                leases.push(lease.clone());
+            }
+        };
+        let tiled_or_repacked = |source: &str| {
+            images.manifests.contains_key(source)
+                || images
+                    .loaded
+                    .get(source)
+                    .is_some_and(|lease| lease.repacked_image().is_some())
+        };
         let mut failure = None;
         resolve_image_nodes(&mut self.root, |node, visible| {
             let mut resolved = SceneImages::default();
@@ -662,13 +626,11 @@ impl StageView {
                 (&node.node.props.mask_effect, &mut resolved.mask_effect),
             ] {
                 let Some(effect) = effect else { continue };
-                if let Some(source) = effect.textures().iter().find(|source| {
-                    images.manifests.contains_key(source.as_ref())
-                        || images
-                            .loaded
-                            .get(source.as_ref())
-                            .is_some_and(|lease| lease.repacked_image().is_some())
-                }) {
+                if let Some(source) = effect
+                    .textures()
+                    .iter()
+                    .find(|source| tiled_or_repacked(source))
+                {
                     failure = Some(format!(
                         "{}: effect texture {source:?}: effects require a whole PNG, JPEG or .reel-texture image",
                         node.node
@@ -682,29 +644,19 @@ impl StageView {
                 *destination =
                     ResolvedEffect::resolve(effect, &images.loaded, images.shader_format);
                 for lease in destination.iter().flat_map(ResolvedEffect::leases) {
-                    if resources.insert(lease.handle()) {
-                        leases.push(lease.clone());
-                    }
+                    retain(lease);
                 }
             }
             if failure.is_some() {
                 return resolved;
             }
-            if let Some(lease) = image_resource(&node.node.kind) {
-                resolved.image_resource = Some(lease.clone());
-                let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
-                if resources.insert(paint.handle()) {
-                    leases.push(paint.clone());
-                }
-            }
+            let mut image = image_resource(&node.node.kind);
             if let Some((source, origin)) = image_source(&node.node.kind)
                 && (!required_only || images.is_required(source))
             {
                 let manifest = images.manifests.get(source);
-                let repacked = images
-                    .loaded
-                    .get(source)
-                    .is_some_and(|lease| lease.repacked_image().is_some());
+                image = images.loaded.get(source);
+                let repacked = image.is_some_and(|lease| lease.repacked_image().is_some());
                 if manifest.is_some() || repacked {
                     let restriction = match &node.node.kind {
                         NodeKind::Particles(_) => {
@@ -739,29 +691,27 @@ impl StageView {
                     }
                 }
                 if let Some(manifest) = manifest {
+                    image = None;
                     resolved.tiled_size =
                         Some(Size::new(manifest.width.into(), manifest.height.into()));
-                } else if let Some(lease) = images.loaded.get(source) {
-                    resolved.image_resource = Some(lease.clone());
-                    let paint = lease.repacked_image().map_or(lease, |(_, page)| page);
-                    if resources.insert(paint.handle()) {
-                        leases.push(paint.clone());
-                    }
-                } else if !required_only
+                } else if image.is_none()
+                    && !required_only
                     && node.needs_intrinsic_image_size()
                     && let Some([width, height]) = images.pending_image_size(source)
                 {
                     resolved.layout_size = Some(Size::new(width.into(), height.into()));
                 }
             }
+            if let Some(lease) = image {
+                resolved.image_resource = Some(lease.clone());
+                retain(lease.repacked_image().map_or(lease, |(_, page)| page));
+            }
             if let Some(mask) = &node.node.props.mask {
-                if let Some(source) = mask.sources().iter().find(|source| {
-                    images.manifests.contains_key(source.as_ref())
-                        || images
-                            .loaded
-                            .get(source.as_ref())
-                            .is_some_and(|lease| lease.repacked_image().is_some())
-                }) {
+                if let Some(source) = mask
+                    .sources()
+                    .iter()
+                    .find(|source| tiled_or_repacked(source))
+                {
                     failure = Some(format!(
                         "{}: mask image {source:?}: masks require a whole PNG, JPEG or .reel-texture image",
                         node.node
@@ -777,9 +727,7 @@ impl StageView {
                     .iter()
                     .filter_map(|source| {
                         let lease = images.loaded.get(source.as_ref())?;
-                        if resources.insert(lease.handle()) {
-                            leases.push(lease.clone());
-                        }
+                        retain(lease);
                         Some(lease.clone())
                     })
                     .collect();
@@ -1086,7 +1034,7 @@ impl StageWidget {
             if old.props.visible != next.node.props.visible {
                 this.ctx.request_layout();
             }
-            if !this.widget.portal && transform_changed(&old.props, &next.node.props) {
+            if !this.widget.portal && changes::transform_changed(&old.props, &next.node.props) {
                 this.ctx.request_compose();
             }
         }
@@ -1191,97 +1139,6 @@ struct SceneWidget {
     #[cfg(test)]
     paint_work: [usize; 3],
 }
-fn transform_changed(old: &reel_ui::stage::NodeProps, new: &reel_ui::stage::NodeProps) -> bool {
-    [
-        old.x,
-        old.y,
-        old.rotation,
-        old.scale_x,
-        old.scale_y,
-        old.anchor_x,
-        old.anchor_y,
-    ] != [
-        new.x,
-        new.y,
-        new.rotation,
-        new.scale_x,
-        new.scale_y,
-        new.anchor_x,
-        new.anchor_y,
-    ]
-}
-fn composite_changed(old: &reel_ui::stage::NodeProps, new: &reel_ui::stage::NodeProps) -> bool {
-    old.opacity != new.opacity
-        || old.feedback_alpha != new.feedback_alpha
-        || old.feedback_paused != new.feedback_paused
-        || old.invert != new.invert
-        || old.blend != new.blend
-        || old.mask != new.mask
-        || old.effect != new.effect
-        || old.effect_resolution_scale != new.effect_resolution_scale
-        || old.mask_effect != new.mask_effect
-        || old.mask_progress != new.mask_progress
-        || old.mask_softness != new.mask_softness
-        || old.mask_invert != new.mask_invert
-        || old.mask_x != new.mask_x
-        || old.mask_y != new.mask_y
-}
-fn decoration_changed(old: &SceneProperties, new: &SceneProperties) -> bool {
-    // Child widgets own text, image, editor and slider recording invalidation.
-    // These are the fields consumed directly by SceneWidget::paint.
-    let props = &old.props;
-    let next = &new.props;
-    if std::mem::discriminant(&old.kind) != std::mem::discriminant(&new.kind)
-        || props.background != next.background
-        || props.border_width != next.border_width
-        || props.border_color != next.border_color
-        || props.corner_radius != next.corner_radius
-        || props.decorated != next.decorated
-        || (props.color != next.color
-            && matches!(
-                new.kind,
-                NodeKind::Button { .. }
-                    | NodeKind::Toggle { .. }
-                    | NodeKind::Radio { .. }
-                    | NodeKind::ProgressBar { .. }
-            ))
-    {
-        return true;
-    }
-    match &new.kind {
-        NodeKind::Particles(particles) => {
-            !matches!(&old.kind, NodeKind::Particles(previous) if previous == particles)
-        }
-        NodeKind::Toggle {
-            value, appearance, ..
-        } => {
-            !matches!(&old.kind, NodeKind::Toggle { value: previous, appearance: previous_appearance, .. } if previous == value && previous_appearance == appearance)
-        }
-        NodeKind::Radio { selected, .. } => {
-            !matches!(&old.kind, NodeKind::Radio { selected: previous, .. } if previous == selected)
-        }
-        NodeKind::ProgressBar { value, max } => {
-            !matches!(&old.kind, NodeKind::ProgressBar { value: previous, max: previous_max } if previous / previous_max == value / max)
-        }
-        NodeKind::Text(_)
-        | NodeKind::TextInput { .. }
-        | NodeKind::Button { .. }
-        | NodeKind::Slider { .. }
-        | NodeKind::ScrollBar(_)
-        | NodeKind::Image { .. }
-        | NodeKind::Input { .. }
-        | NodeKind::Scroll { .. }
-        | NodeKind::Camera(_)
-        | NodeKind::CameraPlane { .. }
-        | NodeKind::Popup(_)
-        | NodeKind::Row(_)
-        | NodeKind::Column(_)
-        | NodeKind::Grid(_)
-        | NodeKind::VirtualList(_)
-        | NodeKind::Stack
-        | NodeKind::Cursor => false,
-    }
-}
 fn color(value: [u8; 4]) -> Color {
     Color::from_rgba8(value[0], value[1], value[2], value[3])
 }
@@ -1311,7 +1168,6 @@ fn text_shadow(props: &reel_ui::stage::NodeProps) -> Option<reel_ui::core::TextS
 }
 mod properties;
 
-impl SceneWidget {}
 macro_rules! publish_interaction {
     ($widget:expr, $ctx:expr) => {
         if let Some(event) = $widget.interaction(

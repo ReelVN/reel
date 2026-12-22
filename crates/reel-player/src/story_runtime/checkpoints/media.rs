@@ -1,6 +1,7 @@
 //! Candidate transports stay behind the host output gate until session adoption.
 use super::*;
 use reel_engine::{
+    aside::VmLimits,
     audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
     media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult},
 };
@@ -181,6 +182,83 @@ impl MediaBackend for Media {
     }
     fn cleanup_pending(&self) -> bool {
         false
+    }
+}
+
+#[test]
+fn saving_and_cancelling_capture_leave_live_media_transport_running() {
+    for cancel in [false, true] {
+        let trace = Rc::new(RefCell::new(Trace::default()));
+        let assert_uninterrupted = || {
+            let trace = trace.borrow();
+            assert!(
+                !trace.events.iter().any(|event| matches!(
+                    event.operation,
+                    Operation::Suspend | Operation::OutputResume
+                )),
+                "capture cancel={cancel}, media events: {:?}",
+                trace.events
+            );
+        };
+        let driver = AsideSessionUi::from_source(
+            Session::new(SessionId(83), Epoch(1)).unwrap(),
+            r#"
+                use std::resume::{state,root,flow,point};
+                class World {
+                    let retained:array=[];
+                    fn init(self){for i in 0..2000{self.retained.append(i);}}
+                }
+                state(World,"world");root(main,"game");
+                fn main(world:World=model(World())) {
+                    let music=audio.play("track");
+                    reading(||{
+                        spawn(||{
+                            await when(||game.dialogue().active);
+                            try {await saves.save("slot");} catch error {}
+                        });
+                        run_flow(story,world)
+                    })
+                }
+                fn story(world:World){
+                    flow("story");point("line");narrator("saved");
+                    if world.retained.len()!=2000{throw "retained data";}
+                }"#,
+            "save_media",
+            1,
+            "main",
+            "en",
+            VmLimits::default(),
+        )
+        .unwrap()
+        .with_media(Box::new(Media::new(&trace, Role::Live)))
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let service = SaveService::new(
+            Arc::new(DirectorySaves::new(directory.path(), 8 << 20)),
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: 8 << 20,
+            },
+            WakeSignal::new(|| {}),
+        );
+        let mut story = StoryRuntime::new(driver).with_saves(RuntimeSaves::new(service, 8 << 20));
+        let mut captured = false;
+        for _ in 0..10_000 {
+            story.tick(SliceBudget::default(), || 0).unwrap();
+            assert_uninterrupted();
+            if story.capturing() {
+                captured = true;
+                if cancel {
+                    story.interrupt_capture().unwrap();
+                }
+            }
+            if captured && !story.capturing() {
+                break;
+            }
+        }
+        assert!(captured);
+        assert!(!story.capturing());
+        assert_uninterrupted();
     }
 }
 

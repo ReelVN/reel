@@ -5,7 +5,6 @@ use super::*;
 fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_identity() {
     use reel_ui::{
         frame::{BuildLimits, FrameBuild, FrameDraw, FrameInfo, FrameOp, StepBudget},
-        imaging::record::{Command, Draw},
         reel_text::fontique::{Collection, CollectionOptions},
         resources::ResourceSnapshot,
     };
@@ -61,19 +60,10 @@ fn configured_fonts_shape_mixed_text_and_live_family_changes_preserve_widget_ide
         .unwrap();
     assert!(f.bridge.set_default_fonts(&[latin.clone(), cjk.clone()]));
     let used_fonts = |source: &RecordedSource| {
-        let scene = source.scene().unwrap();
-        scene
-            .commands()
-            .iter()
-            .filter_map(|command| match command {
-                Command::Draw(id) => match scene.draw_op(*id) {
-                    Draw::GlyphRun(run) => {
-                        assert!(run.glyphs.iter().all(|glyph| glyph.id != 0));
-                        Some(run.font.data.id())
-                    }
-                    _ => None,
-                },
-                _ => None,
+        glyph_runs(source)
+            .map(|run| {
+                assert!(run.glyphs.iter().all(|glyph| glyph.id != 0));
+                run.font.data.id()
             })
             .collect::<std::collections::BTreeSet<_>>()
     };
@@ -145,6 +135,14 @@ fn glyph_runs(
     })
 }
 
+fn blue_label(fixture: &Fixture) -> WidgetRef<'_, Label> {
+    let root = fixture.bridge.root();
+    let scene = root.get_widget(fixture.layouts()[&fixture.blue].0).unwrap();
+    let scene = scene.downcast::<SceneWidget>().unwrap();
+    let id = scene.label.as_ref().unwrap().id();
+    root.get_widget(id).unwrap().downcast::<Label>().unwrap()
+}
+
 #[test]
 fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     let font = reel_ui::peniko::Blob::from(crate::TEST_LATIN_FONT.to_vec());
@@ -176,16 +174,11 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
             .flat_map(|run| run.glyphs.iter().copied())
             .collect::<Vec<_>>()
     };
-    let label_identity = |f: &Fixture| {
-        let scene = f.bridge.root().get_widget(f.layouts()[&f.blue].0).unwrap();
-        let scene = scene.downcast::<SceneWidget>().unwrap();
-        let id = scene.label.as_ref().unwrap().id();
-        let label = f.bridge.root().get_widget(id).unwrap();
-        (id, label.downcast::<Label>().unwrap().text().clone())
-    };
     let unwrapped = f.record();
     f.accept(&unwrapped);
-    let (label_id, plain) = label_identity(&f);
+    let label = blue_label(&f);
+    let label_id = label.id();
+    let plain = label.text().clone();
     let widget_id = f.layouts()[&f.blue].0;
     let height = |source: &RecordedSource| source.geometry().get(widget_id).unwrap().size.height;
     let original_height = height(&unwrapped);
@@ -214,8 +207,9 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
         height(&wrapped) > original_height * 2.,
         "automatic wrapping changes natural height"
     );
-    assert_eq!(label_identity(&f).0, label_id);
-    assert!(Arc::ptr_eq(&label_identity(&f).1, &plain));
+    let label = blue_label(&f);
+    assert_eq!(label.id(), label_id);
+    assert!(Arc::ptr_eq(label.text(), &plain));
     drop(wrapped);
 
     f.edit(f.blue, |props| props.text_wrap = false);
@@ -264,7 +258,7 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
     f.accept(&shadowed);
     assert_eq!(height(&shadowed), original_height);
     assert_eq!(glyphs(&shadowed).len(), original_glyphs.len() * 2);
-    assert_eq!(label_identity(&f).0, label_id);
+    assert_eq!(blue_label(&f).id(), label_id);
     drop(shadowed);
     let layouts = f.layouts();
     f.edit(f.blue, |props| props.text_shadow_color = [255, 0, 0, 255]);
@@ -295,8 +289,9 @@ fn text_wrap_changes_height_preserves_newlines_and_reuses_the_label() {
         glyphs(&fitted_wrapped),
         "shrink is independent of automatic wrapping"
     );
-    assert_eq!(label_identity(&f).0, label_id);
-    assert!(Arc::ptr_eq(&label_identity(&f).1, &plain));
+    let label = blue_label(&f);
+    assert_eq!(label.id(), label_id);
+    assert!(Arc::ptr_eq(label.text(), &plain));
 }
 
 #[test]
@@ -490,21 +485,11 @@ fn authored_text_width_controls_scroll_extent_independently_of_parent_width() {
 
 #[test]
 fn reveal_fade_live_node_updates_keep_stage_label_and_layout_identity() {
-    let label_identity = |f: &Fixture| {
-        let scene = f.bridge.root().get_widget(f.layouts()[&f.blue].0).unwrap();
-        scene
-            .downcast::<SceneWidget>()
-            .unwrap()
-            .label
-            .as_ref()
-            .unwrap()
-            .id()
-    };
     let mut f = Fixture::new(None);
     let first = f.record();
     f.accept(&first);
     let before = f.layouts();
-    let label_id = label_identity(&f);
+    let label_id = blue_label(&f).id();
     for amount in [0., 0.5, 1., 2.] {
         f.edit(f.blue, |p| {
             p.reveal_fade = Some(amount);
@@ -514,6 +499,6 @@ fn reveal_fade_live_node_updates_keep_stage_label_and_layout_identity() {
         let frame = f.record();
         f.accept(&frame);
         assert_eq!(f.layouts(), before);
-        assert_eq!(label_identity(&f), label_id);
+        assert_eq!(blue_label(&f).id(), label_id);
     }
 }

@@ -9,7 +9,9 @@ use reel_render::{
     presentation_notice,
 };
 use reel_ui::{
-    bridge::{NoticeResult, PresentationBridge},
+    bridge::{
+        CandidateKey, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
+    },
     core::WindowEvent,
     dpi::PhysicalSize,
     frame::RenderFrame,
@@ -23,7 +25,7 @@ pub struct PresentationResult {
     pub accepted: bool,
     pub refused: Option<Error>,
     /// Missing pixels for the exact retained candidate.
-    pub(crate) pixels: Option<(reel_ui::bridge::CandidateKey, reel_render::PixelDemand)>,
+    pub(crate) pixels: Option<(CandidateKey, reel_render::PixelDemand)>,
 }
 
 pub struct Presentation {
@@ -41,6 +43,19 @@ struct PreparingFrame {
     draw: Draw,
     invalidated: bool,
     ready: bool,
+}
+
+impl PreparingFrame {
+    fn settle(&self, demand: &mut Demand, result: Result<(), FailureKind>) {
+        match result {
+            Ok(()) => demand.presented(self.draw),
+            Err(kind) => demand.refused(self.draw, kind),
+        }
+        // The old frame can finish or fail after the model has moved on.
+        if self.invalidated {
+            demand.invalidate();
+        }
+    }
 }
 
 impl Presentation {
@@ -104,32 +119,50 @@ impl Presentation {
     }
     /// Cancel a candidate's preparation while submitted GPU work retires normally.
     pub fn cancel_preparation(&mut self, backend: &mut impl RenderBackend) {
-        if let Some(preparing) = self.preparing.take() {
-            backend.cancel_preparation(&preparing.frame);
-            if preparing.draw == Draw::Current {
-                self.bridge
-                    .resolve(reel_ui::bridge::PresentationNotice::new(
-                        preparing.frame.key(),
-                        self.info.surface_epoch,
-                        reel_ui::bridge::PresentationOutcome::Skipped,
-                    ));
-            }
+        if let Some(pending) = self.preparing.take() {
+            self.cancel_frame(backend, &pending, PresentationOutcome::Skipped);
             self.demand = Demand::default();
+        }
+    }
+    fn cancel_frame(
+        &mut self,
+        backend: &mut impl RenderBackend,
+        pending: &PreparingFrame,
+        outcome: PresentationOutcome,
+    ) {
+        backend.cancel_preparation(&pending.frame);
+        // A frozen repaint has no pending input geometry to retire.
+        if pending.draw == Draw::Current {
+            self.bridge.resolve(PresentationNotice::new(
+                pending.frame.key(),
+                self.info.surface_epoch,
+                outcome,
+            ));
         }
     }
     pub fn exposed(&mut self) {
         self.demand.exposed();
     }
     pub fn needs_redraw(&self) -> bool {
-        !self.suspended
-            && !self.info.physical_size.contains(&0)
-            && self
-                .preparing
-                .as_ref()
-                .map_or_else(|| self.demand.has_work(), |frame| frame.ready)
+        self.next_draw().is_some()
+    }
+    fn next_draw(&self) -> Option<Draw> {
+        if self.suspended || self.info.physical_size.contains(&0) {
+            return None;
+        }
+        match &self.preparing {
+            Some(pending) => pending.ready.then_some(pending.draw),
+            None => self.demand.draw(),
+        }
+    }
+    fn retain_preparation(&mut self, mut pending: PreparingFrame) {
+        pending.ready = false;
+        let draw = pending.draw;
+        self.preparing = Some(pending);
+        self.demand.waiting(draw);
     }
     /// Continue only the candidate whose missing pixels have been restored.
-    pub(crate) fn pixels_ready(&mut self, key: &reel_ui::bridge::CandidateKey) -> bool {
+    pub(crate) fn pixels_ready(&mut self, key: &CandidateKey) -> bool {
         if let Some(preparing) = &mut self.preparing
             && &preparing.frame.key() == key
         {
@@ -139,30 +172,16 @@ impl Presentation {
         }
         false
     }
-    pub(crate) fn pixels_failed(
-        &mut self,
-        key: &reel_ui::bridge::CandidateKey,
-        backend: &mut impl RenderBackend,
-    ) {
-        if self
+    pub(crate) fn pixels_failed(&mut self, key: &CandidateKey, backend: &mut impl RenderBackend) {
+        if let Some(pending) = self
             .preparing
-            .as_ref()
-            .is_some_and(|pending| &pending.frame.key() == key)
+            .take_if(|pending| &pending.frame.key() == key)
         {
-            let pending = self.preparing.take().unwrap();
-            backend.cancel_preparation(&pending.frame);
-            if pending.draw == Draw::Current {
-                self.bridge
-                    .resolve(reel_ui::bridge::PresentationNotice::new(
-                        pending.frame.key(),
-                        self.info.surface_epoch,
-                        reel_ui::bridge::PresentationOutcome::Error,
-                    ));
-            }
-            self.demand.refused(pending.draw, FailureKind::Refused);
+            self.cancel_frame(backend, &pending, PresentationOutcome::Error);
+            pending.settle(&mut self.demand, Err(FailureKind::Refused));
         }
     }
-    pub(crate) fn preparing_key(&self) -> Option<reel_ui::bridge::CandidateKey> {
+    pub(crate) fn preparing_key(&self) -> Option<CandidateKey> {
         self.preparing.as_ref().map(|pending| pending.frame.key())
     }
     /// The caller owns a reusable result buffer and routes resource completion events.
@@ -201,20 +220,14 @@ impl Presentation {
             SurfaceInfo,
         ) -> Result<Option<RenderFrame>, Error>,
     ) -> Result<PresentationResult, Error> {
-        if !self.needs_redraw() {
+        let Some(draw) = self.next_draw() else {
             return Ok(PresentationResult::default());
-        }
-        let continuation = self.preparing.take();
-        let continuing = continuation.is_some();
-        let invalidated = continuation.as_ref().is_some_and(|frame| frame.invalidated);
-        let draw = continuation.as_ref().map_or_else(
-            || self.demand.draw().expect("eligible draw"),
-            |frame| frame.draw,
-        );
-        let mut frame = if let Some(preparing) = continuation {
-            preparing.frame
+        };
+        let continuing = self.is_preparing();
+        let mut candidate = if let Some(pending) = self.preparing.take() {
+            pending
         } else {
-            match draw {
+            let frame = match draw {
                 Draw::Current => {
                     self.frame = self
                         .frame
@@ -228,39 +241,37 @@ impl Presentation {
                     frame
                 }
                 Draw::Accepted => {
-                    let Some(frame) = &self.accepted_frame else {
-                        self.demand.presented(draw);
-                        return Ok(PresentationResult::default());
-                    };
-                    if !self.bridge.accepted_key().is_some_and(|key| {
-                        key.frame_id() == frame.frame_id()
-                            && key.surface_epoch() == frame.surface_epoch()
-                    }) {
+                    let Some(frame) = self.accepted_frame.as_ref().filter(|frame| {
+                        self.bridge.accepted_key().is_some_and(|key| {
+                            key.frame_id() == frame.frame_id()
+                                && key.surface_epoch() == frame.surface_epoch()
+                        })
+                    }) else {
                         self.accepted_frame = None;
                         self.demand.presented(draw);
                         return Ok(PresentationResult::default());
-                    }
+                    };
                     frame.clone()
                 }
+            };
+            PreparingFrame {
+                frame,
+                draw,
+                invalidated: false,
+                ready: false,
             }
         };
-        frame.retain_feedback();
+        candidate.frame.retain_feedback();
         let submitted = {
             let _timing =
                 reel_core::profile::Scope::new(reel_core::profile::Phase::RenderSubmission);
-            backend.render_present(&frame, || host.before_present())
+            backend.render_present(&candidate.frame, || host.before_present())
         };
         let result = match submitted {
             Err(error) => match error.into_pixel_demand() {
                 Ok(demand) => {
-                    let key = frame.key();
-                    self.preparing = Some(PreparingFrame {
-                        frame,
-                        draw,
-                        invalidated,
-                        ready: false,
-                    });
-                    self.demand.waiting_for_pixels(draw);
+                    let key = candidate.frame.key();
+                    self.retain_preparation(candidate);
                     return Ok(PresentationResult {
                         pixels: Some((key, demand)),
                         ..Default::default()
@@ -276,36 +287,24 @@ impl Presentation {
                 .is_err_and(|error| error.kind() == FailureKind::Pressure)
                 && backend.has_pending()
         {
-            self.preparing = Some(PreparingFrame {
-                frame,
-                draw,
-                invalidated,
-                ready: false,
-            });
-            self.demand.refused(draw, FailureKind::Pressure);
+            self.retain_preparation(candidate);
             return Ok(PresentationResult::default());
         }
         if continuing && !matches!(result, Ok(PresentOutcome::PresentAccepted(_))) {
-            backend.cancel_preparation(&frame);
+            backend.cancel_preparation(&candidate.frame);
         }
-        let accepted = if draw == Draw::Current {
-            presentation_notice(
-                &frame,
+        let accepted = draw == Draw::Current
+            && presentation_notice(
+                &candidate.frame,
                 self.info.surface_epoch,
-                result.as_ref().map(|value| *value),
+                result.as_ref().copied(),
             )
-            .is_some_and(|notice| self.bridge.resolve(notice) == NoticeResult::Accepted)
-        } else {
-            false
-        };
+            .is_some_and(|notice| self.bridge.resolve(notice) == NoticeResult::Accepted);
         match result {
-            Ok(PresentOutcome::PresentAccepted(_)) => {
+            Ok(PresentOutcome::PresentAccepted(_) | PresentOutcome::Skipped(_)) => {
+                candidate.settle(&mut self.demand, Ok(()));
                 if accepted {
-                    self.accepted_frame = Some(frame);
-                }
-                self.demand.presented(draw);
-                if invalidated {
-                    self.demand.invalidate();
+                    self.accepted_frame = Some(candidate.frame);
                 }
                 Ok(PresentationResult {
                     accepted,
@@ -315,13 +314,6 @@ impl Presentation {
             }
             Ok(PresentOutcome::SurfaceUnavailable) => Ok(PresentationResult::default()),
             Ok(PresentOutcome::Preparing) => unreachable!("continuation retained above"),
-            Ok(PresentOutcome::Skipped(_)) => {
-                self.demand.presented(draw);
-                if invalidated {
-                    self.demand.invalidate();
-                }
-                Ok(PresentationResult::default())
-            }
             Err(error) => {
                 let kind = match error.kind() {
                     // Without an outstanding completion, waiting cannot make
@@ -332,10 +324,7 @@ impl Presentation {
                 if !matches!(kind, FailureKind::Pressure | FailureKind::Refused) {
                     return Err(Box::new(error));
                 }
-                self.demand.refused(draw, kind);
-                if invalidated {
-                    self.demand.invalidate();
-                }
+                candidate.settle(&mut self.demand, Err(kind));
                 if kind == FailureKind::Refused
                     && draw == Draw::Current
                     && self.accepted_frame.is_some()

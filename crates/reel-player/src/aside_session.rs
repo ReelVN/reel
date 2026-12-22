@@ -10,6 +10,8 @@ use reel_ui::{
     core::{Handled, PointerEvent, WidgetId},
 };
 
+pub(crate) mod restore;
+
 type Error = Box<dyn std::error::Error>;
 
 #[derive(Debug)]
@@ -80,6 +82,7 @@ pub struct HostFailure {
 pub struct AsideSessionUi {
     ui: SessionUi,
     vm: SessionVm,
+    pub(crate) media_factory: Option<Box<dyn Fn() -> Box<dyn reel_engine::media::MediaBackend>>>,
     entry: Option<source::StoryFunction>,
     initializer: source::StoryFunction,
     entry_function: source::StoryFunction,
@@ -90,7 +93,6 @@ pub struct AsideSessionUi {
     host_failure: Option<HostFailure>,
     transitions: crate::transitions::Transitions,
     authored_stage_revision: u64,
-    restore_retried_collection: bool,
     last_accepted_frame: Option<CandidateKey>,
 }
 
@@ -156,139 +158,20 @@ impl AsideSessionUi {
         let _ = capture.cancel(&mut self.vm);
         None
     }
-    pub(crate) fn load_checkpoint_step(
-        &mut self,
-        load: &mut reel_engine::aside::checkpoint::CheckpointLoad,
-        budget: SliceBudget,
-        now: &mut impl FnMut() -> u64,
-    ) -> Result<bool, Error> {
-        self.vm.maintain_media()?;
-        self.vm.maintain_localization()?;
-        self.vm.maintain_asset_reads(64)?;
-        self.vm.maintain_save_results(256)?;
-        let complete = loop {
-            let complete = load.step(
-                &mut self.vm,
-                self.ui.session_mut(),
-                &self.locale,
-                reel_engine::aside::NativeBudget::RetryMinimum(256),
-                2048,
-                budget,
-                &mut *now,
-            )?;
-            if complete
-                || budget.deadline_ns.is_none_or(|deadline| now() >= deadline)
-                || !load.ready(&self.vm)
-            {
-                break complete;
-            }
-        };
-        if let Some(request) = self.vm.take_window_request(false)? {
-            self.vm.complete_window_request(
-                request.id,
-                Err("window commands require an active session".into()),
-            )?;
-        }
-        if complete {
-            self.entry = None;
-        }
-        Ok(complete)
-    }
     pub(crate) fn adapter_mut(&mut self) -> &mut SessionVm {
         &mut self.vm
-    }
-    pub(crate) fn locale(&self) -> &str {
-        &self.locale
     }
 
     pub(crate) fn catalogs(&self) -> crate::localization::CatalogIndex {
         self.catalogs.clone()
     }
 
-    pub(crate) fn initializer(&self) -> source::StoryFunction {
-        self.initializer
-    }
     pub(crate) fn entry_function(&self) -> source::StoryFunction {
         self.entry_function
     }
 
     pub(crate) fn await_initial_stage(&mut self) {
         self.awaiting_stage = true;
-    }
-    pub(crate) fn prepare_restored(
-        &mut self,
-        budget: SliceBudget,
-        now: &mut impl FnMut() -> u64,
-    ) -> Result<bool, Error> {
-        if self.vm.vm().heap().phase() != aside_vm::GcPhase::Idle {
-            self.vm.gc_step(GcBudget::default())?;
-            return Ok(false);
-        }
-        self.transitions.maintain(&mut self.vm, &self.ui.assets())?;
-        if !self.transitions.ready() {
-            return Ok(false);
-        }
-        self.vm.maintain_media()?;
-        self.vm.maintain_localization()?;
-        self.vm.maintain_asset_reads(64)?;
-        if self.vm.localization_pending() {
-            return Ok(false);
-        }
-        if self.vm.activities_pending()
-            && self
-                .vm
-                .advance_time(self.ui.session(), self.vm.logical_time(), 64)?
-                .pending
-        {
-            return Ok(false);
-        }
-        loop {
-            use reel_engine::aside::SessionStep;
-            match self.vm.step_reactive(
-                self.ui.session(),
-                SessionBudget::RetryMinimum(budget),
-                &mut *now,
-            )? {
-                Some(SessionStep::Vm(RunOutcome::HostCall(ticket))) => {
-                    self.restore_retried_collection = false;
-                    self.vm.dispatch(
-                        self.ui.session_mut(),
-                        ticket,
-                        &self.locale,
-                        reel_engine::aside::NativeBudget::RetryMinimum(64),
-                    )?;
-                }
-                Some(SessionStep::Vm(RunOutcome::Fault(_))) => {
-                    return Err("restored derived expression failed".into());
-                }
-                Some(SessionStep::Vm(RunOutcome::ResourceBlocked(blocked))) => {
-                    if self.restore_retried_collection {
-                        return Err(
-                            reel_engine::aside::checkpoint::CheckpointError::ResourceBlocked(
-                                blocked,
-                            )
-                            .into(),
-                        );
-                    }
-                    self.vm.begin_collection()?;
-                    self.restore_retried_collection = true;
-                    return Ok(false);
-                }
-                Some(SessionStep::Idle | SessionStep::Vm(RunOutcome::Waiting(_))) => {
-                    return Ok(false);
-                }
-                Some(_) => {}
-                None => {
-                    self.restore_retried_collection = false;
-                    self.vm.sync_stage(self.ui.session())?;
-                    self.ui.set_stage(self.vm.stage());
-                    return Ok(true);
-                }
-            }
-            if budget.deadline_ns.is_none_or(|deadline| now() >= deadline) {
-                return Ok(false);
-            }
-        }
     }
     #[cfg(not(target_os = "vita"))]
     pub fn from_source(
@@ -316,21 +199,54 @@ impl AsideSessionUi {
         if locale.is_empty() {
             return Err("empty page locale".into());
         }
+        let ui = SessionUi::new(session)?;
+        Self::assemble(ui, story, locale, limits, Default::default())
+    }
+
+    pub(crate) fn replacement(
+        &self,
+        epoch: reel_engine::Epoch,
+        entry: source::StoryFunction,
+    ) -> Result<Self, Error> {
+        let ui = self.ui.replacement(epoch)?;
+        let vm = self.vm.vm();
+        let story = source::CompiledStory {
+            program: vm.program().clone(),
+            resume: self.vm.resume_table().clone(),
+            initializer: self.initializer,
+            entry,
+            catalogs: Default::default(),
+            effects: self.vm.effect_products(),
+            visual_plan: self.vm.visual_plan(),
+        };
+        let mut next = Self::assemble(ui, story, &self.locale, vm.limits(), self.catalogs())?;
+        next.vm.set_source_catalogs(self.vm.source_catalogs())?;
+        next.vm
+            .inherit_game_settings(self.vm.game_settings().clone());
+        next.vm.set_window_info(self.vm.window_info().clone());
+        if let Some(factory) = &self.media_factory {
+            next.vm.set_media(factory())?;
+        }
+        Ok(next)
+    }
+
+    fn assemble(
+        mut ui: SessionUi,
+        story: source::CompiledStory,
+        locale: &str,
+        limits: VmLimits,
+        catalogs: crate::localization::CatalogIndex,
+    ) -> Result<Self, Error> {
         let initializer = story.initializer;
         let entry = story.entry;
-        let mut ui = SessionUi::new(session)?;
         let mut vm = SessionVm::load_story(ui.session(), story, limits)?;
-        vm.set_asset_loader(Box::new(crate::assets::AssetDataLoader::new(ui.assets())))?;
-        let catalogs = crate::localization::CatalogIndex::default();
-        vm.set_catalog_loader(Box::new(crate::localization::AssetCatalogLoader::new(
-            ui.assets(),
-            catalogs.clone(),
-        )))?;
+        Self::install_loaders(&mut vm, &ui, &catalogs)?;
         vm.start(ui.session(), initializer)?;
         ui.set_stage(vm.stage());
         Ok(Self {
             ui,
             vm,
+            media_factory: None,
             entry: Some(entry),
             initializer,
             entry_function: entry,
@@ -341,10 +257,11 @@ impl AsideSessionUi {
             host_failure: None,
             transitions: Default::default(),
             authored_stage_revision: 0,
-            restore_retried_collection: false,
             last_accepted_frame: None,
         })
     }
+    /// Install a backend for this session only. Use [`Self::with_media_for_all_sessions`]
+    /// to create a fresh backend automatically on a new game or checkpoint load.
     pub fn with_media(
         mut self,
         backend: Box<dyn reel_engine::media::MediaBackend>,
@@ -352,6 +269,18 @@ impl AsideSessionUi {
         self.vm.set_media(backend)?;
         Ok(self)
     }
+    /// Install media for this session and retain the factory for later sessions.
+    /// Each new game or restore candidate gets its own backend. A failed restore
+    /// leaves the active session's backend and factory in place.
+    pub fn with_media_for_all_sessions(
+        mut self,
+        factory: impl Fn() -> Box<dyn reel_engine::media::MediaBackend> + 'static,
+    ) -> Result<Self, Error> {
+        self.vm.set_media(factory())?;
+        self.media_factory = Some(Box::new(factory));
+        Ok(self)
+    }
+
     pub fn maintain_media(&mut self) -> Result<bool, Error> {
         Ok(self.vm.maintain_media()?)
     }
@@ -405,18 +334,21 @@ impl AsideSessionUi {
         catalogs: crate::localization::CatalogIndex,
     ) {
         self.ui.set_assets(assets);
-        self.vm
-            .set_asset_loader(Box::new(crate::assets::AssetDataLoader::new(
-                self.ui.assets(),
-            )))
+        Self::install_loaders(&mut self.vm, &self.ui, &catalogs)
             .expect("select assets before driving the story");
         self.catalogs = catalogs;
-        self.vm
-            .set_catalog_loader(Box::new(crate::localization::AssetCatalogLoader::new(
-                self.ui.assets(),
-                self.catalogs(),
-            )))
-            .expect("select assets before driving the story");
+    }
+
+    fn install_loaders(
+        vm: &mut SessionVm,
+        ui: &SessionUi,
+        catalogs: &crate::localization::CatalogIndex,
+    ) -> Result<(), reel_engine::aside::AdapterError> {
+        vm.set_asset_loader(Box::new(crate::assets::AssetDataLoader::new(ui.assets())))?;
+        vm.set_catalog_loader(Box::new(crate::localization::AssetCatalogLoader::new(
+            ui.assets(),
+            catalogs.clone(),
+        )))
     }
     /// Install the host's completion wake-up before requesting resources.
     /// Adapters may call it from a worker; synchronize on the host thread.

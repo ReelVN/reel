@@ -1,7 +1,7 @@
 //! Stage image subscriptions over the host's shared resource service.
 #[cfg(test)]
 pub(crate) mod tests;
-use crate::assets::{AssetKind, Assets, ImageAsset, LoadId};
+use crate::assets::{AssetKind, Assets, LoadId, LoadedAsset};
 use reel_core::prepared_image::PreparedImage;
 use reel_ui::{
     kurbo::{Affine, Rect, Size},
@@ -372,10 +372,10 @@ impl Images {
         let mut metadata_completed = false;
         while index < self.pending.len() {
             let pending = &self.pending[index];
-            let result = self.assets.take_image(pending.id).and_then(|result| {
+            let result = self.assets.take_asset(pending.id).and_then(|result| {
                 result
                     .map(|image| match image {
-                        ImageAsset::Tiled(manifest) => {
+                        LoadedAsset::Tiled(manifest) => {
                             if self.shader_sources.contains(&pending.source) {
                                 return Err("effect shaders require prepared shader data".into());
                             }
@@ -385,7 +385,7 @@ impl Images {
                             self.manifests.insert(pending.source.clone(), manifest);
                             Ok(())
                         }
-                        ImageAsset::Raster(lease) => {
+                        LoadedAsset::Lease(lease) => {
                             if let Some(tile) = self.tiles.get(&pending.source)
                                 && lease.image_size() != Some(tile.dimensions)
                             {

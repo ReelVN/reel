@@ -2,6 +2,31 @@
 use super::*;
 use reel_ui::widgets::ScrollAlign;
 
+impl SceneProperties {
+    pub(super) fn constrained_size(&self, inner: Size, available: SizeDef) -> SizeDef {
+        let dimension = |axis, maximum| {
+            // Stretch fills the viewport even on an unbounded scroll axis.
+            if self.props.stretch.axis(axis) {
+                return LenDef::Fixed(Length::px(inner.get_coord(axis)));
+            }
+            match (available.dim(axis), maximum) {
+                (LenDef::Fixed(value), Some(limit)) => {
+                    LenDef::Fixed(Length::px(value.get().min(limit)))
+                }
+                (LenDef::FitContent(value), Some(limit)) => {
+                    LenDef::FitContent(Length::px(value.get().min(limit)))
+                }
+                (LenDef::MaxContent, Some(limit)) => LenDef::FitContent(Length::px(limit)),
+                (value, _) => value,
+            }
+        };
+        SizeDef::new(
+            dimension(Axis::Horizontal, self.props.max_width),
+            dimension(Axis::Vertical, self.props.max_height),
+        )
+    }
+}
+
 impl Widget for SceneWidget {
     type Action = NodeEvent;
     fn capture_included(&self) -> bool {
@@ -689,15 +714,25 @@ impl Widget for SceneWidget {
             return;
         }
         if reel_ui::layout::flow::is_flow(&self.node.kind) {
-            self.layout_flow(ctx, size);
+            self.layout_flow(ctx, size, inner);
             return;
         }
         let mut cursor = 0.;
         let mut extent = Size::ZERO;
-        let virtual_list = match &self.node.kind {
-            NodeKind::VirtualList(list) => Some(list),
-            _ => None,
+        let (virtual_list, flow_x, flow_y) = match &self.node.kind {
+            NodeKind::VirtualList(list) => (Some(list), false, true),
+            NodeKind::Scroll { axis, .. } => (None, axis.horizontal(), axis.vertical()),
+            _ => (None, false, false),
         };
+        let mut available = SizeDef::fit(inner);
+        if virtual_list.is_some() {
+            available = available.with_width(LenDef::Fixed(Length::px(inner.width)));
+        } else if flow_x {
+            available = available.with_width(LenDef::MaxContent);
+        }
+        if flow_y {
+            available = available.with_height(LenDef::MaxContent);
+        }
         let mut measurements = Vec::new();
         let slider_art = match self.node.kind {
             NodeKind::Slider { art, .. } => art,
@@ -739,55 +774,12 @@ impl Widget for SceneWidget {
                 continue;
             }
             let virtual_row = row_index.map(|index| &virtual_list.unwrap().rows[index]);
-            let definition = if virtual_list.is_some() {
-                SizeDef::new(LenDef::Fixed(Length::px(inner.width)), LenDef::MaxContent)
-            } else if let NodeKind::Scroll { axis, .. } = self.node.kind {
-                SizeDef::new(
-                    if axis.horizontal() {
-                        LenDef::MaxContent
-                    } else {
-                        LenDef::FitContent(Length::px(inner.width))
-                    },
-                    if axis.vertical() {
-                        LenDef::MaxContent
-                    } else {
-                        LenDef::FitContent(Length::px(inner.height))
-                    },
-                )
-            } else {
-                SizeDef::fit(inner)
-            };
-            let capped = |axis, maximum: Option<f64>| match (definition.dim(axis), maximum) {
-                (LenDef::Fixed(value), Some(limit)) => {
-                    LenDef::Fixed(Length::px(value.get().min(limit)))
-                }
-                (LenDef::FitContent(value), Some(limit)) => {
-                    LenDef::FitContent(Length::px(value.get().min(limit)))
-                }
-                (LenDef::MaxContent, Some(limit)) => LenDef::FitContent(Length::px(limit)),
-                (value, _) => value,
-            };
-            let definition = SizeDef::new(
-                if node.props.stretch.axis(Axis::Horizontal) {
-                    LenDef::Fixed(Length::px(inner.width))
-                } else {
-                    capped(Axis::Horizontal, node.props.max_width)
-                },
-                if node.props.stretch.axis(Axis::Vertical) {
-                    LenDef::Fixed(Length::px(inner.height))
-                } else {
-                    capped(Axis::Vertical, node.props.max_height)
-                },
-            );
+            let mut definition = node.constrained_size(inner, available);
             let is_slider_thumb = slider_art.thumb == Some(node.id);
-            let definition = if is_slider_thumb {
-                SizeDef::new(
-                    LenDef::Fixed(Length::px(slider_art.thumb_width.min(inner.width))),
-                    definition.dim(Axis::Vertical),
-                )
-            } else {
-                definition
-            };
+            if is_slider_thumb {
+                let width = slider_art.thumb_width.min(inner.width);
+                definition = definition.with_width(LenDef::Fixed(Length::px(width)));
+            }
             let chosen = ctx.compute_size(child, definition, inner.into());
             let mut offset = if let Some(row) = virtual_row {
                 measurements[row_index.unwrap()].height = chosen.height;
@@ -820,11 +812,6 @@ impl Widget for SceneWidget {
                     }
                     _ => Point::ORIGIN,
                 }
-            };
-            let (flow_x, flow_y) = match self.node.kind {
-                NodeKind::VirtualList(_) => (false, true),
-                NodeKind::Scroll { axis, .. } => (axis.horizontal(), axis.vertical()),
-                _ => (false, false),
             };
             if !flow_x && !is_slider_thumb {
                 offset.x += (inner.width - chosen.width).max(0.) * node.props.align_x;

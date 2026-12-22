@@ -1,10 +1,5 @@
 use super::*;
-use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
-use reel_core::{
-    budget::QueueLimits,
-    identity::{FrameId, SurfaceEpoch},
-    wake::WakeSignal,
-};
+use reel_core::identity::{FrameId, SurfaceEpoch};
 use reel_ui::{
     app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
     bridge::{BridgeLimits, NoticeResult, PresentationNotice, PresentationOutcome},
@@ -13,7 +8,6 @@ use reel_ui::{
     input::{Control, GamepadAxis, InputDeviceId, InputEvent},
     stage::NodeKind,
 };
-use std::sync::Arc;
 
 fn axis(axis: GamepadAxis, value: f32) -> TextEvent {
     TextEvent::Input(InputEvent::Value {
@@ -106,30 +100,7 @@ fn capture_routes_noop_input_and_preserves_authored_action_thresholds() {
         )
         .unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let storage = Arc::new(DirectorySaves::new(folder.path(), 16 << 20));
-        let wake = WakeSignal::new(|| {});
-        let service = SaveService::new(
-            storage.clone(),
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 16 << 20,
-            },
-            wake.clone(),
-        );
-        let runtime = StoryRuntime::new(driver)
-            .with_saves(RuntimeSaves::new(service, 16 << 20))
-            .with_media_factory(move || {
-                Box::new(crate::media::MediaPlayer::new(
-                    crate::assets::Assets::directory(Default::default()),
-                    Default::default(),
-                    wake.clone(),
-                    |_| Err("test has no sound output".into()),
-                ))
-            });
-        let mut window = PlayerSession::Aside {
-            story: Box::new(runtime),
-            hover: None,
-        };
+        let (mut window, storage) = capture_session(driver, folder.path());
         // Accept the input scope through CPU geometry; no pixels are captured.
         for _ in 0..1000 {
             window

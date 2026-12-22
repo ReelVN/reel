@@ -40,6 +40,26 @@ fn scene(root: &RenderRoot, id: WidgetId) -> WidgetRef<'_, SceneWidget> {
         .downcast::<SceneWidget>()
         .unwrap()
 }
+fn image_node(source: &str) -> NodeKind {
+    NodeKind::Image {
+        sampling: Default::default(),
+        source_rect: None,
+        source: source.into(),
+        origin: None,
+        fit: Default::default(),
+        slice: None,
+        slice_scale: 1.,
+        slice_center: true,
+        repeat: [false; 2],
+        tile_scale: 1.,
+        corner_colors: None,
+        corners: None,
+        warp: None,
+        alpha_layout: Default::default(),
+        adjustment: Default::default(),
+    }
+}
+
 fn scroll(offset: f64) -> NodeKind {
     NodeKind::Scroll {
         overscroll: Default::default(),
@@ -421,23 +441,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         .unwrap();
     let picture = stage
         .create(
-            NodeKind::Image {
-                sampling: Default::default(),
-                source_rect: None,
-                source: "sprite.png".into(),
-                origin: None,
-                fit: Default::default(),
-                slice: None,
-                slice_scale: 1.,
-                slice_center: true,
-                repeat: [false; 2],
-                tile_scale: 1.,
-                corner_colors: None,
-                corners: None,
-                warp: None,
-                alpha_layout: Default::default(),
-                adjustment: Default::default(),
-            },
+            image_node("sprite.png"),
             NodeProps {
                 mask: Some(reel_ui::stage::MaskProgram::image("mask.png".into())),
                 ..Default::default()
@@ -486,8 +490,8 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
             max_bytes: 32,
         },
     );
-    let mut images = ResourceRegistry::new(2, 64 << 10).unwrap();
-    let original = images
+    let mut registry = ResourceRegistry::new(2, 64 << 10).unwrap();
+    let original = registry
         .register(
             ResourceVersion {
                 key: AssetKey("sprite.png".into()),
@@ -500,18 +504,13 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
             image_pool.reserve(16).unwrap(),
         )
         .unwrap();
-    let original = images.acquire(original).unwrap();
-    resolve_image_nodes(&mut view.root, |node, _| {
-        if node.node.id == picture {
-            SceneImages {
-                image_resource: Some(original.clone()),
-                mask_images: vec![mask.clone()].into(),
-                ..Default::default()
-            }
-        } else {
-            SceneImages::default()
-        }
-    });
+    let original = registry.acquire(original).unwrap();
+    let mut images =
+        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+    images.shader_format = EffectShaderFormat::Wgsl;
+    images.loaded.insert("mask.png".into(), mask);
+    images.loaded.insert("sprite.png".into(), original.clone());
+    view.resolve_metadata_for(&images, false).unwrap();
     let previous = view.clone();
     let (mut root, widget) = mount(&view);
     assert!(painted_images(&mut root).contains(&original.handle()));
@@ -521,7 +520,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         data: Blob::new(pixels),
         ..image.clone()
     };
-    let replacement = images
+    let replacement = registry
         .register(
             ResourceVersion {
                 key: AssetKey("sprite.png".into()),
@@ -534,18 +533,11 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
             image_pool.reserve(16).unwrap(),
         )
         .unwrap();
-    let replacement = images.acquire(replacement).unwrap();
-    resolve_image_nodes(&mut view.root, |node, _| {
-        if node.node.id == picture {
-            SceneImages {
-                image_resource: Some(replacement.clone()),
-                mask_images: vec![mask.clone()].into(),
-                ..Default::default()
-            }
-        } else {
-            SceneImages::default()
-        }
-    });
+    let replacement = registry.acquire(replacement).unwrap();
+    images
+        .loaded
+        .insert("sprite.png".into(), replacement.clone());
+    view.resolve_metadata_for(&images, false).unwrap();
     assert!(!Arc::ptr_eq(
         previous.root.as_ref().unwrap(),
         view.root.as_ref().unwrap()
@@ -583,22 +575,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         props.visible = visible;
         stage.update(picture, node.kind.clone(), props).unwrap();
         let mut next = StageView::update(&stage, Some(&view));
-        if visible {
-            resolve_image_nodes(&mut next.root, |node, _| {
-                if node.node.id == picture {
-                    SceneImages {
-                        image_resource: Some(replacement.clone()),
-                        mask_images: vec![mask.clone()].into(),
-                        ..Default::default()
-                    }
-                } else {
-                    SceneImages::default()
-                }
-            });
-        } else {
-            next.resolve_images(&BTreeMap::new(), EffectShaderFormat::Wgsl)
-                .unwrap();
-        }
+        next.resolve_metadata_for(&images, false).unwrap();
         sync(&mut root, widget, &next);
         let parent = scene(&root, widget);
         let picture_widget = root
@@ -613,7 +590,8 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         );
         view = next;
     }
-    assert!(images.retire(replacement.handle()));
+    images.loaded.clear();
+    assert!(registry.retire(replacement.handle()));
     drop(replacement);
     assert!(
         released_pixels.upgrade().is_none(),
@@ -623,9 +601,7 @@ fn image_resolution_and_removal_invalidate_only_the_resource_branch() {
         .update(picture, NodeKind::Stack, NodeProps::default())
         .unwrap();
     let mut removed = StageView::update(&stage, Some(&view));
-    removed
-        .resolve_images(&BTreeMap::new(), EffectShaderFormat::Wgsl)
-        .unwrap();
+    removed.resolve_metadata_for(&images, false).unwrap();
     let projected = &removed.root.as_ref().unwrap().children[1];
     assert!(!projected.image_branch);
     assert!(*projected.images == SceneImages::default());
@@ -670,35 +646,15 @@ fn resolved_rgba_asset_records_one_resource_identity() {
     let lease = registry.acquire(handle).unwrap();
     let mut stage = Stage::default();
     let picture = stage
-        .create(
-            NodeKind::Image {
-                sampling: Default::default(),
-                source_rect: None,
-                source: "image.png".into(),
-                origin: None,
-                fit: Default::default(),
-                slice: None,
-                slice_scale: 1.,
-                slice_center: true,
-                repeat: [false; 2],
-                tile_scale: 1.,
-                corner_colors: None,
-                corners: None,
-                warp: None,
-                alpha_layout: Default::default(),
-                adjustment: Default::default(),
-            },
-            NodeProps::default(),
-            vec![],
-        )
+        .create(image_node("image.png"), NodeProps::default(), vec![])
         .unwrap();
     stage.replace(picture).unwrap();
     let mut view = StageView::capture(&stage);
-    view.resolve_images(
-        &BTreeMap::from([("image.png".into(), lease)]),
-        EffectShaderFormat::Wgsl,
-    )
-    .unwrap();
+    let mut images =
+        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+    images.shader_format = EffectShaderFormat::Wgsl;
+    images.loaded.insert("image.png".into(), lease);
+    view.resolve_metadata_for(&images, false).unwrap();
     let node = view.root.as_ref().unwrap();
     assert_eq!(
         node.images.image_resource.as_ref().unwrap().handle(),

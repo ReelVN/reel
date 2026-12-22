@@ -80,7 +80,9 @@ impl PlayerSession {
                     return Ok(Handled::Yes);
                 }
                 *hover = None;
-                story.driver_mut()?.handle_pointer(bridge, event)
+                story
+                    .driver_mut_interrupting_capture()?
+                    .handle_pointer(bridge, event)
             }
         }
     }
@@ -98,7 +100,9 @@ impl PlayerSession {
                     return Ok(dispatch.handled);
                 }
                 *hover = None;
-                story.driver_mut()?.finish_text(dispatch)
+                story
+                    .driver_mut_interrupting_capture()?
+                    .finish_text(dispatch)
             }
         }
     }
@@ -121,7 +125,7 @@ impl PlayerSession {
         Ok(match self {
             #[cfg(feature = "window")]
             Self::Diagnostic(host) => &mut host.ui,
-            Self::Aside { story, .. } => story.driver_mut()?.ui_mut(),
+            Self::Aside { story, .. } => story.driver_mut_interrupting_capture()?.ui_mut(),
         })
     }
 
@@ -133,10 +137,11 @@ impl PlayerSession {
         match self {
             #[cfg(feature = "window")]
             Self::Diagnostic(host) => host.after_input(bridge, root),
-            Self::Aside { story, .. } if story.capturing() => Ok(()),
             Self::Aside { story, .. } => {
-                story.driver_mut()?.sync_input(bridge, root)?;
-                story.wake_input();
+                if let Some(driver) = story.driver_mut() {
+                    driver.sync_input(bridge, root)?;
+                    story.wake_input();
+                }
                 Ok(())
             }
         }
@@ -151,16 +156,19 @@ impl PlayerSession {
         match self {
             #[cfg(feature = "window")]
             Self::Diagnostic(host) => host.ui.sync(bridge, root),
-            Self::Aside { story, .. } if story.capturing() => Ok(()),
             Self::Aside { story, hover } => {
-                if let Some(event) = hover.take() {
-                    story.driver_mut()?.handle_pointer(bridge, event)?;
+                if let Some(driver) = story.driver_mut()
+                    && let Some(event) = hover.take()
+                {
+                    driver.handle_pointer(bridge, event)?;
                     story.wake_input();
                 }
-                story.driver_mut()?.sync(bridge, root)?;
-                // Publishing the reveal clock can invalidate derived UI even
-                // while the narrative task is waiting for the next click.
-                story.wake_ready();
+                if let Some(driver) = story.driver_mut() {
+                    driver.sync(bridge, root)?;
+                    // Publishing the reveal clock can invalidate derived UI even
+                    // while the narrative task is waiting for the next click.
+                    story.wake_ready();
+                }
                 Ok(())
             }
         }
@@ -315,13 +323,38 @@ impl PlayerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
     use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
+    use std::{path::Path, sync::Arc};
 
     mod capture_input;
 
+    fn capture_session(
+        driver: AsideSessionUi,
+        directory: &Path,
+    ) -> (PlayerSession, Arc<DirectorySaves>) {
+        use reel_core::{budget::QueueLimits, wake::WakeSignal};
+
+        const MAX_BYTES: u64 = 16 << 20;
+        let storage = Arc::new(DirectorySaves::new(directory, MAX_BYTES));
+        let service = SaveService::new(
+            storage.clone(),
+            QueueLimits {
+                max_requests: 1,
+                max_bytes: MAX_BYTES,
+            },
+            WakeSignal::new(|| {}),
+        );
+        let mut session = PlayerSession::aside(driver);
+        session
+            .story_mut()
+            .unwrap()
+            .set_saves(RuntimeSaves::new(service, MAX_BYTES));
+        (session, storage)
+    }
+
     #[test]
     fn stage_sync_preserves_idle_ui_and_timed_waits_without_dialogue() {
-        use crate::saves::Candidate;
         use reel_core::clock::MonoTime;
 
         for timed in [false, true] {
@@ -342,12 +375,8 @@ mod tests {
                 VmLimits::default(),
             )
             .unwrap();
-            let Candidate {
-                driver,
-                mut bridge,
-                root,
-            } = Candidate::new(driver).unwrap();
-            let mut session = PlayerSession::aside(*driver);
+            let (mut bridge, root) = driver.detached_presentation().unwrap();
+            let mut session = PlayerSession::aside(driver);
             let settle = |session: &mut PlayerSession, bridge: &mut PresentationBridge, now| {
                 for _ in 0..1000 {
                     session
@@ -404,10 +433,8 @@ mod tests {
 
     #[test]
     fn mouse_hover_during_capture_preserves_save_and_coalesces_pending_motion() {
-        use crate::saves::{Candidate, DirectorySaves, RuntimeSaves, SaveService, SaveStorage};
-        use reel_core::{budget::QueueLimits, wake::WakeSignal};
         use reel_ui::core::{PointerInfo, PointerState, PointerType, PointerUpdate};
-        use std::sync::Arc;
+
         let driver = AsideSessionUi::from_source(
             Session::new(SessionId(1), Epoch(1)).unwrap(),
             r#"use std::resume::{state,root,flow,point};
@@ -430,36 +457,9 @@ mod tests {
             VmLimits::default(),
         )
         .unwrap();
-        let Candidate {
-            driver,
-            mut bridge,
-            root,
-        } = Candidate::new(driver).unwrap();
+        let (mut bridge, root) = driver.detached_presentation().unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let storage = Arc::new(DirectorySaves::new(folder.path(), 16 << 20));
-        let wake = WakeSignal::new(|| {});
-        let service = SaveService::new(
-            storage.clone(),
-            QueueLimits {
-                max_requests: 1,
-                max_bytes: 16 << 20,
-            },
-            wake.clone(),
-        );
-        let runtime = StoryRuntime::new(*driver)
-            .with_saves(RuntimeSaves::new(service, 16 << 20))
-            .with_media_factory(move || {
-                Box::new(crate::media::MediaPlayer::new(
-                    crate::assets::Assets::directory(Default::default()),
-                    Default::default(),
-                    wake.clone(),
-                    |_| Err("test has no sound output".into()),
-                ))
-            });
-        let mut window = PlayerSession::Aside {
-            story: Box::new(runtime),
-            hover: None,
-        };
+        let (mut window, storage) = capture_session(driver, folder.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut captured = false;
         while window.needs_tick() {

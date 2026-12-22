@@ -1,22 +1,53 @@
+use super::SceneWidget;
 use reel_ui::{
     core::{
-        EventCtx, PointerButton, PointerEvent, PointerInfo,
+        EventCtx, PointerButton, PointerEvent, PointerInfo, Widget, WidgetMut,
         keyboard::{KeyState, KeyboardEvent},
         pointer_info,
     },
     input::{ActionMap, ActionPhase, Control, InputDeviceId, InputEvent},
     kurbo::Point,
     stage::{
-        InputBindings, NodeAction, NodeEvent, NodeId, NodeKey, NodePointer, NodeWheel, PointerPhase,
+        InputBindings, NodeAction, NodeEvent, NodeId, NodeKey, NodeKind, NodePointer, NodeWheel,
+        PointerPhase,
     },
 };
 
+impl SceneWidget {
+    pub(super) fn sync_input(this: &mut WidgetMut<'_, Self>, kind: &NodeKind) {
+        if let (
+            Some(input),
+            NodeKind::Input {
+                bindings,
+                keyboard,
+                pointer,
+                wheel,
+                ..
+            },
+        ) = (&mut this.widget.input, kind)
+            && (input.bindings != *bindings
+                || input.keyboard != *keyboard
+                || input.pointer_enabled != *pointer
+                || input.wheel_enabled != *wheel)
+        {
+            input.cancel(this.widget.node.id, |event| {
+                this.ctx.submit_action::<NodeEvent>(event)
+            });
+            *input = NodeInput::new(bindings.clone(), *keyboard, *pointer, *wheel);
+            this.ctx.set_interactive(
+                this.widget.accepts_pointer_interaction(),
+                this.widget.accepts_focus(),
+            );
+        }
+    }
+}
+
 pub(super) struct NodeInput {
-    pub bindings: InputBindings,
+    bindings: InputBindings,
     map: ActionMap<usize>,
-    pub keyboard: bool,
-    pub pointer_enabled: bool,
-    pub wheel_enabled: bool,
+    keyboard: bool,
+    pointer_enabled: bool,
+    wheel_enabled: bool,
     drag: Option<(PointerInfo, Point)>,
     held_keys: Vec<KeyboardEvent>,
 }

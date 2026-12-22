@@ -69,7 +69,7 @@ pub(super) fn story_session(
         options.media.clone(),
         WakeSignal::new(move || media_wake.wake()),
     );
-    let driver = driver.with_media(media())?;
+    let driver = driver.with_media_for_all_sessions(media)?;
     let mut session = PlayerSession::aside(driver);
     let service = crate::saves::SaveService::new(
         Arc::new(crate::saves::DirectorySaves::new(root, save_bytes)),
@@ -81,7 +81,6 @@ pub(super) fn story_session(
     );
     let runtime = session.story_mut().expect("Aside session");
     runtime.set_saves(crate::saves::RuntimeSaves::new(service, save_bytes));
-    runtime.set_media_factory(media);
     Ok(session)
 }
 

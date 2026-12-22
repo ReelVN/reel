@@ -1,6 +1,22 @@
 //! Native input emits ordinary numeric proposals; visual slots use common child widgets.
 use super::*;
 impl SceneWidget {
+    pub(super) fn sync_scrollbar(this: &mut WidgetMut<'_, Self>, kind: &NodeKind) {
+        if let (Some(state), NodeKind::ScrollBar(config)) = (&mut this.widget.scrollbar, kind) {
+            let previous = state.view();
+            if state.configure(*config) {
+                if previous.same_controls(*config) {
+                    this.ctx.refresh_captured_input_configuration();
+                } else {
+                    this.ctx.invalidate_input_configuration();
+                }
+                this.ctx.request_layout();
+            } else if previous != *config {
+                this.ctx.request_compose();
+            }
+        }
+    }
+
     pub(super) fn scrollbar_proposal(&mut self, ctx: &mut EventCtx<'_>, value: Option<f64>) {
         let Some(value) = value else {
             return;

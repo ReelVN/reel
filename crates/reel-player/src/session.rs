@@ -845,14 +845,28 @@ mod input_dispatch;
 impl SessionUi {
     /// Present the authored stage over an opaque black background.
     pub fn new(session: Session) -> Result<Self, Error> {
-        Self::create(session, false)
+        Self::create(session, false, None)
     }
     /// Explicit session preview used by the native host diagnostic.
     #[cfg(any(test, feature = "window"))]
     fn preview(session: Session) -> Result<Self, Error> {
-        Self::create(session, true)
+        Self::create(session, true, None)
     }
-    fn create(mut session: Session, preview: bool) -> Result<Self, Error> {
+    pub(crate) fn replacement(&self, epoch: reel_engine::Epoch) -> Result<Self, Error> {
+        let mut session = Session::new_with_read_progress(
+            self.session.identity().session_id,
+            epoch,
+            self.session.read_progress().clone(),
+        )?;
+        session.set_history_limits(self.session.history_limits());
+        // Share the host's service, but start with fresh image requests and leases.
+        Self::create(session, false, Some(self.assets()))
+    }
+    fn create(
+        mut session: Session,
+        preview: bool,
+        assets: Option<crate::assets::Assets>,
+    ) -> Result<Self, Error> {
         let source_owner = session.create_owner()?;
         let projection = Projection::from_session(&session, preview)?;
         let choice_owner = allocate_choice_owner(&mut session, &projection)?;
@@ -892,7 +906,7 @@ impl SessionUi {
             input_fallback: None,
             reading_focused: true,
             images: crate::images::Images::new(
-                crate::assets::Assets::directory(Default::default()),
+                assets.unwrap_or_else(|| crate::assets::Assets::directory(Default::default())),
             ),
         })
     }
@@ -1033,11 +1047,7 @@ impl SessionUi {
     }
     /// Configure before creating a widget or driving the story.
     pub fn with_asset_options(mut self, options: crate::assets::AssetOptions) -> Self {
-        let format = self.images.shader_format;
-        self.images = crate::images::Images::new(crate::assets::Assets::directory(options));
-        self.images.shader_format = format;
-        self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
-        self.image_layout_pending = false;
+        self.set_assets(crate::assets::Assets::directory(options));
         self
     }
     pub fn with_assets(mut self, assets: crate::assets::Assets) -> Self {
@@ -1048,6 +1058,9 @@ impl SessionUi {
         let format = self.images.shader_format;
         self.images = crate::images::Images::new(assets);
         self.images.shader_format = format;
+        self.invalidate_image_demand();
+    }
+    fn invalidate_image_demand(&mut self) {
         self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
         self.image_layout_pending = false;
     }
@@ -1065,8 +1078,7 @@ impl SessionUi {
     pub fn set_effect_shader_format(&mut self, format: reel_ui::resources::EffectShaderFormat) {
         if self.images.shader_format != format {
             self.images.shader_format = format;
-            self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
-            self.image_layout_pending = false;
+            self.invalidate_image_demand();
         }
     }
     pub(crate) fn adopt_presentation(&mut self) {
@@ -1135,8 +1147,7 @@ impl SessionUi {
     }
     pub fn clear_presented(&mut self) {
         self.pause_dialogue();
-        self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
-        self.image_layout_pending = false;
+        self.invalidate_image_demand();
         let mut binding = self.binding.borrow_mut();
         *binding = InputBinding {
             button_revision: binding.button_revision,

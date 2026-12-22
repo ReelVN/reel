@@ -244,7 +244,7 @@ fn execute_project_with_capture(
         )
         .unwrap()
         .with_asset_context(assets, options.catalogs)
-        .with_media(media())
+        .with_media_for_all_sessions(media)
         .unwrap();
         let directory = Arc::new(DirectorySaves::new(saves.path(), 256 << 20));
         let storage = SaveService::new(
@@ -255,9 +255,8 @@ fn execute_project_with_capture(
             },
             WakeSignal::new(|| {}),
         );
-        let mut runtime = StoryRuntime::new(driver)
-            .with_saves(RuntimeSaves::new(storage, 256 << 20))
-            .with_media_factory(media);
+        let mut runtime =
+            StoryRuntime::new(driver).with_saves(RuntimeSaves::new(storage, 256 << 20));
         let mut captures = if gpu {
             scenario_capture::ScenarioCapture::new(kind, gpu_capture, first_capture_pressure)
         } else {
@@ -360,8 +359,7 @@ fn execute_project_with_capture(
                 captures.cancel_pending();
                 break;
             }
-            // Mutable access would interrupt capture. Let the actual save worker and
-            // restore protocol finish before accepting another frame.
+            // The session stays frozen until checkpoint capture finishes.
             if !runtime.capturing() && !requested_exit {
                 let next = runtime.driver().ui().session().identity();
                 if next != identity {

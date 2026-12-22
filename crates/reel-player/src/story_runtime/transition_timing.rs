@@ -1,4 +1,5 @@
 //! Transition timing through compiled, accepted CPU frames, without a native surface.
+use super::tests::driver::compiled_driver;
 use super::*;
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, QueueLimits},
@@ -6,12 +7,8 @@ use reel_core::{
 };
 use reel_engine::{Epoch, Session, SessionId, aside::transitions::TransitionPhase};
 use reel_ui::{
-    app::{GeometryLimits, RenderRoot, RenderRootOptions, WindowSizePolicy},
-    bridge::{
-        BridgeLimits, NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome,
-    },
-    core::{Widget, WidgetId},
-    dpi::PhysicalSize,
+    bridge::{NoticeResult, PresentationBridge, PresentationNotice, PresentationOutcome},
+    core::WidgetId,
     frame::{BuildLimits, FrameBuild, FrameInfo, RenderFrame, StepBudget},
     resources::ResourceSnapshot,
 };
@@ -62,53 +59,8 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
     }"##;
     for encoded in [false, true] {
         for suspended in [false, true] {
-            let mut compiled =
-                reel_engine::aside::source::compile_story(code, "transition_timing", 1, "main")
-                    .unwrap();
-            if encoded {
-                use aside_vm::bytecode as bc;
-                compiled.program = bc::verify(
-                    bc::decode(
-                        &bc::encode(compiled.program.package(), bc::Limits::default()).unwrap(),
-                        bc::Limits::default(),
-                    )
-                    .unwrap(),
-                    bc::Limits::default(),
-                )
-                .unwrap();
-            }
-            let driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(74), Epoch(1)).unwrap(),
-                compiled,
-                "en",
-                Default::default(),
-            )
-            .unwrap();
-            let widget = driver.widget().prepare();
-            let root = widget.id();
-            let tree = RenderRoot::new(
-                widget,
-                |_| {},
-                RenderRootOptions {
-                    default_properties: std::sync::Arc::new(Default::default()),
-                    use_system_fonts: false,
-                    size_policy: WindowSizePolicy::User,
-                    size: PhysicalSize::new(640, 420),
-                    scale_factor: 1.,
-                    default_font: None,
-                },
-            );
-            let mut bridge = PresentationBridge::new(
-                tree,
-                SurfaceEpoch(1),
-                BridgeLimits {
-                    geometry: GeometryLimits { max_bytes: 1 << 20 },
-                    max_candidates: 4,
-                    max_bridge_bytes: 64 << 10,
-                    max_snapshot_bytes: 8 << 20,
-                },
-            )
-            .unwrap();
+            let driver = compiled_driver(code, "transition_timing", SessionId(74), encoded);
+            let (mut bridge, root) = crate::session::tests::mount(driver.ui());
             let pool = BudgetPool::new(
                 BudgetCategory::CpuOutput,
                 QueueLimits {
@@ -118,9 +70,8 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
             );
             let mut story = StoryRuntime::new(driver);
             // Restored sessions already have this logical offset before host time starts.
-            if encoded {
-                story.time_offset_ns = 3_000_000_000;
-            }
+            let saved_time_ns = if encoded { 3_000_000_000 } else { 0 };
+            story.reset_schedule(0, saved_time_ns);
             let base = if suspended {
                 story.suspend(0).unwrap();
                 story.resume(10_000_000_000);
@@ -214,7 +165,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
             story.wake_input();
             assert_eq!(
                 story.driver().adapter().logical_time(),
-                story.time_offset_ns as f64 / 1_000_000_000.,
+                saved_time_ns as f64 / 1_000_000_000.,
                 "acceptance must not advance unrelated activities"
             );
             story.tick(SliceBudget::default(), || base).unwrap();
@@ -235,7 +186,7 @@ fn transition_starts_at_acceptance_after_preparation_and_suspension() {
             // Drain the prior clock turn before sampling the acceptance offset.
             // Each deadline-free host call grants only one bounded work slice.
             let sample = accepted + 20_000_000;
-            let logical_sample = story.logical_time_at(sample) as f64 / 1_000_000_000.;
+            let logical_sample = story.clock.at(sample) as f64 / 1_000_000_000.;
             for _ in 0..1000 {
                 story.tick(SliceBudget::default(), || sample).unwrap();
                 if story.driver().adapter().logical_time() == logical_sample
@@ -280,31 +231,7 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
         Default::default(),
     )
     .unwrap();
-    let widget = driver.widget().prepare();
-    let root = widget.id();
-    let tree = RenderRoot::new(
-        widget,
-        |_| {},
-        RenderRootOptions {
-            default_properties: std::sync::Arc::new(Default::default()),
-            use_system_fonts: false,
-            size_policy: WindowSizePolicy::User,
-            size: PhysicalSize::new(640, 420),
-            scale_factor: 1.,
-            default_font: None,
-        },
-    );
-    let mut bridge = PresentationBridge::new(
-        tree,
-        SurfaceEpoch(1),
-        BridgeLimits {
-            geometry: GeometryLimits { max_bytes: 1 << 20 },
-            max_candidates: 4,
-            max_bridge_bytes: 64 << 10,
-            max_snapshot_bytes: 8 << 20,
-        },
-    )
-    .unwrap();
+    let (mut bridge, root) = crate::session::tests::mount(driver.ui());
     let mut story = StoryRuntime::new(driver);
     for _ in 0..1000 {
         story.tick(SliceBudget::default(), || 0).unwrap();
@@ -319,7 +246,7 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
     assert!(story.driver().transitions_pending());
     assert!(story.driver().adapter().stage_ready());
     assert!(!story.runnable);
-    let before = story.logical_ns;
+    let before = story.clock.sampled_ns();
     // Deliberately withhold every compiled/accepted drawing, as when renderer
     // admission is blocked. Each host call must yield well before its deadline.
     for sample in [32_000_000, 64_000_000, 96_000_000] {
@@ -344,7 +271,7 @@ fn unaccepted_transition_yields_without_freezing_a_settled_clock() {
         story.driver_mut().unwrap().sync(&mut bridge, root).unwrap();
     }
     assert!(
-        story.logical_ns > before,
+        story.clock.sampled_ns() > before,
         "independent clock must continue sampling"
     );
     assert!(story.driver().adapter().stage_ready());

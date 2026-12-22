@@ -339,23 +339,18 @@ fn raw_texture_and_font_move_one_full_group_allocation_without_copy() {
     let content = vec![5; 128];
     let address = content.as_ptr();
     let mut load = Load {
-        source: AssetSource {
-            key: AssetKey("font".into()),
-            version: Some(ContentVersion([1; 32])),
-        },
         reloadable: false,
-        reuse_uploaded_image: false,
-        kind: AssetKind::Font,
-        priority: Priority::Visible,
-        prefetch_limit: u64::MAX,
         phase: Phase::Decode,
         input: Some(Arc::new(
             OwnedBytes::new(content, service.input.reserve(128).unwrap()).unwrap(),
         )),
-        size: [0, 0],
-        prepared: None,
-        output: 0,
-        temporary: 0,
+        ..Load::new(
+            AssetSource {
+                key: AssetKey("font".into()),
+                version: Some(ContentVersion([1; 32])),
+            },
+            AssetKind::Font,
+        )
     };
     service.advance(LoadId(0), &mut load).unwrap();
     let Phase::Done(Ok(lease)) = load.phase else {

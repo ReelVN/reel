@@ -304,7 +304,7 @@ impl WebPreview {
         let session = Session::new(SessionId(1), Epoch(1))?;
         let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
             .with_asset_context(assets, options.catalogs.clone());
-        let game = match run {
+        let save_key = match run {
             #[cfg(feature = "authoring")]
             Run::Preview => {
                 if self.assets.contains_key(DEFAULT_FONT) {
@@ -320,8 +320,8 @@ impl WebPreview {
             } => {
                 let factory =
                     crate::audio::factory(get_audio_context, get_media_element, play_media);
-                driver = driver.with_media(factory())?;
-                Some((save_key, factory))
+                driver = driver.with_media_for_all_sessions(factory)?;
+                Some(save_key)
             }
         };
         // Keep the device across edits, and release the current canvas surface
@@ -333,9 +333,8 @@ impl WebPreview {
             .create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone()))?;
         let backend = WgpuBackend::new(self.gpu.clone(), surface);
         let mut player = Player::new(driver, backend, &mut self.host, options)?;
-        if let Some((save_key, factory)) = game {
+        if let Some(save_key) = save_key {
             let story = player.story_mut().ok_or("Missing game session")?;
-            story.set_media_factory(factory);
             story.set_saves(crate::saves::runtime(save_key, options.save_bytes));
         }
         self.player = Some(player);

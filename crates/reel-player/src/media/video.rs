@@ -204,7 +204,7 @@ impl MediaPlayer {
         if self.closed {
             return Err("media session closed".into());
         }
-        if self.active_count() >= self.options.mixer.max_sounds {
+        if self.media_capacity_full() {
             return Err("media activity capacity exhausted".into());
         }
         if !request.volume.is_finite() || request.volume < 0. || request.volume > f32::MAX as f64 {
@@ -235,7 +235,7 @@ impl MediaPlayer {
         if self.closed {
             return Err("media session closed".into());
         }
-        if self.active_count() >= self.options.mixer.max_sounds {
+        if self.media_capacity_full() {
             return Err("media activity capacity exhausted".into());
         }
         self.next = self.next.checked_add(1).ok_or("media identity exhausted")?;

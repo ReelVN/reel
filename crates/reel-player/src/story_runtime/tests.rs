@@ -1,4 +1,7 @@
+pub(super) mod driver;
+
 use super::*;
+use driver::{compiled_driver, reveal_and_advance, send_input};
 use reel_engine::{
     Epoch, InputAction, InteractionView, OwnerLifecycle, Session, SessionId, aside::VmLimits,
 };
@@ -401,7 +404,7 @@ fn repeated_same_time_ticks_finish_activity_maintenance_and_run_callbacks() {
             break;
         }
     }
-    assert_eq!(story.logical_ns, 0);
+    assert_eq!(story.clock.sampled_ns(), 0);
     assert!(matches!(
         story.driver().ui().session().view().interaction,
         Some(InteractionView::Dialogue(_))
@@ -525,24 +528,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
     }"#;
     for encoded in [false, true] {
         for manual in [false, true] {
-            let mut compiled =
-                reel_engine::aside::source::compile_story(code, "reveal_wake", 1, "main").unwrap();
-            if encoded {
-                use aside_vm::bytecode as bc;
-                let bytes = bc::encode(compiled.program.package(), bc::Limits::default()).unwrap();
-                compiled.program = bc::verify(
-                    bc::decode(&bytes, bc::Limits::default()).unwrap(),
-                    bc::Limits::default(),
-                )
-                .unwrap();
-            }
-            let driver = AsideSessionUi::from_compiled(
-                Session::new(SessionId(73), Epoch(1)).unwrap(),
-                compiled,
-                "en",
-                VmLimits::default(),
-            )
-            .unwrap();
+            let driver = compiled_driver(code, "reveal_wake", SessionId(73), encoded);
             let widget = driver.widget().prepare();
             let root = widget.id();
             let tree = RenderRoot::new(
@@ -605,13 +591,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
             let id = session.view().interaction.unwrap().id();
             if manual {
                 assert_eq!(
-                    story
-                        .driver_mut()
-                        .unwrap()
-                        .ui_mut()
-                        .session_mut()
-                        .handle_local_input(owner, InputAction::Advance(id))
-                        .unwrap(),
+                    send_input(&mut story, owner, InputAction::Advance(id)),
                     reel_engine::InputOutcome::Revealed
                 );
                 story.wake_input();
@@ -649,13 +629,7 @@ fn completed_speech_reveal_wakes_the_waiting_story_without_polling_incomplete_pl
                 .tick(SliceBudget::default(), || panic!("advance wait must sleep"))
                 .unwrap();
             assert_eq!(
-                story
-                    .driver_mut()
-                    .unwrap()
-                    .ui_mut()
-                    .session_mut()
-                    .handle_local_input(owner, InputAction::Advance(id))
-                    .unwrap(),
+                send_input(&mut story, owner, InputAction::Advance(id)),
                 reel_engine::InputOutcome::Completed
             );
             story.wake_input();
@@ -693,27 +667,6 @@ fn animations_progress_with_dialogue_and_paused_windows_sleep() {
         }
         panic!("window work did not settle");
     };
-    let input = |story: &mut StoryRuntime| {
-        let owner = story.driver().ui().session().root_owner();
-        let id = story
-            .driver()
-            .ui()
-            .session()
-            .view()
-            .interaction
-            .unwrap()
-            .id();
-        for _ in 0..2 {
-            story
-                .driver_mut()
-                .unwrap()
-                .ui_mut()
-                .session_mut()
-                .handle_local_input(owner, InputAction::Advance(id))
-                .unwrap();
-        }
-        story.wake_input();
-    };
     work(&mut story, 0);
     assert!(story.needs_tick());
     assert_eq!(
@@ -725,7 +678,8 @@ fn animations_progress_with_dialogue_and_paused_windows_sleep() {
         !story.needs_work(),
         "animation must not busy-run the waiting VM"
     );
-    input(&mut story);
+    reveal_and_advance(&mut story);
+    story.wake_input();
     work(&mut story, 500_000_000);
     assert!(!story.needs_tick());
     story
@@ -733,7 +687,8 @@ fn animations_progress_with_dialogue_and_paused_windows_sleep() {
             panic!("paused window should sleep")
         })
         .unwrap();
-    input(&mut story);
+    reveal_and_advance(&mut story);
+    story.wake_input();
     work(&mut story, 10_000_000_000);
     assert!(story.needs_tick());
     story
@@ -773,24 +728,7 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
     story
         .tick(SliceBudget::default(), || panic!("waiting must not run VM"))
         .unwrap();
-    let owner = story.driver().ui().session().root_owner();
-    let id = story
-        .driver()
-        .ui()
-        .session()
-        .view()
-        .interaction
-        .unwrap()
-        .id();
-    for _ in 0..2 {
-        story
-            .driver_mut()
-            .unwrap()
-            .ui_mut()
-            .session_mut()
-            .handle_local_input(owner, InputAction::Advance(id))
-            .unwrap();
-    }
+    let owner = reveal_and_advance(&mut story);
     story.wake_input();
     drain(&mut story);
     let Some(InteractionView::Choice(choice)) = story.driver().ui().session().view().interaction
@@ -798,13 +736,7 @@ fn story_scheduling_wait_resume_finish_and_close_retire_real_vm() {
         panic!("choice")
     };
     let option = choice.options()[0].id().clone();
-    story
-        .driver_mut()
-        .unwrap()
-        .ui_mut()
-        .session_mut()
-        .handle_local_input(owner, InputAction::Select(option))
-        .unwrap();
+    send_input(&mut story, owner, InputAction::Select(option));
     story.wake_input();
     let clock = window_tick(&mut story);
     // The synthetic clock measures yielding, not scene construction time.

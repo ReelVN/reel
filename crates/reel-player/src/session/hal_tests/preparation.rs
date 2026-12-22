@@ -1,7 +1,7 @@
 use super::*;
 use crate::{presentation::PresentationResult, session::RecordedProjection};
 use reel_core::identity::{FrameId, SurfaceEpoch};
-use reel_ui::core::WidgetId;
+use reel_ui::{bridge::CandidateKey, core::WidgetId};
 
 mod redraw_wake;
 
@@ -491,8 +491,7 @@ impl RenderBackend for PixelBackend<'_> {
     }
 }
 
-#[test]
-fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
+fn waiting_for_pixels() -> (Fixture, CandidateKey, CandidateKey) {
     use reel_core::identity::{AssetKey, ContentVersion};
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
@@ -582,6 +581,17 @@ fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
     assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
     assert!(!f.view.needs_redraw());
     drop(demand);
+    (f, accepted, key)
+}
+
+#[test]
+fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
+    let (mut f, _, key) = waiting_for_pixels();
+    let mut backend = PixelBackend {
+        inner: &mut f.backend,
+        demand: None,
+        busy_once: false,
+    };
     assert!(f.view.pixels_ready(&key));
     let result = f
         .view
@@ -591,4 +601,32 @@ fn pixel_demand_retains_the_exact_candidate_and_accepted_geometry() {
         .unwrap();
     assert!(result.accepted);
     assert_eq!(f.view.bridge.accepted_key(), Some(&key));
+}
+
+#[test]
+fn failed_pixel_restore_preserves_only_a_newer_model() {
+    for changed in [false, true] {
+        let (mut f, accepted, pending) = waiting_for_pixels();
+        if changed {
+            f.sync(750_000_000);
+        }
+        f.view.pixels_failed(&accepted, &mut f.backend);
+        assert!(!f.view.pixels_ready(&accepted));
+        assert_eq!(f.view.preparing_key().as_ref(), Some(&pending));
+        assert!(f.backend.cancelled.is_empty());
+        assert!(!f.view.needs_redraw());
+
+        f.view.pixels_failed(&pending, &mut f.backend);
+        assert_eq!(f.backend.cancelled, [pending.frame_id()]);
+        assert!(!f.view.pixels_ready(&pending));
+        assert!(!f.view.is_preparing());
+        assert_eq!(f.view.bridge.pending_count(), 0);
+        assert_eq!(f.view.bridge.accepted_key(), Some(&accepted));
+        assert_eq!(f.view.needs_redraw(), changed, "changed={changed}");
+        if changed {
+            f.complete();
+            assert!(f.render().accepted);
+            assert!(f.view.bridge.accepted_key().unwrap().frame_id() > pending.frame_id());
+        }
+    }
 }

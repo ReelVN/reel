@@ -3,35 +3,23 @@ use reel_core::{identity::Priority, io::IoErrorCode, result::RejectCode};
 use reel_package::archive::{ArchiveKind, ArchiveWriter};
 use std::{
     fs::File,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-pub(super) struct Fixture(PathBuf);
+pub(super) struct Fixture(tempfile::TempDir);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "reel-pack-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(tempfile::tempdir().unwrap())
     }
     fn pack(&self, name: &str, kind: ArchiveKind, entries: &[(&str, &[u8])]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         let mut writer = ArchiveWriter::new(File::create(&path).unwrap(), kind).unwrap();
         for &(key, mut bytes) in entries {
             writer.add(key, &mut bytes).unwrap();
         }
         writer.finish().unwrap();
         path
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 pub(super) fn packaged_assets(input_bytes: u64) -> (Assets, Fixture) {
@@ -177,7 +165,7 @@ fn apk_entries_seek_independently_on_shared_descriptors() {
     let mut apk = b"before".to_vec();
     document.read_to_end(&mut apk).unwrap();
     apk.extend_from_slice(b"after");
-    let path = fixture.0.join("game.apk");
+    let path = fixture.0.path().join("game.apk");
     std::fs::write(&path, apk).unwrap();
 
     let fd = File::open(path).unwrap();
@@ -308,7 +296,7 @@ fn rejected_metadata_and_later_invalid_mounts_release_every_prior_reservation() 
     );
     assert_eq!(insufficient.usage().bytes, 0);
     assert_eq!(insufficient.usage().tickets, 0);
-    let invalid = fixture.0.join("invalid.rpk");
+    let invalid = fixture.0.path().join("invalid.rpk");
     std::fs::write(&invalid, b"not an archive").unwrap();
     assert!(
         PackIo::open(
@@ -343,8 +331,8 @@ fn pack_mount_order_explicit_overlay_and_range_versions_use_one_io_contract() {
             ("locale/chapter.ftl", b"chapter = translation"),
         ],
     );
-    std::fs::write(fixture.0.join("asset"), b"loose-file").unwrap();
-    for overlay in [None, Some(fixture.0.clone())] {
+    std::fs::write(fixture.0.path().join("asset"), b"loose-file").unwrap();
+    for overlay in [None, Some(fixture.0.path().to_owned())] {
         let (sender, receiver) = mpsc::channel();
         let wake = WakeSignal::new(move || {
             let _ = sender.send(());

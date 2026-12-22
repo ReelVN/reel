@@ -141,8 +141,8 @@ mod tests {
 
     #[test]
     fn fixed_target_selection_opens_without_reading_content_and_survives_eviction() {
-        let root =
-            std::env::temp_dir().join(format!("reel-target-directory-{}", std::process::id()));
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
         fs::create_dir_all(root.join("bg")).unwrap();
         fs::create_dir_all(root.join("@vita/bg")).unwrap();
         fs::create_dir_all(root.join("@other")).unwrap();
@@ -154,7 +154,7 @@ mod tests {
             .unwrap()
             .set_len(8 << 20)
             .unwrap();
-        let mut files = Files::for_target(root.clone(), 1, "vita".into()).unwrap();
+        let mut files = Files::for_target(root.to_owned(), 1, "vita".into()).unwrap();
         let source = |key: &str| AssetSource {
             key: AssetKey(key.into()),
             version: None,
@@ -187,7 +187,7 @@ mod tests {
             IoErrorCode::NotFound
         );
         drop(files);
-        let mut common = Files::for_target(root.clone(), 1, "windows".into()).unwrap();
+        let mut common = Files::for_target(root.to_owned(), 1, "windows".into()).unwrap();
         let (room, common_identity) = read(&mut common, "bg/room.bin").unwrap();
         assert_eq!(room, b"common");
         assert_ne!(identity, common_identity);
@@ -196,9 +196,9 @@ mod tests {
         common.open(&source("large.bin")).unwrap(); // evict the room descriptor
         assert_eq!(read(&mut common, "bg/room.bin").unwrap().0, b"common");
         drop(common);
-        let mut reopened = Files::for_target(root.clone(), 1, "windows".into()).unwrap();
+        let mut reopened = Files::for_target(root.to_owned(), 1, "windows".into()).unwrap();
         assert_eq!(read(&mut reopened, "bg/room.bin").unwrap().0, b"shared");
         drop(reopened);
-        fs::remove_dir_all(root).unwrap();
+        directory.close().unwrap();
     }
 }

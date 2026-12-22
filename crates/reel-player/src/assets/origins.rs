@@ -238,11 +238,11 @@ impl Origins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::{Phase, ResourceRegistry};
+    use crate::assets::ResourceRegistry;
     use reel_core::budget::OwnedBytes;
     use reel_core::{
         budget::{BudgetCategory, QueueLimits},
-        identity::{AssetKey, AssetSource, ContentVersion, ResourceVersion},
+        identity::{AssetKey, ContentVersion, ResourceVersion},
     };
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
@@ -259,23 +259,7 @@ mod tests {
         )
     }
     fn load(version: ResourceVersion) -> Load {
-        Load {
-            source: AssetSource {
-                key: version.key,
-                version: Some(version.version),
-            },
-            reloadable: true,
-            reuse_uploaded_image: false,
-            kind: AssetKind::Image,
-            priority: reel_core::identity::Priority::Visible,
-            prefetch_limit: u64::MAX,
-            phase: Phase::Describe,
-            input: None,
-            size: [0, 0],
-            prepared: None,
-            output: 0,
-            temporary: 0,
-        }
+        Load::new(version.into(), AssetKind::Image)
     }
     fn fixture(
         count: usize,

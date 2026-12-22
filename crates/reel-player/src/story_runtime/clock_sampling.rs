@@ -1,22 +1,15 @@
 //! Host continuation wakes preserve producer cadence; actual input samples time.
+use super::tests::driver::reveal_and_advance;
 use super::*;
-use reel_engine::{Epoch, InputAction, Session, SessionId, aside::VmLimits};
+use reel_engine::{Epoch, Session, SessionId, aside::VmLimits};
 
 #[test]
 fn runtime_control_footprint() {
-    // Moving the scheduler or a save result transfers session ownership, not its VM buffers.
+    use reel_engine::aside::checkpoint::{CapturedCheckpoint, CheckpointError};
+
+    // Moving a scheduler or a completed checkpoint must not copy the VM buffers.
     assert!(size_of::<StoryRuntime>() < 4096);
-    assert!(
-        size_of::<
-            Result<
-                crate::saves::Capture,
-                (
-                    Box<AsideSessionUi>,
-                    reel_engine::aside::checkpoint::CheckpointError
-                ),
-            >,
-        >() < 512
-    );
+    assert!(size_of::<Result<(CapturedCheckpoint, u64), CheckpointError>>() < 512);
 }
 
 fn runtime(code: &str) -> StoryRuntime {
@@ -67,12 +60,13 @@ fn particle_deadlines_do_not_accumulate_late_host_wakes_or_replay_missed_samples
         );
         now = deadline + 400_000;
         settle(&mut story, now);
-        assert_eq!(story.logical_ns, now);
+        assert_eq!(story.clock.sampled_ns(), now);
     }
     now += 125_000_000;
     settle(&mut story, now);
     assert_eq!(
-        story.logical_ns, now,
+        story.clock.sampled_ns(),
+        now,
         "a late host samples actual time once"
     );
     let expected = ((now * 60 / 1_000_000_000 + 1) * 1_000_000_000).div_ceil(60);
@@ -120,7 +114,7 @@ fn animation_cadence_follows_high_refresh_displays_and_explicit_game_rates() {
                 );
                 now = deadline + 400_000;
                 settle(&mut story, now);
-                assert_eq!(story.logical_ns, now);
+                assert_eq!(story.clock.sampled_ns(), now);
             }
         }
     }
@@ -178,19 +172,20 @@ fn continuation_and_collection_wakes_do_not_oversample_a_running_clock() {
     settle(&mut story, 0);
     settle(&mut story, 16_666_667);
     let before = story.driver().adapter().vm().stats();
-    assert_eq!(story.logical_ns, 16_666_667);
+    assert_eq!(story.clock.sampled_ns(), 16_666_667);
     for time in 17..33 {
-        story.driver_mut().unwrap().begin_collection().unwrap();
-        story.collecting = true;
+        story
+            .schedule_collection(CollectionTurn::Collector)
+            .unwrap();
         settle(&mut story, time * 1_000_000);
-        assert_eq!(story.logical_ns, 16_666_667);
+        assert_eq!(story.clock.sampled_ns(), 16_666_667);
     }
     assert_eq!(
         story.driver().adapter().vm().stats().native_entries,
         before.native_entries
     );
     settle(&mut story, 33_333_334);
-    assert_eq!(story.logical_ns, 33_333_334);
+    assert_eq!(story.clock.sampled_ns(), 33_333_334);
     let stage = story.driver().adapter().stage();
     let x = stage.node(stage.root().unwrap()).unwrap().props.x;
     assert_eq!(x, 2. / 60.);
@@ -211,22 +206,11 @@ fn input_wakes_start_short_delays_at_current_time_with_or_without_a_running_cloc
         );
         let mut story = runtime(&code);
         settle(&mut story, 0);
-        let session = story.driver().ui().session();
-        let owner = session.root_owner();
-        let id = session.view().interaction.unwrap().id();
-        for _ in 0..2 {
-            story
-                .driver_mut()
-                .unwrap()
-                .ui_mut()
-                .session_mut()
-                .handle_local_input(owner, InputAction::Advance(id))
-                .unwrap();
-        }
+        reveal_and_advance(&mut story);
         let event_time = if timed { 1_000_000 } else { 10_000_000_000 };
         story.wake_input();
         settle(&mut story, event_time);
-        assert_eq!(story.logical_ns, event_time);
+        assert_eq!(story.clock.sampled_ns(), event_time);
         assert_eq!(story.driver().ui().session().view().history.len(), 1);
         settle(&mut story, event_time + 2_999_999);
         assert_eq!(story.driver().ui().session().view().history.len(), 1);
@@ -235,7 +219,7 @@ fn input_wakes_start_short_delays_at_current_time_with_or_without_a_running_cloc
             story.driver().ui().session().view().history.len(),
             2,
             "timed={timed}, logical={}, wake={:?}",
-            story.logical_ns,
+            story.clock.sampled_ns(),
             story.wake_deadline(reel_core::clock::MonoTime(event_time + 3_000_000))
         );
     }
@@ -355,7 +339,10 @@ fn budgeted_reactive_continuations_keep_one_sample_and_publish_the_whole_batch()
                 },
             )
             .unwrap();
-        assert_eq!(*sample.get_or_insert(story.logical_ns), story.logical_ns);
+        assert_eq!(
+            *sample.get_or_insert(story.clock.sampled_ns()),
+            story.clock.sampled_ns()
+        );
         if !story.needs_work() {
             break;
         }
@@ -403,13 +390,15 @@ fn ready_collection_wakes_immediately_but_external_waits_and_future_clocks_sleep
         settle(&mut story, 0);
         let future = story.wake_deadline(MonoTime(100));
         assert!(future.is_none_or(|deadline| deadline.0 > 100));
-        story.driver_mut().unwrap().begin_collection().unwrap();
-        story.collecting = true;
+        story
+            .schedule_collection(CollectionTurn::Collector)
+            .unwrap();
         assert_eq!(story.wake_deadline(MonoTime(100)), Some(MonoTime(100)));
         settle(&mut story, 100);
         assert_eq!(story.wake_deadline(MonoTime(100)), future);
-        story.driver_mut().unwrap().begin_collection().unwrap();
-        story.collecting = true;
+        story
+            .schedule_collection(CollectionTurn::Collector)
+            .unwrap();
         story.suspend(100).unwrap();
         assert_eq!(story.wake_deadline(MonoTime(100)), None);
     }

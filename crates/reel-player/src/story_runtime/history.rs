@@ -10,7 +10,7 @@ const MAX_POINTS: usize = 64;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Default)]
-pub(crate) struct HistoryWindow {
+pub(super) struct HistoryWindow {
     identity: Option<SessionIdentity>,
     attempted: Option<u64>,
     records: VecDeque<(u64, u64, CapturedCheckpoint)>,
@@ -82,7 +82,10 @@ impl StoryRuntime {
         let Some(saves) = self.saves.as_mut() else {
             return;
         };
-        let driver = self.driver.as_mut().unwrap();
+        if self.capture.is_some() {
+            return;
+        }
+        let driver = &mut self.driver;
         if !driver.adapter().tracks_history() {
             if saves.history.identity.is_some() {
                 saves.history.reset();
@@ -90,7 +93,7 @@ impl StoryRuntime {
             return;
         }
         if self.closing
-            || self.collecting
+            || self.gc.active()
             || self.starting.is_some()
             || saves.busy()
             || !receipt.current

@@ -1,6 +1,7 @@
 //! Session media assembly. Audio and video share one output and resource service.
 use crate::assets::{AssetStream, Assets, StreamControl, worker::Worker};
 use reel_core::{
+    audio::AudioRate,
     budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
     identity::{Priority, ResourceVersion, Scope},
     wake::WakeSignal,
@@ -112,6 +113,14 @@ enum Phase {
     Playing(reel_media::MediaId),
     Done(MediaResult),
 }
+impl Phase {
+    fn cancel_decode(&self, worker: &mut Worker<Decode, Decoded>, key: u64) {
+        if let Self::Queued(control) = self {
+            control.cancel();
+            worker.cancel(key);
+        }
+    }
+}
 struct Entry {
     io_deadline: Option<reel_core::io::ReadDeadline>,
     request: AudioRequest,
@@ -161,11 +170,30 @@ impl Entry {
             }
         }
     }
-    fn observe(&mut self, state: &reel_media::AudioActivitySnapshot<'_>) {
-        self.advance_to(state.item, Duration::from_secs_f64(state.position_seconds));
-        self.request.rate = state.rate;
+    fn observe(&mut self, service: Option<&AudioActivityService>) {
+        if let Phase::Playing(media) = self.phase
+            && let Some(state) = service.and_then(|service| service.snapshot(media))
+        {
+            self.advance_to(state.item, state.position_seconds, state.rate);
+        }
     }
-    fn advance_to(&mut self, item: u64, position: Duration) {
+    fn cancel_queue(&mut self, worker: &mut Worker<Decode, Decoded>) {
+        for segment in self.queue.drain(..) {
+            segment.phase.cancel_decode(worker, segment.key);
+        }
+    }
+    fn cancel_pending(
+        &mut self,
+        service: Option<&AudioActivityService>,
+        worker: &mut Worker<Decode, Decoded>,
+    ) {
+        // The mixer may already have advanced into a queued segment.
+        self.observe(service);
+        self.cancel_queue(worker);
+        self.phase.cancel_decode(worker, self.key);
+    }
+    fn advance_to(&mut self, item: u64, position_seconds: f64, rate: AudioRate) {
+        let position = Duration::from_secs_f64(position_seconds);
         while self
             .queue
             .front()
@@ -181,6 +209,7 @@ impl Entry {
             self.descriptor = segment.descriptor;
         }
         self.request.start_position = position;
+        self.request.rate = rate;
     }
 }
 fn descriptor_bytes(source: &String) -> u64 {
@@ -214,12 +243,6 @@ fn resolve_decoded(
         }
         Err(error) => Phase::Done(MediaResult::Failed(format!("{source}: {error}"))),
     };
-}
-fn cancel_segment(_assets: &Assets, worker: &mut Worker<Decode, Decoded>, key: u64, phase: &Phase) {
-    if let Phase::Queued(control) = phase {
-        control.cancel();
-        worker.cancel(key);
-    }
 }
 struct SegmentLoader<'a> {
     assets: &'a Assets,
@@ -496,19 +519,8 @@ impl MediaPlayer {
                 .clone();
             if first_failure {
                 for entry in self.entries.values_mut() {
-                    if let Phase::Playing(media) = entry.phase
-                        && let Some(state) = service.snapshot(media)
-                    {
-                        entry.observe(&state);
-                    }
-                    for segment in entry.queue.drain(..) {
-                        cancel_segment(&self.assets, &mut self.worker, segment.key, &segment.phase);
-                    }
+                    entry.cancel_pending(Some(service), &mut self.worker);
                     if !matches!(entry.phase, Phase::Playing(_) | Phase::Done(_)) {
-                        if let Phase::Queued(ref control) = entry.phase {
-                            control.cancel();
-                            self.worker.cancel(entry.key);
-                        }
                         entry.phase = Phase::Done(MediaResult::Failed(message.clone()));
                     }
                 }
@@ -532,28 +544,11 @@ impl MediaPlayer {
     }
     fn stop_entry(&mut self, id: MediaId, deliver: bool) {
         if let Some(entry) = self.entries.get_mut(&id) {
+            entry.cancel_pending(self.service.as_ref(), &mut self.worker);
             if let Phase::Playing(media) = entry.phase
-                && let Some(state) = self
-                    .service
-                    .as_ref()
-                    .and_then(|service| service.snapshot(media))
+                && let Some(service) = &mut self.service
             {
-                entry.observe(&state);
-            }
-            for segment in entry.queue.drain(..) {
-                cancel_segment(&self.assets, &mut self.worker, segment.key, &segment.phase);
-            }
-            match entry.phase {
-                Phase::Queued(ref control) => {
-                    control.cancel();
-                    self.worker.cancel(entry.key);
-                }
-                Phase::Playing(media) => {
-                    if let Some(service) = &mut self.service {
-                        service.stop(media);
-                    }
-                }
-                _ => {}
+                service.stop(media);
             }
             if deliver && !matches!(entry.phase, Phase::Done(_) | Phase::Playing(_)) {
                 entry.phase = Phase::Done(MediaResult::Stopped);
@@ -581,7 +576,9 @@ impl MediaPlayer {
             audio
         }
     }
-    fn audio_capacity_full(&self) -> bool {
+    /// Audio entries, queued segments, movies and detached decoders awaiting
+    /// retirement share slots. Entries with pending results still count.
+    fn media_capacity_full(&self) -> bool {
         self.active_count() >= self.options.mixer.max_sounds
     }
     fn video_pending(&self) -> bool {
@@ -750,7 +747,7 @@ impl MediaBackend for MediaPlayer {
         if !request.rate.is_valid() {
             return Err("audio rate and target must be finite and between 0.25 and 4".into());
         }
-        if self.audio_capacity_full() {
+        if self.media_capacity_full() {
             return Err("audio activity capacity exhausted".into());
         }
         self.initialize()?;
@@ -786,7 +783,7 @@ impl MediaBackend for MediaPlayer {
         }
     }
     fn queue_audio(&mut self, id: MediaId, request: AudioQueueItem) -> Result<(), String> {
-        if self.audio_capacity_full() {
+        if self.media_capacity_full() {
             return Err("audio segment capacity exhausted".into());
         }
         let entry = self
@@ -852,14 +849,7 @@ impl MediaBackend for MediaPlayer {
         let Some(entry) = self.entries.get_mut(&id) else {
             return Ok(());
         };
-        if let Phase::Playing(media) = entry.phase
-            && let Some(state) = self
-                .service
-                .as_ref()
-                .and_then(|service| service.snapshot(media))
-        {
-            entry.observe(&state);
-        }
+        entry.observe(self.service.as_ref());
         if matches!(entry.phase, Phase::Done(_)) {
             return Ok(());
         }
@@ -1049,11 +1039,7 @@ impl MediaBackend for MediaPlayer {
         }
         for (&id, entry) in self.entries.range_mut((start, Unbounded)).take(64) {
             self.cursor = Some(id);
-            if let Phase::Playing(media) = entry.phase
-                && let Some(state) = self.service.as_ref().unwrap().snapshot(media)
-            {
-                entry.observe(&state);
-            }
+            entry.observe(self.service.as_ref());
             let mut loader = SegmentLoader {
                 assets: &self.assets,
                 worker: &mut self.worker,
@@ -1172,11 +1158,9 @@ impl MediaBackend for MediaPlayer {
                     self.service.as_mut().unwrap().stop(media);
                     self.playing.remove(&media.0);
                 } else {
-                    cancel_segment(&self.assets, &mut self.worker, entry.key, &entry.phase);
+                    entry.phase.cancel_decode(&mut self.worker, entry.key);
                 }
-                for segment in entry.queue.drain(..) {
-                    cancel_segment(&self.assets, &mut self.worker, segment.key, &segment.phase);
-                }
+                entry.cancel_queue(&mut self.worker);
                 entry.phase = Phase::Done(MediaResult::Failed(error));
             } else if !entry.started
                 && !entry.paused
@@ -1205,11 +1189,8 @@ impl MediaBackend for MediaPlayer {
                 if let Some(id) = self.playing.remove(&event.id.0)
                     && let Some(entry) = self.entries.get_mut(&id)
                 {
-                    entry.advance_to(event.item, Duration::from_secs_f64(event.position_seconds));
-                    entry.request.rate = event.rate;
-                    for segment in entry.queue.drain(..) {
-                        cancel_segment(&self.assets, &mut self.worker, segment.key, &segment.phase);
-                    }
+                    entry.advance_to(event.item, event.position_seconds, event.rate);
+                    entry.cancel_queue(&mut self.worker);
                     entry.phase = Phase::Done(match media_result(event.terminal) {
                         MediaResult::Failed(error) => {
                             MediaResult::Failed(format!("{}: {error}", entry.request.source))

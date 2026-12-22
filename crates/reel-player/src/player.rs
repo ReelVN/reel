@@ -497,11 +497,11 @@ where
 
     fn maintain_captures(&mut self) -> Result<(), Error> {
         if let Some(PlayerSession::Aside { story, .. }) = &mut self.session
-            && !story.capturing()
+            && let Some(driver) = story.driver_mut()
         {
             let changed = self.captures.drive(
                 &mut self.backend,
-                story.driver_mut()?,
+                driver,
                 self.presentation.accepted_frame.as_ref(),
             )?;
             if changed {

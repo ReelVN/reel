@@ -103,47 +103,56 @@ pub(super) fn effect_matches(
     }
 }
 
-fn kind_matches(a: &NodeKind, b: &NodeKind) -> bool {
-    match (a, b) {
+fn kind_matches(current: &NodeKind, previous: &NodeKind) -> bool {
+    match (current, previous) {
         (
             NodeKind::Image {
-                source: a,
-                alpha_layout: b,
-                source_rect: c,
-                fit: d,
-                slice: e,
-                slice_scale: f,
-                repeat: g,
-                tile_scale: h,
-                slice_center: i,
-                origin: j,
+                source,
+                alpha_layout,
+                source_rect,
+                fit,
+                slice,
+                slice_scale,
+                repeat,
+                tile_scale,
+                slice_center,
+                origin,
                 sampling: _,
                 corner_colors: _,
-                corners: left_corners,
-                warp: left_warp,
+                corners,
+                warp,
                 adjustment: _,
             },
             NodeKind::Image {
-                source: k,
-                alpha_layout: l,
-                source_rect: m,
-                fit: n,
-                slice: o,
-                slice_scale: p,
-                repeat: q,
-                tile_scale: r,
-                slice_center: s,
-                origin: t,
+                source: old_source,
+                alpha_layout: old_alpha_layout,
+                source_rect: old_source_rect,
+                fit: old_fit,
+                slice: old_slice,
+                slice_scale: old_slice_scale,
+                repeat: old_repeat,
+                tile_scale: old_tile_scale,
+                slice_center: old_slice_center,
+                origin: old_origin,
                 sampling: _,
                 corner_colors: _,
-                corners: right_corners,
-                warp: right_warp,
+                corners: old_corners,
+                warp: old_warp,
                 adjustment: _,
             },
         ) => {
-            (a, b, c, d, e, f, g, h, i, j) == (k, l, m, n, o, p, q, r, s, t)
-                && left_corners.is_some() == right_corners.is_some()
-                && left_warp.is_some() == right_warp.is_some()
+            source == old_source
+                && alpha_layout == old_alpha_layout
+                && source_rect == old_source_rect
+                && fit == old_fit
+                && slice == old_slice
+                && slice_scale == old_slice_scale
+                && repeat == old_repeat
+                && tile_scale == old_tile_scale
+                && slice_center == old_slice_center
+                && origin == old_origin
+                && corners.is_some() == old_corners.is_some()
+                && warp.is_some() == old_warp.is_some()
         }
         (NodeKind::Particles(a), NodeKind::Particles(b)) => {
             a.source == b.source
@@ -152,6 +161,6 @@ fn kind_matches(a: &NodeKind, b: &NodeKind) -> bool {
                 && a.size_scale == b.size_scale
         }
         (NodeKind::Button { label: a, .. }, NodeKind::Button { label: b, .. }) => a == b,
-        _ => a == b,
+        _ => current == previous,
     }
 }

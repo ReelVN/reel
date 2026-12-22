@@ -146,8 +146,7 @@ impl SessionUi {
                     | reel_ui::stage::NodeEvent::Text(_)
             )
         }) {
-            self.image_demand_dirty = self.pending_stage.is_some() || self.stage.is_some();
-            self.image_layout_pending = false;
+            self.invalidate_image_demand();
         }
         if events.iter().any(|event| {
             matches!(

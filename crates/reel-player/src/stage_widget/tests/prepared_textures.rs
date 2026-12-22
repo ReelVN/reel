@@ -129,11 +129,13 @@ fn particle_frame(compressed: bool) -> (RenderFrame, BudgetPool) {
         .unwrap();
     stage.replace(id).unwrap();
     let mut view = StageView::capture(&stage);
-    view.resolve_images(
-        &BTreeMap::from([("sprite".into(), registry.acquire(handle).unwrap())]),
-        EffectShaderFormat::Wgsl,
-    )
-    .unwrap();
+    let mut images =
+        crate::images::Images::new(crate::assets::Assets::directory(Default::default()));
+    images.shader_format = EffectShaderFormat::Wgsl;
+    images
+        .loaded
+        .insert("sprite".into(), registry.acquire(handle).unwrap());
+    view.resolve_metadata_for(&images, false).unwrap();
     let widget = NewWidget::new(StageWidget::new(Some(&view)));
     let root = RenderRoot::new(
         widget,

@@ -1,21 +1,53 @@
 //! Scene control construction and incremental property updates.
 use super::*;
 
-impl SceneWidget {
-    fn slider_visuals(view: &SceneNode, art: reel_ui::stage::SliderArt) -> ([bool; 2], f64) {
-        let [track, thumb] = [art.track, art.thumb].map(|part| {
-            part.is_some_and(|id| view.children.iter().any(|child| child.node.id == id))
-        });
-        let radius = if thumb {
-            art.thumb_width * 0.5
-        } else if view.node.props.decorated {
-            10.
-        } else {
-            0.
-        };
-        ([!track, !thumb], radius)
+impl SceneProperties {
+    fn label_text(&self) -> reel_core::text::Text {
+        match &self.kind {
+            NodeKind::Text(text) => text.clone(),
+            _ => SceneWidget::visual_caption(self).unwrap_or("").into(),
+        }
     }
 
+    fn font_size_style(&self) -> StyleProperty {
+        StyleProperty::FontSize(self.props.font_size as f32)
+    }
+
+    fn font_weight_style(&self) -> StyleProperty {
+        StyleProperty::FontWeight(reel_ui::reel_text::FontWeight::new(
+            self.props.font_weight as f32,
+        ))
+    }
+
+    fn letter_spacing_style(&self) -> StyleProperty {
+        StyleProperty::LetterSpacing(self.props.letter_spacing as f32)
+    }
+
+    fn word_spacing_style(&self) -> StyleProperty {
+        StyleProperty::WordSpacing(self.props.word_spacing as f32)
+    }
+
+    fn line_height_style(&self) -> StyleProperty {
+        StyleProperty::LineHeight(reel_ui::reel_text::LineHeight::FontSizeRelative(
+            self.props.line_height as f32,
+        ))
+    }
+
+    fn content_color(&self) -> ContentColor {
+        ContentColor::new(color(self.props.color))
+    }
+
+    fn slider_colors(&self) -> (ThumbColor, TrackColor) {
+        let tint = color(self.props.color);
+        let track = TrackColor {
+            active: tint,
+            inactive: tint.with_alpha(tint.components[3] * 0.3),
+        };
+        (ThumbColor(tint), track)
+    }
+}
+
+impl SceneWidget {
     pub(super) fn visual_caption(node: &SceneProperties) -> Option<&str> {
         if node.props.semantics == reel_ui::stage::NodeSemantics::Tab && !node.props.decorated {
             None
@@ -23,7 +55,7 @@ impl SceneWidget {
             Self::caption(&node.kind)
         }
     }
-    pub(super) fn image_widget(view: &SceneNode) -> Option<WidgetPod<Image>> {
+    fn new_image(view: &SceneNode) -> Option<WidgetPod<Image>> {
         let NodeKind::Image {
             fit,
             slice,
@@ -69,70 +101,104 @@ impl SceneWidget {
                 .to_pod()
             })
     }
-    pub(super) fn content_changed(old: &NodeKind, new: &NodeKind) -> bool {
-        match (old, new) {
-            (NodeKind::ScrollBar(a), NodeKind::ScrollBar(b)) => !a.same_geometry(*b),
-            (
-                NodeKind::Image {
-                    source: a,
-                    source_rect: ar,
-                    fit: af,
-                    slice: aslice,
-                    slice_scale: ascale,
-                    repeat: arep,
-                    tile_scale: atile,
-                    corner_colors: acol,
-                    adjustment: aadj,
-                    alpha_layout: aalpha,
-                    slice_center: acenter,
-                    ..
-                },
-                NodeKind::Image {
-                    source: b,
-                    source_rect: br,
-                    fit: bf,
-                    slice: bslice,
-                    slice_scale: bscale,
-                    repeat: brep,
-                    tile_scale: btile,
-                    corner_colors: bcol,
-                    adjustment: badj,
-                    alpha_layout: balpha,
-                    slice_center: bcenter,
-                    ..
-                },
-            ) => {
-                // A moving sampling window is paint feedback, not replacement
-                // of a surrounding button's authored content or input owner.
-                (
-                    a,
-                    ar.map(|r| [r.width() as f32, r.height() as f32]),
-                    af,
-                    aslice,
-                    ascale,
-                    arep,
-                    atile,
-                    acol,
-                    aadj,
-                    aalpha,
-                    acenter,
-                ) != (
-                    b,
-                    br.map(|r| [r.width() as f32, r.height() as f32]),
-                    bf,
-                    bslice,
-                    bscale,
-                    brep,
-                    btile,
-                    bcol,
-                    badj,
-                    balpha,
-                    bcenter,
-                )
+
+    fn sync_image(
+        this: &mut WidgetMut<'_, Self>,
+        view: &SceneNode,
+        images_changed: bool,
+        resource_changed: bool,
+    ) {
+        let NodeKind::Image {
+            source,
+            fit,
+            slice,
+            slice_scale,
+            repeat,
+            tile_scale,
+            corner_colors,
+            corners,
+            warp,
+            adjustment,
+            slice_center,
+            source_rect,
+            alpha_layout,
+            sampling,
+            ..
+        } = &view.node.kind
+        else {
+            if let Some(image) = this.widget.image.take() {
+                this.ctx.remove_child(image);
+                this.widget.image_size = Size::ZERO;
+                this.ctx.children_changed();
             }
-            _ => old != new,
+            return;
+        };
+
+        let new_size = view.image_size();
+        let has_image = view.images.image_resource.is_some() || view.images.tiled_size.is_some();
+        if has_image && this.widget.image.is_none() {
+            this.widget.image = Self::new_image(view);
+            this.widget.image_size = new_size;
+            this.ctx.children_changed();
+        } else if !has_image
+            && images_changed
+            && let Some(pod) = &mut this.widget.image
+            && let Some(mut image) = this.ctx.get_mut(pod)
+        {
+            // Keep the mounted widget while releasing pixels from hidden views.
+            // The image service can still evict idle resources under pressure.
+            Image::set_tiles(&mut image, new_size, Vec::new());
+            image.ctx.request_render();
+            this.widget.image_size = new_size;
+        }
+        if this.widget.node.props.color != view.node.props.color
+            && let Some(pod) = &mut this.widget.image
+            && let Some(mut image) = this.ctx.get_mut(pod)
+        {
+            Image::set_color(&mut image, color(view.node.props.color));
+        }
+        let image_source_changed =
+            matches!(&this.widget.node.kind, NodeKind::Image { source: old, .. } if old != source);
+        if (image_source_changed || resource_changed)
+            && let (Some(pod), Some(lease)) = (&mut this.widget.image, &view.images.image_resource)
+            && let Some(mut image) = this.ctx.get_mut(pod)
+        {
+            Image::set_resource(&mut image, lease.clone());
+            this.widget.image_size = new_size;
+        }
+        if let (Some(pod), Some(size)) = (&mut this.widget.image, view.images.tiled_size)
+            && images_changed
+            && let Some(mut image) = this.ctx.get_mut(pod)
+        {
+            Image::set_tiles(&mut image, size, view.images.tiles.clone());
+            this.widget.image_size = size;
+        }
+        if this.widget.node.kind != view.node.kind
+            && let Some(pod) = &mut this.widget.image
+            && let Some(mut image) = this.ctx.get_mut(pod)
+        {
+            if !matches!(&this.widget.node.kind, NodeKind::Image { fit: old, .. } if old == fit) {
+                image.insert_prop(*fit);
+            }
+            // This also clears slicing when a whole image switches to tiles.
+            Image::set_source_rect(&mut image, *source_rect);
+            Image::set_corners(&mut image, corners.clone());
+            Image::set_warp(&mut image, warp.clone());
+            Image::set_alpha_layout(&mut image, *alpha_layout);
+            Image::set_sampling(&mut image, *sampling);
+            Image::set_slice(&mut image, *slice, *slice_scale, *slice_center);
+            Image::set_pattern(&mut image, *repeat, *tile_scale, *corner_colors);
+            Image::set_color_adjustment(&mut image, *adjustment);
+        }
+        let old_size = this.widget.image_size;
+        if [old_size.width as f32, old_size.height as f32]
+            != [new_size.width as f32, new_size.height as f32]
+        {
+            this.widget.image_size = new_size;
+            this.ctx.request_layout();
         }
     }
+
     pub(super) fn caption(kind: &NodeKind) -> Option<&str> {
         match kind {
             NodeKind::Text(text) => Some(text),
@@ -179,313 +245,239 @@ impl SceneWidget {
             Self::forget(child, nodes);
         }
     }
-    pub(super) fn new(view: &Arc<SceneNode>, nodes: &mut BTreeMap<NodeId, WidgetId>) -> Self {
-        let label = match &view.node.kind {
+    fn new_label(node: &SceneProperties) -> Option<WidgetPod<Label>> {
+        match &node.kind {
             NodeKind::Text(_)
             | NodeKind::Button { .. }
             | NodeKind::Toggle { .. }
             | NodeKind::Radio { .. } => Some(
                 NewWidget::new(
                     Label::new("")
-                        .with_rich_text(match &view.node.kind {
-                            NodeKind::Text(text) => text.clone(),
-                            _ => Self::visual_caption(&view.node).unwrap_or("").into(),
-                        })
-                        .with_visible_bytes(Self::reveal_range(&view.node))
-                        .with_reveal_fade(Self::reveal_fade(&view.node))
-                        .with_reveal_fades(view.node.props.reveal_fades.clone())
-                        .with_style(StyleProperty::FontSize(view.node.props.font_size as f32))
-                        .with_style(StyleProperty::FontWeight(
-                            reel_ui::reel_text::FontWeight::new(view.node.props.font_weight as f32),
-                        ))
-                        .with_style(StyleProperty::LetterSpacing(
-                            view.node.props.letter_spacing as f32,
-                        ))
-                        .with_style(StyleProperty::WordSpacing(
-                            view.node.props.word_spacing as f32,
-                        ))
-                        .with_writing_mode(view.node.props.writing_mode)
-                        .with_text_alignment(view.node.props.text_align)
-                        .with_text_fit(view.node.props.text_fit)
-                        .with_outline(text_outline(&view.node.props))
-                        .with_shadow(text_shadow(&view.node.props))
-                        .with_gradient(view.node.props.text_gradient)
-                        .with_style(StyleProperty::LineHeight(
-                            reel_ui::reel_text::LineHeight::FontSizeRelative(
-                                view.node.props.line_height as f32,
-                            ),
-                        ))
-                        .with_style(font_style(&view.node.props.font)),
+                        .with_rich_text(node.label_text())
+                        .with_visible_bytes(Self::reveal_range(node))
+                        .with_reveal_fade(Self::reveal_fade(node))
+                        .with_reveal_fades(node.props.reveal_fades.clone())
+                        .with_style(node.font_size_style())
+                        .with_style(node.font_weight_style())
+                        .with_style(node.letter_spacing_style())
+                        .with_style(node.word_spacing_style())
+                        .with_writing_mode(node.props.writing_mode)
+                        .with_text_alignment(node.props.text_align)
+                        .with_text_fit(node.props.text_fit)
+                        .with_outline(text_outline(&node.props))
+                        .with_shadow(text_shadow(&node.props))
+                        .with_gradient(node.props.text_gradient)
+                        .with_style(node.line_height_style())
+                        .with_style(font_style(&node.props.font)),
                 )
-                .with_props(text_line_breaking(&view.node))
-                .with_props(ContentColor::new(color(view.node.props.color)))
+                .with_props(text_line_breaking(node))
+                .with_props(node.content_color())
                 .to_pod(),
             ),
             _ => None,
-        };
-        Self {
-            node: view.node.clone(),
-            projection: view.clone(),
-            sync_dirty: false,
-            button: ButtonBehavior::default(),
-            interaction: None,
-            input: match &view.node.kind {
-                NodeKind::Input {
-                    bindings,
-                    keyboard,
-                    pointer,
-                    wheel,
-                    ..
-                } => Some(NodeInput::new(
-                    bindings.clone(),
-                    *keyboard,
-                    *pointer,
-                    *wheel,
-                )),
-                _ => None,
-            },
-            label,
-            editor: if let NodeKind::TextInput {
-                value,
-                multiline,
-                options,
-            } = &view.node.kind
-            {
-                let editor = TextInput::with_mode(value.clone(), *multiline)
-                    .with_selection(options.selection, options.selection_revision)
-                    .with_edit_filter(options.filter_edits)
-                    .with_editing(options.pending_edit, options.replay.clone())
-                    .with_read_only(options.read_only)
-                    .with_password(options.password)
-                    .with_selection_color(color(options.selection_color))
-                    .with_caret_color(options.caret_color.map(color))
-                    .with_outline(text_outline(&view.node.props))
-                    .with_shadow(text_shadow(&view.node.props))
-                    .with_text_alignment(view.node.props.text_align)
-                    .with_text_wrap(view.node.props.text_wrap)
-                    .with_style(StyleProperty::LineHeight(
-                        reel_ui::reel_text::LineHeight::FontSizeRelative(
-                            view.node.props.line_height as f32,
-                        ),
-                    ))
-                    .with_style(StyleProperty::FontSize(view.node.props.font_size as f32))
-                    .with_style(StyleProperty::FontWeight(
-                        reel_ui::reel_text::FontWeight::new(view.node.props.font_weight as f32),
-                    ))
-                    .with_style(StyleProperty::LetterSpacing(
-                        view.node.props.letter_spacing as f32,
-                    ))
-                    .with_style(StyleProperty::WordSpacing(
-                        view.node.props.word_spacing as f32,
-                    ))
-                    .with_style(font_style(&view.node.props.font));
-                let editor = if let Some(hint) = &options.placeholder {
-                    editor.with_placeholder(hint.clone())
-                } else {
-                    editor
-                };
-                Some(
-                    NewWidget::new(editor)
-                        .with_props(ContentColor::new(color(view.node.props.color)))
-                        .to_pod(),
-                )
-            } else {
-                None
-            },
-            slider: if let NodeKind::Slider {
-                range, value, art, ..
-            } = view.node.kind
-            {
-                let ([track, thumb], radius) = Self::slider_visuals(view, art);
-                let mut slider = Slider::new(range.min(), range.max(), value)
-                    .with_decorated(view.node.props.decorated)
-                    .with_paint_parts(track, thumb);
-                if let Some(step) = range.step() {
-                    slider = slider.with_step(step);
-                }
-                let tint = color(view.node.props.color);
-                Some(
-                    NewWidget::new(slider)
-                        .with_props(ThumbRadius(Length::px(radius)))
-                        .with_props(TrackThickness(Length::px(4.)))
-                        .with_props(ThumbColor(tint))
-                        .with_props(TrackColor {
-                            active: tint,
-                            inactive: tint.with_alpha(tint.components[3] * 0.3),
-                        })
-                        .to_pod(),
-                )
-            } else {
-                None
-            },
-            scrollbar: if let NodeKind::ScrollBar(config) = view.node.kind {
-                Some(reel_ui::widgets::ScrollBarState::new(config))
-            } else {
-                None
-            },
-            particle_sampler: Default::default(),
-            feedback: Default::default(),
-            image: Self::image_widget(view),
-            image_size: view.image_size(),
-            children: view
-                .physical_children()
-                .map(|child| (child.node.clone(), Self::new_pod(child, nodes)))
-                .collect(),
-            size: Size::ZERO,
-            scroll: ScrollState::default(),
-            scroll_laid_out: false,
-            scroll_request: match view.node.kind {
-                NodeKind::Scroll { offset, .. } if offset != Vec2::ZERO => Some(offset),
-                _ => None,
-            },
-            scroll_feedback: None,
-            scroll_input: false,
-            scroll_baseline: match view.node.kind {
-                NodeKind::Scroll { offset, .. } => offset,
-                _ => Vec2::ZERO,
-            },
-            virtual_list: matches!(view.node.kind, NodeKind::VirtualList(_)).then(Default::default),
-            virtual_viewport: None,
-            #[cfg(test)]
-            layouts: 0,
-            #[cfg(test)]
-            syncs: 0,
-            #[cfg(test)]
-            paint_work: [0; 3],
         }
     }
-    pub(super) fn sync(
-        this: &mut WidgetMut<'_, Self>,
-        view: &Arc<SceneNode>,
-        feedback: bool,
-        nodes: &mut BTreeMap<NodeId, WidgetId>,
-    ) -> bool {
-        if !this.widget.sync_dirty && Arc::ptr_eq(&this.widget.projection, view) {
-            return false;
+
+    fn sync_label(this: &mut WidgetMut<'_, Self>, node: &SceneProperties) {
+        let previous = &this.widget.node;
+        let caption_changed = match (&previous.kind, &node.kind) {
+            (NodeKind::Text(a), NodeKind::Text(b)) => a != b,
+            _ => Self::visual_caption(previous) != Self::visual_caption(node),
+        };
+        if caption_changed {
+            this.ctx.request_layout();
         }
-        #[cfg(test)]
-        {
-            this.widget.syncs += 1;
+        let Some(pod) = &mut this.widget.label else {
+            return;
+        };
+        let Some(mut label) = this.ctx.get_mut(pod) else {
+            return;
+        };
+        let old = &previous.props;
+        let props = &node.props;
+        if caption_changed {
+            Label::set_rich_text(&mut label, node.label_text());
         }
-        let previous_images = &this.widget.projection.images;
-        let images_changed = !Arc::ptr_eq(previous_images, &view.images);
-        if images_changed
-            && (previous_images.effect != view.images.effect
-                || previous_images.mask_effect != view.images.mask_effect
-                || !previous_images
-                    .mask_images
-                    .iter()
-                    .map(ResourceLease::handle)
-                    .eq(view.images.mask_images.iter().map(ResourceLease::handle)))
-        {
-            this.ctx.request_pre_paint();
+        if caption_changed || old.reveal != props.reveal {
+            Label::set_visible_bytes(&mut label, Self::reveal_range(node));
         }
-        let resource_changed = images_changed
-            && previous_images
-                .image_resource
-                .as_ref()
-                .map(ResourceLease::handle)
-                != view
-                    .images
-                    .image_resource
-                    .as_ref()
-                    .map(ResourceLease::handle);
-        if resource_changed && matches!(view.node.kind, NodeKind::Particles(_)) {
-            if previous_images
-                .image_resource
-                .as_ref()
-                .and_then(|i| i.image_size())
-                != view
-                    .images
-                    .image_resource
-                    .as_ref()
-                    .and_then(|i| i.image_size())
-            {
-                this.ctx.request_layout();
-            }
-            this.ctx.request_paint_only();
+        let fade = Self::reveal_fade(node);
+        if caption_changed || Self::reveal_fade(previous) != fade {
+            Label::set_reveal_fade(&mut label, fade);
         }
-        if this.widget.node.props.capture_included != view.node.props.capture_included {
-            this.ctx.request_pre_paint();
+        if caption_changed || old.reveal_fades != props.reveal_fades {
+            Label::set_reveal_fades(&mut label, props.reveal_fades.clone());
         }
-        let children_changed = this.widget.sync_dirty
-            || !Arc::ptr_eq(&this.widget.projection.children, &view.children);
-        let order_changed = children_changed
-            && !this
-                .widget
-                .children
-                .iter()
-                .map(|(node, _)| node.id)
-                .eq(view.physical_children().map(|child| child.node.id));
-        let mut content_changed = Self::content_changed(&this.widget.node.kind, &view.node.kind)
-            || order_changed
-            || this.widget.node.props.visible != view.node.props.visible
-            || this.widget.node.props.enabled != view.node.props.enabled;
-        if let (
+        if old.font_size != props.font_size {
+            Label::insert_style(&mut label, node.font_size_style());
+        }
+        if old.font_weight != props.font_weight {
+            Label::insert_style(&mut label, node.font_weight_style());
+        }
+        if old.letter_spacing != props.letter_spacing {
+            Label::insert_style(&mut label, node.letter_spacing_style());
+        }
+        if old.word_spacing != props.word_spacing {
+            Label::insert_style(&mut label, node.word_spacing_style());
+        }
+        if old.font != props.font {
+            Label::insert_style(&mut label, font_style(&props.font));
+        }
+        if old.writing_mode != props.writing_mode {
+            Label::set_writing_mode(&mut label, props.writing_mode);
+        }
+        if old.text_align != props.text_align {
+            Label::set_text_alignment(&mut label, props.text_align);
+        }
+        let line_breaking = text_line_breaking(node);
+        if text_line_breaking(previous) != line_breaking {
+            label.insert_prop(line_breaking);
+        }
+        Label::set_text_fit(&mut label, props.text_fit);
+        Label::set_outline(&mut label, text_outline(props));
+        Label::set_shadow(&mut label, text_shadow(props));
+        Label::set_gradient(&mut label, props.text_gradient);
+        if old.line_height != props.line_height {
+            Label::insert_style(&mut label, node.line_height_style());
+        }
+        if old.color != props.color {
+            label.insert_prop(node.content_color());
+        }
+    }
+
+    fn new_editor(node: &SceneProperties) -> Option<WidgetPod<TextInput>> {
+        let NodeKind::TextInput {
+            value,
+            multiline,
+            options,
+        } = &node.kind
+        else {
+            return None;
+        };
+        let editor = TextInput::with_mode(value.clone(), *multiline)
+            .with_selection(options.selection, options.selection_revision)
+            .with_edit_filter(options.filter_edits)
+            .with_editing(options.pending_edit, options.replay.clone())
+            .with_read_only(options.read_only)
+            .with_password(options.password)
+            .with_selection_color(color(options.selection_color))
+            .with_caret_color(options.caret_color.map(color))
+            .with_outline(text_outline(&node.props))
+            .with_shadow(text_shadow(&node.props))
+            .with_text_alignment(node.props.text_align)
+            .with_text_wrap(node.props.text_wrap)
+            .with_style(node.line_height_style())
+            .with_style(node.font_size_style())
+            .with_style(node.font_weight_style())
+            .with_style(node.letter_spacing_style())
+            .with_style(node.word_spacing_style())
+            .with_style(font_style(&node.props.font));
+        let editor = if let Some(hint) = &options.placeholder {
+            editor.with_placeholder(hint.clone())
+        } else {
+            editor
+        };
+        Some(
+            NewWidget::new(editor)
+                .with_props(node.content_color())
+                .to_pod(),
+        )
+    }
+
+    fn sync_editor(this: &mut WidgetMut<'_, Self>, node: &SceneProperties) {
+        let (
             Some(pod),
             NodeKind::TextInput {
                 value,
                 multiline,
                 options,
             },
-        ) = (&mut this.widget.editor, &view.node.kind)
-            && let Some(mut editor) = this.ctx.get_mut(pod)
-        {
-            TextInput::set_read_only(&mut editor, options.read_only);
-            TextInput::set_password(&mut editor, options.password);
-            TextInput::set_multiline(&mut editor, *multiline);
-            TextInput::set_placeholder(&mut editor, options.placeholder.clone());
-            TextInput::set_selection_color(&mut editor, color(options.selection_color));
-            TextInput::set_caret_color(&mut editor, options.caret_color.map(color));
-            TextInput::set_outline(&mut editor, text_outline(&view.node.props));
-            TextInput::set_shadow(&mut editor, text_shadow(&view.node.props));
-            TextInput::set_value(&mut editor, value.clone());
-            TextInput::set_selection(&mut editor, options.selection, options.selection_revision);
-            TextInput::set_text_alignment(&mut editor, view.node.props.text_align);
-            TextInput::set_text_wrap(&mut editor, view.node.props.text_wrap);
-            if this.widget.node.props.line_height != view.node.props.line_height {
-                TextInput::insert_style(
-                    &mut editor,
-                    StyleProperty::LineHeight(reel_ui::reel_text::LineHeight::FontSizeRelative(
-                        view.node.props.line_height as f32,
-                    )),
-                );
-            }
-            if this.widget.node.props.font_size != view.node.props.font_size {
-                TextInput::insert_style(
-                    &mut editor,
-                    StyleProperty::FontSize(view.node.props.font_size as f32),
-                );
-            }
-            if this.widget.node.props.font_weight != view.node.props.font_weight {
-                TextInput::insert_style(
-                    &mut editor,
-                    StyleProperty::FontWeight(reel_ui::reel_text::FontWeight::new(
-                        view.node.props.font_weight as f32,
-                    )),
-                );
-            }
-            if this.widget.node.props.letter_spacing != view.node.props.letter_spacing {
-                TextInput::insert_style(
-                    &mut editor,
-                    StyleProperty::LetterSpacing(view.node.props.letter_spacing as f32),
-                );
-            }
-            if this.widget.node.props.word_spacing != view.node.props.word_spacing {
-                TextInput::insert_style(
-                    &mut editor,
-                    StyleProperty::WordSpacing(view.node.props.word_spacing as f32),
-                );
-            }
-            if this.widget.node.props.font != view.node.props.font {
-                TextInput::insert_style(&mut editor, font_style(&view.node.props.font));
-            }
-            if this.widget.node.props.color != view.node.props.color {
-                editor.insert_prop(ContentColor::new(color(view.node.props.color)));
-            }
-            TextInput::set_edit_filter(&mut editor, options.filter_edits);
-            TextInput::set_editing(&mut editor, options.pending_edit, options.replay.as_deref());
+        ) = (&mut this.widget.editor, &node.kind)
+        else {
+            return;
+        };
+        let Some(mut editor) = this.ctx.get_mut(pod) else {
+            return;
+        };
+        let props = &node.props;
+        TextInput::set_read_only(&mut editor, options.read_only);
+        TextInput::set_password(&mut editor, options.password);
+        TextInput::set_multiline(&mut editor, *multiline);
+        TextInput::set_placeholder(&mut editor, options.placeholder.clone());
+        TextInput::set_selection_color(&mut editor, color(options.selection_color));
+        TextInput::set_caret_color(&mut editor, options.caret_color.map(color));
+        TextInput::set_outline(&mut editor, text_outline(props));
+        TextInput::set_shadow(&mut editor, text_shadow(props));
+        TextInput::set_value(&mut editor, value.clone());
+        TextInput::set_selection(&mut editor, options.selection, options.selection_revision);
+        TextInput::set_text_alignment(&mut editor, props.text_align);
+        TextInput::set_text_wrap(&mut editor, props.text_wrap);
+        let old = &this.widget.node.props;
+        if old.line_height != props.line_height {
+            TextInput::insert_style(&mut editor, node.line_height_style());
         }
+        if old.font_size != props.font_size {
+            TextInput::insert_style(&mut editor, node.font_size_style());
+        }
+        if old.font_weight != props.font_weight {
+            TextInput::insert_style(&mut editor, node.font_weight_style());
+        }
+        if old.letter_spacing != props.letter_spacing {
+            TextInput::insert_style(&mut editor, node.letter_spacing_style());
+        }
+        if old.word_spacing != props.word_spacing {
+            TextInput::insert_style(&mut editor, node.word_spacing_style());
+        }
+        if old.font != props.font {
+            TextInput::insert_style(&mut editor, font_style(&props.font));
+        }
+        if old.color != props.color {
+            editor.insert_prop(node.content_color());
+        }
+        TextInput::set_edit_filter(&mut editor, options.filter_edits);
+        TextInput::set_editing(&mut editor, options.pending_edit, options.replay.as_deref());
+    }
+
+    fn slider_visuals(view: &SceneNode, art: reel_ui::stage::SliderArt) -> ([bool; 2], f64) {
+        let [track, thumb] = [art.track, art.thumb].map(|part| {
+            part.is_some_and(|id| view.children.iter().any(|child| child.node.id == id))
+        });
+        let radius = if thumb {
+            art.thumb_width * 0.5
+        } else if view.node.props.decorated {
+            10.
+        } else {
+            0.
+        };
+        ([!track, !thumb], radius)
+    }
+
+    fn new_slider(view: &SceneNode) -> Option<WidgetPod<Slider>> {
+        let NodeKind::Slider {
+            range, value, art, ..
+        } = view.node.kind
+        else {
+            return None;
+        };
+        let ([track, thumb], radius) = Self::slider_visuals(view, art);
+        let mut slider = Slider::new(range.min(), range.max(), value)
+            .with_decorated(view.node.props.decorated)
+            .with_paint_parts(track, thumb);
+        if let Some(step) = range.step() {
+            slider = slider.with_step(step);
+        }
+        let (thumb_color, track_color) = view.node.slider_colors();
+        Some(
+            NewWidget::new(slider)
+                .with_props(ThumbRadius(Length::px(radius)))
+                .with_props(TrackThickness(Length::px(4.)))
+                .with_props(thumb_color)
+                .with_props(track_color)
+                .to_pod(),
+        )
+    }
+
+    fn sync_slider(this: &mut WidgetMut<'_, Self>, view: &SceneNode) {
         let mut move_slider_thumb = false;
         if let (
             Some(pod),
@@ -517,56 +509,100 @@ impl SceneWidget {
                     art.thumb.is_some() && (*range != old_range || *value != old_value);
             }
             if this.widget.node.props.color != view.node.props.color {
-                let tint = color(view.node.props.color);
-                slider.insert_prop(ThumbColor(tint));
-                slider.insert_prop(TrackColor {
-                    active: tint,
-                    inactive: tint.with_alpha(tint.components[3] * 0.3),
-                });
+                let (thumb, track) = view.node.slider_colors();
+                slider.insert_prop(thumb);
+                slider.insert_prop(track);
             }
         }
         if move_slider_thumb {
             this.ctx.request_compose();
         }
-        if let (Some(state), NodeKind::ScrollBar(config)) =
-            (&mut this.widget.scrollbar, &view.node.kind)
-        {
-            let previous = state.view();
-            if state.configure(*config) {
-                if previous.same_controls(*config) {
-                    this.ctx.refresh_captured_input_configuration();
-                } else {
-                    this.ctx.invalidate_input_configuration();
-                }
-                this.ctx.request_layout();
-            } else if previous != *config {
-                this.ctx.request_compose();
-            }
-        }
-        if let (
-            Some(input),
-            NodeKind::Input {
-                bindings,
-                keyboard,
-                pointer,
-                wheel,
-                ..
+    }
+
+    pub(super) fn new(view: &Arc<SceneNode>, nodes: &mut BTreeMap<NodeId, WidgetId>) -> Self {
+        let label = Self::new_label(&view.node);
+        Self {
+            node: view.node.clone(),
+            projection: view.clone(),
+            sync_dirty: false,
+            button: ButtonBehavior::default(),
+            interaction: None,
+            input: match &view.node.kind {
+                NodeKind::Input {
+                    bindings,
+                    keyboard,
+                    pointer,
+                    wheel,
+                    ..
+                } => Some(NodeInput::new(
+                    bindings.clone(),
+                    *keyboard,
+                    *pointer,
+                    *wheel,
+                )),
+                _ => None,
             },
-        ) = (&mut this.widget.input, &view.node.kind)
-            && (input.bindings != *bindings
-                || input.keyboard != *keyboard
-                || input.pointer_enabled != *pointer
-                || input.wheel_enabled != *wheel)
-        {
-            input.cancel(this.widget.node.id, |event| {
-                this.ctx.submit_action::<NodeEvent>(event)
-            });
-            *input = NodeInput::new(bindings.clone(), *keyboard, *pointer, *wheel);
-            this.ctx.set_interactive(
-                this.widget.accepts_pointer_interaction(),
-                this.widget.accepts_focus(),
-            );
+            label,
+            editor: Self::new_editor(&view.node),
+            slider: Self::new_slider(view),
+            scrollbar: if let NodeKind::ScrollBar(config) = view.node.kind {
+                Some(reel_ui::widgets::ScrollBarState::new(config))
+            } else {
+                None
+            },
+            particle_sampler: Default::default(),
+            feedback: Default::default(),
+            image: Self::new_image(view),
+            image_size: view.image_size(),
+            children: view
+                .physical_children()
+                .map(|child| (child.node.clone(), Self::new_pod(child, nodes)))
+                .collect(),
+            size: Size::ZERO,
+            scroll: ScrollState::default(),
+            scroll_laid_out: false,
+            scroll_request: match view.node.kind {
+                NodeKind::Scroll { offset, .. } if offset != Vec2::ZERO => Some(offset),
+                _ => None,
+            },
+            scroll_feedback: None,
+            scroll_input: false,
+            scroll_baseline: match view.node.kind {
+                NodeKind::Scroll { offset, .. } => offset,
+                _ => Vec2::ZERO,
+            },
+            virtual_list: matches!(view.node.kind, NodeKind::VirtualList(_)).then(Default::default),
+            virtual_viewport: None,
+            #[cfg(test)]
+            layouts: 0,
+            #[cfg(test)]
+            syncs: 0,
+            #[cfg(test)]
+            paint_work: [0; 3],
         }
+    }
+
+    fn sync_controls(this: &mut WidgetMut<'_, Self>, view: &SceneNode) {
+        let previous_images = &this.widget.projection.images;
+        let images_changed = !Arc::ptr_eq(previous_images, &view.images);
+        if images_changed && !previous_images.same_effects(&view.images) {
+            this.ctx.request_pre_paint();
+        }
+        let resource_changed = images_changed && !previous_images.same_resource(&view.images);
+        if resource_changed && matches!(view.node.kind, NodeKind::Particles(_)) {
+            if previous_images.resource_size() != view.images.resource_size() {
+                this.ctx.request_layout();
+            }
+            this.ctx.request_paint_only();
+        }
+        if this.widget.node.props.capture_included != view.node.props.capture_included {
+            this.ctx.request_pre_paint();
+        }
+
+        Self::sync_editor(this, &view.node);
+        Self::sync_slider(this, view);
+        Self::sync_scrollbar(this, &view.node.kind);
+        Self::sync_input(this, &view.node.kind);
         if this.widget.node.props.enabled != view.node.props.enabled {
             this.ctx.set_disabled(!view.node.props.enabled);
         }
@@ -574,208 +610,131 @@ impl SceneWidget {
             this.ctx
                 .set_modal(view.node.props.modal && !matches!(view.node.kind, NodeKind::Popup(_)));
         }
-        let has_image = matches!(view.node.kind, NodeKind::Image { .. })
-            && (view.images.image_resource.is_some() || view.images.tiled_size.is_some());
-        if has_image && this.widget.image.is_none() {
-            this.widget.image = Self::image_widget(view);
-            this.widget.image_size = view.image_size();
-            this.ctx.children_changed();
-        } else if !matches!(view.node.kind, NodeKind::Image { .. })
-            && let Some(image) = this.widget.image.take()
-        {
-            this.ctx.remove_child(image);
-            this.widget.image_size = Size::ZERO;
-            this.ctx.children_changed();
-        } else if !has_image
-            && images_changed
-            && let Some(pod) = &mut this.widget.image
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            // Keep the mounted widget while releasing pixels from hidden views.
-            // The image service can still evict idle resources under pressure.
-            Image::set_tiles(&mut image, view.image_size(), Vec::new());
-            image.ctx.request_render();
-            this.widget.image_size = view.image_size();
+        Self::sync_image(this, view, images_changed, resource_changed);
+        Self::sync_label(this, &view.node);
+    }
+
+    fn reorder_children(
+        this: &mut WidgetMut<'_, Self>,
+        view: &SceneNode,
+        nodes: &mut BTreeMap<NodeId, WidgetId>,
+    ) {
+        let mut retained: BTreeMap<_, _> = std::mem::take(&mut this.widget.children)
+            .into_iter()
+            .map(|(node, pod)| (node.id, (node, pod)))
+            .collect();
+        this.widget.children = view
+            .physical_children()
+            .map(|next| {
+                retained
+                    .remove(&next.node.id)
+                    .unwrap_or_else(|| (next.node.clone(), Self::new_pod(next, nodes)))
+            })
+            .collect();
+        for old in this.widget.projection.physical_children() {
+            if let Some((_, pod)) = retained.remove(&old.node.id) {
+                Self::forget(old, nodes);
+                this.ctx.remove_child(pod);
+            }
         }
-        if this.widget.node.props.color != view.node.props.color
-            && let Some(pod) = &mut this.widget.image
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            Image::set_color(&mut image, color(view.node.props.color));
-        }
-        let image_source_changed = matches!(
-            (&this.widget.node.kind, &view.node.kind),
-            (NodeKind::Image { source: old, .. }, NodeKind::Image { source, .. }) if old != source
+        this.ctx.children_changed();
+        this.ctx.set_interactive(
+            this.widget.accepts_pointer_interaction(),
+            this.widget.accepts_focus(),
         );
-        if (image_source_changed || resource_changed)
-            && let (Some(pod), Some(lease)) = (&mut this.widget.image, &view.images.image_resource)
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            Image::set_resource(&mut image, lease.clone());
-            this.widget.image_size = view.image_size();
-        }
-        if let (Some(pod), Some(size)) = (&mut this.widget.image, view.images.tiled_size)
-            && images_changed
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            Image::set_tiles(&mut image, size, view.images.tiles.clone());
-            this.widget.image_size = size;
-        }
-        if this.widget.node.kind != view.node.kind
-            && let (
-                Some(pod),
-                NodeKind::Image {
-                    fit,
-                    slice,
-                    slice_scale,
-                    repeat,
-                    tile_scale,
-                    corner_colors,
-                    corners,
-                    warp,
-                    adjustment,
-                    slice_center,
-                    source_rect,
-                    alpha_layout,
-                    sampling,
-                    ..
-                },
-            ) = (&mut this.widget.image, &view.node.kind)
-            && let Some(mut image) = this.ctx.get_mut(pod)
-        {
-            if !matches!(&this.widget.node.kind, NodeKind::Image { fit: old, .. } if old == fit) {
-                image.insert_prop(*fit);
-            }
-            // This also clears slicing when a whole image switches to tiles.
-            Image::set_source_rect(&mut image, *source_rect);
-            Image::set_corners(&mut image, corners.clone());
-            Image::set_warp(&mut image, warp.clone());
-            Image::set_alpha_layout(&mut image, *alpha_layout);
-            Image::set_sampling(&mut image, *sampling);
-            Image::set_slice(&mut image, *slice, *slice_scale, *slice_center);
-            Image::set_pattern(&mut image, *repeat, *tile_scale, *corner_colors);
-            Image::set_color_adjustment(&mut image, *adjustment);
-        }
-        let old_size = this.widget.image_size;
-        let new_size = view.image_size();
-        if matches!(&view.node.kind, NodeKind::Image { .. })
-            && [old_size.width as f32, old_size.height as f32]
-                != [new_size.width as f32, new_size.height as f32]
-        {
-            this.widget.image_size = new_size;
-            this.ctx.request_layout();
-        }
-        let caption_changed = match (&this.widget.node.kind, &view.node.kind) {
-            (NodeKind::Text(a), NodeKind::Text(b)) => a != b,
-            _ => Self::visual_caption(&this.widget.node) != Self::visual_caption(&view.node),
+        this.ctx.request_cursor_icon_change();
+    }
+
+    fn sync_scroll(this: &mut WidgetMut<'_, Self>, kind: &NodeKind) {
+        let (
+            NodeKind::Scroll {
+                offset: old_offset,
+                overscroll: old_overscroll,
+                ..
+            },
+            NodeKind::Scroll {
+                offset, overscroll, ..
+            },
+        ) = (&this.widget.node.kind, kind)
+        else {
+            return;
         };
-        if caption_changed {
+        let moved = old_offset != offset;
+        let configuration_changed = old_overscroll != overscroll;
+        if moved {
+            this.widget.scroll_baseline = *offset;
+            this.widget.scroll_request =
+                (*offset != this.widget.scroll.offset()).then_some(*offset);
+        }
+        if configuration_changed {
+            this.widget.scroll.set_overscroll(*overscroll);
+            this.ctx.invalidate_input_configuration();
+        }
+        if moved || configuration_changed {
+            this.ctx.request_compose();
+        }
+    }
+
+    fn update_properties(this: &mut WidgetMut<'_, Self>, node: &Arc<SceneProperties>) {
+        let previous = &this.widget.node;
+        if previous == node {
+            return;
+        }
+
+        let kind_changed = previous.kind != node.kind;
+        if changes::layout_changed(previous, node) {
             this.ctx.request_layout();
         }
-        if let Some(pod) = &mut this.widget.label
-            && let Some(mut label) = this.ctx.get_mut(pod)
-        {
-            if caption_changed {
-                Label::set_rich_text(
-                    &mut label,
-                    match &view.node.kind {
-                        NodeKind::Text(text) => text.clone(),
-                        _ => Self::visual_caption(&view.node).unwrap_or("").into(),
-                    },
-                );
-            }
-            if caption_changed || this.widget.node.props.reveal != view.node.props.reveal {
-                Label::set_visible_bytes(&mut label, Self::reveal_range(&view.node));
-            }
-            if caption_changed
-                || Self::reveal_fade(&this.widget.node) != Self::reveal_fade(&view.node)
-            {
-                Label::set_reveal_fade(&mut label, Self::reveal_fade(&view.node));
-            }
-            if caption_changed
-                || this.widget.node.props.reveal_fades != view.node.props.reveal_fades
-            {
-                Label::set_reveal_fades(&mut label, view.node.props.reveal_fades.clone());
-            }
-            if this.widget.node.props.font_size != view.node.props.font_size {
-                Label::insert_style(
-                    &mut label,
-                    StyleProperty::FontSize(view.node.props.font_size as f32),
-                );
-            }
-            if this.widget.node.props.font_weight != view.node.props.font_weight {
-                Label::insert_style(
-                    &mut label,
-                    StyleProperty::FontWeight(reel_ui::reel_text::FontWeight::new(
-                        view.node.props.font_weight as f32,
-                    )),
-                );
-            }
-            if this.widget.node.props.letter_spacing != view.node.props.letter_spacing {
-                Label::insert_style(
-                    &mut label,
-                    StyleProperty::LetterSpacing(view.node.props.letter_spacing as f32),
-                );
-            }
-            if this.widget.node.props.word_spacing != view.node.props.word_spacing {
-                Label::insert_style(
-                    &mut label,
-                    StyleProperty::WordSpacing(view.node.props.word_spacing as f32),
-                );
-            }
-            if this.widget.node.props.font != view.node.props.font {
-                Label::insert_style(&mut label, font_style(&view.node.props.font));
-            }
-            if this.widget.node.props.writing_mode != view.node.props.writing_mode {
-                Label::set_writing_mode(&mut label, view.node.props.writing_mode);
-            }
-            if this.widget.node.props.text_align != view.node.props.text_align {
-                Label::set_text_alignment(&mut label, view.node.props.text_align);
-            }
-            if text_line_breaking(&this.widget.node) != text_line_breaking(&view.node) {
-                label.insert_prop(text_line_breaking(&view.node));
-            }
-            Label::set_text_fit(&mut label, view.node.props.text_fit);
-            Label::set_outline(&mut label, text_outline(&view.node.props));
-            Label::set_shadow(&mut label, text_shadow(&view.node.props));
-            Label::set_gradient(&mut label, view.node.props.text_gradient);
-            if this.widget.node.props.line_height != view.node.props.line_height {
-                Label::insert_style(
-                    &mut label,
-                    StyleProperty::LineHeight(reel_ui::reel_text::LineHeight::FontSizeRelative(
-                        view.node.props.line_height as f32,
-                    )),
-                );
-            }
-            if this.widget.node.props.color != view.node.props.color {
-                label.insert_prop(ContentColor::new(color(view.node.props.color)));
-            }
+        if kind_changed && matches!(node.kind, NodeKind::Camera(_)) {
+            this.ctx.request_compose();
         }
+        if changes::composite_changed(&previous.props, &node.props) {
+            this.ctx.request_pre_paint();
+        }
+        if changes::decoration_changed(previous, node) {
+            this.ctx.request_paint_only();
+        }
+        if kind_changed {
+            this.ctx.request_accessibility_update();
+        }
+
+        let accepted_focus = this.widget.accepts_focus();
+        this.widget.node = node.clone();
+        let accepts_focus = this.widget.accepts_focus();
+        if accepted_focus != accepts_focus {
+            this.ctx
+                .set_interactive(this.widget.accepts_pointer_interaction(), accepts_focus);
+        }
+    }
+
+    pub(super) fn sync(
+        this: &mut WidgetMut<'_, Self>,
+        view: &Arc<SceneNode>,
+        feedback: bool,
+        nodes: &mut BTreeMap<NodeId, WidgetId>,
+    ) -> bool {
+        if !this.widget.sync_dirty && Arc::ptr_eq(&this.widget.projection, view) {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            this.widget.syncs += 1;
+        }
+        let children_changed = this.widget.sync_dirty
+            || !Arc::ptr_eq(&this.widget.projection.children, &view.children);
+        let order_changed = children_changed
+            && !this
+                .widget
+                .children
+                .iter()
+                .map(|(node, _)| node.id)
+                .eq(view.physical_children().map(|child| child.node.id));
+        let mut content_changed =
+            changes::content_changed(&this.widget.node, &view.node) || order_changed;
+
+        Self::sync_controls(this, view);
         if order_changed {
-            let mut retained: BTreeMap<_, _> = std::mem::take(&mut this.widget.children)
-                .into_iter()
-                .map(|(node, pod)| (node.id, (node, pod)))
-                .collect();
-            this.widget.children = view
-                .physical_children()
-                .map(|next| {
-                    retained
-                        .remove(&next.node.id)
-                        .unwrap_or_else(|| (next.node.clone(), Self::new_pod(next, nodes)))
-                })
-                .collect();
-            for old in this.widget.projection.physical_children() {
-                if let Some((_, pod)) = retained.remove(&old.node.id) {
-                    Self::forget(old, nodes);
-                    this.ctx.remove_child(pod);
-                }
-            }
-            this.ctx.children_changed();
-            this.ctx.set_interactive(
-                this.widget.accepts_pointer_interaction(),
-                this.widget.accepts_focus(),
-            );
-            this.ctx.request_cursor_icon_change();
+            Self::reorder_children(this, view, nodes);
         }
         if children_changed {
             // Control proposals bubble to this ancestor. Only skip a shared
@@ -804,7 +763,7 @@ impl SceneWidget {
                 if !Arc::ptr_eq(node, &next.node) {
                     let plane_moved = matches!((&view.node.kind, &node.kind, &next.node.kind),
                         (NodeKind::Camera(_), NodeKind::CameraPlane { distance: old }, NodeKind::CameraPlane { distance: new }) if old != new);
-                    if plane_moved || transform_changed(&node.props, &next.node.props) {
+                    if plane_moved || changes::transform_changed(&node.props, &next.node.props) {
                         this.ctx.request_compose();
                     }
                     *node = next.node.clone();
@@ -823,106 +782,8 @@ impl SceneWidget {
                 }
             }
         }
-        if let (
-            NodeKind::Scroll {
-                offset: previous, ..
-            },
-            NodeKind::Scroll { offset, .. },
-        ) = (&this.widget.node.kind, &view.node.kind)
-            && previous != offset
-        {
-            this.widget.scroll_baseline = *offset;
-            this.widget.scroll_request =
-                (*offset != this.widget.scroll.offset()).then_some(*offset);
-            this.ctx.request_compose();
-        }
-        if let (
-            NodeKind::Scroll {
-                overscroll: old, ..
-            },
-            NodeKind::Scroll {
-                overscroll: new, ..
-            },
-        ) = (&this.widget.node.kind, &view.node.kind)
-            && old != new
-        {
-            this.widget.scroll.set_overscroll(*new);
-            this.ctx.invalidate_input_configuration();
-            this.ctx.request_compose();
-        }
-        if this.widget.node != view.node {
-            let old = &this.widget.node.props;
-            let new = &view.node.props;
-            if old.width != new.width
-                || old.flex != new.flex
-                || old.height != new.height
-                || old.max_width != new.max_width
-                || old.max_height != new.max_height
-                || old.stretch != new.stretch
-                || old.gap != new.gap
-                || old.padding != new.padding
-                || old.font_size != new.font_size
-                || old.font_weight != new.font_weight
-                || old.letter_spacing != new.letter_spacing
-                || old.word_spacing != new.word_spacing
-                || old.font != new.font
-                || old.writing_mode != new.writing_mode
-                || old.text_fit != new.text_fit
-                || text_line_breaking(&this.widget.node) != text_line_breaking(&view.node)
-                || old.clip != new.clip
-                || old.decorated != new.decorated
-                || match (&this.widget.node.kind, &view.node.kind) {
-                    (NodeKind::Row(a), NodeKind::Row(b))
-                    | (NodeKind::Column(a), NodeKind::Column(b)) => a != b,
-                    (NodeKind::Grid(a), NodeKind::Grid(b)) => a != b,
-                    (NodeKind::VirtualList(a), NodeKind::VirtualList(b)) => a != b,
-                    (NodeKind::Particles(a), NodeKind::Particles(b)) => {
-                        a.batches != b.batches || a.size_scale != b.size_scale
-                    }
-                    (
-                        NodeKind::Scroll {
-                            axis: a,
-                            follow_end: b,
-                            align: c,
-                            snap_y: g,
-                            ..
-                        },
-                        NodeKind::Scroll {
-                            axis: d,
-                            follow_end: e,
-                            align: f,
-                            snap_y: h,
-                            ..
-                        },
-                    ) => (a, b, c, g) != (d, e, f, h),
-                    _ => false,
-                }
-            {
-                this.ctx.request_layout();
-            }
-            if matches!(view.node.kind, NodeKind::Camera(_))
-                && this.widget.node.kind != view.node.kind
-            {
-                this.ctx.request_compose();
-            }
-            if composite_changed(old, new) {
-                this.ctx.request_pre_paint();
-            }
-            if decoration_changed(&this.widget.node, &view.node) {
-                this.ctx.request_paint_only();
-            }
-            if this.widget.node.kind != view.node.kind {
-                this.ctx.request_accessibility_update();
-            }
-            let accepted_focus = this.widget.accepts_focus();
-            this.widget.node = view.node.clone();
-            if accepted_focus != this.widget.accepts_focus() {
-                this.ctx.set_interactive(
-                    this.widget.accepts_pointer_interaction(),
-                    this.widget.accepts_focus(),
-                );
-            }
-        }
+        Self::sync_scroll(this, &view.node.kind);
+        Self::update_properties(this, &view.node);
         if content_changed && !feedback && this.widget.is_button() {
             this.widget.button.cancel();
             this.ctx.invalidate_input_configuration();
@@ -944,6 +805,7 @@ impl SceneWidget {
         this.widget.sync_dirty = false;
         content_changed
     }
+
     pub(super) fn interaction(
         &mut self,
         mut next: InteractionState,

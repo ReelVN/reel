@@ -1,14 +1,11 @@
 //! Process-owned save IO. Storage workers never receive a VM or native device.
-use crate::aside_session::AsideSessionUi;
 use crate::assets::worker::Worker;
+pub use crate::story_runtime::saves::RuntimeSaves;
 use reel_core::{budget::QueueLimits, identity::Priority, wake::WakeSignal};
-use reel_engine::aside::saves::{SaveRequestId, SaveSlot};
 use reel_engine::aside::{
-    checkpoint::{
-        CapturedCheckpoint, CheckpointCapture, CheckpointError, CheckpointLoad, CheckpointRecord,
-    },
+    checkpoint::CheckpointRecord,
     data::DataDocument,
-    saves::SaveRequest,
+    saves::{SaveRequestId, SaveSlot},
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,147 +18,6 @@ use std::{
 };
 #[cfg(target_arch = "wasm32")]
 use web_time::{SystemTime, UNIX_EPOCH};
-
-pub(crate) struct Capture {
-    driver: Option<Box<AsideSessionUi>>,
-    cursor: Option<Box<CheckpointCapture>>,
-    pub bytes: u64,
-}
-impl Capture {
-    pub fn new(driver: &mut Option<Box<AsideSessionUi>>) -> Result<Self, CheckpointError> {
-        // Leave the live session with its owner until capture admission succeeds.
-        let cursor = driver.as_mut().unwrap().checkpoint_begin()?;
-        Ok(Self {
-            driver: driver.take(),
-            cursor: Some(Box::new(cursor)),
-            bytes: 0,
-        })
-    }
-    pub fn owner(&self) -> &AsideSessionUi {
-        self.driver.as_ref().unwrap()
-    }
-    pub fn cancel(mut self) -> Box<AsideSessionUi> {
-        let mut driver = self.driver.take().unwrap();
-        if let Some(cursor) = self.cursor.take() {
-            let _ = cursor.cancel(driver.adapter_mut());
-        }
-        driver
-    }
-    pub fn step(&mut self, work: u32) -> Result<bool, CheckpointError> {
-        let cursor = self.cursor.as_mut().unwrap();
-        let complete = self
-            .driver
-            .as_mut()
-            .unwrap()
-            .checkpoint_step(cursor, work)?;
-        self.bytes = cursor.retained_bytes();
-        Ok(complete)
-    }
-    pub fn finish(
-        mut self,
-    ) -> (
-        Box<AsideSessionUi>,
-        Result<CapturedCheckpoint, CheckpointError>,
-    ) {
-        let mut driver = self.driver.take().unwrap();
-        let checkpoint = self.cursor.take().unwrap().finish(driver.adapter_mut());
-        (driver, checkpoint)
-    }
-}
-impl Drop for Capture {
-    fn drop(&mut self) {
-        if let (Some(cursor), Some(driver)) = (self.cursor.take(), self.driver.as_mut()) {
-            let _ = cursor.cancel(driver.adapter_mut());
-        }
-    }
-}
-
-/// Storage is injected independently of the window and audio backend.
-pub struct RuntimeSaves {
-    pub(crate) service: SaveService,
-    pub(crate) max_snapshot_bytes: u64,
-    pub(crate) pending: Option<SaveRequest>,
-    pub(crate) captured: Option<CapturedCheckpoint>,
-    pub(crate) restore: Option<CheckpointLoad>,
-    pub(crate) candidate: Option<Candidate>,
-    pub(crate) next_epoch: u64,
-    pub(crate) history: crate::story_runtime::history::HistoryWindow,
-}
-impl RuntimeSaves {
-    pub fn new(service: SaveService, max_snapshot_bytes: u64) -> Self {
-        Self {
-            service,
-            max_snapshot_bytes,
-            pending: None,
-            captured: None,
-            restore: None,
-            candidate: None,
-            next_epoch: 0,
-            history: Default::default(),
-        }
-    }
-    pub fn busy(&self) -> bool {
-        self.pending.is_some()
-            || self.restore.is_some()
-            || self.candidate.is_some()
-            || !self.service.is_idle()
-    }
-
-    pub(crate) fn needs_local_progress(&self, queued_request: bool) -> bool {
-        self.restore.is_some()
-            || self.candidate.is_some()
-            || ((self.pending.is_some() || queued_request) && self.service.is_idle())
-    }
-}
-pub(crate) struct Candidate {
-    pub driver: Box<AsideSessionUi>,
-    pub bridge: reel_ui::bridge::PresentationBridge,
-    pub root: reel_ui::core::WidgetId,
-}
-impl Candidate {
-    pub fn new(driver: AsideSessionUi) -> Result<Self, Box<dyn std::error::Error>> {
-        use reel_ui::{
-            app::{RenderRoot, RenderRootOptions, WindowSizePolicy},
-            core::Widget,
-            dpi::PhysicalSize,
-        };
-        let widget = driver.widget().prepare();
-        let root = widget.id();
-        let [width, height] = driver
-            .adapter()
-            .game_settings()
-            .canvas_size
-            .unwrap_or([1280, 720]);
-        let tree = RenderRoot::new(
-            widget,
-            |_| {},
-            RenderRootOptions {
-                default_properties: Arc::new(Default::default()),
-                use_system_fonts: false,
-                size_policy: WindowSizePolicy::User,
-                size: PhysicalSize::new(width, height),
-                scale_factor: 1.,
-                default_font: None,
-            },
-        );
-        let bridge = reel_ui::bridge::PresentationBridge::new(
-            tree,
-            reel_core::identity::SurfaceEpoch(1),
-            reel_ui::bridge::BridgeLimits {
-                geometry: reel_ui::app::GeometryLimits { max_bytes: 8 << 20 },
-                max_candidates: 1,
-                max_bridge_bytes: 1 << 20,
-                max_snapshot_bytes: 8 << 20,
-            },
-        )
-        .map_err(|error| format!("restored stage layout: {error:?}"))?;
-        Ok(Self {
-            driver: Box::new(driver),
-            bridge,
-            root,
-        })
-    }
-}
 
 pub type StorageError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -771,6 +627,7 @@ pub fn default_save_directory(user_data: &Path, asset_root: &Path) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aside_session::AsideSessionUi;
 
     fn checkpoint() -> CheckpointRecord {
         let mut driver = AsideSessionUi::from_source(

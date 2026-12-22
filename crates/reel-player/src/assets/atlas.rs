@@ -144,21 +144,9 @@ impl Service {
         self.loads.insert(
             load,
             Load {
-                source: AssetSource {
-                    key: AssetKey(path.clone()),
-                    version: None,
-                },
-                reloadable: true,
-                reuse_uploaded_image: false,
-                kind: AssetKind::Image,
                 priority,
                 prefetch_limit,
-                phase: Phase::Describe,
-                input: None,
-                size: [0; 2],
-                prepared: None,
-                output: 0,
-                temporary: 0,
+                ..Load::named(path.clone(), AssetKind::Image)
             },
         );
         self.atlas_pages.0.insert(

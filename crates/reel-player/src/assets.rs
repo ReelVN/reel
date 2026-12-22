@@ -12,6 +12,7 @@ pub use stream::{AssetStream, StreamControl};
 pub(crate) mod tests;
 pub(crate) mod worker;
 pub use decode::ImageExecutor;
+use decode::ProbeResult;
 use hashbrown::HashMap;
 pub use io::{DirectoryIo, PackIo};
 use reel_core::{
@@ -32,8 +33,8 @@ use reel_ui::{
     resources::{ColorEncoding, ResourceLease, ResourceRegistry},
 };
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, btree_map::Entry},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -137,9 +138,9 @@ enum Phase {
     AtlasResolve(atlas::ViewRequest),
     AtlasWait(atlas::ViewRequest),
 }
-/// A logical image path can resolve to raster storage or a tiled-image manifest.
-pub(crate) enum ImageAsset {
-    Raster(ResourceLease),
+/// Stage images can resolve to a tile manifest instead of a resource lease.
+pub(crate) enum LoadedAsset {
+    Lease(ResourceLease),
     Tiled(reel_core::prepared_image::PreparedImage),
 }
 
@@ -188,8 +189,18 @@ impl PreparedPixels {
         }
     }
 }
+
+#[derive(Clone, Copy, Default)]
+enum ScriptWork {
+    #[default]
+    Idle,
+    WaitingForInput(u32),
+    Ready,
+}
+
 struct Load {
     source: AssetSource,
+    script_work: Option<Rc<Cell<ScriptWork>>>,
     reloadable: bool,
     reuse_uploaded_image: bool,
     kind: AssetKind,
@@ -203,12 +214,76 @@ struct Load {
     temporary: u64,
 }
 impl Load {
+    fn new(source: AssetSource, kind: AssetKind) -> Self {
+        Self {
+            source,
+            script_work: None,
+            reloadable: true,
+            reuse_uploaded_image: false,
+            kind,
+            priority: Priority::Visible,
+            prefetch_limit: u64::MAX,
+            phase: Phase::Describe,
+            input: None,
+            size: [0; 2],
+            prepared: None,
+            output: 0,
+            temporary: 0,
+        }
+    }
+
+    fn named(source: String, kind: AssetKind) -> Self {
+        Self::new(
+            AssetSource {
+                key: AssetKey(source),
+                version: None,
+            },
+            kind,
+        )
+    }
+
+    fn reuse_registered(&mut self, origins: &origins::Origins) -> bool {
+        let Some(lease) = origins.shared(self) else {
+            return false;
+        };
+        self.input = None;
+        self.phase = Phase::Done(Ok(lease));
+        true
+    }
+
+    fn finish_resource(&mut self, data: OwnedBytes, origins: &mut origins::Origins) {
+        let result = register(self, data);
+        if self.reloadable
+            && let Ok(lease) = &result
+        {
+            origins.remember(self.kind, lease);
+        }
+        self.phase = Phase::Done(result);
+    }
+
     fn prepare_pixels(&mut self, prepared: PreparedPixels) {
         self.prepared = Some(prepared);
         self.size = prepared.size();
         self.output = prepared.payload_len();
         self.temporary = 0;
         self.phase = Phase::Decode;
+    }
+
+    fn apply_probe(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match ProbeResult::decode(bytes)? {
+            ProbeResult::Prepared(prepared) => self.prepare_pixels(prepared),
+            ProbeResult::Image {
+                size,
+                rgba,
+                decoded,
+            } => {
+                self.size = size;
+                self.output = rgba;
+                self.temporary = decoded.checked_add(rgba).ok_or("image size overflow")?;
+                self.phase = Phase::Decode;
+            }
+        }
+        Ok(())
     }
 }
 type Notify = Arc<Mutex<Arc<dyn Fn() + Send + Sync>>>;
@@ -519,96 +594,41 @@ impl Assets {
         )
     }
     pub fn request(&self, source: impl Into<String>, kind: AssetKind) -> LoadId {
-        self.request_source(
-            AssetSource {
-                key: AssetKey(source.into()),
-                version: None,
-            },
-            kind,
-            Priority::Visible,
-            u64::MAX,
-            false,
-        )
+        self.enqueue(Load::named(source.into(), kind))
     }
     /// Stage presentation can share an uploaded raster's identity while the
     /// renderer retains its pixels. A miss uses ordinary exact-version recovery.
     pub(crate) fn request_stage_asset(&self, source: String, kind: AssetKind) -> LoadId {
-        self.request_source(
-            AssetSource {
-                key: AssetKey(source),
-                version: None,
-            },
-            kind,
-            Priority::Visible,
-            u64::MAX,
-            kind == AssetKind::Image,
-        )
+        let mut load = Load::named(source, kind);
+        load.reuse_uploaded_image = kind == AssetKind::Image;
+        self.enqueue(load)
     }
     /// Restore a retained asset from the selected fixed source.
     pub fn request_version(&self, version: ResourceVersion, kind: AssetKind) -> LoadId {
-        self.request_source(
-            AssetSource {
-                key: version.key,
-                version: Some(version.version),
-            },
-            kind,
-            Priority::Visible,
-            u64::MAX,
-            false,
-        )
+        self.enqueue(Load::new(version.into(), kind))
     }
     pub(crate) fn prefetch(&self, source: String, kind: AssetKind, limit: u64) -> LoadId {
-        self.request_source(
-            AssetSource {
-                key: AssetKey(source),
-                version: None,
-            },
-            kind,
-            Priority::Prefetch,
-            limit,
-            kind == AssetKind::Image,
-        )
+        let mut load = Load::named(source, kind);
+        load.priority = Priority::Prefetch;
+        load.prefetch_limit = limit;
+        load.reuse_uploaded_image = kind == AssetKind::Image;
+        self.enqueue(load)
     }
     /// Raise the existing request to visible priority and keep its admitted work.
     pub(crate) fn promote_prefetch(&self, id: LoadId) -> bool {
         self.0.borrow_mut().promote_prefetch(id)
     }
-    fn request_source(
-        &self,
-        source: AssetSource,
-        kind: AssetKind,
-        priority: Priority,
-        prefetch_limit: u64,
-        reuse_uploaded_image: bool,
-    ) -> LoadId {
+    fn enqueue(&self, mut load: Load) -> LoadId {
         let mut service = self.0.borrow_mut();
         service.next = service
             .next
             .checked_add(1)
             .expect("asset request identity exhausted");
         let id = LoadId(service.next);
-        let phase = if service.io.is_some() {
-            Phase::Describe
-        } else {
-            Phase::Done(Err("asset service closed".into()))
-        };
-        service.loads.insert(
-            id,
-            Load {
-                source,
-                reloadable: true,
-                reuse_uploaded_image,
-                kind,
-                priority,
-                prefetch_limit,
-                phase,
-                input: None,
-                size: [0; 2],
-                prepared: None,
-                output: 0,
-                temporary: 0,
-            },
-        );
+        if service.io.is_none() {
+            load.phase = Phase::Done(Err("asset service closed".into()));
+        }
+        service.loads.insert(id, load);
         id
     }
     /// Origin is registered by the producer; keys never imply file provenance.
@@ -669,21 +689,18 @@ impl Assets {
         service.loads.insert(
             id,
             Load {
-                source: AssetSource {
-                    key: AssetKey(key),
-                    version: Some(reel_core::identity::ContentVersion([0; 32])),
-                },
                 reloadable: false,
-                reuse_uploaded_image: false,
-                kind: AssetKind::Image,
                 priority,
                 prefetch_limit,
                 phase: Phase::Probe,
                 input: Some(Arc::new(input)),
-                size: [0; 2],
-                prepared: None,
-                output: 0,
-                temporary: 0,
+                ..Load::new(
+                    AssetSource {
+                        key: AssetKey(key),
+                        version: Some(reel_core::identity::ContentVersion([0; 32])),
+                    },
+                    AssetKind::Image,
+                )
             },
         );
         Ok(Some(id))
@@ -694,39 +711,28 @@ impl Assets {
     }
     /// Take a completed image/font after maintain, without pumping once per consumer.
     pub(crate) fn take_ready(&self, id: LoadId) -> Result<Option<ResourceLease>, String> {
-        let mut service = self.0.borrow_mut();
-        let load = service
-            .loads
-            .get(&id)
-            .ok_or("asset request no longer active")?;
-        if matches!(load.phase, Phase::Done(_)) {
-            let load = service.loads.remove(&id).unwrap();
-            let Phase::Done(result) = load.phase else {
-                unreachable!()
-            };
-            result.map(Some)
-        } else if matches!(load.phase, Phase::ImageManifest(_)) {
-            service.loads.remove(&id);
-            Err("a tiled image must be loaded through the stage image service".into())
-        } else {
-            Ok(None)
+        match self.take_asset(id)? {
+            Some(LoadedAsset::Lease(lease)) => Ok(Some(lease)),
+            Some(LoadedAsset::Tiled(_)) => {
+                Err("a tiled image must be loaded through the stage image service".into())
+            }
+            None => Ok(None),
         }
     }
-    /// Take a decoded raster or a content-identified tile manifest after maintain.
-    pub(crate) fn take_image(&self, id: LoadId) -> Result<Option<ImageAsset>, String> {
-        {
-            let mut service = self.0.borrow_mut();
-            let load = service
-                .loads
-                .get(&id)
-                .ok_or("asset request no longer active")?;
-            if let Phase::ImageManifest(manifest) = load.phase {
-                service.loads.remove(&id);
-                return Ok(Some(ImageAsset::Tiled(manifest)));
-            }
+    /// Take a resource or a content-identified tile manifest after maintain.
+    pub(crate) fn take_asset(&self, id: LoadId) -> Result<Option<LoadedAsset>, String> {
+        let mut service = self.0.borrow_mut();
+        let Entry::Occupied(load) = service.loads.entry(id) else {
+            return Err("asset request no longer active".into());
+        };
+        if !matches!(load.get().phase, Phase::Done(_) | Phase::ImageManifest(_)) {
+            return Ok(None);
         }
-        self.take_ready(id)
-            .map(|value| value.map(ImageAsset::Raster))
+        match load.remove().phase {
+            Phase::Done(result) => result.map(|lease| Some(LoadedAsset::Lease(lease))),
+            Phase::ImageManifest(manifest) => Ok(Some(LoadedAsset::Tiled(manifest))),
+            _ => unreachable!(),
+        }
     }
     pub(crate) fn pending_image_size(&self, id: LoadId) -> Option<[u32; 2]> {
         let service = self.0.borrow();
@@ -739,25 +745,20 @@ impl Assets {
         id: LoadId,
     ) -> Result<Option<(ResourceVersion, Arc<OwnedBytes>)>, String> {
         let mut service = self.0.borrow_mut();
-        let load = service
-            .loads
-            .get(&id)
-            .ok_or("asset request no longer active")?;
-        match &load.phase {
-            Phase::Bytes(_, _) => {
-                let Phase::Bytes(version, bytes) = service.loads.remove(&id).unwrap().phase else {
-                    unreachable!()
-                };
-                Ok(Some((version, bytes)))
+        let Entry::Occupied(load) = service.loads.entry(id) else {
+            return Err("asset request no longer active".into());
+        };
+        match load.get().phase {
+            Phase::Bytes(..) | Phase::Done(Err(_)) => {}
+            _ if load.get().kind != AssetKind::Bytes => {
+                return Err("asset is not a raw byte request".into());
             }
-            Phase::Done(Err(_)) => {
-                let Phase::Done(Err(error)) = service.loads.remove(&id).unwrap().phase else {
-                    unreachable!()
-                };
-                Err(error)
-            }
-            _ if load.kind != AssetKind::Bytes => Err("asset is not a raw byte request".into()),
-            _ => Ok(None),
+            _ => return Ok(None),
+        }
+        match load.remove().phase {
+            Phase::Bytes(version, bytes) => Ok(Some((version, bytes))),
+            Phase::Done(Err(error)) => Err(error),
+            _ => unreachable!(),
         }
     }
     /// Includes cancelled IO whose owned buffers/completions have not returned yet.
@@ -860,9 +861,8 @@ impl Service {
                     if !version_matches {
                         Err("asset adapter returned a different version".into())
                     } else if read.eof {
-                        if !described_version && let Some(lease) = self.origins.shared(load) {
-                            load.input = None;
-                            load.phase = Phase::Done(Ok(lease));
+                        if !described_version {
+                            load.reuse_registered(&self.origins);
                         }
                         Ok(())
                     } else {
@@ -890,43 +890,10 @@ impl Service {
             let load = self.loads.get_mut(&id).unwrap();
             let result = match event.result {
                 Terminal::Completed(data) if matches!(load.phase, Phase::Probing(_)) => {
-                    let bytes = data.as_slice();
-                    if bytes.len() == TextureHeader::LEN {
-                        TextureHeader::decode(bytes)
-                            .map_err(|e| e.to_string())
-                            .map(|header| load.prepare_pixels(PreparedPixels::Texture(header)))
-                    } else if let Ok(bytes) = <&[u8; RasterHeader::LEN]>::try_from(bytes) {
-                        RasterHeader::decode(bytes)
-                            .ok_or_else(|| "invalid prepared raster probe result".into())
-                            .map(|header| load.prepare_pixels(PreparedPixels::Raster(header)))
-                    } else if bytes.len() != 24 {
-                        Err("invalid image probe result".into())
-                    } else {
-                        load.size = [
-                            u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-                            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-                        ];
-                        load.output = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-                        match u64::from_le_bytes(bytes[16..24].try_into().unwrap())
-                            .checked_add(load.output)
-                        {
-                            Some(bytes) => {
-                                load.temporary = bytes;
-                                load.phase = Phase::Decode;
-                                Ok(())
-                            }
-                            None => Err("image size overflow".into()),
-                        }
-                    }
+                    load.apply_probe(data.as_slice())
                 }
                 Terminal::Completed(data) => {
-                    let result = register(load, data);
-                    if load.reloadable
-                        && let Ok(lease) = &result
-                    {
-                        self.origins.remember(load.kind, lease);
-                    }
-                    load.phase = Phase::Done(result);
+                    load.finish_resource(data, &mut self.origins);
                     Ok(())
                 }
                 Terminal::Failed(error) => Err(error.message),
@@ -945,6 +912,11 @@ impl Service {
             if let Err(error) = self.advance(id, load) {
                 load.phase = Phase::Done(Err(error));
                 load.input = None;
+            }
+            if let Some(work) = &load.script_work
+                && matches!(load.phase, Phase::Bytes(..) | Phase::Done(Err(_)))
+            {
+                work.set(ScriptWork::Ready);
             }
             has_atlas |= matches!(load.phase, Phase::AtlasResolve(_) | Phase::AtlasWait(_));
         }
@@ -1024,8 +996,17 @@ impl Service {
                     if load.priority == Priority::Prefetch {
                         return Err("prefetch input capacity exhausted".into());
                     }
-                    // Other reads/decoders own the input tickets. Keep this
-                    // request pending until their existing maintenance releases them.
+                    // The VM can release its input after this pump without a worker wake.
+                    // Remember the smallest waiting read until the loader checks again.
+                    if let Some(work) = &load.script_work {
+                        work.set(match work.get() {
+                            ScriptWork::Idle => ScriptWork::WaitingForInput(len),
+                            ScriptWork::WaitingForInput(previous) => {
+                                ScriptWork::WaitingForInput(previous.min(len))
+                            }
+                            ScriptWork::Ready => ScriptWork::Ready,
+                        });
+                    }
                     return Ok(());
                 };
                 match self.io.as_mut().unwrap().read(ReadRequest {
@@ -1059,9 +1040,7 @@ impl Service {
                 load.output = load.input.as_ref().unwrap().as_slice().len() as u64;
                 self.admit_prefetch(load)?;
                 // Another request may have registered this version during this pump.
-                if let Some(lease) = self.origins.shared(load) {
-                    load.input = None;
-                    load.phase = Phase::Done(Ok(lease));
+                if load.reuse_registered(&self.origins) {
                     return Ok(());
                 }
                 let input = load.input.take().unwrap();
@@ -1072,13 +1051,7 @@ impl Service {
                 bytes
                     .transfer_to(&self.output)
                     .map_err(|error| self.resident_error("asset", requested, &error.message))?;
-                let result = register(load, bytes);
-                if load.reloadable
-                    && let Ok(lease) = &result
-                {
-                    self.origins.remember(load.kind, lease);
-                }
-                load.phase = Phase::Done(result);
+                load.finish_resource(bytes, &mut self.origins);
             }
             Phase::Probe | Phase::Decode | Phase::DecodeBoundedImage => {
                 let mut probe = matches!(load.phase, Phase::Probe);
@@ -1175,9 +1148,7 @@ impl Service {
                     load.prepare_pixels(prepared);
                     probe = false;
                     self.admit_prefetch(load)?;
-                    if let Some(lease) = self.origins.shared(load) {
-                        load.input = None;
-                        load.phase = Phase::Done(Ok(lease));
+                    if load.reuse_registered(&self.origins) {
                         return Ok(());
                     }
                     let input = load.input.as_mut().unwrap();
@@ -1195,13 +1166,7 @@ impl Service {
                         let data = input
                             .into_slice(prepared.header_len()..end)
                             .map_err(|e| e.reason.message)?;
-                        let result = register(load, data);
-                        if load.reloadable
-                            && let Ok(lease) = &result
-                        {
-                            self.origins.remember(load.kind, lease);
-                        }
-                        load.phase = Phase::Done(result);
+                        load.finish_resource(data, &mut self.origins);
                         return Ok(());
                     }
                 }
@@ -1233,13 +1198,11 @@ impl Service {
                 // A concurrent request may have completed while this one waited
                 // for the decoder lane. Check once when this lane is available,
                 // rather than scanning resources on every pending host tick.
-                if let Some(lease) = self.origins.shared(load) {
-                    load.input = None;
-                    load.phase = Phase::Done(Ok(lease));
+                if load.reuse_registered(&self.origins) {
                     return Ok(());
                 }
                 let output_bytes = if probe {
-                    TextureHeader::LEN as u64
+                    ProbeResult::MAX_LEN as u64
                 } else {
                     load.output
                 };
@@ -1345,9 +1308,9 @@ fn accept_description(
         .and_then(|length| u32::try_from(length).ok())
         .ok_or("asset must have a bounded length for preparation")?;
     load.source.version = info.version;
-    load.phase = origins
-        .shared(load)
-        .map_or(Phase::Read(length), |lease| Phase::Done(Ok(lease)));
+    if !load.reuse_registered(origins) {
+        load.phase = Phase::Read(length);
+    }
     Ok(())
 }
 
