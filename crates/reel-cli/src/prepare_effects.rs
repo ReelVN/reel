@@ -170,14 +170,7 @@ fn valid_product(bytes: &[u8], definition: &EffectDefinition, format: EffectShad
         |(descriptor, raw)| {
             descriptor.definition == definition.id
                 && descriptor.format == format
-                && descriptor.textures as usize == definition.program.textures().len()
-                && descriptor.output
-                    == definition.program.nodes()[definition.program.output().0 as usize].ty
-                && descriptor.parameters.iter().copied().eq(definition
-                    .program
-                    .parameters()
-                    .iter()
-                    .map(|p| p.ty))
+                && descriptor.matches_program_layout(&definition.program)
                 && descriptor.matches_bytes(&bytes[raw])
         },
     )

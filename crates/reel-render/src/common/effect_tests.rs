@@ -581,7 +581,7 @@ fn cg_fragments_compile_all_typed_operations() {
             .compile(gxp_compiler::Stage::Fragment, &fragment.source)
             .unwrap_or_else(|error| panic!("{name}: {error}\n{}", fragment.source));
         assert_eq!(&binary[..4], b"GXP\0");
-        if OutputTail::supports_coverage(
+        if EffectShaderDescriptor::supports_coverage(
             fragment.output_type,
             program.textures().len() as u32,
             fragment.source_sampler,
@@ -1008,9 +1008,21 @@ fn independent_coverage_tail_preserves_typed_author_program_and_sampler_bound() 
             .is_err()
         );
     }
-    assert!(OutputTail::supports_coverage(EffectType::Vec4, 14, true));
-    assert!(!OutputTail::supports_coverage(EffectType::Vec4, 15, true));
-    assert!(!OutputTail::supports_coverage(EffectType::Float, 0, true));
+    assert!(EffectShaderDescriptor::supports_coverage(
+        EffectType::Vec4,
+        14,
+        true
+    ));
+    assert!(!EffectShaderDescriptor::supports_coverage(
+        EffectType::Vec4,
+        15,
+        true
+    ));
+    assert!(!EffectShaderDescriptor::supports_coverage(
+        EffectType::Float,
+        0,
+        true
+    ));
 }
 
 #[path = "effect_reduction_tests.rs"]

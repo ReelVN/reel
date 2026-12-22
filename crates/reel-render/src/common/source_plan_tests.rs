@@ -465,16 +465,22 @@ fn nested_source_transfer_keeps_the_inherited_grid_and_target_high_water() {
         .unwrap();
     assert!(effect_plan::same_source_domain(child, Some(parent)));
     let transform = Affine::translate((7.25, -9.5)) * Affine::scale_non_uniform(0.83, 0.71);
-    let layout = layout(
-        child,
-        Some(parent),
-        Some(transform),
+    let raster = Parent {
+        group: Some(parent),
+        size: [133, 86],
         transform,
-        [133, 86],
-        4096,
-        frame.commands()[entry.push].origin.at,
-    )
-    .unwrap();
+        effect_transform: effect_plan::output_transform(
+            child,
+            Some((parent, transform)),
+            transform,
+        ),
+        accepts_forwarded_source: true,
+        shared_source: false,
+    };
+    let layout = raster
+        .layout(child, 4096, frame.commands()[entry.push].origin.at)
+        .unwrap()
+        .unwrap();
     assert_eq!(layout.size, [133, 86]);
     assert_eq!(layout.frame_to_source, transform);
     let proof = crate::common::scopes::GroupPlan::new(
@@ -486,13 +492,7 @@ fn nested_source_transfer_keeps_the_inherited_grid_and_target_high_water() {
     )
     .unwrap();
     assert!(proof.is_source_child(entry.push));
-    assert!(effect_plan::forwards_source(
-        child,
-        &layout,
-        transform,
-        [133, 86],
-        false,
-    ));
+    assert!(raster.forwards(child, &layout));
     for samples in [1, 4] {
         assert_eq!(
             targets(&frame, &selected, samples),

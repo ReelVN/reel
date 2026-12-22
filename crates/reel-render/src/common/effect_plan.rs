@@ -44,6 +44,25 @@ pub(crate) struct SourceLayout {
     /// Keep this map instead of cancelling the frame transform for nested effects.
     pub effect_to_source: Affine,
 }
+
+impl SourceLayout {
+    /// A crop moves both coordinate maps and the drawing region together.
+    /// Physical-only crops keep the original logical raster.
+    pub(crate) fn raster(
+        mut self,
+        crop: Option<super::source_crop::Crop>,
+        mut demand: super::scissor::Scissor,
+    ) -> (Self, super::scissor::Scissor) {
+        if let Some(crop) = crop {
+            self.frame_to_source = crop.transform(self.frame_to_source);
+            self.effect_to_source = crop.transform(self.effect_to_source);
+            self.size = crop.raster_size();
+            demand = crop.scissor(demand);
+        }
+        (self, demand)
+    }
+}
+
 /// Source coordinates remain available when a proved color effect has no pixel
 /// dependency. Sampled effects always retain their actual texture and storage.
 pub(crate) struct Source<'a, T> {
@@ -409,7 +428,7 @@ fn coverage_variant(drawing: &FrameDrawing, group: &reel_ui::frame::FrameGroup) 
     };
     effect.resolution_scale == 1.
         && descriptor.coverage_offset.is_some()
-        && crate::effect::OutputTail::supports_coverage(
+        && EffectShaderDescriptor::supports_coverage(
             descriptor.output,
             descriptor.textures,
             descriptor.source_sampler,

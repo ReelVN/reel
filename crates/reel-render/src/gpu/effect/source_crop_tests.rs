@@ -7,6 +7,21 @@ mod output_crop_tests;
 const SOURCE: [u32; 2] = [2048, 512];
 const OUTPUT: [u32; 2] = [640, 256];
 
+#[cfg(feature = "gpu-tests")]
+fn renderer(target_bytes: u64) -> Renderer {
+    let gpu = pollster::block_on(Gpu::request(
+        &wgpu::Instance::default(),
+        None,
+        DeviceGeneration(1),
+        GpuLimits {
+            target_bytes,
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    Renderer::new(gpu)
+}
+
 fn frame(proved: bool, depth: usize, offset: [f64; 2]) -> (RenderFrame, PresentationBridge) {
     frame_with_extra(proved, depth, offset, false)
 }
@@ -208,6 +223,8 @@ fn unrelated_dynamic_storage_keeps_selected_crop_exact_and_replay_requirements_i
     let area = |size: [u32; 2]| u64::from(size[0]) * u64::from(size[1]) * 4;
     for depth in [1, 2, 4] {
         let mut ordinary = 0;
+        #[cfg(feature = "gpu-tests")]
+        let mut reference = None;
         for proved in [false, true] {
             let (frame, _recording) = frame_with_extra(proved, depth, [-1200., -128.], true);
             let selection = Default::default();
@@ -238,6 +255,13 @@ fn unrelated_dynamic_storage_keeps_selected_crop_exact_and_replay_requirements_i
                 assert_eq!(schedule.storage_size(SOURCE), SOURCE);
                 assert_eq!(schedule.storage_size([1024, 512]), [1024, 512]);
                 assert!(schedule.requirements().count([1024, 512]) > 0);
+                if depth == 1 {
+                    let terminals = (0..frame.commands().len())
+                        .filter_map(|push| schedule.entry(push))
+                        .filter(|entry| entry.view.is_none());
+                    assert_eq!(terminals.count(), 2, "two batched terminal sources");
+                    assert_eq!(schedule.requirements().count(SOURCE), 0);
+                }
             } else {
                 ordinary = bytes;
             }
@@ -268,6 +292,25 @@ fn unrelated_dynamic_storage_keeps_selected_crop_exact_and_replay_requirements_i
                 physical, bytes,
                 "physical requirements must equal the actual selected replay"
             );
+            #[cfg(feature = "gpu-tests")]
+            if depth == 1 {
+                let mut renderer = renderer(bytes);
+                let (prepared, targets) =
+                    crate::gpu::targets::pass_trace::collect(|| renderer.prepare(&frame).unwrap());
+                assert_eq!(prepared.quality().samples, 1);
+                assert_eq!(prepared.quality().format, wgpu::TextureFormat::Rgba8Unorm);
+                let width = if proved { 1024 } else { SOURCE[0] };
+                assert!(targets.iter().any(|target| target.size().width == width));
+                let pixels = renderer.readback(prepared).unwrap();
+                if proved {
+                    assert!(
+                        reference.as_ref() == Some(&pixels),
+                        "terminal source pixels changed"
+                    );
+                } else {
+                    reference = Some(pixels);
+                }
+            }
             if proved && depth == 4 {
                 let (fallback, bytes, _) = offscreen::Plan::choose(
                     &frame,
@@ -310,17 +353,7 @@ fn source_crop_preserves_raw_chain_pixels_and_reduces_real_backing() {
                     } else {
                         0
                     };
-                let gpu = pollster::block_on(Gpu::request(
-                    &wgpu::Instance::default(),
-                    None,
-                    DeviceGeneration(1),
-                    GpuLimits {
-                        target_bytes: limit,
-                        ..Default::default()
-                    },
-                ))
-                .unwrap();
-                let mut renderer = Renderer::new(gpu);
+                let mut renderer = renderer(limit);
                 let (prepared, targets) =
                     crate::gpu::targets::pass_trace::collect(|| renderer.prepare(&frame).unwrap());
                 assert_eq!(prepared.quality().format, wgpu::TextureFormat::Rgba8Unorm);

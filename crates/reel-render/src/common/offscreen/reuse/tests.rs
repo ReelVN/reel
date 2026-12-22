@@ -16,23 +16,7 @@ use reel_ui::{
 
 pub(crate) fn repeated_sources(transform: Affine, different: bool) -> RenderFrame {
     let pool = fixture::pool();
-    let program = EffectProgram::new(
-        vec![],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![]);
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(

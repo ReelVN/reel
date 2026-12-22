@@ -1,11 +1,11 @@
 //! Animated blend pools exercise ordinary-budget lifetime selection and reuse.
-use super::*;
-use crate::common::{glyph_plan, offscreen, target_cache, target_plan};
-use crate::test_support::r01_fixture as fixture;
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
-    identity::FrameId,
+use super::{
+    GpuError, Plan,
+    test_support::{Residency, cost},
 };
+use crate::common::{glyph_plan, offscreen, target_plan};
+use crate::test_support::r01_fixture as fixture;
+use reel_core::identity::FrameId;
 use reel_ui::{
     frame::{FrameBuild, FrameInfo, RenderFrame},
     imaging::{
@@ -15,14 +15,9 @@ use reel_ui::{
     kurbo::{Affine, Rect},
     peniko::{Color, Compose, Mix},
 };
-use std::sync::Arc;
 
 const ROOT: [u32; 2] = [960, 544];
 const LIMIT: u64 = 64 << 20;
-
-fn cost(size: [u32; 2]) -> Result<u64, GpuError> {
-    Ok(u64::from(size[0]) * u64::from(size[1]) * 4)
-}
 
 fn frame(width: u32, nested: bool) -> RenderFrame {
     frame_groups(&[[728, 408], [width, 312], [248, 216]], nested)
@@ -163,76 +158,11 @@ fn separate(frame: &RenderFrame) -> (target_plan::Requirements, u64) {
     }
 }
 
-struct Residency {
-    data: BudgetPool,
-    metadata: BudgetPool,
-    cache: target_cache::Cache<Arc<BudgetTicket>>,
-    previous: Vec<([u32; 2], Arc<BudgetTicket>)>,
-    created: usize,
-}
-
-impl Residency {
-    fn new() -> Self {
-        let pool = || {
-            BudgetPool::new(
-                BudgetCategory::Offscreen,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: LIMIT,
-                },
-            )
-        };
-        Self {
-            data: pool(),
-            metadata: pool(),
-            cache: Default::default(),
-            previous: Vec::new(),
-            created: 0,
-        }
-    }
-
-    fn submit(&mut self, requirements: &target_plan::Requirements) {
-        let mut flight = Vec::new();
-        for (size, count) in requirements.iter() {
-            for index in 0..count as usize {
-                let owner = if let Some(owner) = self.cache.get(size, index) {
-                    owner.clone()
-                } else {
-                    let owner = Arc::new(self.data.reserve(cost(size).unwrap()).unwrap());
-                    self.cache.reserve(1, &self.metadata, LIMIT).unwrap();
-                    assert!(self.cache.insert(size, owner.clone()));
-                    self.created += 1;
-                    owner
-                };
-                flight.push((size, owner));
-            }
-        }
-        self.cache.submitted();
-        for (size, owner) in &flight {
-            self.cache
-                .mark_used(*size, |cached| Arc::ptr_eq(cached, owner));
-        }
-        // Two preparations overlap until the previous frame is retired.
-        self.previous = flight;
-    }
-
-    fn retire(mut self) {
-        self.cache
-            .release_idle(|owner| Arc::strong_count(owner) == 1);
-        assert!(self.data.usage().bytes != 0);
-        self.previous.clear();
-        self.cache
-            .release_idle(|owner| Arc::strong_count(owner) == 1);
-        assert_eq!(self.data.usage().bytes, 0);
-        assert_eq!(self.metadata.usage().bytes, 0);
-    }
-}
-
 #[test]
 fn animated_blends_share_ordinary_budget_pool_and_preserve_overlapping_sources() {
     for nested in [false, true] {
-        let mut old = Residency::new();
-        let mut shared = Residency::new();
+        let mut old = Residency::new(LIMIT, LIMIT);
+        let mut shared = Residency::new(LIMIT, LIMIT);
         for phase in 0..384 {
             let width = 264 + phase.min(383 - phase) as u32;
             let frame = frame(width, nested);
@@ -285,9 +215,9 @@ fn animated_blends_share_ordinary_budget_pool_and_preserve_overlapping_sources()
 #[test]
 fn single_add_sources_use_stable_parent_capacity_when_affordable() {
     for animated in [false, true] {
-        let mut old = Residency::new();
-        let mut cropped = Residency::new();
-        let mut stable = Residency::new();
+        let mut old = Residency::new(LIMIT, LIMIT);
+        let mut cropped = Residency::new(LIMIT, LIMIT);
+        let mut stable = Residency::new(LIMIT, LIMIT);
         let mut copy_pixels = 0;
         for phase in 0..384 {
             let domain = if animated {
@@ -388,8 +318,8 @@ fn single_add_sources_use_stable_parent_capacity_when_affordable() {
 #[test]
 fn single_add_capacity_threshold_round_trips_bound_pool_creation() {
     for rapid in [false, true] {
-        let mut cropped = Residency::new();
-        let mut selected = Residency::new();
+        let mut cropped = Residency::new(LIMIT, LIMIT);
+        let mut selected = Residency::new(LIMIT, LIMIT);
         let mut stable_frames = 0;
         for step in 0..1664 {
             let width = if rapid {

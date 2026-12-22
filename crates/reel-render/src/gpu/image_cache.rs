@@ -320,154 +320,85 @@ impl ImageCache {
                 });
                 break;
             }
-            if let Some((format, source, rows)) = raster {
-                let row_bytes = item.minimum_staging;
-                if let Entry::Vacant(entry) = partial.entry(handle) {
-                    let storage = reserve(
-                        &budgets.transient,
-                        &local.transient,
-                        (size_of::<Partial>() + 4 * size_of::<ResourceHandle>()) as u64,
-                        gpu.limits.transient_bytes,
-                        "partial image upload",
-                    )?;
-                    let mut image = if let Some(image) = recycled.take() {
-                        image
-                    } else {
-                        let residency = reserve_gpu(item.resident)?;
-                        let mut image =
-                            resources::create_image(gpu, [source.width, source.height], format)?;
-                        image.residency = Some(residency);
-                        image
-                    };
-                    image.layout = reel_core::texture::TextureLayout::identity(image.size);
-                    image.encoding = source.encoding;
-                    image
-                        .discard_pending
-                        .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
-                    image.source = Some(resources::ResourceSource {
-                        version: item.source.version().clone(),
-                        lease: item.source.downgrade(),
-                    });
-                    entry.insert(Partial {
-                        image: Arc::new(image),
-                        pixels: crate::common::image_plan::required_pixels(
-                            item.source,
-                            &budgets.transient,
-                            gpu.limits.transient_bytes,
-                        )?,
-                        next_row: rows.start,
-                        end_row: rows.end,
-                        _storage: storage,
-                    });
-                }
-                let pending = &partial[&handle];
-                let count = resources::rows_per_upload(
-                    pending.end_row,
-                    pending.next_row,
-                    staging
-                        .row_capacity(
-                            &self.staging.lock().unwrap(),
-                            row_bytes,
-                            limit.saturating_sub(pool.usage().bytes),
-                        )
-                        .min(staging_limit),
-                    row_bytes,
-                );
-                if count == 0 {
-                    deferred = Some(GpuError::Pressure {
-                        domain: "image upload",
-                        category: Some(pool.category()),
-                        requested: item.minimum_staging,
-                        available: limit.saturating_sub(pool.usage().bytes),
-                    });
-                    break;
-                }
-                let next_row = pending.next_row + count;
-                let upload_bytes = row_bytes * u64::from(count);
-                match staging.copy_rows(
-                    gpu,
-                    budgets,
-                    &self.staging,
-                    (pending.next_row..next_row, row_bytes),
-                    |rows, span| {
-                        resources::image_rows(
-                            gpu,
-                            &mut encoder,
-                            (item.source, &pending.pixels),
-                            item.at,
-                            &pending.image,
-                            rows,
-                            span,
-                        )
-                    },
-                ) {
-                    Ok(()) => (),
-                    Err(error @ GpuError::Pressure { .. }) => {
-                        deferred = Some(error);
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-                work_remaining = work_remaining.saturating_sub(upload_bytes);
-                converted = true;
-                uploaded.push(Copy {
-                    image: pending.image.clone(),
-                    source: item.source.clone(),
-                    next_row: Some(next_row),
+            if let Some(base_row_bytes) = row {
+                let texture = item.texture.map(|layout| {
+                    let descriptor = item.source.texture_descriptor().expect("planned texture");
+                    (descriptor, layout)
                 });
-                if next_row == pending.end_row {
-                    images.insert(handle, pending.image.clone());
+                let (storage_domain, upload_domain) = if texture.is_some() {
+                    ("partial texture upload", "texture upload")
                 } else {
-                    deferred = Some(GpuError::Preparing);
-                    break;
-                }
-            } else if let Some(descriptor) = item.source.texture_descriptor() {
-                let layout = item.texture.expect("planned texture");
-                if let Entry::Vacant(entry) = partial.entry(handle) {
-                    let storage = reserve(
-                        &budgets.transient,
-                        &local.transient,
-                        (size_of::<Partial>() + 4 * size_of::<ResourceHandle>()) as u64,
-                        gpu.limits.transient_bytes,
-                        "partial texture upload",
-                    )?;
-                    let mut image = if let Some(image) = recycled.take() {
-                        image
-                    } else {
-                        let residency = reserve_gpu(item.resident)?;
-                        let mut image =
-                            resources::create_texture(gpu, descriptor, layout, item.at)?;
-                        image.residency = Some(residency);
-                        image
-                    };
-                    image.layout = layout.layout;
-                    image.encoding = descriptor.source_encoding;
-                    image
-                        .discard_pending
-                        .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
-                    image.source = Some(resources::ResourceSource {
-                        version: item.source.version().clone(),
-                        lease: item.source.downgrade(),
-                    });
-                    entry.insert(Partial {
-                        image: Arc::new(image),
-                        pixels: crate::common::image_plan::required_pixels(
-                            item.source,
+                    ("partial image upload", "image upload")
+                };
+                let pending = match partial.entry(handle) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let storage = reserve(
                             &budgets.transient,
+                            &local.transient,
+                            (size_of::<Partial>() + 4 * size_of::<ResourceHandle>()) as u64,
                             gpu.limits.transient_bytes,
-                        )?,
-                        next_row: 0,
-                        end_row: layout.rows,
-                        _storage: storage,
-                    });
-                }
-                let pending = &partial[&handle];
-                let (level, level_row) =
-                    resources::texture_upload_level(descriptor, layout, pending.next_row);
-                let row_bytes = resources::texture_row_bytes(level);
+                            storage_domain,
+                        )?;
+                        let mut image = if let Some(image) = recycled.take() {
+                            image
+                        } else {
+                            let residency = reserve_gpu(item.resident)?;
+                            let mut image = if let Some((format, source, _)) = &raster {
+                                resources::create_image(
+                                    gpu,
+                                    [source.width, source.height],
+                                    *format,
+                                )?
+                            } else {
+                                let (descriptor, layout) = texture.expect("planned texture");
+                                resources::create_texture(gpu, descriptor, layout, item.at)?
+                            };
+                            image.residency = Some(residency);
+                            image
+                        };
+                        let rows = if let Some((_, source, rows)) = raster {
+                            image.layout = reel_core::texture::TextureLayout::identity(image.size);
+                            image.encoding = source.encoding;
+                            rows
+                        } else {
+                            let (descriptor, layout) = texture.expect("planned texture");
+                            image.layout = layout.layout;
+                            image.encoding = descriptor.source_encoding;
+                            0..layout.rows
+                        };
+                        image
+                            .discard_pending
+                            .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
+                        image.source = Some(resources::ResourceSource {
+                            version: item.source.version().clone(),
+                            lease: item.source.downgrade(),
+                        });
+                        entry.insert(Partial {
+                            image: Arc::new(image),
+                            pixels: crate::common::image_plan::required_pixels(
+                                item.source,
+                                &budgets.transient,
+                                gpu.limits.transient_bytes,
+                            )?,
+                            next_row: rows.start,
+                            end_row: rows.end,
+                            _storage: storage,
+                        })
+                    }
+                };
+                // The pending cursor spans all mips, but a copy stays within one level.
+                let (level, rows) = if let Some((descriptor, layout)) = texture {
+                    let (level, first) =
+                        resources::texture_upload_level(descriptor, layout, pending.next_row);
+                    (Some(level), first..level.rows)
+                } else {
+                    (None, pending.next_row..pending.end_row)
+                };
+                let row_bytes = level.map_or(base_row_bytes, resources::texture_row_bytes);
                 let count = resources::rows_per_upload(
-                    level.rows,
-                    level_row,
+                    rows.end,
+                    rows.start,
                     staging
                         .row_capacity(
                             &self.staging.lock().unwrap(),
@@ -479,7 +410,7 @@ impl ImageCache {
                 );
                 if count == 0 {
                     deferred = Some(GpuError::Pressure {
-                        domain: "texture upload",
+                        domain: upload_domain,
                         category: Some(pool.category()),
                         requested: row_bytes,
                         available: limit.saturating_sub(pool.usage().bytes),
@@ -491,17 +422,30 @@ impl ImageCache {
                     gpu,
                     budgets,
                     &self.staging,
-                    (level_row..level_row + count, row_bytes),
+                    (rows.start..rows.start + count, row_bytes),
                     |rows, span| {
-                        resources::texture_rows(
-                            gpu,
-                            &mut encoder,
-                            (item.source, &pending.pixels),
-                            &pending.image,
-                            level,
-                            rows,
-                            span,
-                        )
+                        let source = (item.source, &pending.pixels);
+                        if let Some(level) = level {
+                            resources::texture_rows(
+                                gpu,
+                                &mut encoder,
+                                source,
+                                &pending.image,
+                                level,
+                                rows,
+                                span,
+                            )
+                        } else {
+                            resources::image_rows(
+                                gpu,
+                                &mut encoder,
+                                source,
+                                item.at,
+                                &pending.image,
+                                rows,
+                                span,
+                            )
+                        }
                     },
                 ) {
                     Ok(()) => (),

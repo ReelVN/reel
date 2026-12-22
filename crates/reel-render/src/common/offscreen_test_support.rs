@@ -57,27 +57,20 @@ pub(crate) fn terminal_sources(transform: Affine) -> RenderFrame {
     source_recording(transform, true, None)
 }
 pub(crate) fn terminal_sources_with_source_free(transform: Affine, nested: bool) -> RenderFrame {
-    source_recording(transform, true, Some(nested))
+    source_recording(transform, true, Some(Extra::SourceFree { nested }))
 }
-fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>) -> RenderFrame {
+pub(crate) fn interleaved_effects() -> RenderFrame {
+    source_recording(Affine::IDENTITY, true, Some(Extra::ParentDraw))
+}
+
+enum Extra {
+    SourceFree { nested: bool },
+    ParentDraw,
+}
+
+fn source_recording(transform: Affine, terminal: bool, extra: Option<Extra>) -> RenderFrame {
     let pool = fixture::pool();
-    let program = EffectProgram::new(
-        vec![],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![]);
     let shader =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(
@@ -112,7 +105,7 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
         coverage_invert: false,
         resolution_scale: 1.,
     };
-    let free_effect = source_free.map(|_| {
+    let free_effect = matches!(extra, Some(Extra::SourceFree { .. })).then(|| {
         let program = EffectProgram::new(
             vec![],
             vec![EffectNode {
@@ -170,13 +163,15 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
     };
     let mut root = fixture::RecordWidget::new(Scene::new());
     root.clip = false;
-    let free_widget = || {
+    let extra_widget = || {
         let mut scene = Scene::new();
         fill(&mut scene, bounds, Color::from_rgba8(255, 0, 0, 255));
         let mut widget = fixture::RecordWidget::new(scene);
         widget.clip = false;
-        widget.effect = free_effect.clone();
-        widget.opacity = 0.65;
+        if let Some(effect) = &free_effect {
+            widget.effect = Some(effect.clone());
+            widget.opacity = 0.65;
+        }
         widget
     };
     for index in 0..2 {
@@ -210,9 +205,9 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
         source
             .inner
             .add(child.prepare(), Point::ZERO, Size::new(64., 48.));
-        if index == 0 && source_free == Some(true) {
+        if index == 0 && matches!(extra, Some(Extra::SourceFree { nested: true })) {
             source.inner.add(
-                free_widget().prepare(),
+                extra_widget().prepare(),
                 Point::new(5., 5.),
                 Size::new(64., 48.),
             );
@@ -222,9 +217,14 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
             Point::new(20. + index as f64 * if terminal { 32. } else { 110. }, 30.),
             Size::new(64., 48.),
         );
-        if index == 0 && source_free == Some(false) {
+        if index == 0
+            && matches!(
+                extra,
+                Some(Extra::ParentDraw | Extra::SourceFree { nested: false })
+            )
+        {
             root.inner.add(
-                free_widget().prepare(),
+                extra_widget().prepare(),
                 Point::new(35., 35.),
                 Size::new(64., 48.),
             );
@@ -252,6 +252,53 @@ fn source_recording(transform: Affine, terminal: bool, source_free: Option<bool>
     .unwrap();
     while !build.step(fixture::step_budget()).unwrap().complete {}
     build.finish().unwrap()
+}
+
+#[test]
+fn capture_keeps_parent_draw_between_sampled_effects() {
+    use super::*;
+    let frame = interleaved_effects();
+    assert!(frame.drawing().capture_exclusions().is_empty());
+    let choose = |frame: &RenderFrame, capture| {
+        Plan::choose(
+            frame,
+            None,
+            [400, 300],
+            capture,
+            1,
+            4096,
+            &glyph_plan::Plan::default(),
+            u64::MAX,
+            &|size| Ok(u64::from(size[0]) * u64::from(size[1]) * 4),
+            super::super::target_plan::MaskExecution::Inline,
+            &Default::default(),
+            |_| Ok(()),
+        )
+        .unwrap()
+        .0
+    };
+    let normal = choose(&frame, false);
+    let [first, last] = normal.entries.as_slice() else {
+        panic!("expected a window of two terminal effects");
+    };
+    assert!(first.view.is_none() && last.view.is_none());
+    let mut draws = (first.end..last.push)
+        .filter(|&index| matches!(frame.commands()[index].op, FrameOp::Draw(_)));
+    let draw = draws.next().expect("interleaved parent draw");
+    assert!(draws.next().is_none());
+    assert!(normal.defer_draw(draw));
+
+    let capture = choose(&frame, true);
+    assert!(
+        !capture.defer_draw(draw),
+        "capture composites both effects immediately"
+    );
+    assert!(capture.entry(first.push).is_none());
+    assert!(capture.entry(last.push).is_none());
+
+    let views = choose(&nested_sources_transformed(Affine::IDENTITY), true);
+    assert_eq!(views.entries.len(), 2);
+    assert!(views.entries.iter().all(|entry| entry.view.is_some()));
 }
 
 #[test]

@@ -1,9 +1,10 @@
 mod cache;
 mod cull;
-use super::GpuError;
+use super::{GpuError, mesh::RectClip, scissor::Scissor};
 pub(crate) use cache::{Cache, Cached, Proof};
 pub(crate) use cull::invisible_group;
 use reel_ui::frame::{FrameCommand, FrameDraw, FrameGroup, FrameOp, RecordLocation};
+use reel_ui::{imaging::record::Clip, kurbo::Affine};
 use std::ops::Range;
 
 /// Proves source-over isolation redundant once per command stream. The compact
@@ -188,6 +189,38 @@ pub(crate) fn intersects_transition(
     transitions
         .get(next)
         .is_some_and(|t| t.commands.start < commands.end)
+}
+
+/// Admission and replay must agree on whether a clip needs its own target.
+pub(crate) struct ClipPlan {
+    pub(crate) scissor: Scissor,
+    pub(crate) mesh_clip: Option<RectClip>,
+    pub(crate) isolated: bool,
+}
+
+impl ClipPlan {
+    pub(crate) fn new(
+        clip: &Clip,
+        transform: Affine,
+        size: [u32; 2],
+        samples: u32,
+        parent: Scissor,
+        is_flat: impl FnOnce() -> bool,
+    ) -> Self {
+        let exact = Scissor::from_clip(clip, transform, size, samples);
+        let mesh_clip = if exact.is_none() && samples == 1 && is_flat() {
+            RectClip::from_clip(clip, transform, size)
+        } else {
+            None
+        };
+        Self {
+            scissor: exact
+                .or_else(|| Scissor::clip_bounds(clip, transform, size))
+                .map_or(parent, |bounds| parent.intersect(bounds)),
+            mesh_clip,
+            isolated: exact.is_none() && mesh_clip.is_none(),
+        }
+    }
 }
 
 /// A flat clip can move to ordinary draw geometry when it crosses no retained

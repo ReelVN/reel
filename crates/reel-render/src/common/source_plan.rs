@@ -1,4 +1,4 @@
-//! Eliminate pixel producers whose ordinary color effect replaces their result.
+//! Plan group source rasters and skip producers that have no pixel reader.
 use super::{
     GpuError, effect_plan,
     renderer::{Budgets, Reservation, reserve},
@@ -180,10 +180,13 @@ fn scope_end(commands: &[reel_ui::frame::FrameCommand], push: usize) -> Option<u
     None
 }
 
-/// Parent raster and its eligibility to receive a source directly.
-pub(crate) struct SourceFreeParent<'a> {
+/// Parent raster as seen by a group about to enter its source.
+pub(crate) struct Parent<'a> {
     pub group: Option<&'a FrameGroup>,
-    pub source_transform: Option<Affine>,
+    pub size: [u32; 2],
+    pub transform: Affine,
+    /// The child's authored coordinates mapped into this parent.
+    pub effect_transform: Affine,
     pub accepts_forwarded_source: bool,
     pub shared_source: bool,
 }
@@ -195,65 +198,69 @@ pub(crate) enum SourceFreeOutput {
     Composite,
 }
 
-/// Choose the same output path for storage planning and both render backends.
-pub(crate) fn source_free(
-    group: &FrameGroup,
-    parent: SourceFreeParent<'_>,
-    outer: Affine,
-    size: [u32; 2],
-    max_dimension: u32,
-    samples: u32,
-    at: RecordLocation,
-) -> Result<([u32; 2], SourceFreeOutput), GpuError> {
-    let source = layout(
-        group,
-        parent.group,
-        parent.source_transform,
-        outer,
-        size,
-        max_dimension,
-        at,
-    )?;
-    let output = if parent.accepts_forwarded_source
-        && effect_plan::forwards_source(group, &source, outer, size, parent.shared_source)
-    {
-        SourceFreeOutput::Forward
-    } else if effect_plan::terminal_composite(group, samples, false) {
-        SourceFreeOutput::Direct
-    } else {
-        SourceFreeOutput::Composite
-    };
-    Ok((source.size, output))
-}
-
-/// Preserve the existing local source grid even when its pixels have no reader.
-pub(crate) fn layout(
-    group: &FrameGroup,
-    parent: Option<&FrameGroup>,
-    parent_local: Option<Affine>,
-    transform: Affine,
-    size: [u32; 2],
-    max_dimension: u32,
-    at: RecordLocation,
-) -> Result<effect_plan::SourceLayout, GpuError> {
-    if effect_plan::same_source_domain(group, parent) {
-        Ok(effect_plan::SourceLayout {
-            size,
-            frame_to_source: transform,
-            effect_to_source: effect_plan::output_transform(
-                group,
-                parent.zip(parent_local),
-                transform,
-            ),
-        })
-    } else {
+impl Parent<'_> {
+    /// Mask effects enter a local raster only outside feedback. Reuse the
+    /// parent grid for the same authored domain, including source-free groups.
+    pub(crate) fn layout(
+        &self,
+        group: &FrameGroup,
+        max_dimension: u32,
+        at: RecordLocation,
+    ) -> Result<Option<effect_plan::SourceLayout>, GpuError> {
+        let Some(effect) = group.effect.as_ref().or(group
+            .mask_effect
+            .as_ref()
+            .filter(|_| group.feedback.is_none()))
+        else {
+            return Ok(None);
+        };
+        if effect_plan::same_source_domain(group, self.group) {
+            return Ok(Some(effect_plan::SourceLayout {
+                size: self.size,
+                frame_to_source: self.transform,
+                effect_to_source: self.effect_transform,
+            }));
+        }
         effect_plan::source_layout(
-            group.effect.as_ref().expect("planned color effect"),
+            effect,
             group.effect_to_target,
-            transform,
+            self.transform,
             max_dimension,
             at,
         )
+        .map(Some)
+    }
+
+    pub(crate) fn forwards(&self, group: &FrameGroup, source: &effect_plan::SourceLayout) -> bool {
+        self.accepts_forwarded_source
+            && effect_plan::forwards_source(
+                group,
+                source,
+                self.transform,
+                self.size,
+                self.shared_source,
+            )
+    }
+
+    /// Preserve the same raster and forwarding rules even when no pixels are read.
+    pub(crate) fn source_free(
+        &self,
+        group: &FrameGroup,
+        max_dimension: u32,
+        samples: u32,
+        at: RecordLocation,
+    ) -> Result<([u32; 2], SourceFreeOutput), GpuError> {
+        let source = self
+            .layout(group, max_dimension, at)?
+            .expect("planned color effect");
+        let output = if self.forwards(group, &source) {
+            SourceFreeOutput::Forward
+        } else if effect_plan::terminal_composite(group, samples, false) {
+            SourceFreeOutput::Direct
+        } else {
+            SourceFreeOutput::Composite
+        };
+        Ok((source.size, output))
     }
 }
 

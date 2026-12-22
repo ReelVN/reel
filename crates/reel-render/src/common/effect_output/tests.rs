@@ -28,23 +28,7 @@ fn frame(source: [u32; 2]) -> (RenderFrame, PresentationBridge) {
 
 fn frame_with_image(source: [u32; 2], single_image: bool) -> (RenderFrame, PresentationBridge) {
     let pool = fixture::pool();
-    let program = EffectProgram::new(
-        vec![],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![]);
     let shader =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 4096).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(

@@ -11,7 +11,7 @@ use lyon_tessellation::{
 use reel_core::budget::BudgetPool;
 use reel_ui::frame::RecordLocation;
 use reel_ui::{
-    imaging::record::Geometry,
+    imaging::record::{Clip, Geometry},
     kurbo::{Affine, PathEl, Point, Rect, Shape, Stroke},
     peniko::Fill,
 };
@@ -47,12 +47,8 @@ pub(crate) struct RectClip {
     bounds: [f32; 4],
 }
 impl RectClip {
-    pub(crate) fn from_clip(
-        clip: &reel_ui::imaging::record::Clip,
-        outer: Affine,
-        size: [u32; 2],
-    ) -> Option<Self> {
-        let reel_ui::imaging::record::Clip::Fill {
+    pub(crate) fn from_clip(clip: &Clip, outer: Affine, size: [u32; 2]) -> Option<Self> {
+        let Clip::Fill {
             transform,
             shape: Geometry::Rect(rect),
             ..
@@ -679,6 +675,38 @@ impl StrokeGeometryBuilder for Mesh {
         self.push(v.position())
     }
 }
+
+pub(crate) fn clip(
+    clip: &Clip,
+    outer: Affine,
+    size: [u32; 2],
+    at: RecordLocation,
+    allocation: Allocation,
+) -> Result<Mesh, GpuError> {
+    let (local, shape, fill, stroke) = match clip {
+        Clip::Fill {
+            transform,
+            shape,
+            fill_rule,
+        } => (*transform, shape, *fill_rule, None),
+        Clip::Stroke {
+            transform,
+            shape,
+            stroke,
+        } => (*transform, shape, Fill::NonZero, Some(stroke)),
+    };
+    let mut mesh = tessellate(shape, fill, stroke, at, allocation)?;
+    transform(
+        &mut mesh,
+        outer * local,
+        size,
+        Affine::IDENTITY,
+        [1.; 4],
+        at,
+    )?;
+    Ok(mesh)
+}
+
 pub fn tessellate(
     shape: &Geometry,
     fill: Fill,

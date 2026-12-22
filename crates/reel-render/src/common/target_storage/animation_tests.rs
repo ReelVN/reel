@@ -1,9 +1,9 @@
 //! CPU-only frame planning, residency and retirement for animated effect chains.
-use super::*;
-use crate::common::{glyph_plan, offscreen, target_cache, target_plan};
+use super::test_support::{Residency, cost};
+use crate::common::{glyph_plan, offscreen, target_plan};
 use crate::test_support::r01_fixture as fixture;
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, OwnedBytes, QueueLimits},
+    budget::OwnedBytes,
     identity::{AssetKey, ContentVersion, FrameId, ResourceVersion},
 };
 use reel_ui::{
@@ -17,33 +17,13 @@ use reel_ui::{
 };
 use std::sync::Arc;
 
-fn cost(size: [u32; 2]) -> Result<u64, GpuError> {
-    Ok(u64::from(size[0]) * u64::from(size[1]) * 4)
-}
-
 fn frame(width: u32) -> RenderFrame {
     frame_domains([[width, 384], [400, 380]])
 }
 
 fn frame_domains(domains: [[u32; 2]; 2]) -> RenderFrame {
     let pool = fixture::pool();
-    let program = EffectProgram::new(
-        vec![],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![]);
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(
@@ -128,16 +108,6 @@ fn frame_domains(domains: [[u32; 2]; 2]) -> RenderFrame {
     build.finish().unwrap()
 }
 
-fn pool(bytes: u64) -> BudgetPool {
-    BudgetPool::new(
-        BudgetCategory::Offscreen,
-        QueueLimits {
-            max_requests: u32::MAX,
-            max_bytes: bytes,
-        },
-    )
-}
-
 #[test]
 fn pressured_effect_frames_keep_capacity_through_lifetime_sharing_and_retire_readers() {
     let root = [960, 544];
@@ -147,12 +117,8 @@ fn pressured_effect_frames_keep_capacity_through_lifetime_sharing_and_retire_rea
         target_plan::MaskExecution::Inline,
         target_plan::MaskExecution::Sampled,
     ] {
-        let data = pool(limit);
-        let metadata = pool(u64::MAX);
-        let mut cache = target_cache::Cache::<Arc<BudgetTicket>>::default();
-        let mut created = 0;
+        let mut residency = Residency::new(limit, u64::MAX);
         let mut exact_classes = std::collections::BTreeSet::new();
-        let mut last_flight = Vec::new();
         for width in 481..=512 {
             let frame = frame(width);
             let glyphs = glyph_plan::Plan::default();
@@ -195,45 +161,32 @@ fn pressured_effect_frames_keep_capacity_through_lifetime_sharing_and_retire_rea
             assert_eq!(plan.requirements().count(capacity), 2);
             assert_eq!(plan.requirements().count(root), 1);
             assert_eq!(bytes, limit);
-            let mut flight = Vec::new();
-            for (size, count) in plan.requirements().iter() {
-                for index in 0..count as usize {
-                    let owner = if let Some(owner) = cache.get(size, index) {
-                        owner.clone()
-                    } else {
-                        let owner = Arc::new(data.reserve(cost(size).unwrap()).unwrap());
-                        cache.reserve(1, &metadata, u64::MAX).unwrap();
-                        assert!(cache.insert(size, owner.clone()));
-                        created += 1;
-                        owner
-                    };
-                    flight.push((size, owner));
-                }
-            }
-            cache.submitted();
-            for (size, owner) in &flight {
-                cache.mark_used(*size, |cached| Arc::ptr_eq(cached, owner));
-            }
-            last_flight = flight;
-            assert_eq!(data.usage().bytes, limit);
+            residency.submit(plan.requirements());
+            assert_eq!(residency.data.usage().bytes, limit);
         }
         assert_eq!(exact_classes.len(), 32);
         assert_eq!(
-            created, 3,
+            residency.created, 3,
             "one output and two shared scratch allocations across 32 frames"
         );
-        assert_eq!(data.usage().peak_bytes, limit);
+        assert_eq!(residency.data.usage().peak_bytes, limit);
         // Pressure cannot release a target still read by a submitted frame.
-        cache.release_idle(|owner| Arc::strong_count(owner) == 1);
+        residency
+            .cache
+            .release_idle(|owner| Arc::strong_count(owner) == 1);
         assert!(
-            !cache.reclaim(&Default::default(), true, |owner| Arc::strong_count(owner)
-                == 1)
+            !residency
+                .cache
+                .reclaim(&Default::default(), true, |owner| Arc::strong_count(owner)
+                    == 1)
         );
-        assert_eq!(data.usage().bytes, limit);
-        drop(last_flight);
-        cache.release_idle(|owner| Arc::strong_count(owner) == 1);
-        assert_eq!(data.usage().bytes, 0);
-        assert_eq!(metadata.usage().bytes, 0);
+        assert_eq!(residency.data.usage().bytes, limit);
+        drop(residency.previous);
+        residency
+            .cache
+            .release_idle(|owner| Arc::strong_count(owner) == 1);
+        assert_eq!(residency.data.usage().bytes, 0);
+        assert_eq!(residency.metadata.usage().bytes, 0);
     }
 }
 
@@ -246,11 +199,7 @@ fn thin_animated_effect_sources_keep_bounded_axis_capacities() {
         target_plan::MaskExecution::Inline,
         target_plan::MaskExecution::Sampled,
     ] {
-        let data = pool(8 << 20);
-        let metadata = pool(u64::MAX);
-        let mut cache = target_cache::Cache::<Arc<BudgetTicket>>::default();
-        let mut created = 0;
-        let mut previous_flight = Vec::new();
+        let mut residency = Residency::new(8 << 20, u64::MAX);
         for width in 641..=672 {
             let domains = [[width, 100], [775, 100]];
             let frame = frame_domains(domains);
@@ -280,38 +229,22 @@ fn thin_animated_effect_sources_keep_bounded_axis_capacities() {
                 let square = domain.map(|value| value.div_ceil(32) * 32);
                 assert!(cost(square).unwrap() > cost(domain).unwrap() * 9 / 8);
             }
-            let mut flight = Vec::new();
-            for (size, count) in plan.requirements().iter() {
-                for index in 0..count as usize {
-                    let owner = if let Some(owner) = cache.get(size, index) {
-                        owner.clone()
-                    } else {
-                        let owner = Arc::new(data.reserve(cost(size).unwrap()).unwrap());
-                        cache.reserve(1, &metadata, u64::MAX).unwrap();
-                        assert!(cache.insert(size, owner.clone()));
-                        created += 1;
-                        owner
-                    };
-                    flight.push((size, owner));
-                }
-            }
-            cache.submitted();
-            for (size, owner) in &flight {
-                cache.mark_used(*size, |cached| Arc::ptr_eq(cached, owner));
-            }
-            previous_flight = flight;
-            assert_eq!(data.usage().bytes, bytes);
+            residency.submit(plan.requirements());
+            assert_eq!(residency.data.usage().bytes, bytes);
         }
         assert_eq!(
-            created, 5,
+            residency.created, 5,
             "two scratch targets per domain plus one exact output"
         );
         println!(
-            "thin_effect frames=32 old_exact_scratch_classes=33 created_targets={created} peak_bytes={}",
-            data.usage().peak_bytes
+            "thin_effect frames=32 old_exact_scratch_classes=33 created_targets={} peak_bytes={}",
+            residency.created,
+            residency.data.usage().peak_bytes
         );
-        drop(previous_flight);
-        cache.release_idle(|owner| Arc::strong_count(owner) == 1);
-        assert_eq!(data.usage().bytes, 0);
+        drop(residency.previous);
+        residency
+            .cache
+            .release_idle(|owner| Arc::strong_count(owner) == 1);
+        assert_eq!(residency.data.usage().bytes, 0);
     }
 }

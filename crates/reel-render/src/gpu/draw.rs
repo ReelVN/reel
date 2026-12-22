@@ -151,27 +151,7 @@ impl Context<'_> {
         outer: Affine,
         at: RecordLocation,
     ) -> Result<(), GpuError> {
-        let (transform, shape, fill, stroke) = match clip {
-            Clip::Fill {
-                transform,
-                shape,
-                fill_rule,
-            } => (*transform, shape, *fill_rule, None),
-            Clip::Stroke {
-                transform,
-                shape,
-                stroke,
-            } => (*transform, shape, Fill::NonZero, Some(stroke)),
-        };
-        let mut mesh = mesh::tessellate(shape, fill, stroke, at, self.mesh_allocation())?;
-        mesh::transform(
-            &mut mesh,
-            outer * transform,
-            self.size,
-            Affine::IDENTITY,
-            [1.; 4],
-            at,
-        )?;
+        let mesh = mesh::clip(clip, outer, self.size, at, self.mesh_allocation())?;
         self.paint_solid(target, mesh)
     }
     fn paint_solid(

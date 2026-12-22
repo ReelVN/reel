@@ -276,11 +276,11 @@ impl Plan {
                 cost,
                 coverage_cost,
             };
-            let mut measured = Some(input.measure(|bytes| {
+            let measured = input.measure(|bytes| {
                 traversal.push(reserve(bytes)?);
                 Ok(())
-            })?);
-            let sampled_backdrop = measured.as_ref().unwrap().sampled_backdrop;
+            })?;
+            let sampled_backdrop = measured.sampled_backdrop;
             let empty_resident = super::target_plan::Requirements::default();
             let resident = resident.map_or(&empty_resident, |owners| {
                 if sampled_backdrop {
@@ -289,14 +289,13 @@ impl Plan {
                     owners.direct
                 }
             });
-            let coverage_bytes = measured.as_ref().unwrap().coverage_bytes;
+            let coverage_bytes = measured.coverage_bytes;
             let mut coverage_tickets = Vec::new();
-            let coverage_requirements =
-                measured.as_ref().unwrap().coverage_requirements(|bytes| {
-                    coverage_tickets.push(reserve(bytes)?);
-                    Ok(())
-                })?;
-            let mut bytes = measured.as_ref().unwrap().bytes;
+            let coverage_requirements = measured.coverage_requirements(|bytes| {
+                coverage_tickets.push(reserve(bytes)?);
+                Ok(())
+            })?;
+            let mut bytes = measured.bytes;
             if bytes > byte_limit {
                 // A submitted immutable prefix can fit even when reproducing
                 // its complete cold scratch chain cannot. Resolve it on this
@@ -305,7 +304,7 @@ impl Plan {
                 if selected_bytes <= byte_limit {
                     plan.sampled_backdrop = sampled_backdrop;
                     plan.coverage_requirements = coverage_requirements;
-                    plan.requirements = measured.as_ref().unwrap().requirements(|bytes| {
+                    plan.requirements = measured.requirements(|bytes| {
                         retained.push(reserve(bytes)?);
                         Ok(())
                     })?;
@@ -314,27 +313,26 @@ impl Plan {
                 }
                 drop(inputs);
             }
-            let share_backdrops = bytes <= byte_limit
-                && measured.as_ref().unwrap().reusable
-                && measured.as_ref().unwrap().local_backdrop;
-            let single_backdrop_class = bytes <= byte_limit
-                && !measured.as_ref().unwrap().reusable
-                && measured.as_ref().unwrap().local_backdrop;
+            let can_adjust_backdrop = bytes <= byte_limit && measured.local_backdrop;
+            let multiple_sizes = measured.has_multiple_scratch_sizes(size);
             let mut storage_tickets = Vec::new();
-            if bytes > byte_limit && measured.as_ref().unwrap().reusable {
-                if measured.as_ref().unwrap().cropped && !crop_disabled {
+            let measured = if bytes > byte_limit && multiple_sizes {
+                if measured.cropped && !crop_disabled {
                     // Storage folding changes the exact dyadic texture extent.
                     // Remeasure the ordinary path before admitting that fallback.
                     crop_disabled = true;
                     continue;
                 }
-                drop(measured.take());
+                drop(measured);
                 traversal.clear();
                 let (storage, shared_bytes, tickets) = input.storage(&mut reserve)?;
                 bytes = shared_bytes;
                 plan.storage = storage;
                 storage_tickets = tickets;
-            }
+                None
+            } else {
+                Some(measured)
+            };
             if bytes <= byte_limit || plan.is_empty() {
                 plan.sampled_backdrop = sampled_backdrop;
                 plan.coverage_requirements = coverage_requirements;
@@ -380,7 +378,7 @@ impl Plan {
                 // A cropped backdrop duplicates its source's size class. Compare
                 // the whole padded pool, even below the admission limit: ordered
                 // blends can otherwise retain two targets for every source size.
-                if share_backdrops {
+                if can_adjust_backdrop && multiple_sizes {
                     let input = super::target_plan::Input {
                         frame,
                         second,
@@ -430,7 +428,7 @@ impl Plan {
                 // An affordable parent allocation avoids duplicating every
                 // source-size bucket over time. Limit its physical cost to two
                 // source capacities so a small control cannot retain a screen.
-                let stable_capacity = if single_backdrop_class {
+                let stable_capacity = if can_adjust_backdrop && !multiple_sizes {
                     let parent_bytes = cost(size)?;
                     plan.requirements()
                         .iter()
@@ -505,18 +503,13 @@ impl Plan {
                 }
                 retained.extend(storage_tickets);
                 retained.extend(coverage_tickets);
-                plan.groups = groups.map(|groups| {
-                    (
-                        frame.commands().as_ptr() as usize,
-                        frame.commands().len(),
-                        groups,
-                    )
-                });
+                // The admitted plan already holds the proof used for measurement.
+                drop(groups);
                 // Freeze ordinary capacities first: their rounded denominators
                 // are part of the original source sampling phase. Only then
                 // replace proved raw writes with exact physical backing slices.
                 if !capture && samples == 1 && second.is_none() && !crop_disabled {
-                    drop(measured.take());
+                    drop(measured);
                     traversal.clear();
                     plan.physical_crops = true;
                     plan.output_crops.begin();
@@ -815,8 +808,9 @@ impl Plan {
                     let folded =
                         inline_group_fill(group, &commands[next + 1..], transform, size, samples)
                             .is_some();
+                    // Captures composite effects immediately even when no draws are excluded.
                     let terminal = independent
-                        && super::effect_plan::terminal_composite(group, samples, false);
+                        && super::effect_plan::terminal_composite(group, samples, capture);
                     let source_size = if terminal {
                         let source = super::effect_plan::source_layout(
                             group.effect.as_ref().unwrap(),

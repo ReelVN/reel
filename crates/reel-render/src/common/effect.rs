@@ -10,6 +10,7 @@
 //! Smoothstep uses a step at equal edges and the same clamped cubic for ordered
 //! and reversed edges. Hardware transcendental precision remains target-specific.
 
+use reel_ui::resources::EffectShaderDescriptor;
 use reel_ui::stage::effect::{
     EffectBinary, EffectInput, EffectNodeId, EffectOp, EffectProgram, EffectTernary,
     EffectTextureChannel, EffectType, EffectUnary, EffectValue,
@@ -70,12 +71,6 @@ pub enum OutputTail {
     Ordinary,
     /// Attachment quantization, independent clamped alpha coverage, then opacity.
     AlphaCoverage,
-}
-impl OutputTail {
-    /// Portable GXM/WGPU sampler admission; color output alone accepts coverage.
-    pub fn supports_coverage(output: EffectType, textures: u32, source: bool) -> bool {
-        output == EffectType::Vec4 && textures.saturating_add(u32::from(source)) < 16
-    }
 }
 
 /// Raster coverage guaranteed by the caller's shared render plan.
@@ -170,7 +165,7 @@ pub fn compile_fragment_variant(
     let compile = |max_block_width| -> Result<_, GenerateError> {
         let generated = generate_inner(program, language, max_source_bytes, max_block_width)?;
         if tail == OutputTail::AlphaCoverage
-            && !OutputTail::supports_coverage(
+            && !EffectShaderDescriptor::supports_coverage(
                 generated.output_type,
                 program.textures().len() as u32,
                 generated.samples_source,

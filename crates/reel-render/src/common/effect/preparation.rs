@@ -46,22 +46,25 @@ pub fn prepare_shader(
         .map_err(|error| io::Error::other(format!("effect shader generation failed: {error:?}")))?;
     let mut raw = encode(fragment.source)?;
     let textures = program.textures().len() as u32;
-    let coverage_offset =
-        if OutputTail::supports_coverage(fragment.output_type, textures, fragment.source_sampler) {
-            let masked = compile_fragment_with_tail(
-                program,
-                language,
-                OutputTail::AlphaCoverage,
-                MAX_SHADER_BYTES,
-            )
-            .map_err(io::Error::other)?;
-            let code = encode(masked.source)?;
-            let offset = u32::try_from(raw.len()).map_err(io::Error::other)?;
-            raw.extend_from_slice(&code);
-            Some(offset)
-        } else {
-            None
-        };
+    let coverage_offset = if EffectShaderDescriptor::supports_coverage(
+        fragment.output_type,
+        textures,
+        fragment.source_sampler,
+    ) {
+        let masked = compile_fragment_with_tail(
+            program,
+            language,
+            OutputTail::AlphaCoverage,
+            MAX_SHADER_BYTES,
+        )
+        .map_err(io::Error::other)?;
+        let code = encode(masked.source)?;
+        let offset = u32::try_from(raw.len()).map_err(io::Error::other)?;
+        raw.extend_from_slice(&code);
+        Some(offset)
+    } else {
+        None
+    };
     let full = compile_fragment_variant(
         program,
         language,
@@ -72,7 +75,11 @@ pub fn prepare_shader(
     .map_err(io::Error::other)?;
     let full_code = encode(full.source)?;
     let parameter_count = fragment.parameters.slots.len();
-    let full_offset = if raw.len() + full_code.len() + 108 + parameter_count <= MAX_SHADER_BYTES {
+    let full_payload_len = raw
+        .len()
+        .checked_add(full_code.len())
+        .and_then(|len| EffectShaderDescriptor::checked_payload_len(parameter_count, None, len));
+    let full_offset = if full_payload_len.is_some_and(|len| len <= MAX_SHADER_BYTES) {
         let offset = u32::try_from(raw.len()).map_err(io::Error::other)?;
         raw.extend_from_slice(&full_code);
         Some(offset)
@@ -105,8 +112,10 @@ pub fn prepare_shader(
             .with_full_target_variant(offset, &raw)
             .map_err(io::Error::other)?;
     }
-    let footprint =
-        source_footprint(program).filter(|_| raw.len() + 124 + parameter_count <= MAX_SHADER_BYTES);
+    let footprint = source_footprint(program).filter(|&proof| {
+        EffectShaderDescriptor::checked_payload_len(parameter_count, Some(proof), raw.len())
+            .is_some_and(|len| len <= MAX_SHADER_BYTES)
+    });
     descriptor = descriptor
         .with_source_footprint(footprint, &raw)
         .map_err(io::Error::other)?;
@@ -137,12 +146,13 @@ fn append_diagonal(
     code: &[u8],
     limit: usize,
 ) -> io::Result<EffectShaderDescriptor> {
-    let header = 108 + 16 * usize::from(descriptor.source_footprint.is_some());
-    let size = raw
-        .len()
-        .checked_add(code.len())
-        .and_then(|size| size.checked_add(header))
-        .and_then(|size| size.checked_add(descriptor.parameters.len()));
+    let size = raw.len().checked_add(code.len()).and_then(|len| {
+        EffectShaderDescriptor::checked_payload_len(
+            descriptor.parameters.len(),
+            descriptor.source_footprint,
+            len,
+        )
+    });
     if size.is_none_or(|size| size > limit) {
         return Ok(descriptor);
     }

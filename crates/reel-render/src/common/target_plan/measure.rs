@@ -4,13 +4,22 @@ use super::*;
 pub(crate) struct Measured {
     pub(crate) cropped: bool,
     pub bytes: u64,
-    pub reusable: bool,
     pub local_backdrop: bool,
     pub sampled_backdrop: bool,
     pub coverage_bytes: u64,
     scratch: Scratch,
 }
 impl Measured {
+    pub(in crate::common) fn has_multiple_scratch_sizes(&self, root: [u32; 2]) -> bool {
+        self.scratch
+            .buckets
+            .iter()
+            .filter(|bucket| bucket.size != root)
+            .take(2)
+            .count()
+            == 2
+    }
+
     pub(in crate::common) fn output_crops(self) -> Vec<super::super::effect_output::Entry> {
         self.scratch.output_crops
     }
@@ -58,46 +67,30 @@ impl Input<'_> {
             &mut reserve,
         )?;
         scratch.buckets.retain(|bucket| bucket.peak != 0);
-        let coverage_bytes = scratch.coverage_cost(self.coverage_cost)?;
-        let bytes = scratch
-            .cost(self.cost)?
-            .checked_add(coverage_bytes)
-            .and_then(|v| v.checked_add(self.selection.persistent_bytes()))
-            .and_then(|v| v.checked_add(self.schedule.effect_inputs().pinned_bytes()))
-            .ok_or(GpuError::InvalidSize)?;
-        Ok(Measured {
-            cropped: scratch.cropped,
-            bytes,
-            reusable: false,
-            local_backdrop: scratch.local_backdrop,
-            sampled_backdrop: scratch.sampled_backdrop,
-            coverage_bytes,
-            scratch,
-        })
+        self.finish_measurement(scratch)
     }
     pub(crate) fn measure(
         &self,
         reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Measured, GpuError> {
         let scratch = self.walk(false, false, None, reserve)?;
-        let reusable = scratch
-            .buckets
-            .iter()
-            .filter(|bucket| bucket.size != self.size)
-            .take(2)
-            .count()
-            == 2;
-        let coverage_bytes = scratch.coverage_cost(self.coverage_cost)?;
-        let bytes = scratch
-            .cost(self.cost)?
-            .checked_add(coverage_bytes)
+        self.finish_measurement(scratch)
+    }
+
+    fn total_bytes(&self, targets: u64, coverage: u64) -> Result<u64, GpuError> {
+        targets
+            .checked_add(coverage)
             .and_then(|v| v.checked_add(self.selection.persistent_bytes()))
             .and_then(|v| v.checked_add(self.schedule.effect_inputs().pinned_bytes()))
-            .ok_or(GpuError::InvalidSize)?;
+            .ok_or(GpuError::InvalidSize)
+    }
+
+    fn finish_measurement(&self, scratch: Scratch) -> Result<Measured, GpuError> {
+        let coverage_bytes = scratch.coverage_cost(self.coverage_cost)?;
+        let bytes = self.total_bytes(scratch.cost(self.cost)?, coverage_bytes)?;
         Ok(Measured {
             cropped: scratch.cropped,
             bytes,
-            reusable,
             local_backdrop: scratch.local_backdrop,
             sampled_backdrop: scratch.sampled_backdrop,
             coverage_bytes,
@@ -126,12 +119,7 @@ impl Input<'_> {
             self.cost,
             reserve,
         )?;
-        let bytes = plan
-            .bytes()
-            .checked_add(scratch.coverage_cost(self.coverage_cost)?)
-            .and_then(|v| v.checked_add(self.selection.persistent_bytes()))
-            .and_then(|v| v.checked_add(self.schedule.effect_inputs().pinned_bytes()))
-            .ok_or(GpuError::InvalidSize)?;
+        let bytes = self.total_bytes(plan.bytes(), scratch.coverage_cost(self.coverage_cost)?)?;
         Ok((plan, bytes, retained))
     }
 }

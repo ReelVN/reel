@@ -86,72 +86,18 @@ mod tests {
         mesh::{Allocation, RectClip},
         renderer::Budgets,
     };
-    use reel_ui::core::Widget;
     use reel_ui::{
-        frame::{FrameImage, SpriteInstance},
-        imaging::{
-            Composite,
-            record::{Clip, Geometry},
-        },
-        peniko::{ImageBrush, ImageSampler},
-        resources::ResourceHandle,
+        core::Widget,
+        imaging::record::{Clip, Geometry},
     };
-    fn batch() -> FrameSprites {
-        FrameSprites {
-            transform: Affine::new([1.2, 0.1, 0.2, 0.8, 30., 40.]),
-            bounds: Rect::new(2., 1., 14., 7.),
-            brush: ImageBrush {
-                image: FrameImage {
-                    resource: ResourceHandle {
-                        registry: 1,
-                        slot: 0,
-                        generation: 1,
-                    },
-                    color: [0.4, 0.3, 0.2, 0.5],
-                    appearance: None,
-                    source_rect: Some(Rect::new(2., 1., 14., 7.)),
-                },
-                sampler: ImageSampler {
-                    alpha: 0.75,
-                    ..Default::default()
-                },
-            },
-            composite: Composite {
-                alpha: 0.5,
-                ..Default::default()
-            },
-            instances: vec![
-                SpriteInstance {
-                    position: [10., 20.],
-                    size: 24.,
-                    rotation: 0.4,
-                    alpha: 0.2,
-                },
-                SpriteInstance {
-                    position: [22., 21.],
-                    size: 32.,
-                    rotation: -0.7,
-                    alpha: 0.8,
-                },
-                SpriteInstance {
-                    position: [10000.; 2],
-                    size: 16.,
-                    rotation: 0.,
-                    alpha: 1.,
-                },
-            ]
-            .into_iter()
-            .map(|s| s.compiled(Rect::new(2., 1., 14., 7.)))
-            .collect(),
-        }
-    }
+
     #[test]
     fn sprite_mesh_preserves_original_quad_order_sampling_alpha_and_clipping() {
         let limits = GpuLimits::default();
         let global = Budgets::new(limits);
         let local = Budgets::new(limits);
         let allocation = || Allocation::new(&global, &local, limits.transient_bytes, 1 << 20);
-        let batch = batch();
+        let batch = crate::test_support::sprite_batch();
         let outer = Affine::new([-1., 0., 0., 1., 150., 7.]);
         let size = [200, 200];
         let layout = TextureLayout {

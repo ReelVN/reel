@@ -355,6 +355,26 @@ struct Stream<'a> {
     #[cfg(any(feature = "gxm", test))]
     macrotile: Option<macrotile::Open>,
 }
+
+impl<'a> Stream<'a> {
+    fn source_parent(&self, group: &FrameGroup) -> super::source_plan::Parent<'a> {
+        let parent = self.scopes.last();
+        super::source_plan::Parent {
+            group: parent.and_then(|scope| scope.group),
+            size: self.size,
+            transform: self.transform,
+            effect_transform: super::effect_plan::output_transform(
+                group,
+                parent.and_then(|scope| scope.group.zip(scope.source_effect_transform)),
+                self.transform,
+            ),
+            accepts_forwarded_source: parent.is_some_and(|scope| scope.isolated)
+                && self.groups.is_source_child(self.next - 1),
+            shared_source: parent.is_some_and(|scope| scope.shared_source),
+        }
+    }
+}
+
 struct DeferredSource {
     size: [u32; 2],
     input_candidate: Option<usize>,
@@ -693,31 +713,25 @@ impl Input<'_> {
                 match &command.op {
                     FrameOp::PushClip(clip) => {
                         let parent_scissor = current.scissor;
-                        current.scissor =
-                            Scissor::from_clip(clip, current.transform, current.size, samples)
-                                .or_else(|| {
-                                    Scissor::clip_bounds(clip, current.transform, current.size)
-                                })
-                                .map_or(parent_scissor, |s| parent_scissor.intersect(s));
-                        let direct_mesh = samples == 1
-                            && crate::common::scopes::flat_clip(
-                                current.drawing,
-                                current.commands,
-                                current.next,
-                                current.offset,
-                                current.transitions_enabled,
-                                capture,
-                            )
-                            && crate::common::mesh::RectClip::from_clip(
-                                clip,
-                                current.transform,
-                                current.size,
-                            )
-                            .is_some();
-                        let isolated =
-                            Scissor::from_clip(clip, current.transform, current.size, samples)
-                                .is_none()
-                                && !direct_mesh;
+                        let plan = super::scopes::ClipPlan::new(
+                            clip,
+                            current.transform,
+                            current.size,
+                            samples,
+                            parent_scissor,
+                            || {
+                                super::scopes::flat_clip(
+                                    current.drawing,
+                                    current.commands,
+                                    current.next,
+                                    current.offset,
+                                    current.transitions_enabled,
+                                    capture,
+                                )
+                            },
+                        );
+                        current.scissor = plan.scissor;
+                        let isolated = plan.isolated;
                         if isolated {
                             scratch.acquire(current.size, &mut reserve)?;
                         }
@@ -822,41 +836,15 @@ impl Input<'_> {
                         let mut crop_source = None;
                         let mut defer_source = false;
                         let mut source_effect_transform = None;
-                        let effect_transform = super::effect_plan::output_transform(
-                            group,
-                            current
-                                .scopes
-                                .last()
-                                .and_then(|scope| scope.group.zip(scope.source_effect_transform)),
-                            current.transform,
-                        );
+                        let parent = current.source_parent(group);
+                        let effect_transform = parent.effect_transform;
                         let restore = if let Some(view) = view {
                             let restore = (current.transform, current.size);
                             current.transform = view.frame_to_source(current.transform);
                             current.size = view.storage_size;
                             current.scissor = view.source_rect;
                             Some(restore)
-                        } else if let Some(effect) = group.effect.as_ref().or(group
-                            .mask_effect
-                            .as_ref()
-                            .filter(|_| group.feedback.is_none()))
-                        {
-                            let parent = current.scopes.last().and_then(|scope| scope.group);
-                            let source = if super::effect_plan::same_source_domain(group, parent) {
-                                super::effect_plan::SourceLayout {
-                                    size: current.size,
-                                    frame_to_source: current.transform,
-                                    effect_to_source: effect_transform,
-                                }
-                            } else {
-                                crate::common::effect_plan::source_layout(
-                                    effect,
-                                    group.effect_to_target,
-                                    current.transform,
-                                    max_dimension,
-                                    at,
-                                )?
-                            };
+                        } else if let Some(source) = parent.layout(group, max_dimension, at)? {
                             let output_scissor = Scissor::group_bounds(
                                 group,
                                 current.transform,
@@ -874,77 +862,41 @@ impl Input<'_> {
                                 source.size,
                                 schedule.storage_size(source.size),
                             );
-                            forward_source = current.groups.is_source_child(current.next - 1)
-                                && current.scopes.last().is_some_and(|scope| scope.isolated)
-                                && super::effect_plan::forwards_source(
-                                    group,
-                                    &source,
-                                    current.transform,
-                                    current.size,
-                                    current
-                                        .scopes
-                                        .last()
-                                        .is_some_and(|scope| scope.shared_source),
-                                );
-                            if current.source_crop.is_none()
-                                && isolated
-                                && !forward_source
-                                && batch.is_none_or(|entry| entry.view.is_none())
-                                && schedule.source_crops()
-                                && (schedule.crop_backing(source.size).is_some()
-                                    || schedule.storage_size(source.size) == source.size)
-                            {
-                                current.source_crop = super::source_crop::plan(
-                                    current.drawing,
-                                    current.commands,
-                                    current.next - 1,
-                                    &current.groups,
-                                    &source,
-                                    schedule.crop_backing(source.size),
-                                    source_scissor,
-                                    capture || samples != 1,
-                                )
-                                .filter(|plan| {
-                                    schedule.storage_size(plan.crop.size) == plan.crop.size
-                                });
+                            forward_source = parent.forwards(group, &source);
+                            (defer_source, crop_source) = super::source_crop::Request {
+                                drawing: current.drawing,
+                                commands: current.commands,
+                                root: current.next - 1,
+                                groups: &current.groups,
+                                schedule,
+                                boundary: capture || samples != 1,
                             }
-                            defer_source = current
-                                .source_crop
-                                .is_some_and(|plan| plan.leaf != current.next - 1);
-                            if current
-                                .source_crop
-                                .is_some_and(|plan| plan.leaf == current.next - 1)
-                            {
-                                crop_source = current.source_crop.take().map(|plan| plan.crop);
+                            .select(
+                                &mut current.source_crop,
+                                &source,
+                                source_scissor,
+                                isolated && !forward_source,
+                            );
+                            if let Some(crop) = crop_source {
                                 scratch.cropped = true;
-                                if let Some(crop) = crop_source {
-                                    for size in [
-                                        crop.physical.map_or(crop.logical, |_| crop.size),
-                                        crop.size,
-                                    ] {
-                                        if !scratch.exact.contains(&size) {
-                                            super::scopes::push_stack(
-                                                &mut scratch.exact,
-                                                size,
-                                                &mut reserve,
-                                            )?;
-                                        }
+                                for size in
+                                    [crop.physical.map_or(crop.logical, |_| crop.size), crop.size]
+                                {
+                                    if !scratch.exact.contains(&size) {
+                                        super::scopes::push_stack(
+                                            &mut scratch.exact,
+                                            size,
+                                            &mut reserve,
+                                        )?;
                                     }
                                 }
                             }
                             let restore = (current.transform, current.size);
-                            current.transform = crop_source
-                                .map_or(source.frame_to_source, |crop| {
-                                    crop.transform(source.frame_to_source)
-                                });
-                            source_effect_transform =
-                                Some(crop_source.map_or(source.effect_to_source, |crop| {
-                                    crop.transform(source.effect_to_source)
-                                }));
-                            current.size =
-                                crop_source.map_or(source.size, |crop| crop.raster_size());
-                            current.scissor = crop_source
-                                .map_or(source_scissor, |crop| crop.scissor(source_scissor));
+                            let (raster, scissor) = source.raster(crop_source, source_scissor);
+                            current.transform = raster.frame_to_source;
+                            current.size = raster.size;
+                            current.scissor = scissor;
+                            source_effect_transform = Some(raster.effect_to_source);
                             Some(restore)
                         } else {
                             current.scissor = Scissor::group_bounds(

@@ -5,6 +5,8 @@ mod animation_tests;
 #[cfg(test)]
 mod backdrop_tests;
 mod capacities;
+#[cfg(test)]
+mod test_support;
 pub(crate) use capacities::Padding;
 
 #[derive(Clone, Copy)]

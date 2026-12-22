@@ -45,23 +45,7 @@ fn effect_chains_forward_the_complete_source_and_keep_two_scratch_targets() {
         stage::effect::*,
     };
     let pool = r01_fixture::pool();
-    let program = EffectProgram::new(
-        vec![],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![]);
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(

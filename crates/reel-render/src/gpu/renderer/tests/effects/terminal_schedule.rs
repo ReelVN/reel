@@ -1,7 +1,19 @@
 use super::*;
 use crate::common::offscreen::test_support::{
-    terminal_sources, terminal_sources_with_source_free, without_windows,
+    interleaved_effects, terminal_sources, terminal_sources_with_source_free, without_windows,
 };
+
+#[test]
+fn capture_keeps_parent_draw_between_sampled_effects() {
+    let frame = interleaved_effects();
+    let mut renderer = renderer(1_200_000);
+    let size = frame.info().physical_size;
+    let prepared = renderer.prepare_capture(&frame, size).unwrap();
+    assert_eq!(prepared.quality().samples, 1);
+    let pixels = renderer.readback(prepared).unwrap();
+    // The red rectangle covers the first effect here, outside the second.
+    assert_eq!(pixels[40 * size[0] as usize + 40], [1., 0., 0., 1.]);
+}
 
 #[test]
 fn repeated_source_windows_keep_ordered_pixels_and_remove_duplicate_passes() {

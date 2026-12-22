@@ -3,6 +3,45 @@ use super::{DeferredComposite, Stream};
 use crate::common::{GpuError, offscreen, retained, scopes::push_stack};
 use reel_ui::frame::FrameDrawing;
 
+impl<T, O, B> Stream<'_, T, O, B> {
+    /// The command loop has already consumed the first draw. An image batch
+    /// must stop before a transition, a capture exclusion or a hidden draw.
+    pub(crate) fn replay_draw(
+        &mut self,
+        capture: bool,
+        backend: &mut impl ParentReplay<Target = T, Operation = O, Blend = B>,
+    ) -> Result<(), GpuError> {
+        let start = self.next - 1;
+        if !self.draw_selected(backend.selection(), start)
+            || self.scheduled && backend.plan().defer_draw(start)
+        {
+            return Ok(());
+        }
+
+        let mut end = self.commands.len();
+        if self.transitions_enabled
+            && let Some(transition) = self.drawing.transitions().get(self.transition_next)
+        {
+            end = end.min(
+                transition
+                    .commands
+                    .start
+                    .saturating_sub(self.offset.unwrap()),
+            );
+        }
+        if capture && let Some(offset) = self.offset {
+            let exclusions = self.drawing.capture_exclusions();
+            let next = exclusions.partition_point(|range| range.end < offset + self.next);
+            if let Some(range) = exclusions.get(next) {
+                end = end.min(range.start.saturating_sub(offset));
+            }
+        }
+        let end = self.draw_batch_end(backend.selection(), start, end);
+        self.next = start + backend.draw_parent(self, self.scopes.last().target(), start, end)?;
+        Ok(())
+    }
+}
+
 /// Device operations needed by a scheduled parent. The schedule controls draw
 /// boundaries and target lifetimes, while the backend chooses how to encode them.
 pub(crate) trait ParentReplay {

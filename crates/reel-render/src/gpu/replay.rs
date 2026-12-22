@@ -342,74 +342,22 @@ impl Context<'_> {
             match &command.op {
                 FrameOp::PushContext(_) | FrameOp::PopContext => (),
                 FrameOp::PushClip(clip) => {
-                    let scissor =
-                        Scissor::from_clip(clip, transform, self.size, self.quality.samples);
-                    let mesh_clip = (scissor.is_none() && self.quality.samples == 1)
-                        .then(|| {
-                            crate::common::scopes::flat_clip(
-                                current.drawing,
-                                current.commands,
-                                current.next,
-                                current.offset,
-                                current.transitions_enabled,
-                                self.capture,
-                            )
-                            .then(|| {
-                                crate::common::mesh::RectClip::from_clip(clip, transform, self.size)
-                            })
-                            .flatten()
-                        })
-                        .flatten();
-                    let isolated = scissor.is_none() && mesh_clip.is_none();
-                    current.scopes.push(
-                        Kind::Clip,
-                        at,
-                        Scope {
-                            feedback_checkpoint: 0,
-                            source_input: None,
-                            group: None,
-                            clip_child: isolated
-                                .then(|| {
-                                    crate::common::effect_plan::clipped_effect(
-                                        current.drawing,
-                                        current.commands,
-                                        current.next,
-                                        self.quality.samples,
-                                        self.capture || !current.drawing.transitions().is_empty(),
-                                    )
-                                })
-                                .flatten(),
-                            delayed: None,
-                            scheduled: None,
-                            shared_source: false,
-                            target: if !isolated {
-                                current.scopes.last().target.clone()
+                    let scope = current.clip_scope(
+                        clip,
+                        self.size,
+                        self.quality.samples,
+                        self.capture,
+                        |isolated| {
+                            if isolated {
+                                self.target().map(Some)
                             } else {
-                                Some(self.target()?)
-                            },
-                            effect_input: None,
-                            clip: isolated.then_some(clip),
-                            mesh_clip: mesh_clip.or(self.mesh_clip),
-                            mask: None,
-                            image_mask: None,
-                            effect: None,
-                            mask_effect: None,
-                            direct_mask_projection: false,
-                            source_parent: None,
-                            source_effect_transform: None,
-                            source_view: None,
-                            opacity: 1.,
-                            invert: 0.,
-                            blend: Default::default(),
-                            scissor: scissor
-                                .or_else(|| Scissor::clip_bounds(clip, transform, self.size))
-                                .map_or(self.scissor, |s| self.scissor.intersect(s)),
-                            isolated,
-                            forward_source: false,
-                            early_reusable: false,
+                                Ok(current.scopes.last().target.clone())
+                            }
                         },
-                        |bytes| self.transient(bytes),
                     )?;
+                    current
+                        .scopes
+                        .push(Kind::Clip, at, scope, |bytes| self.transient(bytes))?;
                 }
                 FrameOp::PushGroup(group) => {
                     if let Some(consumed) = crate::common::scopes::invisible_group(
@@ -477,7 +425,6 @@ impl Context<'_> {
                         });
                     }
                     let source_push = current.next - 1;
-                    let isolated = !current.groups.can_inline(source_push);
                     let batch = current
                         .scheduled
                         .then(|| self.offscreen.entry(current.next - 1))
@@ -497,135 +444,37 @@ impl Context<'_> {
                         self.defer_composite(current, item, entry.last, false)?;
                         continue;
                     }
-                    let ink = self.glyph_plan.group_ink(group);
-                    let effect_transform = crate::common::effect_plan::output_transform(
+                    let parent = current.source_parent(group, self.size);
+                    let max_dimension = self.gpu.device.limits().max_texture_dimension_2d;
+                    let mut scope = current.group_scope(
                         group,
-                        current
-                            .scopes
-                            .last()
-                            .group
-                            .zip(current.scopes.last().source_effect_transform),
-                        transform,
+                        &parent,
+                        batch.as_ref(),
+                        self.glyph_plan.group_ink(group),
+                        max_dimension,
                     );
-                    let output_scissor = Scissor::group_bounds(
-                        group,
-                        transform,
-                        self.size,
-                        current.transitions_enabled && !current.drawing.transitions().is_empty(),
-                    )
-                    .map_or(self.scissor, |bounds| self.scissor.intersect(bounds));
-                    let mut source_view = batch.and_then(|entry| entry.view).or_else(|| {
-                        isolated
-                            .then(|| {
-                                crate::common::source_view::SourceView::group(
-                                    group,
-                                    ink,
-                                    transform,
-                                    self.size,
-                                    self.scissor,
-                                    current.transitions_enabled
-                                        && !current.drawing.transitions().is_empty(),
-                                    self.gpu.device.limits().max_texture_dimension_2d,
-                                )
-                            })
-                            .flatten()
-                    });
-                    let mut forward_source = false;
-                    let mut effect_source_scissor = None;
-                    let mut source_crop = None;
-                    let mut defer_source = false;
-                    let mut source_effect_transform = None;
-                    let source_parent = if let Some(view) = source_view {
-                        self.flush_draws()?;
-                        let parent = (current.transform, self.size, view.parent_rect);
-                        current.transform = view.frame_to_source(transform);
-                        current.size = view.storage_size;
-                        self.size = view.storage_size;
-                        self.mesh_clip = None;
-                        Some(parent)
-                    } else if let Some(effect) = group.effect.as_ref().or(group
-                        .mask_effect
-                        .as_ref()
-                        .filter(|_| group.feedback.is_none()))
-                    {
-                        let parent = current.scopes.last();
-                        let source = if crate::common::effect_plan::same_source_domain(
-                            group,
-                            parent.group,
-                        ) {
-                            crate::common::effect_plan::SourceLayout {
-                                size: self.size,
-                                frame_to_source: transform,
-                                effect_to_source: effect_transform,
-                            }
-                        } else {
-                            crate::common::effect_plan::source_layout(
-                                effect,
-                                group.effect_to_target,
-                                transform,
-                                self.gpu.device.limits().max_texture_dimension_2d,
-                                at,
-                            )?
-                        };
-                        effect_source_scissor =
-                            Some(crate::common::effect_plan::roi::source_scissor(
-                                current.drawing,
+                    let writer = current.group_source(
+                        &mut scope,
+                        &parent,
+                        &self.offscreen,
+                        max_dimension,
+                        self.capture || self.quality.samples != 1,
+                        |drawing, output, size| {
+                            crate::common::effect_plan::roi::source_scissor(
+                                drawing,
                                 group,
-                                effect_transform,
-                                self.size,
-                                output_scissor,
-                                source.size,
-                                self.offscreen.storage_size(source.size),
-                            ));
-                        forward_source = current.groups.is_source_child(current.next - 1)
-                            && current.scopes.last().isolated
-                            && crate::common::effect_plan::forwards_source(
-                                group,
-                                &source,
-                                transform,
-                                self.size,
-                                current.scopes.last().shared_source,
-                            );
-                        (defer_source, source_crop) = self.source_crop(
-                            current,
-                            &source,
-                            effect_source_scissor.unwrap(),
-                            isolated && !forward_source && batch.is_none(),
-                        );
+                                parent.effect_transform,
+                                parent.size,
+                                output,
+                                size,
+                                self.offscreen.storage_size(size),
+                            )
+                        },
+                    )?;
+                    if scope.source_parent.is_some() {
                         self.flush_draws()?;
-                        let parent = (current.transform, self.size, output_scissor);
-                        if group.feedback.is_none() && group.mask_effect.is_some() {
-                            source_view = Some(crate::common::source_view::SourceView::local(
-                                source.size,
-                                if transform.determinant() == 0. {
-                                    Affine::scale(0.)
-                                } else {
-                                    source.frame_to_source * transform.inverse()
-                                },
-                                output_scissor,
-                            ));
-                        }
-                        self.enter_source_raster(
-                            current,
-                            &source,
-                            source_crop,
-                            &mut effect_source_scissor,
-                        );
-                        source_effect_transform =
-                            Some(source_crop.map_or(source.effect_to_source, |crop| {
-                                crop.transform(source.effect_to_source)
-                            }));
-                        Some(parent)
-                    } else {
-                        None
-                    };
-                    let source_scissor = if let Some(view) = source_view {
-                        view.source_rect
-                    } else if source_parent.is_some() {
-                        effect_source_scissor.unwrap_or(Scissor::full(self.size))
-                    } else {
-                        output_scissor
-                    };
+                        current.enter_source(&writer, &mut self.size, &mut self.mesh_clip);
+                    }
                     let source_key = current.offset.map(|offset| {
                         crate::common::effect_inputs::Key::new(
                             current.drawing,
@@ -634,7 +483,7 @@ impl Context<'_> {
                                 current.transform,
                                 self.size,
                                 self.offscreen.storage_size(self.size),
-                                source_scissor,
+                                scope.scissor,
                             ),
                         )
                     });
@@ -642,7 +491,7 @@ impl Context<'_> {
                         .scopes
                         .last()
                         .effect_input
-                        .filter(|_| forward_source)
+                        .filter(|_| scope.forward_source)
                         .or_else(|| {
                             source_key.and_then(|key| self.offscreen.effect_inputs().root(&key))
                         });
@@ -657,15 +506,15 @@ impl Context<'_> {
                             .then(|| (self.effect_input(entry), entry.resume))
                     });
                     let cached_source = if effect_input.is_none()
-                        && forward_source
+                        && scope.forward_source
                         && current.source_crop.is_none()
                     {
                         self.cached_source(
                             current,
                             group,
-                            source_parent.unwrap(),
-                            source_scissor,
-                            source_crop,
+                            scope.source_parent.unwrap(),
+                            scope.scissor,
+                            writer.crop,
                         )?
                     } else {
                         Default::default()
@@ -695,92 +544,38 @@ impl Context<'_> {
                             }
                         }
                     }
-                    current.feedback_depth += usize::from(group.feedback.is_some());
-                    current.scopes.push(
-                        Kind::Group,
-                        at,
-                        Scope {
-                            feedback_checkpoint: self.feedback_provenance.checkpoint(),
-                            source_input: current.offset.map(|offset| {
-                                (offset + source_push, current.transform, source_scissor)
-                            }),
-                            group: Some(group),
-                            clip_child: None,
-                            delayed: None,
-                            scheduled: batch.map(|entry| entry.last),
-                            shared_source: batch.is_some_and(|entry| entry.shared),
-                            forward_source,
-                            early_reusable: cached_source.early_reusable
-                                || effect_input.is_some() && forward_source,
-                            effect_input,
-                            target: if effect_input.is_some() {
-                                selected_input.map(|(target, _)| target)
-                            } else if defer_source {
-                                current.scopes.last().target.clone()
-                            } else if let Some(crop) = source_crop {
-                                Some(self.cropped_target(crop)?)
-                            } else if forward_source {
-                                current.scopes.last().target.clone()
-                            } else if batch.is_some_and(|entry| entry.shared && !entry.first) {
-                                Some(
-                                    current
-                                        .deferred
-                                        .last()
-                                        .expect("active source atlas")
-                                        .source
-                                        .clone(),
-                                )
-                            } else if isolated {
-                                Some(self.target()?)
-                            } else {
-                                current.scopes.last().target.clone()
-                            },
-                            mesh_clip: self.mesh_clip,
-                            source_parent,
-                            source_effect_transform,
-                            source_view,
-                            clip: group.clip.as_ref(),
-                            mask: group.mask,
-                            effect: group
-                                .effect
-                                .as_ref()
-                                .map(|effect| (effect, effect_transform)),
-                            mask_effect: group
-                                .mask_effect
-                                .as_ref()
-                                .map(|effect| (effect, effect_transform)),
-                            direct_mask_projection:
-                                crate::common::effect_plan::direct_mask_projection(
-                                    group,
-                                    current.transitions_enabled
-                                        && !current.drawing.transitions().is_empty(),
-                                ),
-                            image_mask: group
-                                .image_mask
-                                .as_ref()
-                                .map(|mask| (mask, effect_transform)),
-                            opacity: group.composite.alpha,
-                            invert: group.invert,
-                            blend: group.composite.blend,
-                            scissor: source_scissor,
-                            isolated,
-                        },
-                        |bytes| self.transient(bytes),
-                    )?;
+                    scope.feedback_checkpoint = self.feedback_provenance.checkpoint();
+                    scope.effect_input = effect_input;
+                    scope.mesh_clip = self.mesh_clip;
+                    scope.early_reusable = cached_source.early_reusable
+                        || effect_input.is_some() && scope.forward_source;
+                    scope.target = if effect_input.is_some() {
+                        selected_input.map(|(target, _)| target)
+                    } else if writer.deferred {
+                        current.scopes.last().target.clone()
+                    } else if let Some(crop) = writer.crop {
+                        Some(self.cropped_target(crop)?)
+                    } else if scope.forward_source {
+                        current.scopes.last().target.clone()
+                    } else if batch.is_some_and(|entry| entry.shared && !entry.first) {
+                        Some(
+                            current
+                                .deferred
+                                .last()
+                                .expect("active source atlas")
+                                .source
+                                .clone(),
+                        )
+                    } else if scope.isolated {
+                        Some(self.target()?)
+                    } else {
+                        current.scopes.last().target.clone()
+                    };
+                    current.push_group(scope, source_push, at, |bytes| self.transient(bytes))?;
                 }
                 FrameOp::PopClip | FrameOp::PopGroup => {
-                    let kind = if matches!(command.op, FrameOp::PopClip) {
-                        Kind::Clip
-                    } else {
-                        Kind::Group
-                    };
-                    let entry = current.scopes.pop(kind, at)?;
+                    let entry = current.pop_scope(command)?;
                     let mut group = entry.value;
-                    current.feedback_depth -= usize::from(
-                        group
-                            .group
-                            .is_some_and(|definition| definition.feedback.is_some()),
-                    );
                     let source_commands = current.source_commands(&group, !self.capture);
                     if group.isolated {
                         self.flush_draws()?;
@@ -830,22 +625,16 @@ impl Context<'_> {
                         self.recycle_target(source)?;
                         source = covered;
                     }
-                    if let Some((outer, size, _)) = group.source_parent {
-                        current.transform = outer;
-                        current.size = size;
-                        self.size = size;
-                    }
-                    let transform = current.transform;
-                    self.scissor = current.scopes.last().scissor;
-                    self.mesh_clip = current.scopes.last().mesh_clip;
+                    current.restore_parent(
+                        &group,
+                        &mut self.size,
+                        &mut self.scissor,
+                        &mut self.mesh_clip,
+                    );
                     if !group.isolated {
                         continue;
                     }
-                    self.scissor = self.scissor.intersect(
-                        group
-                            .source_parent
-                            .map_or(group.scissor, |(_, _, scissor)| scissor),
-                    );
+                    let transform = current.transform;
                     if group.forward_source {
                         let (effect, effect_transform) = group.effect.expect("forwarded effect");
                         let processed = self.effect(
@@ -1128,56 +917,7 @@ impl Context<'_> {
                         self.recycle_target(source)?;
                     }
                 }
-                FrameOp::Draw(draw) => {
-                    if !current.draw_selected(&self.selection, current.next - 1) {
-                        continue;
-                    }
-                    if current.scheduled && self.offscreen.defer_draw(current.next - 1) {
-                        continue;
-                    }
-                    let mut batch_end = if current.transitions_enabled {
-                        current
-                            .drawing
-                            .transitions()
-                            .get(current.transition_next)
-                            .map_or(current.commands.len(), |t| {
-                                t.commands
-                                    .start
-                                    .saturating_sub(current.offset.unwrap())
-                                    .min(current.commands.len())
-                            })
-                    } else {
-                        current.commands.len()
-                    };
-                    if self.capture
-                        && let Some(offset) = current.offset
-                    {
-                        let exclusions = current.drawing.capture_exclusions();
-                        let next =
-                            exclusions.partition_point(|range| range.end < offset + current.next);
-                        if let Some(range) = exclusions.get(next) {
-                            batch_end = batch_end.min(range.start.saturating_sub(offset));
-                        }
-                    }
-                    let batch_end =
-                        current.draw_batch_end(&self.selection, current.next - 1, batch_end);
-                    let consumed = self.image_batch(
-                        current.scopes.last().target(),
-                        &current.commands[current.next - 1..batch_end],
-                        transform,
-                    )?;
-                    if consumed == 0 {
-                        self.draw(
-                            current.drawing,
-                            current.scopes.last().target(),
-                            draw,
-                            transform,
-                            command.origin,
-                        )?;
-                    } else {
-                        current.next += consumed - 1;
-                    }
-                }
+                FrameOp::Draw(_) => current.replay_draw(self.capture, self)?,
                 FrameOp::External(_) => {
                     return Err(GpuError::Unsupported {
                         at,

@@ -14,27 +14,11 @@ use reel_ui::{
 
 fn frame(extra_draw: bool, different_domain: bool) -> (RenderFrame, PresentationBridge) {
     let pool = fixture::pool();
-    let program = EffectProgram::new(
-        vec![EffectParameter {
-            name: "amount".into(),
-            ty: EffectType::Float,
-            default: None,
-        }],
-        vec![
-            EffectNode {
-                ty: EffectType::Vec2,
-                op: EffectOp::Input(EffectInput::Uv),
-            },
-            EffectNode {
-                ty: EffectType::Vec4,
-                op: EffectOp::SourceSample {
-                    uv: EffectNodeId(0),
-                },
-            },
-        ],
-        EffectNodeId(1),
-    )
-    .unwrap();
+    let program = crate::test_support::source_sample_program(vec![EffectParameter {
+        name: "amount".into(),
+        ty: EffectType::Float,
+        default: None,
+    }]);
     let fragment =
         crate::effect::compile_fragment(&program, crate::effect::Language::Wgsl, 16384).unwrap();
     let descriptor = EffectShaderDescriptor::with_textures(

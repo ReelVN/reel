@@ -1,6 +1,6 @@
 //! Source-free output planning includes authored low-resolution reconstruction.
 use super::*;
-use crate::common::source_plan::{self, SourceFreeOutput, SourceFreeParent};
+use crate::common::source_plan::SourceFreeOutput;
 impl Input<'_> {
     pub(super) fn source_free(
         &self,
@@ -16,18 +16,8 @@ impl Input<'_> {
                 .sources
                 .end(current.drawing, offset + current.next - 1)
         {
-            let parent = current.scopes.last();
-            let (_, output) = source_plan::source_free(
+            let (_, output) = current.source_parent(group).source_free(
                 group,
-                SourceFreeParent {
-                    group: parent.and_then(|scope| scope.group),
-                    source_transform: parent.and_then(|scope| scope.source_effect_transform),
-                    accepts_forwarded_source: current.groups.is_source_child(current.next - 1)
-                        && parent.is_some_and(|scope| scope.isolated),
-                    shared_source: parent.is_some_and(|scope| scope.shared_source),
-                },
-                current.transform,
-                current.size,
                 self.max_dimension,
                 self.samples,
                 at,

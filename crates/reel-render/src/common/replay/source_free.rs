@@ -1,10 +1,6 @@
 //! Prepare an effect that reads no source pixels.
 use super::Stream;
-use crate::common::{
-    GpuError, effect_plan,
-    scissor::Scissor,
-    source_plan::{self, SourceFreeOutput, SourceFreeParent},
-};
+use crate::common::{GpuError, effect_plan, scissor::Scissor, source_plan::SourceFreeOutput};
 use reel_ui::{
     frame::{FrameEffect, FrameGroup, RecordLocation},
     kurbo::Affine,
@@ -41,33 +37,14 @@ pub(crate) fn prepare<'a, T, O, B>(
     samples: u32,
     at: RecordLocation,
 ) -> Result<Prepared<'a>, GpuError> {
-    let parent = current.scopes.last();
-    let (source_size, output) = source_plan::source_free(
-        group,
-        SourceFreeParent {
-            group: parent.group,
-            source_transform: parent.source_effect_transform,
-            accepts_forwarded_source: current.groups.is_source_child(current.next - 1)
-                && parent.isolated,
-            shared_source: parent.shared_source,
-        },
-        current.transform,
-        size,
-        max_dimension,
-        samples,
-        at,
-    )?;
+    let parent = current.source_parent(group, size);
+    let (source_size, output) = parent.source_free(group, max_dimension, samples, at)?;
     let effect = group.effect.as_ref().expect("planned color effect");
-    let transform = effect_plan::output_transform(
-        group,
-        parent.group.zip(parent.source_effect_transform),
-        current.transform,
-    );
     let scissor = Scissor::group_bounds(group, current.transform, size, false)
         .map_or(scissor, |bounds| scissor.intersect(bounds));
     Ok(Prepared {
         effect,
-        transform,
+        transform: parent.effect_transform,
         source_size,
         output,
         scissor,

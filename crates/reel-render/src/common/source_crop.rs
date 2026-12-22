@@ -29,7 +29,7 @@ pub(crate) struct Crop {
 #[derive(Clone, Copy)]
 pub(crate) struct Planned {
     pub crop: Crop,
-    pub leaf: usize,
+    leaf: usize,
 }
 
 impl Crop {
@@ -197,24 +197,60 @@ impl Crop {
     }
 }
 
-/// Prove the actual raw producer before changing any allocation or transform.
-/// Capture, transitions, masks, nested effects and multiple producers retain
-/// their existing complete backing. Only rectangle fills on the exact 1/16
-/// pixel raster are admitted; arbitrary tessellation keeps its original path.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one source proof combines command scope, raster storage, demand and capture boundaries"
-)]
-pub(crate) fn plan(
-    drawing: &FrameDrawing,
-    commands: &[FrameCommand],
-    root: usize,
-    groups: &GroupPlan,
+/// Only the branch without a source view can start a crop. A terminal effect
+/// in a deferred batch still owns its source raster, unlike a placed atlas view.
+pub(crate) struct Request<'a> {
+    pub drawing: &'a FrameDrawing,
+    pub commands: &'a [FrameCommand],
+    pub root: usize,
+    pub groups: &'a GroupPlan,
+    pub schedule: &'a super::offscreen::Plan,
+    pub boundary: bool,
+}
+
+impl Request<'_> {
+    /// A forwarded child may consume a previously proved crop, even though
+    /// it cannot start one. Until that leaf, ancestors defer their allocation.
+    pub(crate) fn select(
+        self,
+        pending: &mut Option<Planned>,
+        source: &effect_plan::SourceLayout,
+        demand: Scissor,
+        new_writer: bool,
+    ) -> (bool, Option<Crop>) {
+        let root = self.root;
+        if pending.is_none() && new_writer && self.schedule.source_crops() {
+            let schedule = self.schedule;
+            let physical = schedule.crop_backing(source.size);
+            if physical.is_some() || schedule.storage_size(source.size) == source.size {
+                *pending = plan(self, source, physical, demand)
+                    .filter(|plan| schedule.storage_size(plan.crop.size) == plan.crop.size);
+            }
+        }
+        let crop = pending
+            .take_if(|plan| plan.leaf == root)
+            .map(|plan| plan.crop);
+        (pending.is_some(), crop)
+    }
+}
+
+/// Prove the raw producer before changing any allocation or transform.
+/// Capture, transitions, masks and multiple producers keep complete backing.
+/// Only rectangle fills can be rebased onto the exact 1/16 pixel raster.
+fn plan(
+    request: Request<'_>,
     source: &effect_plan::SourceLayout,
     physical: Option<[u32; 2]>,
-    demand: Scissor,
-    boundary: bool,
+    mut demand: Scissor,
 ) -> Option<Planned> {
+    let Request {
+        drawing,
+        commands,
+        root,
+        groups,
+        boundary,
+        ..
+    } = request;
     macro_rules! reject {
         ($reason:ident) => {{
             #[cfg(feature = "profiling")]
@@ -232,7 +268,6 @@ pub(crate) fn plan(
         reject!(Boundary);
     }
     let mut leaf = root;
-    let mut demand = demand;
     if let Some(chain) = super::effect_chain::plan(commands, root, groups) {
         // Existing macro candidates retain their original complete cells.
         if super::effect_chain::layout(source.size, chain.count + 1).is_some() {
