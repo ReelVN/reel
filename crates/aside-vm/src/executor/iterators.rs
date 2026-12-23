@@ -2,6 +2,8 @@
 use super::*;
 use crate::heap::ObjectRead;
 
+pub(super) const ADVANCE_WORK: u64 = 5;
+
 pub(super) struct Iteration {
     pub done: bool,
     pub value: Value,
@@ -29,8 +31,11 @@ impl Vm {
             &[source, cursor, Value::int(info.structure_version as i64)],
         )
     }
+}
 
-    pub(super) fn iterator_peek(&self, iterator: ObjectRead<'_>) -> Result<Iteration, HeapError> {
+impl Iteration {
+    /// Inspect the next element without advancing the cursor or publishing roots.
+    pub(super) fn peek(heap: &Heap, iterator: ObjectRead<'_>) -> Result<Self, HeapError> {
         if iterator.kind() != ObjectKind::Iterator {
             return Err(HeapError::WrongKind);
         }
@@ -38,7 +43,7 @@ impl Vm {
         let source = if source.tag() == ValueTag::Null {
             None
         } else {
-            Some(self.heap.read_object(source)?)
+            Some(heap.read_object(source)?)
         };
         if source.is_some_and(|source| {
             matches!(
@@ -55,7 +60,7 @@ impl Vm {
                 chain_next: Some(if done {
                     Value::NULL
                 } else {
-                    self.heap.fault_sequence_next(current)?
+                    heap.fault_sequence_next(current)?
                 }),
             });
         }
@@ -102,19 +107,34 @@ impl Vm {
             chain_next: None,
         })
     }
-    pub(super) fn iterator_commit(
-        &mut self,
+    /// Publish in bytecode order. Both register writes (and their barriers)
+    /// must succeed before the iterator consumes an element.
+    pub(super) fn advance(
+        self,
+        operands: &mut impl body_operations::Operands,
         iterator: Value,
-        step: Iteration,
-    ) -> Result<(), HeapError> {
-        if let Some(next) = step.chain_next {
-            self.heap.set_field(iterator, 1, next)?;
-            return Ok(());
+        done: u32,
+        destination: u32,
+    ) -> Result<(), FaultKind> {
+        operands
+            .write(done, Value::bool(self.done))
+            .map_err(heap_fault)?;
+        operands
+            .write(destination, self.value)
+            .map_err(heap_fault)?;
+        let (field, value) = self.cursor_update();
+        operands
+            .set_iterator_field(iterator, field, value)
+            .map_err(heap_fault)
+    }
+
+    pub(super) fn cursor_update(self) -> (u32, Value) {
+        if let Some(next) = self.chain_next {
+            return (1, next);
         }
-        match (step.done, step.next) {
-            (false, Some(next)) => self.heap.set_field(iterator, 1, Value::int(next))?,
-            _ => self.heap.set_field(iterator, 0, Value::NULL)?,
+        match (self.done, self.next) {
+            (false, Some(next)) => (1, Value::int(next)),
+            _ => (0, Value::NULL),
         }
-        Ok(())
     }
 }

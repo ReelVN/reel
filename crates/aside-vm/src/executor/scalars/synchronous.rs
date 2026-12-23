@@ -2,7 +2,7 @@
 use super::*;
 
 struct Borrowed<'a, 'b> {
-    registers: &'a mut Registers<'b>,
+    registers: &'a mut RegisterWindow<'b>,
     environment: &'a EnvironmentWindow<'b>,
 }
 impl body_operations::Operands for Borrowed<'_, '_> {
@@ -13,7 +13,7 @@ impl body_operations::Operands for Borrowed<'_, '_> {
         self.registers.write(register, value)
     }
     fn environment(&self, index: u32) -> Result<Value, HeapError> {
-        self.registers.environment(self.environment, index)
+        self.registers.read_environment(self.environment, index)
     }
     fn heap_read(&self) -> &Heap {
         self.registers.heap_read()
@@ -23,6 +23,14 @@ impl body_operations::Operands for Borrowed<'_, '_> {
     }
     fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
         self.registers.cell_write(cell, value)
+    }
+    fn set_iterator_field(
+        &mut self,
+        iterator: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.registers.set_iterator_field(iterator, field, value)
     }
 }
 
@@ -91,6 +99,33 @@ impl Block<'_> {
                     self.header.closure,
                     a,
                     b,
+                )
+            }
+            Opcode::IterAdvance => {
+                // Only inspect before admission. Generators may push a frame,
+                // and invalid or stale iterators retain the checked fault path.
+                let Ok(iterator) = self.registers.peek(b) else {
+                    return Ok(Exit::General(opcode));
+                };
+                let heap = self.registers.heap_read();
+                let Ok(step) = heap
+                    .read_object(iterator)
+                    .and_then(|read| iterators::Iteration::peek(heap, read))
+                else {
+                    return Ok(Exit::General(opcode));
+                };
+                if !self.admit_general(meter, opcode, iterators::ADVANCE_WORK, 0) {
+                    return Ok(Exit::Budget);
+                }
+                self.registers.count_peek_read();
+                step.advance(
+                    &mut Borrowed {
+                        registers: &mut self.registers,
+                        environment: self.environment.as_ref().unwrap(),
+                    },
+                    iterator,
+                    a,
+                    c,
                 )
             }
             Opcode::Eq | Opcode::Ne => {

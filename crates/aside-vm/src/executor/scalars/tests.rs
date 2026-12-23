@@ -109,6 +109,17 @@ fn package(case: u8) -> BytecodePackage {
             ]);
             code
         }
+        // The first advance yields 37. The second must report exhaustion.
+        11 => vec![
+            op(Opcode::LoadConst, 0, 2, 0),
+            op(Opcode::MakeRangeInclusive, 1, 0, 0),
+            op(Opcode::IterInit, 2, 1, 0),
+            op(Opcode::IterAdvance, 3, 2, 4),
+            op(Opcode::IterAdvance, 3, 2, 5),
+            op(Opcode::BranchBool, 3, 6, 7),
+            op(Opcode::Return, 4, 0, 0),
+            op(Opcode::Return, 5, 0, 0),
+        ],
         _ => vec![
             op(Opcode::LoadConst, 0, 2, 0),
             op(Opcode::LoadConst, 1, 1, 0),
@@ -237,6 +248,46 @@ fn borrowed_blocks_preserve_each_budget_clock_and_fault_boundary() {
             }
         }
     }
+}
+
+#[test]
+fn rejected_iterator_advance_preserves_the_element_and_instruction_location() {
+    let mut vm = load(11, true);
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    let setup = SliceBudget {
+        instructions: 3,
+        ..Default::default()
+    };
+    let RunOutcome::BudgetYield(usage) = vm.run_slice(task, setup, || 0).unwrap() else {
+        panic!("expected the instruction budget to stop at IterAdvance");
+    };
+    assert_eq!(usage.required_work, 5);
+    let pc = vm.task_location(task).unwrap().unwrap().pc;
+    let short = SliceBudget {
+        instructions: 1,
+        work: 4,
+        allocation_bytes: 0,
+        deadline_ns: None,
+    };
+    let RunOutcome::BudgetYield(usage) = vm.run_slice(task, short, || 0).unwrap() else {
+        panic!("expected the work budget to stop at the same IterAdvance");
+    };
+    assert_eq!(
+        usage,
+        SliceUsage {
+            required_work: 5,
+            ..Default::default()
+        }
+    );
+    assert_eq!(vm.task_location(task).unwrap().unwrap().pc, pc);
+    review_tests::gc(&mut vm);
+    let RunOutcome::Returned(delivery) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+    else {
+        panic!("expected both advances to complete after admission");
+    };
+    assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(37));
 }
 
 #[test]

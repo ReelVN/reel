@@ -1,10 +1,7 @@
 //! Bounded scalar blocks borrow one register mapping and retain canonical exits.
 use super::*;
-use crate::frame_slots::EnvironmentWindow;
-use crate::frame_slots::RegisterWindow;
-mod registers;
+use crate::frame_slots::{EnvironmentWindow, RegisterWindow};
 mod synchronous;
-use registers::Registers;
 
 #[derive(Clone, Copy)]
 pub(super) enum ScalarStep {
@@ -118,7 +115,7 @@ impl Cursor {
 struct Block<'a> {
     program: &'a VerifiedProgram,
     code_window: &'a mut crate::bytecode::CodeWindow,
-    registers: Registers<'a>,
+    registers: RegisterWindow<'a>,
     cursor: &'a mut Cursor,
     environment: Option<EnvironmentWindow<'a>>,
     header: Header,
@@ -262,15 +259,12 @@ impl Vm {
             else {
                 return Ok(Exit::General(instruction.opcode));
             };
-            (Registers(registers), Some(environment))
+            (registers, Some(environment))
         } else {
             let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
                 return Ok(Exit::General(instruction.opcode));
             };
-            (
-                Registers(registers),
-                synchronous.then(EnvironmentWindow::empty),
-            )
+            (registers, synchronous.then(EnvironmentWindow::empty))
         };
         let mut block = Block {
             program: &self.program,
@@ -541,6 +535,7 @@ fn synchronous_opcode(op: Opcode) -> bool {
         Opcode::BindInit
             | Opcode::BindWrite
             | Opcode::CaptureRead
+            | Opcode::IterAdvance
             | Opcode::Eq
             | Opcode::Ne
             | Opcode::MemberGet

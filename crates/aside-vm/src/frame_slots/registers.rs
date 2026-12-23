@@ -99,6 +99,15 @@ impl RegisterWindow<'_> {
     pub(crate) fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
         self.heap.cell_write(cell, value)
     }
+    /// Commit the source or cursor of a validated iterator through the heap barrier.
+    pub(crate) fn set_iterator_field(
+        &mut self,
+        iterator: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.set_field(iterator, field, value)
+    }
     pub(crate) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
         self.heap.observed_cell_value(cell)
     }

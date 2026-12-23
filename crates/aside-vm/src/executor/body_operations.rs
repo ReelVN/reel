@@ -9,6 +9,12 @@ pub(super) trait Operands {
     fn heap_read(&self) -> &Heap;
     fn cell_initialize(&mut self, cell: Value, value: Value) -> Result<(), HeapError>;
     fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError>;
+    fn set_iterator_field(
+        &mut self,
+        iterator: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError>;
 }
 
 pub(super) struct Checked<'a> {
@@ -37,6 +43,14 @@ impl Operands for Checked<'_> {
     }
     fn cell_write(&mut self, cell: Value, value: Value) -> Result<(), HeapError> {
         self.heap.cell_write(cell, value)
+    }
+    fn set_iterator_field(
+        &mut self,
+        iterator: Value,
+        field: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.set_field(iterator, field, value)
     }
 }
 

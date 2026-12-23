@@ -191,12 +191,15 @@ impl Vm {
                     self.generator_begin(s, iterator, GeneratorAction::Pair(r(a)))?;
                     return Ok(false);
                 }
-                let step = self.iterator_peek(read).map_err(heap_fault)?;
+                let step = iterators::Iteration::peek(&self.heap, read).map_err(heap_fault)?;
                 let value = self
                     .heap
                     .alloc_tuple(&[Value::bool(step.done), step.value])
                     .map_err(heap_fault)?;
-                self.iterator_commit(iterator, step).map_err(heap_fault)?;
+                let (field, next) = step.cursor_update();
+                self.heap
+                    .set_field(iterator, field, next)
+                    .map_err(heap_fault)?;
                 self.write(s.regs, r(a), value)?;
             }
             Opcode::IterAdvance => {
@@ -213,10 +216,18 @@ impl Vm {
                     )?;
                     return Ok(false);
                 }
-                let step = self.iterator_peek(read).map_err(heap_fault)?;
-                self.write(s.regs, r(a), Value::bool(step.done))?;
-                self.write(s.regs, r(c), step.value)?;
-                self.iterator_commit(iterator, step).map_err(heap_fault)?;
+                let step = iterators::Iteration::peek(&self.heap, read).map_err(heap_fault)?;
+                step.advance(
+                    &mut body_operations::Checked {
+                        slots: &mut self.slots,
+                        heap: &mut self.heap,
+                        registers: s.regs,
+                        environment: s.env,
+                    },
+                    iterator,
+                    a,
+                    c,
+                )?;
             }
             Opcode::IterClose => {
                 let iterator = self.read(s.regs, r(a))?;

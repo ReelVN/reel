@@ -728,7 +728,7 @@ impl Vm {
                     },
                 )
             }
-            Opcode::IterAdvance => (5, 0),
+            Opcode::IterAdvance => (iterators::ADVANCE_WORK, 0),
             Opcode::ArgsNew => (1, 0),
             Opcode::IterInit
             | Opcode::IterNext
