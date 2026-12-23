@@ -84,6 +84,7 @@ fn intersect_forward(
 pub(super) struct Analysis {
     pub(super) initialized: Vec<bool>,
     pub(super) discardable: Vec<bool>,
+    pub(super) scalar: Vec<bool>,
 }
 
 pub(super) fn analyze(
@@ -95,12 +96,16 @@ pub(super) fn analyze(
 ) -> Result<Analysis, Box<Error>> {
     let cfg = build_cfg(function, budget)?;
     let initialized = initialized_entries(function, definition, bindings, &cfg, budget)?;
-    let discardable = discardable_entries(function, definition, constants, bindings, &cfg, budget)?;
+    let scalar = scalar_entries(function, definition, constants, bindings, &cfg, budget)?;
+    let discardable = discardable_entries(
+        function, definition, constants, bindings, &scalar, &cfg, budget,
+    )?;
     budget.release(cfg.roots);
     budget.release(cfg.edges);
     Ok(Analysis {
         initialized,
         discardable,
+        scalar,
     })
 }
 
@@ -167,11 +172,153 @@ fn initialized_entries(
     Ok(entries)
 }
 
+fn scalar_entries(
+    function: &Function,
+    definition: &bc::FunctionDef,
+    constants: &[bc::Const],
+    bindings: &[Option<usize>],
+    cfg: &Cfg,
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<Vec<bool>, Box<Error>> {
+    let blocks = function.blocks.len();
+    let width = definition.register_count as usize;
+    let len = blocks
+        .checked_mul(width)
+        .ok_or_else(|| budget.error(ErrorKind::Limit, "scalar flow capacity overflow"))?;
+    let mut entries = budget.filled(len, true)?;
+    let mut dirty = budget.filled(blocks, true)?;
+    let mut current = budget.filled(width, false)?;
+    for (id, root) in cfg.roots.iter().copied().enumerate() {
+        if root {
+            budget.work(width as u64)?;
+            entries[id * width..(id + 1) * width].fill(false);
+        }
+    }
+    if let Some(entry) = function.layout.first().copied().map(|id| id.0 as usize) {
+        budget.work(width as u64)?;
+        if definition.kind != bc::FunctionKind::Plain || cfg.roots[entry] {
+            entries[entry * width..(entry + 1) * width].fill(false);
+        } else {
+            entries[entry * width..(entry + 1) * width].fill(true);
+            for binding in &definition.bindings {
+                entries[entry * width + binding.storage.reg().index()] = false;
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        budget.work(1)?;
+        for id in 0..blocks {
+            if !dirty[id] {
+                continue;
+            }
+            dirty[id] = false;
+            current.copy_from_slice(&entries[id * width..(id + 1) * width]);
+            let block = &function.blocks[id];
+            for operation in &block.operations {
+                budget.span = operation.span;
+                step_scalar_values(
+                    operation.instruction,
+                    definition,
+                    constants,
+                    bindings,
+                    &mut current,
+                    budget,
+                )?;
+            }
+            let mut intersect = |target: BlockId| -> Result<(), Box<Error>> {
+                budget.work(width as u64)?;
+                let dst = &mut entries[target.0 as usize * width..(target.0 as usize + 1) * width];
+                for (slot, &holds) in dst.iter_mut().zip(current.iter()) {
+                    if *slot && !holds {
+                        *slot = false;
+                        dirty[target.0 as usize] = true;
+                        changed = true;
+                    }
+                }
+                Ok(())
+            };
+            match block.terminator.as_ref().map(|(term, _)| term) {
+                Some(Terminator::Jump(target)) => intersect(*target)?,
+                Some(Terminator::BranchBool { yes, no, .. }) => {
+                    intersect(*yes)?;
+                    intersect(*no)?;
+                }
+                Some(Terminator::BranchNull {
+                    null, value_block, ..
+                }) => {
+                    intersect(*null)?;
+                    intersect(*value_block)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    budget.release(dirty);
+    budget.release(current);
+    Ok(entries)
+}
+
+fn step_scalar_values(
+    instruction: bc::Instruction,
+    definition: &bc::FunctionDef,
+    constants: &[bc::Const],
+    bindings: &[Option<usize>],
+    scalar: &mut [bool],
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<(), Box<Error>> {
+    let opcode = bc::instruction_spec(instruction.opcode)
+        .expect("lowered opcode")
+        .opcode;
+    let [a, b, _] = instruction.operands;
+    match opcode {
+        bc::Opcode::BindInit | bc::Opcode::BindWrite => {
+            let binding = &definition.bindings[a as usize];
+            match binding.storage {
+                bc::BindingStorage::Value(dst) => scalar[dst.index()] = scalar[b as usize],
+                bc::BindingStorage::Cell(dst) => scalar[dst.index()] = false,
+            }
+        }
+        bc::Opcode::BindRead => {
+            let binding = &definition.bindings[b as usize];
+            scalar[a as usize] = match binding.storage {
+                bc::BindingStorage::Value(src) => scalar[src.index()],
+                bc::BindingStorage::Cell(_) => false,
+            };
+        }
+        _ => {
+            let is_clear = opcode == bc::Opcode::Clear;
+            writes(
+                definition,
+                &instruction,
+                bindings,
+                budget,
+                |reg, binding| {
+                    let is_cell = binding.is_some_and(|index| {
+                        matches!(
+                            definition.bindings[index].storage,
+                            bc::BindingStorage::Cell(_)
+                        )
+                    });
+                    scalar[reg.index()] = if is_cell {
+                        false
+                    } else {
+                        is_clear || scalar_write(instruction, reg, constants, Some(scalar))
+                    };
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn discardable_entries(
     function: &Function,
     definition: &bc::FunctionDef,
     constants: &[bc::Const],
     bindings: &[Option<usize>],
+    scalar_entries: &[bool],
     cfg: &Cfg,
     budget: &mut super::super::super::budget::Budget,
 ) -> Result<Vec<bool>, Box<Error>> {
@@ -187,26 +334,61 @@ fn discardable_entries(
     let mut local_scalar = budget.filled(width, false)?;
     for (id, block) in function.blocks.iter().enumerate() {
         budget.work(width as u64)?;
-        local_scalar.fill(false);
         let base = id * width;
+        local_scalar.copy_from_slice(&scalar_entries[base..base + width]);
         for operation in &block.operations {
             budget.span = operation.span;
             let instruction = operation.instruction;
-            let is_clear = instruction.opcode == bc::Opcode::Clear as u16;
-            writes(
-                definition,
-                &instruction,
-                bindings,
-                budget,
-                |reg, binding| {
-                    let is_scalar = binding.is_none()
-                        && scalar_write(instruction, reg, constants, Some(&local_scalar));
-                    let discardable = is_clear || is_scalar;
-                    generated[base + reg.index()] = discardable;
-                    preserved[base + reg.index()] = false;
-                    local_scalar[reg.index()] = discardable;
-                },
-            )?;
+            let opcode = bc::instruction_spec(instruction.opcode)
+                .expect("lowered opcode")
+                .opcode;
+            let [a, b, _] = instruction.operands;
+            match opcode {
+                bc::Opcode::BindInit | bc::Opcode::BindWrite => {
+                    let binding = &definition.bindings[a as usize];
+                    let dst = binding.storage.reg().index();
+                    generated[base + dst] = false;
+                    preserved[base + dst] = false;
+                    local_scalar[dst] = match binding.storage {
+                        bc::BindingStorage::Value(_) => local_scalar[b as usize],
+                        bc::BindingStorage::Cell(_) => false,
+                    };
+                }
+                bc::Opcode::BindRead => {
+                    let binding = &definition.bindings[b as usize];
+                    let is_scalar = match binding.storage {
+                        bc::BindingStorage::Value(src) => local_scalar[src.index()],
+                        bc::BindingStorage::Cell(_) => false,
+                    };
+                    let discardable = bindings[a as usize].is_none() && is_scalar;
+                    generated[base + a as usize] = discardable;
+                    preserved[base + a as usize] = false;
+                    local_scalar[a as usize] = is_scalar;
+                }
+                _ => {
+                    let is_clear = opcode == bc::Opcode::Clear;
+                    writes(
+                        definition,
+                        &instruction,
+                        bindings,
+                        budget,
+                        |reg, binding| {
+                            let is_cell = binding.is_some_and(|index| {
+                                matches!(
+                                    definition.bindings[index].storage,
+                                    bc::BindingStorage::Cell(_)
+                                )
+                            });
+                            let is_scalar = is_clear
+                                || scalar_write(instruction, reg, constants, Some(&local_scalar));
+                            let discardable = is_clear || (binding.is_none() && is_scalar);
+                            generated[base + reg.index()] = discardable;
+                            preserved[base + reg.index()] = false;
+                            local_scalar[reg.index()] = if is_cell { false } else { is_scalar };
+                        },
+                    )?;
+                }
+            }
         }
     }
     for (id, root) in cfg.roots.iter().copied().enumerate() {

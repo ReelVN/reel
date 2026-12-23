@@ -11,6 +11,7 @@ pub(super) fn eliminate(
     // A clear can be skipped for an empty slot or a private scalar temporary.
     // Bindings also use Clear to reset their observable initialization state.
     let mut discardable = budget.filled(definition.register_count as usize, false)?;
+    let mut scalar = budget.filled(definition.register_count as usize, false)?;
     let mut initialized = budget.filled(definition.bindings.len(), false)?;
     let mut bindings = budget.filled(definition.register_count as usize, None)?;
     for (index, binding) in definition.bindings.iter().enumerate() {
@@ -20,8 +21,9 @@ pub(super) fn eliminate(
     let analysis = initialization::analyze(function, definition, constants, &bindings, budget)?;
     let regs = definition.register_count as usize;
     for (id, block) in function.blocks.iter_mut().enumerate() {
-        budget.work((discardable.len() + initialized.len()) as u64)?;
+        budget.work((discardable.len() + scalar.len() + initialized.len()) as u64)?;
         discardable.copy_from_slice(&analysis.discardable[id * regs..(id + 1) * regs]);
+        scalar.copy_from_slice(&analysis.scalar[id * regs..(id + 1) * regs]);
         initialized.copy_from_slice(
             &analysis.initialized
                 [id * definition.bindings.len()..(id + 1) * definition.bindings.len()],
@@ -29,6 +31,9 @@ pub(super) fn eliminate(
         for (index, binding) in definition.bindings.iter().enumerate() {
             if initialized[index] || matches!(binding.storage, bc::BindingStorage::Cell(_)) {
                 discardable[binding.storage.reg().index()] = false;
+            }
+            if matches!(binding.storage, bc::BindingStorage::Cell(_)) {
+                scalar[binding.storage.reg().index()] = false;
             }
         }
         let mut removed = budget.filled(block.operations.len(), false)?;
@@ -76,6 +81,7 @@ pub(super) fn eliminate(
                         constants,
                         &bindings,
                         &mut discardable,
+                        &mut scalar,
                         &mut initialized,
                         budget,
                     )?;
@@ -90,6 +96,7 @@ pub(super) fn eliminate(
                     constants,
                     &bindings,
                     &mut discardable,
+                    &mut scalar,
                     &mut initialized,
                     budget,
                 )?;
@@ -105,10 +112,12 @@ pub(super) fn eliminate(
         budget.release(removed);
     }
     budget.release(discardable);
+    budget.release(scalar);
     budget.release(initialized);
     budget.release(bindings);
     budget.release(analysis.initialized);
     budget.release(analysis.discardable);
+    budget.release(analysis.scalar);
     Ok(())
 }
 
@@ -189,31 +198,72 @@ fn replacement(
 #[cfg(test)]
 mod tests;
 
+#[allow(clippy::too_many_arguments)]
 fn state(
     instruction: bc::Instruction,
     definition: &bc::FunctionDef,
     constants: &[bc::Const],
     bindings: &[Option<usize>],
     discardable: &mut [bool],
+    scalar: &mut [bool],
     initialized: &mut [bool],
     budget: &mut super::super::budget::Budget,
 ) -> Result<(), Box<Error>> {
-    writes(
-        definition,
-        &instruction,
-        bindings,
-        budget,
-        |reg, binding| {
-            let is_scalar =
-                binding.is_none() && scalar_write(instruction, reg, constants, Some(discardable));
-            discardable[reg.index()] = instruction.opcode == bc::Opcode::Clear as u16 || is_scalar;
-            if let Some(binding) = binding {
-                initialized[binding] = false;
+    let opcode = bc::instruction_spec(instruction.opcode)
+        .expect("lowered opcode")
+        .opcode;
+    let [a, b, _] = instruction.operands;
+    match opcode {
+        bc::Opcode::BindInit | bc::Opcode::BindWrite => {
+            let binding = &definition.bindings[a as usize];
+            let dst = binding.storage.reg().index();
+            discardable[dst] = false;
+            scalar[dst] = match binding.storage {
+                bc::BindingStorage::Value(_) => scalar[b as usize],
+                bc::BindingStorage::Cell(_) => false,
+            };
+            initialized[a as usize] = true;
+        }
+        bc::Opcode::BindRead => {
+            let binding = &definition.bindings[b as usize];
+            let is_scalar = match binding.storage {
+                bc::BindingStorage::Value(src) => scalar[src.index()],
+                bc::BindingStorage::Cell(_) => false,
+            };
+            scalar[a as usize] = is_scalar;
+            discardable[a as usize] = bindings[a as usize].is_none() && is_scalar;
+            if let Some(target) = bindings[a as usize] {
+                initialized[target] = false;
             }
-        },
-    )?;
-    if let Some(binding) = initialized_by(instruction) {
-        initialized[binding] = true;
+            initialized[b as usize] = true;
+        }
+        _ => {
+            let is_clear = opcode == bc::Opcode::Clear;
+            writes(
+                definition,
+                &instruction,
+                bindings,
+                budget,
+                |reg, binding| {
+                    let is_cell = binding.is_some_and(|index| {
+                        matches!(
+                            definition.bindings[index].storage,
+                            bc::BindingStorage::Cell(_)
+                        )
+                    });
+                    let is_scalar =
+                        is_clear || scalar_write(instruction, reg, constants, Some(scalar));
+                    discardable[reg.index()] = is_clear || (binding.is_none() && is_scalar);
+                    scalar[reg.index()] = if is_cell { false } else { is_scalar };
+                    if let Some(binding) = binding {
+                        initialized[binding] = false;
+                    }
+                },
+            )?;
+            if let Some(binding) = initialized_by(instruction) {
+                initialized[binding] = true;
+            }
+        }
     }
     Ok(())
 }

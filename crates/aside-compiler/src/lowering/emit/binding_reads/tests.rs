@@ -542,6 +542,128 @@ fn iter_advance_clears_only_the_element_slot_across_branches() {
 }
 
 #[test]
+fn scalar_bindings_propagate_through_loops_and_bind_reads_without_affecting_strings() {
+    use bc::{Instruction, Opcode::*};
+
+    let (mut definition, mut function, mut budget) = setup();
+    let mut local = definition.bindings[0].clone();
+    local.storage = bc::BindingStorage::Value(bc::Reg(1));
+    local.initialization = bc::BindingInitialization::Explicit;
+    local.mutable = true;
+    definition.bindings.push(local);
+    let constants = [bc::Const::Int(1), bc::Const::Utf8("x".into())];
+    let span = function.span;
+
+    // Loop-carried int binding: Add temporary Clear disappears; non-folded BindRead Clear disappears.
+    function.blocks = vec![
+        Block {
+            operations: vec![
+                Operation {
+                    instruction: Instruction::new(LoadConst, 2, 0, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(BindInit, 1, 2, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Clear, 2, 0, 0),
+                    span,
+                },
+            ],
+            terminator: Some((Terminator::Jump(BlockId(1)), span)),
+        },
+        Block {
+            operations: vec![
+                Operation {
+                    instruction: Instruction::new(LoadConst, 2, 0, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Add, 3, 1, 2),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(BindWrite, 1, 3, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Clear, 3, 0, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(BindRead, 4, 1, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Clear, 4, 0, 0),
+                    span,
+                },
+            ],
+            terminator: Some((
+                Terminator::BranchBool {
+                    value: bc::Reg(2),
+                    yes: BlockId(1),
+                    no: BlockId(2),
+                },
+                span,
+            )),
+        },
+        Block {
+            operations: vec![],
+            terminator: Some((Terminator::Return(bc::Reg(1)), span)),
+        },
+    ];
+    function.layout = vec![BlockId(0), BlockId(1), BlockId(2)];
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    assert!(
+        function.blocks[1]
+            .operations
+            .iter()
+            .all(|op| op.instruction.opcode != Clear as u16),
+        "scalar loop temporaries should skip Clear: {:?}",
+        function.blocks[1]
+            .operations
+            .iter()
+            .map(|op| op.instruction)
+            .collect::<Vec<_>>()
+    );
+
+    // String accumulator and unknown parameter BindRead must retain Clear.
+    function.blocks[0].operations[0].instruction = Instruction::new(LoadConst, 2, 1, 0);
+    function.blocks[1].operations = vec![
+        Operation {
+            instruction: Instruction::new(Add, 3, 1, 2),
+            span,
+        },
+        Operation {
+            instruction: Instruction::new(BindWrite, 1, 3, 0),
+            span,
+        },
+        Operation {
+            instruction: Instruction::new(Clear, 3, 0, 0),
+            span,
+        },
+        Operation {
+            instruction: Instruction::new(BindRead, 4, 0, 0),
+            span,
+        },
+        Operation {
+            instruction: Instruction::new(Clear, 4, 0, 0),
+            span,
+        },
+    ];
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    let clears: Vec<_> = function.blocks[1]
+        .operations
+        .iter()
+        .filter(|op| op.instruction.opcode == Clear as u16)
+        .map(|op| op.instruction.operands[0])
+        .collect();
+    assert_eq!(clears, [3, 4]);
+}
+
+#[test]
 fn lowered_immutable_parameter_roots_remain_initialized_across_all_blocks() {
     let source = r#"
         fn branches(value, flag: bool) {
