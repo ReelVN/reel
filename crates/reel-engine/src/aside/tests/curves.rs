@@ -125,7 +125,7 @@ fn scalar_curves_budgeted_construction_detects_source_change() {
                 } else {
                     None
                 };
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if curve && change && calls == 3 {
                     vm.vm.heap_mut().array_pop(source.unwrap()).unwrap();

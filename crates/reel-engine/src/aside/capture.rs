@@ -1,7 +1,9 @@
 //! Frame capture requests. The host supplies pixels; the language owns no GPU handles.
-use super::{AdapterError, HostTicket, SessionVm, data, results, text};
-use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
-use std::{collections::VecDeque, sync::Arc};
+use super::budget::transfer_bytes;
+use super::queue::ChargedQueue;
+use super::{AdapterError, HostTicket, SessionVm, data, results};
+use aside_vm::{RootKind, RootToken, Value, ValueTag};
+use std::sync::Arc;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -45,19 +47,11 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Captures {
     serial: u64,
-    pending: VecDeque<Pending>,
-    charge: Option<HeapReservation>,
+    pending: ChargedQueue<Pending>,
 }
 impl Captures {
     pub fn active(&self) -> bool {
         !self.pending.is_empty()
-    }
-
-    fn release_empty_queue(&mut self) {
-        if self.pending.is_empty() {
-            self.pending.shrink_to_fit();
-            self.charge = None;
-        }
     }
 }
 
@@ -92,18 +86,14 @@ impl SessionVm {
         let width = dimension(args[0])?;
         let height = dimension(args[1])?;
         let owner = self.activity_owner(ticket.task, args[2])?;
-        results::reserve_queue(
-            self.vm.heap(),
-            &mut self.captures.pending,
-            &mut self.captures.charge,
-        )?;
+        self.captures.pending.reserve_one(self.vm.heap())?;
         let value = self.results.create_capture(&mut self.vm, owner)?;
         let root = self
             .vm
             .heap_mut()
             .add_root(self.root_owner, RootKind::Host, value)?;
         self.captures.serial += 1;
-        self.captures.pending.push_back(Pending {
+        self.captures.pending.push_reserved(Pending {
             request: CaptureRequest {
                 id: CaptureId {
                     session: self.identity,
@@ -133,7 +123,7 @@ impl SessionVm {
                 )?;
                 let pending = self.captures.pending.remove(index).unwrap();
                 self.vm.heap_mut().release_root(pending.root)?;
-                self.captures.release_empty_queue();
+                self.captures.pending.release_if_empty();
                 return Ok(Some(error));
             }
         }
@@ -219,14 +209,15 @@ impl SessionVm {
         let mut remaining = work;
         let count = self.captures.pending.len();
         for _ in 0..count {
-            let mut pending = self.captures.pending.pop_front().unwrap();
+            let pending = &mut self.captures.pending[0];
             let object = self.vm.heap().root_value(pending.root)?;
             let mut keep = results::pending(self.vm.heap_mut(), object)?;
             if keep
                 && remaining != 0
                 && let RequestState::Restoring(restore) = &mut pending.state
             {
-                let result = restore.step(self.vm.heap_mut(), remaining, self.read_limit);
+                let chunk = transfer_bytes(&self.vm);
+                let result = restore.step(self.vm.heap_mut(), remaining, chunk);
                 remaining = 0;
                 if !matches!(result, Ok(false)) {
                     let result = match result {
@@ -242,11 +233,7 @@ impl SessionVm {
                             Ok(())
                         }
                         Err(error) => {
-                            let value = text::alloc_string(
-                                self.vm.heap_mut(),
-                                &error.to_string(),
-                                self.read_limit,
-                            )?;
+                            let value = self.vm.heap_mut().alloc_string(&error.to_string())?;
                             results::finish_task(
                                 self.vm.heap_mut(),
                                 object,
@@ -261,8 +248,9 @@ impl SessionVm {
                 }
             }
             if keep {
-                self.captures.pending.push_back(pending);
+                self.captures.pending.rotate_front();
             } else {
+                let pending = self.captures.pending.pop_front().unwrap();
                 if let RequestState::Restoring(restore) = pending.state {
                     restore.release(self.vm.heap_mut())?;
                 }
@@ -270,7 +258,7 @@ impl SessionVm {
                 self.results.changed();
             }
         }
-        self.captures.release_empty_queue();
+        self.captures.pending.release_if_empty();
         Ok(())
     }
 }

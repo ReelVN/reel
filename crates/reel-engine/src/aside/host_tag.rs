@@ -42,7 +42,7 @@ mod tests {
 
     fn dummy_host(vm: &mut SessionVm, tag: HostTag) -> Value {
         let heap = vm.vm.heap_mut();
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         heap.alloc_host(fields, &[Value::int(tag as i64)], None)
             .unwrap()
     }

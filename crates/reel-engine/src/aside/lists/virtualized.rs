@@ -259,9 +259,8 @@ impl SessionVm {
                 let (args, heap) = self.vm.host_arguments_and_heap(t)?;
                 let host = self.stage.create(
                     heap,
-                    (stage::shape::Shape::Stack, "reel::types::VirtualListNode"),
+                    stage::shape::Shape::VirtualList,
                     &args[4..],
-                    self.read_limit,
                     origin,
                 )?;
                 let output = heap.alloc_derived(source)?;
@@ -314,7 +313,6 @@ impl SessionVm {
                     stage::node_payload::VIEW_OR_INPUT,
                     window,
                 )?;
-                self.stage.make_virtual(self.vm.heap(), host)?;
                 (output, s)
             };
             self.virtual_target_invalidate(s)?;
@@ -346,7 +344,6 @@ impl SessionVm {
                             self.vm.heap(),
                             get(self.vm.heap(), w.state, S::Sorted)?,
                             key,
-                            self.read_limit,
                         )? {
                             for field in [Entry::Row as u32, Entry::Node as u32, HEIGHT, EPOCH] {
                                 let value = self.vm.heap().sequence_get(old, field)?;

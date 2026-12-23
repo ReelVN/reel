@@ -53,17 +53,17 @@ pub(super) struct Window {
     serial: u64,
     pending: Option<Pending>,
 }
-fn table(heap: &mut Heap, fields: &[(&str, Value)]) -> Result<Value, AdapterError> {
-    let value = heap.alloc_table()?;
+fn dict(heap: &mut Heap, fields: &[(&str, Value)]) -> Result<Value, AdapterError> {
+    let value = heap.alloc_dict()?;
     for (index, (key, field)) in fields.iter().enumerate() {
         let key = heap.alloc_string(key)?;
-        heap.table_store(value, index as u32, key, *field)?;
+        heap.dict_store(value, index as u32, key, *field)?;
     }
     Ok(value)
 }
 fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
     let platform = heap.alloc_string(info.platform.as_str())?;
-    let capabilities = table(
+    let capabilities = dict(
         heap,
         &[
             ("resize", Value::bool(info.capabilities.resize)),
@@ -74,7 +74,7 @@ fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
     )?;
     let mut resolutions = Vec::with_capacity(info.resolutions.len());
     for resolution in &*info.resolutions {
-        resolutions.push(table(
+        resolutions.push(dict(
             heap,
             &[
                 ("width", Value::float(resolution.width)),
@@ -83,7 +83,7 @@ fn value(heap: &mut Heap, info: &WindowInfo) -> Result<Value, AdapterError> {
         )?);
     }
     let resolutions = heap.alloc_array(&resolutions)?;
-    table(
+    dict(
         heap,
         &[
             ("platform", platform),
@@ -185,7 +185,7 @@ impl SessionVm {
                 self.observe_pointer()?;
             }
             let state = match self.window.pointer {
-                Some([x, y]) => table(
+                Some([x, y]) => dict(
                     self.vm.heap_mut(),
                     &[("x", Value::float(x)), ("y", Value::float(y))],
                 )?,
@@ -200,7 +200,7 @@ impl SessionVm {
         let args = self.vm.host_arguments(ticket)?;
         if symbol == "reel::stage::focus" {
             let target = args[0];
-            let visibility = match text::read_string(self.vm.heap(), args[2], 16)?.as_str() {
+            let visibility = match text::read_string(self.vm.heap(), args[2])?.as_str() {
                 "show" => FocusVisibility::Show,
                 "preserve" => FocusVisibility::Preserve,
                 _ => {
@@ -402,11 +402,9 @@ impl SessionVm {
                 Ok(WindowReply::PointerMoved(applied) | WindowReply::Focused(applied)) => {
                     results::TaskResult::Returned(Value::bool(applied))
                 }
-                Err(message) => results::TaskResult::Rejected(text::alloc_string(
-                    self.vm.heap_mut(),
-                    &message,
-                    self.read_limit,
-                )?),
+                Err(message) => {
+                    results::TaskResult::Rejected(self.vm.heap_mut().alloc_string(&message)?)
+                }
             };
             results::finish_task(self.vm.heap_mut(), object, outcome)?;
         }
@@ -484,7 +482,7 @@ aside_host::native_documentation! {
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
     use aside_host::source::{named, nullable, number};
-    api.refine("reel::window::info", TypeHint::Table, &[]);
+    api.refine("reel::window::info", TypeHint::Dict, &[]);
     api.refine(
         "reel::window::configure",
         named("reel::types::WindowOperation"),
@@ -496,7 +494,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("owner", super::scopes::owner_type()),
         ],
     );
-    api.refine("reel::stage::pointer", nullable(TypeHint::Table), &[]);
+    api.refine("reel::stage::pointer", nullable(TypeHint::Dict), &[]);
     api.refine(
         "reel::stage::focus",
         named("reel::types::FocusOperation"),

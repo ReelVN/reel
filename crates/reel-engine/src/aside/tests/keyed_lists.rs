@@ -17,7 +17,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session, gc: bool) {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let list = native_symbol(vm, ticket) == "reel::list";
-                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(8));
+                dispatch_or_reject(vm, session, ticket, 8);
                 if gc && list {
                     collect(vm);
                 }
@@ -247,9 +247,10 @@ fn deleting_a_row_cancels_its_waiting_callback_and_activity() {
     assert!(!vm.activities_need_time());
     assert!(has_text(&vm, "not completed"));
     assert!(
-        vm.tasks
+        vm.scheduler
+            .callbacks()
             .iter()
-            .all(|c| c.cancelling || c.node.is_none_or(|node| vm.stage().node(node).is_some()))
+            .all(|c| c.cancelling() || c.node().is_none_or(|node| vm.stage().node(node).is_some()))
     );
 }
 
@@ -267,7 +268,7 @@ fn cancelling_inside_a_row_factory_releases_candidates_and_native_roots() {
         if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
             stage_driver::step_one_instruction(&mut vm, &mut session)
         {
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
             collect(&mut vm);
             if vm
@@ -317,7 +318,7 @@ fn failed_reconciliation_preserves_mounted_children_and_reports_the_source() {
             .unwrap()
         {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(&mut vm, &mut session, ticket, NativeBudget::Exact(1));
+                dispatch_or_reject(&mut vm, &mut session, ticket, 1);
                 collect(&mut vm);
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {

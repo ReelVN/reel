@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn gap(h: &Heap, s: Value) -> Result<f64, AdapterError> {
     stage::number(
-        h.table_entry(
+        h.dict_entry(
             h.host_fields(node(h, s)?)?,
             stage::NodeProperty::Gap.index() as u32,
         )?

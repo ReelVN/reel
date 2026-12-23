@@ -91,32 +91,26 @@ pub(super) fn decode(source: String, rich: bool) -> Result<Text, AdapterError> {
         Ok(source.into())
     }
 }
-pub(super) fn read(heap: &Heap, value: Value, chunk: usize) -> Result<Text, AdapterError> {
+pub(super) fn read(heap: &Heap, value: Value) -> Result<Text, AdapterError> {
     let (value, rich) = source(heap, value)?;
-    decode(text::read_string(heap, value, chunk)?, rich)
+    decode(text::read_string(heap, value)?, rich)
 }
 /// Compare the authored representation, including markup, without parsing or allocation.
-pub(super) fn matches(
-    heap: &Heap,
-    value: Value,
-    expected: &Text,
-    chunk: usize,
-) -> Result<bool, AdapterError> {
+pub(super) fn matches(heap: &Heap, value: Value, expected: &Text) -> Result<bool, AdapterError> {
     let (value, rich) = source(heap, value)?;
-    matches_source(heap, value, rich, expected, chunk)
+    matches_source(heap, value, rich, expected)
 }
 
 pub(super) fn read_or_reuse(
     heap: &Heap,
     value: Value,
     expected: &Text,
-    chunk: usize,
 ) -> Result<Text, AdapterError> {
     let (value, rich) = source(heap, value)?;
-    if matches_source(heap, value, rich, expected, chunk)? {
+    if matches_source(heap, value, rich, expected)? {
         Ok(expected.clone())
     } else {
-        decode(text::read_string(heap, value, chunk)?, rich)
+        decode(text::read_string(heap, value)?, rich)
     }
 }
 
@@ -125,7 +119,6 @@ fn matches_source(
     value: Value,
     rich: bool,
     expected: &Text,
-    chunk: usize,
 ) -> Result<bool, AdapterError> {
     if rich != expected.markup().is_some() {
         return Ok(false);
@@ -134,7 +127,6 @@ fn matches_source(
         heap,
         value,
         expected.markup().map_or(expected.as_ref(), |s| s.as_ref()),
-        chunk,
     )
 }
 pub(super) fn len(heap: &Heap, value: Value) -> Result<usize, AdapterError> {
@@ -147,20 +139,16 @@ pub(super) fn len(heap: &Heap, value: Value) -> Result<usize, AdapterError> {
         })?
         .len as usize)
 }
-pub(super) fn create(heap: &mut Heap, source: Value, chunk: usize) -> Result<Value, AdapterError> {
-    let parsed = decode(text::read_string(heap, source, chunk)?, true)?;
-    assemble_parsed(heap, source, &parsed, chunk)
+pub(super) fn create(heap: &mut Heap, source: Value) -> Result<Value, AdapterError> {
+    let parsed = decode(text::read_string(heap, source)?, true)?;
+    assemble_parsed(heap, source, &parsed)
 }
 
-pub(super) fn concat(
-    heap: &mut Heap,
-    values: [Value; 2],
-    chunk: usize,
-) -> Result<Value, AdapterError> {
+pub(super) fn concat(heap: &mut Heap, values: [Value; 2]) -> Result<Value, AdapterError> {
     let mut markup = String::new();
     for value in values {
         let (value, styled) = source(heap, value)?;
-        let text = text::read_string(heap, value, chunk)?;
+        let text = text::read_string(heap, value)?;
         let part = if styled || !text.contains('[') {
             text
         } else {
@@ -171,15 +159,10 @@ pub(super) fn concat(
             .map_err(|_| AdapterError::Allocation)?;
         markup.push_str(&part);
     }
-    alloc(heap, &decode(markup, true)?, chunk)
+    alloc(heap, &decode(markup, true)?)
 }
 
-fn assemble_parsed(
-    heap: &mut Heap,
-    source: Value,
-    parsed: &Text,
-    chunk: usize,
-) -> Result<Value, AdapterError> {
+fn assemble_parsed(heap: &mut Heap, source: Value, parsed: &Text) -> Result<Value, AdapterError> {
     // Markup tags and escaped brackets always shorten the displayed string.
     let plain = if parsed
         .markup()
@@ -187,7 +170,7 @@ fn assemble_parsed(
     {
         source
     } else {
-        text::alloc_string(heap, parsed, chunk)?
+        heap.alloc_string(parsed)?
     };
     assemble(heap, source, plain)
 }
@@ -198,11 +181,11 @@ pub(in crate::aside) fn assemble(
     source: Value,
     plain: Value,
 ) -> Result<Value, AdapterError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let key = heap.alloc_string("plain")?;
-    heap.table_store(fields, 0, key, plain)?;
+    heap.dict_store(fields, 0, key, plain)?;
     let key = heap.alloc_string("markup")?;
-    heap.table_store(fields, 1, key, source)?;
+    heap.dict_store(fields, 1, key, source)?;
     let value = heap.alloc_immutable_host(fields, &[Value::int(TAG), source, plain])?;
     super::set_host_type(heap, value, "reel::types::RichText")?;
     Ok(value)
@@ -247,8 +230,8 @@ pub(in crate::aside) fn connect_resource(
         }
     };
     let fields = heap.host_fields(value)?;
-    let key = heap.table_entry(fields, index)?.0;
-    heap.table_store(fields, index, key, field)?;
+    let key = heap.dict_entry(fields, index)?.0;
+    heap.dict_store(fields, index, key, field)?;
     heap.set_host_payload(value, payload, field)?;
     Ok(())
 }
@@ -266,11 +249,11 @@ pub(in crate::aside) fn finish_resource(
     }
     Ok(())
 }
-pub(super) fn alloc(heap: &mut Heap, value: &Text, chunk: usize) -> Result<Value, AdapterError> {
+pub(super) fn alloc(heap: &mut Heap, value: &Text) -> Result<Value, AdapterError> {
     if let Some(markup) = value.markup() {
-        let source = text::alloc_string(heap, markup, chunk)?;
-        assemble_parsed(heap, source, value, chunk)
+        let source = heap.alloc_string(markup)?;
+        assemble_parsed(heap, source, value)
     } else {
-        text::alloc_string(heap, value, chunk)
+        Ok(heap.alloc_string(value)?)
     }
 }

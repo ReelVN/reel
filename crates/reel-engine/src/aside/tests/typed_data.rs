@@ -130,7 +130,7 @@ const B: &str = r#"
     fn moved_before_class(){99}
     let calls={count:0};
     class CurrentProfile {
-        let extra:table={enabled:true,values:[3,4],pair:("new",5)};
+        let extra:dict={enabled:true,values:[3,4],pair:("new",5)};
         let mut peer=null;
         let mut alias:array=[];
         let mut points:int=0;
@@ -200,15 +200,13 @@ fn state_graph_restores_current_renamed_class_fields_defaults_aliases_cycles_and
         assert_eq!(field(&current, loaded, "points").as_int(), Some(41));
         assert!(current.vm.heap().data_is_observable(loaded).unwrap());
         current
-            .vm
             .respond(ticket, HostResponse::Ready(loaded))
             .unwrap();
-        current.issued = None;
         loop {
             match next(&mut current, &mut session) {
                 RunOutcome::HostCall(ticket) => {
                     current
-                        .dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                        .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                         .unwrap();
                     collect(&mut current);
                 }
@@ -424,7 +422,7 @@ impl RestoreReferences for RestoreNativeObject {
         reference: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
         assert_eq!(reference.kind, "test.resource");
-        let fields = heap.alloc_table()?;
+        let fields = heap.alloc_dict()?;
         Ok(heap.alloc_host(fields, &[], None)?)
     }
     fn connect(
@@ -453,7 +451,7 @@ fn capture_native_aliases(
     owner: RootOwner,
 ) -> (Arc<TypedDocument>, aside_vm::HeapHandle) {
     let registry = Registry::new(heap, owner, Identities::default()).unwrap();
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     let native = heap.alloc_host(fields, &[], None).unwrap();
     let original = heap.handle(native).unwrap();
     let root = heap.alloc_array(&[native, native]).unwrap();

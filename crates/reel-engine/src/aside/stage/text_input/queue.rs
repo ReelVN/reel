@@ -1,6 +1,7 @@
 //! Only unresolved editor work enters this charged, node-owned intent queue.
 use super::*;
-use aside_vm::{HeapReservation, executor::TaskId};
+use crate::aside::{CallbackTarget, SessionVm};
+use aside_vm::{HeapReservation, bytecode::Context, executor::TaskId};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
     result::{RejectCode, RejectReason},
@@ -15,20 +16,24 @@ const REPLAY_OVERHEAD: usize = size_of::<TextInputIntent>()
     + size_of::<BudgetTicket>()
     + size_of::<[usize; 8]>();
 
-pub(in crate::aside) struct Queue {
-    pub active: Option<TaskId>,
-    pub active_replay: Option<TextInputReplayId>,
-    pub original_revision: u64,
-    pub next_sequence: u64,
-    pub entries: VecDeque<Arc<TextInputReplay>>,
-    pub limits: TextInputEditingLimits,
+struct ActiveEdit {
+    task: TaskId,
+    replay: Option<TextInputReplayId>,
+}
+
+pub(super) struct Queue {
+    active: Option<ActiveEdit>,
+    original_revision: u64,
+    next_sequence: u64,
+    entries: VecDeque<Arc<TextInputReplay>>,
+    limits: TextInputEditingLimits,
     text_bytes: usize,
-    pub(super) pool: BudgetPool,
+    pool: BudgetPool,
     charge: HeapReservation,
 }
 
 impl Queue {
-    pub fn new(
+    fn new(
         heap: &Heap,
         limits: TextInputEditingLimits,
         revision: u64,
@@ -36,7 +41,6 @@ impl Queue {
         let charge = heap.budget_usage().reserve(size_of::<Self>() as u64)?;
         Ok(Box::new(Self {
             active: None,
-            active_replay: None,
             original_revision: revision,
             next_sequence: 1,
             entries: VecDeque::new(),
@@ -66,11 +70,25 @@ impl Queue {
         }
     }
 
-    pub fn pending(&self) -> bool {
+    pub(super) fn pending(&self) -> bool {
         self.active.is_some() || !self.entries.is_empty()
     }
 
-    pub fn push(&mut self, intent: Arc<TextInputIntent>) -> Result<(), AdapterError> {
+    pub(super) fn remap_work(&self) -> u64 {
+        self.entries.len() as u64 * 8
+    }
+
+    fn push(
+        &mut self,
+        intent: Arc<TextInputIntent>,
+        requested: u64,
+        current: u64,
+    ) -> Result<(), AdapterError> {
+        if requested < self.original_revision || requested > current {
+            return Err(AdapterError::Input(
+                "editing intent belongs to a replaced selection revision",
+            ));
+        }
         let text_bytes = intent.text_bytes();
         if self.entries.len() >= self.limits.max_events
             || text_bytes > self.limits.max_text_bytes.saturating_sub(self.text_bytes)
@@ -117,7 +135,14 @@ impl Queue {
         Ok(())
     }
 
-    pub fn complete(&mut self, id: TextInputReplayId) -> bool {
+    fn complete(&mut self, id: TextInputReplayId) -> bool {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|edit| edit.replay == Some(id))
+        {
+            return false;
+        }
         if self.entries.front().is_some_and(|e| e.id == id) {
             let entry = self.entries.pop_front().unwrap();
             self.text_bytes -= entry.intent.text_bytes();
@@ -127,7 +152,7 @@ impl Queue {
         }
     }
 
-    pub fn cancel_composition(&mut self) -> bool {
+    fn cancel_composition(&mut self) -> bool {
         let count = self.entries.len();
         self.entries.retain(|entry| {
             let keep = !matches!(entry.intent.as_ref(), TextInputIntent::Preedit { .. });
@@ -141,7 +166,7 @@ impl Queue {
 
     /// Explicit byte selections refer to the text actually shown when they were accepted.
     /// Relative keyboard intentions remain unresolved and use the post-edit cursor.
-    pub fn prepare_remap(
+    pub(super) fn prepare_remap(
         &self,
         heap: &Heap,
         start: usize,
@@ -194,19 +219,28 @@ impl Queue {
             _charge: charge,
         })
     }
-    pub fn commit_remap(&mut self, remap: Remap) {
-        for (index, entry) in remap.entries {
-            self.entries[index] = entry;
+    fn retire(&mut self, task: TaskId, remap: Option<Remap>) -> bool {
+        let Some(edit) = self.active.take_if(|edit| edit.task == task) else {
+            return false;
+        };
+        if let Some(remap) = remap {
+            for (index, entry) in remap.entries {
+                self.entries[index] = entry;
+            }
         }
+        if let Some(id) = edit.replay {
+            self.complete(id);
+        }
+        true
     }
 }
 
-pub(in crate::aside) struct Remap {
+pub(super) struct Remap {
     entries: Vec<(usize, Arc<TextInputReplay>)>,
     _charge: HeapReservation,
 }
 
-pub(in crate::aside::stage) fn project(history: Option<&History>, kind: &mut NodeKind) {
+pub(super) fn project(history: Option<&History>, kind: &mut NodeKind) {
     if let NodeKind::TextInput { options, .. } = kind {
         let queue = history.and_then(|h| h.queue.as_ref());
         options.pending_edit = queue.is_some_and(|q| q.pending());
@@ -217,29 +251,43 @@ pub(in crate::aside::stage) fn project(history: Option<&History>, kind: &mut Nod
 }
 
 impl StageBinding {
-    pub(in crate::aside) fn mark_text_projection(&mut self, node: reel_ui::stage::NodeId) {
-        if let Some(binding) = self.handles.get_mut(&node) {
-            binding.projection_dirty = true;
-            self.last_sync = None;
-        }
+    fn text_queue(&self, node: NodeId) -> Option<&Queue> {
+        self.handles
+            .get(&node)?
+            .text_history
+            .as_ref()?
+            .queue
+            .as_deref()
     }
-    pub(in crate::aside) fn ensure_text_queue(
-        &mut self,
-        heap: &Heap,
-        node: reel_ui::stage::NodeId,
-    ) -> Result<&mut Queue, AdapterError> {
-        let host = self.value(heap, node)?;
-        let current = heap.host_property(value_property(host))?;
-        let binding = self.handles.get_mut(&node).unwrap();
+
+    #[cfg(test)]
+    pub(in crate::aside) fn text_queue_budget(&self, node: NodeId) -> Option<BudgetPool> {
+        Some(self.text_queue(node)?.pool.clone())
+    }
+
+    fn text_queue_mut(&mut self, node: NodeId) -> Option<&mut Queue> {
+        self.handles
+            .get_mut(&node)?
+            .text_history
+            .as_mut()?
+            .queue
+            .as_deref_mut()
+    }
+
+    fn ensure_text_queue(&mut self, heap: &Heap, node: NodeId) -> Result<&mut Queue, AdapterError> {
+        let binding = self
+            .handles
+            .get_mut(&node)
+            .ok_or(AdapterError::Input("retired stage node"))?;
         if binding.text_history.is_none() {
-            binding.text_history = Some(History::new(heap, heap.handle(current)?)?);
+            binding.text_history = Some(History::new(heap)?);
         }
         let history = binding.text_history.as_mut().unwrap();
         if history.queue.is_none() {
             history.queue = Some(Queue::new(
                 heap,
                 self.editing_limits,
-                revision(heap, host)?,
+                revision(heap, heap.import_handle(binding.handle)?)?,
             )?);
         }
         let queue = history.queue.as_deref_mut().unwrap();
@@ -247,89 +295,137 @@ impl StageBinding {
         Ok(queue)
     }
 
-    pub(in crate::aside) fn text_replay_current(
-        &self,
-        node: reel_ui::stage::NodeId,
-        id: TextInputReplayId,
-    ) -> bool {
-        self.handles
-            .get(&node)
-            .and_then(|b| b.text_history.as_ref())
-            .and_then(|h| h.queue.as_ref())
-            .and_then(|q| q.entries.front())
-            .is_some_and(|entry| entry.id == id)
+    pub(super) fn queue_text_intent(
+        &mut self,
+        heap: &Heap,
+        node: NodeId,
+        intent: &Arc<TextInputIntent>,
+        requested: u64,
+        current: u64,
+    ) -> Result<InputAction, AdapterError> {
+        if matches!(intent.as_ref(), TextInputIntent::Selection { .. }) && requested != current {
+            return Ok(InputAction::Ignored);
+        }
+        self.ensure_text_queue(heap, node)?
+            .push(intent.clone(), requested, current)?;
+        self.invalidate_projection(node);
+        Ok(InputAction::Applied)
     }
 
-    pub(in crate::aside) fn complete_text_replay(
-        &mut self,
-        node: reel_ui::stage::NodeId,
-        id: TextInputReplayId,
-    ) {
-        if let Some(binding) = self.handles.get_mut(&node)
-            && let Some(queue) = binding.text_history.as_mut().and_then(|h| h.queue.as_mut())
+    pub(super) fn text_replay_current(&self, node: NodeId, id: TextInputReplayId) -> bool {
+        self.text_queue(node).is_some_and(|queue| {
+            queue.active.is_none() && queue.entries.front().is_some_and(|entry| entry.id == id)
+        })
+    }
+
+    pub(super) fn complete_text_replay(&mut self, node: NodeId, id: TextInputReplayId) {
+        if self
+            .text_queue_mut(node)
+            .is_some_and(|queue| queue.complete(id))
         {
-            if queue.active.is_some() && queue.active_replay == Some(id) {
-                return;
-            }
-            if queue.complete(id) {
-                binding.projection_dirty = true;
-                self.last_sync = None;
-            }
+            self.invalidate_projection(node);
         }
     }
 
-    pub(in crate::aside) fn cancel_text_composition(&mut self, node: reel_ui::stage::NodeId) {
-        if let Some(binding) = self.handles.get_mut(&node)
-            && let Some(queue) = binding.text_history.as_mut().and_then(|h| h.queue.as_mut())
-            && queue.cancel_composition()
+    pub(super) fn cancel_text_composition(&mut self, node: NodeId) {
+        if self
+            .text_queue_mut(node)
+            .is_some_and(Queue::cancel_composition)
         {
-            binding.projection_dirty = true;
-            self.last_sync = None;
+            self.invalidate_projection(node);
         }
     }
 
-    pub(in crate::aside) fn retire_text_operation(
+    pub(super) fn claim_history(
         &mut self,
-        node: reel_ui::stage::NodeId,
+        heap: &Heap,
+        node: NodeId,
         task: TaskId,
-    ) {
-        if let Some(binding) = self.handles.get_mut(&node)
-            && let Some(queue) = binding.text_history.as_mut().and_then(|h| h.queue.as_mut())
-            && queue.active == Some(task)
-        {
-            queue.active = None;
-            if let Some(sequence) = queue.active_replay.take() {
-                queue.complete(sequence);
+    ) -> Result<(), AdapterError> {
+        let queue = self.ensure_text_queue(heap, node)?;
+        match &queue.active {
+            Some(active) if active.task == task => return Ok(()),
+            None if queue.entries.is_empty() => {
+                queue.active = Some(ActiveEdit { task, replay: None })
             }
-            binding.projection_dirty = true;
-            self.last_sync = None;
+            _ => return Err(HeapError::ConcurrentModification.into()),
+        }
+        self.invalidate_projection(node);
+        Ok(())
+    }
+
+    pub(super) fn owns_text_operation(&self, node: NodeId, task: TaskId) -> bool {
+        self.text_queue(node)
+            .and_then(|queue| queue.active.as_ref())
+            .is_some_and(|edit| edit.task == task)
+    }
+
+    pub(in crate::aside) fn retire_text_operation(&mut self, node: NodeId, task: TaskId) {
+        if self
+            .text_queue_mut(node)
+            .is_some_and(|queue| queue.retire(task, None))
+        {
+            self.invalidate_projection(node);
         }
     }
 
-    pub(in crate::aside) fn finish_text_operation(
+    pub(super) fn finish_text_operation(
         &mut self,
         heap: &mut Heap,
-        node: reel_ui::stage::NodeId,
+        node: NodeId,
         task: TaskId,
-        remap: Option<Remap>,
+        change: Option<(HeapHandle, Remap)>,
     ) -> Result<(), AdapterError> {
-        let host = self.value(heap, node)?;
-        let binding = self.handles.get_mut(&node).unwrap();
-        if let Some(queue) = binding.text_history.as_mut().and_then(|h| h.queue.as_mut())
-            && queue.active == Some(task)
-        {
-            if let Some(remap) = remap {
-                queue.commit_remap(remap);
-            }
-            queue.active = None;
-            if let Some(sequence) = queue.active_replay.take() {
-                queue.complete(sequence);
-            }
+        let binding = self
+            .handles
+            .get_mut(&node)
+            .ok_or(AdapterError::Input("retired stage node"))?;
+        let value = change.as_ref().map(|(value, _)| *value);
+        let Some(queue) = binding.text_history.as_mut().and_then(|h| h.queue.as_mut()) else {
+            return Ok(());
+        };
+        if !queue.retire(task, change.map(|(_, remap)| remap)) {
+            return Ok(());
         }
+        if let Some(value) = value {
+            binding.commit_text_value(value);
+        }
+        let host = heap.import_handle(binding.handle)?;
         let revision = revision(heap, host)?.wrapping_add(1);
         set_revision(heap, host, revision)?;
-        binding.projection_dirty = true;
-        self.last_sync = None;
+        self.invalidate_projection(node);
         Ok(())
+    }
+}
+
+impl SessionVm {
+    /// Reserve before creating a task. Only the owner of a live task can consume
+    /// an asynchronous replay, even if its widget has already acknowledged it.
+    pub(in crate::aside) fn start_text_operation(
+        &mut self,
+        session: &mut crate::Session,
+        input: &NodeText,
+        method: Value,
+        arguments: &[Value],
+        context: Context,
+    ) -> Result<bool, AdapterError> {
+        let replay = input.event.replay_id();
+        let queue = self.stage.ensure_text_queue(self.vm.heap(), input.node)?;
+        if queue.active.is_some() || (replay.is_none() && !queue.entries.is_empty()) {
+            return Ok(false);
+        }
+        let task = self.start_owned_task(
+            session,
+            CallbackTarget::Node(input.node),
+            method,
+            arguments,
+            context,
+        )?;
+        self.stage
+            .text_queue_mut(input.node)
+            .expect("reserved editor queue")
+            .active = Some(ActiveEdit { task, replay });
+        self.stage.invalidate_projection(input.node);
+        Ok(true)
     }
 }

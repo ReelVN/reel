@@ -32,18 +32,13 @@ impl SessionVm {
             let padding = stage::number(
                 self.vm
                     .heap()
-                    .table_entry(fields, stage::NodeProperty::Padding.index() as u32)?
+                    .dict_entry(fields, stage::NodeProperty::Padding.index() as u32)?
                     .1,
             )?;
             (total(self.vm.heap(), s)? + padding - (end - start)).max(-padding)
         } else if n > 0 && old_index >= 0 {
             let key = get(self.vm.heap(), s, S::AnchorKey)?;
-            let found = find(
-                self.vm.heap(),
-                get(self.vm.heap(), s, S::Sorted)?,
-                key,
-                self.read_limit,
-            )?;
+            let found = find(self.vm.heap(), get(self.vm.heap(), s, S::Sorted)?, key)?;
             let i = if let Some(e) = found {
                 self.vm.heap().sequence_get(e, INDEX)?.as_int().unwrap() as u32
             } else {

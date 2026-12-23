@@ -34,12 +34,7 @@ fn repeated_node_removal_is_idempotent_while_retired_fields_and_mutation_still_f
             }
             match vm.step(&mut session, budget, || 0).unwrap() {
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    dispatch_or_reject(
-                        &mut vm,
-                        &mut session,
-                        ticket,
-                        NativeBudget::RetryMinimum(8),
-                    );
+                    dispatch_or_reject(&mut vm, &mut session, ticket, 8);
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => {
                     panic!("retired node fault: {:?}", vm.vm.delivery_fault(id))

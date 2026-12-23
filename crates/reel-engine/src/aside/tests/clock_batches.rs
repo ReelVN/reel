@@ -4,14 +4,14 @@ fn one_step(vm: &mut SessionVm, session: &mut Session) {
     let budget = SessionBudget::Exact(instructions(3));
     match vm.step(session, budget, || 0).unwrap() {
         SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-            vm.dispatch(session, ticket, "en", NativeBudget::Exact(1))
+            vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
         }
         SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
         SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
             "source fault: {:?}, value: {:?}",
             vm.vm.delivery_fault(id).unwrap(),
-            text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
+            text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
         ),
         SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => panic!("{error:?}"),
         _ => {}
@@ -77,7 +77,7 @@ fn continuous_clock_settles_sliced_derivations_before_advancing_pending_batches(
                 publications += 1;
                 last = current;
             }
-            if !saw_pending_batch && vm.derived_task.is_some() && tick > 50 {
+            if !saw_pending_batch && vm.scheduler.derived().is_some() && tick > 50 {
                 let sampled = vm.activities.time();
                 assert!(sampled < time);
                 saw_pending_batch = true;

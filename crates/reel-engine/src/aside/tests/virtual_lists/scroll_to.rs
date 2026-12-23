@@ -198,14 +198,14 @@ fn virtual_list_scroll_to_new_target_discards_inflight_far_candidate() {
         if let SessionStep::Vm(RunOutcome::HostCall(t)) =
             stage_driver::step_one_instruction(&mut vm, &mut session)
         {
-            vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1))
+            vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
         }
-        if vm.derived_task.is_some() && vm.stage().nodes().count() > initial {
+        if vm.scheduler.derived().is_some() && vm.stage().nodes().count() > initial {
             break;
         }
     }
-    assert!(vm.derived_task.is_some());
+    assert!(vm.scheduler.derived().is_some());
     // A newer physical scroll owns the viewport while the old row factory is paused.
     let stale = event(&vm, 0., 320., &[]);
     let e = event(&vm, 1., 320., &[]);
@@ -412,7 +412,7 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
                 if list && matches!(pause, Pause::Entry) {
                     return;
                 }
-                vm.dispatch(session, t, "en", NativeBudget::Exact(1))
+                vm.dispatch(session, t, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if list && matches!(pause, Pause::Index) {
                     return;
@@ -438,8 +438,8 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
                 || 0,
             )
             .unwrap();
-            assert!(vm.derived_task.is_some());
-            assert!(vm.issued.is_none());
+            assert!(vm.scheduler.derived().is_some());
+            assert!(vm.handoff.ticket().is_none());
             return;
         }
     }

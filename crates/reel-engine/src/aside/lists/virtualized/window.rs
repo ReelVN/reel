@@ -149,12 +149,7 @@ impl SessionVm {
         }
         for i in 0..pin_count {
             let key = self.vm.heap().sequence_get(pins, i)?;
-            if let Some(e) = find(
-                self.vm.heap(),
-                get(self.vm.heap(), s, S::Sorted)?,
-                key,
-                self.read_limit,
-            )? {
+            if let Some(e) = find(self.vm.heap(), get(self.vm.heap(), s, S::Sorted)?, key)? {
                 indices.push(self.vm.heap().sequence_get(e, INDEX)?.as_int().unwrap() as u32);
             }
         }
@@ -262,7 +257,7 @@ impl SessionVm {
         let pins = get(h, s, S::Pinned)?;
         for i in 0..h.sequence_len(pins)? {
             let key = h.sequence_get(pins, i)?;
-            if let Some(entry) = find(h, get(h, s, S::Sorted)?, key, self.read_limit)? {
+            if let Some(entry) = find(h, get(h, s, S::Sorted)?, key)? {
                 let index = h.sequence_get(entry, INDEX)?.as_int().unwrap();
                 if row_at_index(h, work.rows, index)?.is_none() {
                     return Ok(false);
@@ -326,12 +321,8 @@ impl SessionVm {
                     }
                     self.vm.heap_mut().end_derived(work.output)?;
                     let host = node(self.vm.heap(), work.state)?;
-                    self.stage.reconcile_list(
-                        self.vm.heap_mut(),
-                        host,
-                        work.children,
-                        self.read_limit,
-                    )?;
+                    self.stage
+                        .reconcile_list(self.vm.heap_mut(), host, work.children)?;
                     drop(mount);
                     let retire = reel_core::profile::Scope::new(
                         reel_core::profile::Phase::VirtualListRetire,
@@ -343,7 +334,7 @@ impl SessionVm {
                         }
                         let key = entry(self.vm.heap(), e, Entry::Key)?;
                         let sorted = get(self.vm.heap(), work.state, S::Sorted)?;
-                        if let Some(current) = find(self.vm.heap(), sorted, key, self.read_limit)?
+                        if let Some(current) = find(self.vm.heap(), sorted, key)?
                             && !mounted_contains(self.vm.heap(), work.rows, current)?
                         {
                             clear_row(self.vm.heap_mut(), current)?;

@@ -11,17 +11,12 @@ fn entry_key(heap: &Heap, entry: Value) -> Result<Value, HeapError> {
     heap.sequence_get(entry, ENTRY_KEY)
 }
 
-pub(super) fn find(
-    heap: &Heap,
-    entries: Value,
-    key: Value,
-    chunk: usize,
-) -> Result<Option<Value>, HeapError> {
+pub(super) fn find(heap: &Heap, entries: Value, key: Value) -> Result<Option<Value>, HeapError> {
     let (mut low, mut high) = (0, heap.sequence_len(entries)?);
     while low < high {
         let mid = low + (high - low) / 2;
         let candidate = heap.sequence_get(entries, mid)?;
-        match compare(heap, entry_key(heap, candidate)?, key, chunk)? {
+        match compare(heap, entry_key(heap, candidate)?, key)? {
             Ordering::Less => low = mid + 1,
             Ordering::Greater => high = mid,
             Ordering::Equal => return Ok(Some(candidate)),
@@ -83,12 +78,7 @@ fn compare_identity(heap: &Heap, a: Value, b: Value) -> Result<Comparison, HeapE
 
 /// Scalars retain their type, strings compare by content and other objects by
 /// identity. Opaque engine IDs and author-owned records need no surrogate key.
-pub(super) fn compare(
-    heap: &Heap,
-    a: Value,
-    b: Value,
-    chunk: usize,
-) -> Result<Ordering, HeapError> {
+pub(super) fn compare(heap: &Heap, a: Value, b: Value) -> Result<Ordering, HeapError> {
     let (common_len, length_order) = match compare_identity(heap, a, b)? {
         Comparison::Known(order) => return Ok(order),
         Comparison::Strings {
@@ -97,15 +87,27 @@ pub(super) fn compare(
         } => (common_len, length_order),
     };
     let mut offset = 0;
-    let (mut left, mut right) = ([0; 256], [0; 256]);
     while offset < common_len {
-        let count = ((common_len - offset) as usize).min(chunk).min(left.len());
-        heap.read_bytes(a, offset, &mut left[..count])?;
-        heap.read_bytes(b, offset, &mut right[..count])?;
-        match left[..count].cmp(&right[..count]) {
-            Ordering::Equal => offset += count as u32,
-            order => return Ok(order),
+        let (order, count) = compare_segment(heap, a, b, offset, common_len - offset)?;
+        if order != Ordering::Equal {
+            return Ok(order);
         }
+        offset += count;
     }
     Ok(length_order)
+}
+
+// The caller has checked both lengths and supplies its remaining work bound.
+fn compare_segment(
+    heap: &Heap,
+    a: Value,
+    b: Value,
+    offset: u32,
+    remaining: u32,
+) -> Result<(Ordering, u32), HeapError> {
+    let left = heap.byte_segment(a, offset)?;
+    let right = heap.byte_segment(b, offset)?;
+    let count = left.len().min(right.len()).min(remaining as usize);
+    debug_assert!(count != 0);
+    Ok((left[..count].cmp(&right[..count]), count as u32))
 }

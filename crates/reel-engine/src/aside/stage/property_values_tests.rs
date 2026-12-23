@@ -11,7 +11,7 @@ fn fixed_property_decoders_preserve_values_across_small_heap_reads() {
             },
         )
         .unwrap();
-        let mut value = |text: &str| text::alloc_string(&mut heap, text, limit as usize).unwrap();
+        let mut value = |text: &str| heap.alloc_string(text).unwrap();
         let values = [
             "#aB01fF80",
             "#ffffff",
@@ -64,11 +64,11 @@ fn fixed_property_decoders_preserve_values_across_small_heap_reads() {
         assert_eq!(wrap_shrink(20.), TextFit::WrapShrink { min_font_size: 20. });
         assert!(text_fit(&heap, values[11]).unwrap().is_none());
         for invalid in ["#zzzzzz", "#12345", "#123456789", "#123456🙂"] {
-            let value = text::alloc_string(&mut heap, invalid, limit as usize).unwrap();
+            let value = heap.alloc_string(invalid).unwrap();
             assert!(color(&heap, value).is_err());
         }
         for invalid in ["", "linear!", "nearest!", "線形", "top_bottom!"] {
-            let value = text::alloc_string(&mut heap, invalid, limit as usize).unwrap();
+            let value = heap.alloc_string(invalid).unwrap();
             assert!(read_sampling(&heap, value).is_err());
             assert!(read_alpha_layout(&heap, value).is_err());
         }

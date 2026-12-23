@@ -1,8 +1,8 @@
 //! Native operation dispatch and source diagnostics.
 mod routes;
 
-use self::routes::Route;
-pub(super) use self::routes::{Bindings, Kind, ReadingWait, resolve, story_call};
+pub(super) use self::routes::{Bindings, ReadingWait, resolve};
+use self::routes::{Kind, Route};
 use super::*;
 
 aside_host::native_documentation! {
@@ -14,6 +14,8 @@ aside_host::native_documentation! {
 }
 
 impl SessionVm {
+    /// Execute one native operation or report its next indivisible grant.
+    /// Retry a budget yield through the ticket returned by the next VM step.
     pub fn dispatch(
         &mut self,
         session: &mut Session,
@@ -22,77 +24,96 @@ impl SessionVm {
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::HostCall);
-        let work = budget.work();
-        self.check_ticket(session, ticket)?;
+        let work = budget.with_minimum(1);
+        let argument_count = self.check_ticket(session, ticket)?.len() as u32;
         let route = self.natives.route(ticket);
-        if let Some(binding) = route.reading_wait()
-            && let Some(progress) = self.resume_reading_point(session, ticket, binding, budget)?
-        {
-            return Ok(progress);
-        }
-        let call = NativeCall {
+        let mut call = NativeCall {
             vm: &mut self.vm,
             ticket,
-            issued: &mut self.issued,
+            handoff: &mut self.handoff,
         };
         let (kind, symbol) = match route {
             Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
-            Route::Stage(invoke) => {
-                call.deliver(|vm, ticket| invoke(&mut self.stage, vm, ticket))?;
-                return Ok(NativeDispatch::Ready { work: 1 });
-            }
             Route::Configure(schema) => {
                 return call.deliver(|vm, ticket| {
                     stage::configure::runtime::dispatch(&self.stage, vm, ticket, schema, budget)
                 });
             }
-            Route::Standard => {
-                let work = call.deliver(|vm, ticket| {
-                    self.standard
-                        .dispatch(vm, ticket, work)?
-                        .ok_or(AdapterError::Input("unregistered session native"))
-                })?;
+            _ if work == 0 => return Ok(NativeDispatch::need_work(1)),
+            Route::Stage(invoke) => {
+                call.deliver(|vm, ticket| invoke(&mut self.stage, vm, ticket))?;
+                return Ok(NativeDispatch::Ready { work: 1 });
+            }
+            Route::Standard(handler) => {
+                let work = call.deliver(|vm, ticket| handler.dispatch(vm, ticket, work))?;
                 return Ok(NativeDispatch::Ready { work });
             }
         };
         use Kind::*;
-        // Multi-step and variable-cost operations return their own progress.
         match kind {
+            // These handlers determine admission from their own continuation.
             RunFlow => return self.dispatch_run_flow(session, ticket, budget),
-            Scrollbar | StageConstruct => {
-                let scrollbar = matches!(kind, Scrollbar);
-                if scrollbar && work < 5 {
-                    return Ok(NativeDispatch::BudgetYield {
-                        work: 0,
-                        required_work: 5,
-                    });
-                }
-                let origin = self.stage_origin(ticket);
-                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let work = if scrollbar { 5 } else { args.len() as u32 };
-                let value = self.stage.dispatch(
-                    heap,
-                    self.root_owner,
-                    symbol,
-                    args,
-                    self.read_limit,
-                    origin,
-                )?;
-                self.respond_ready(ticket, value)?;
-                return Ok(NativeDispatch::Ready { work });
+            Pages(command) => return self.dispatch_pages(session, ticket, command, budget),
+            SaveAvailability => return self.dispatch_save_availability(ticket, budget),
+            List => return self.dispatch_list(ticket, budget),
+            ActionConstruct(constructor) => {
+                return activity::action::construct(call, &self.stage, constructor, budget);
             }
-            ScrollbarOffset => {
+            Emit => return self.dispatch_emit(ticket, budget),
+            CharacterSpeak => return self.character_speak(session, ticket, locale, budget),
+            Speech(command) => return self.dispatch_speech(session, ticket, command, budget),
+            Say => return self.dispatch_say(session, ticket, locale, budget),
+            HistoryRecord => return self.record_history(session, ticket, locale, budget),
+            Narrator => {
+                self.check_story_wait_context(ticket)?;
+                return self.publish_narrator(session, ticket, locale, budget);
+            }
+            TextInput(command) => {
+                let (progress, change) =
+                    stage::text_input::dispatch(&mut self.stage, call, command, budget)?;
+                if let Some((node, target, closure, value)) = change {
+                    self.start_text_callback(session, node, target, closure, value)?;
+                }
+                return Ok(progress);
+            }
+            StageConstruct(shape) => {
+                let scrollbar = shape == stage::shape::Shape::ScrollBar;
+                let cost = if scrollbar { 5 } else { argument_count };
+                return budget.run_atomic(cost, || {
+                    let origin = self.stage_origin(ticket);
+                    let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+                    let value = if scrollbar {
+                        self.stage.create_scrollbar(heap, args, origin)?
+                    } else {
+                        self.stage.create(heap, shape, args, origin)?
+                    };
+                    self.respond_ready(ticket, value)
+                });
+            }
+            GameConfigure => return budget.run_atomic(4, || self.configure_game(session, ticket)),
+            LayeredImage => return self.dispatch_layered_image(ticket, budget),
+            // Require a positive grant for the remaining handlers before
+            // creating readers, issuing resources or consuming the ticket.
+            _ if work == 0 => return Ok(NativeDispatch::need_work(1)),
+            Unbind => {
+                let reference = self.vm.host_arguments(ticket)?[0];
+                let value = self.vm.heap_mut().unbind_property(reference)?;
+                self.respond_ready(ticket, value)?;
+            }
+            StageReplace => {
+                let node = self.vm.host_arguments(ticket)?[0];
+                self.stage
+                    .replace(self.vm.heap_mut(), self.root_owner, node)?;
+                self.respond_ready(ticket, Value::NULL)?;
+            }
+            ScrollbarOffset { relative } => {
                 let args = self.vm.host_arguments(ticket)?;
                 let (bar, amount) = (args[0], stage::number(args[1])?);
-                let value = self.stage.scrollbar_offset(
-                    self.vm.heap_mut(),
-                    bar,
-                    amount,
-                    symbol.ends_with("scroll_by"),
-                )?;
+                let value =
+                    self.stage
+                        .scrollbar_offset(self.vm.heap_mut(), bar, amount, relative)?;
                 self.respond_ready(ticket, value)?;
             }
-            Pages => return self.dispatch_pages(session, ticket, symbol, budget),
             GameStart => {
                 let value = self.vm.host_arguments(ticket)?[0];
                 let entry = self.vm.unbound_function(value)?;
@@ -106,8 +127,6 @@ impl SessionVm {
             InputHints => self.dispatch_input_hints(ticket)?,
             Window => self.dispatch_window(ticket, symbol)?,
             AssetRead => self.dispatch_asset_read(ticket)?,
-            AssetPrefetch => self.dispatch_asset_prefetch(ticket)?,
-            SaveAvailability => return self.dispatch_save_availability(ticket, budget),
             HistorySave => return self.dispatch_history_save(session, ticket, symbol),
             Save => return self.dispatch_save(session, ticket, symbol, work),
             Persistent => return self.dispatch_persistent(ticket, symbol, work),
@@ -117,13 +136,13 @@ impl SessionVm {
             }
             LinearGradient => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let value = gradients::create(heap, args, self.read_limit)?;
+                let value = gradients::create(heap, args)?;
                 set_host_type(heap, value, "reel::types::LinearGradient")?;
                 self.respond_ready(ticket, value)?;
             }
             InteractionAppearance => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let value = stage::interaction_appearance::create(heap, args, self.read_limit)?;
+                let value = stage::interaction_appearance::create(heap, args)?;
                 set_host_type(heap, value, "reel::types::Appearance")?;
                 self.respond_ready(ticket, value)?;
             }
@@ -134,7 +153,7 @@ impl SessionVm {
             }
             Texture => {
                 let path = self.vm.host_arguments(ticket)?[0];
-                let value = effects::create_texture(self.vm.heap_mut(), path, self.read_limit)?;
+                let value = effects::create_texture(self.vm.heap_mut(), path)?;
                 set_host_type(self.vm.heap_mut(), value, "reel::types::Texture")?;
                 self.respond_ready(ticket, value)?;
             }
@@ -165,7 +184,7 @@ impl SessionVm {
             }
             Mask(constructor) => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let value = masks::create(heap, constructor, args, self.read_limit)?;
+                let value = masks::create(heap, constructor, args)?;
                 set_host_type(heap, value, "reel::types::Mask")?;
                 self.respond_ready(ticket, value)?;
             }
@@ -174,18 +193,14 @@ impl SessionVm {
                 let left = args[0];
                 let created = if symbol == "reel::rich_concat" {
                     let right = args[1];
-                    rich_text::concat(self.vm.heap_mut(), [left, right], self.read_limit)
+                    rich_text::concat(self.vm.heap_mut(), [left, right])
                 } else {
-                    rich_text::create(self.vm.heap_mut(), left, self.read_limit)
+                    rich_text::create(self.vm.heap_mut(), left)
                 };
                 let response = match created {
                     Ok(value) => HostResponse::Ready(value),
                     Err(AdapterError::Markup(error)) => {
-                        let value = text::alloc_string(
-                            self.vm.heap_mut(),
-                            &error.to_string(),
-                            self.read_limit,
-                        )?;
+                        let value = self.vm.heap_mut().alloc_string(&error.to_string())?;
                         HostResponse::Error(aside_vm::NewFault {
                             value,
                             code: aside_vm::FaultCode::core(FaultKind::Type),
@@ -198,18 +213,17 @@ impl SessionVm {
             }
             RichEscape => {
                 let input = self.vm.host_arguments(ticket)?[0];
-                let source = text::read_string(self.vm.heap(), input, self.read_limit)?;
-                let value = text::alloc_string(
-                    self.vm.heap_mut(),
-                    &source.replace('[', "[["),
-                    self.read_limit,
-                )?;
+                let source = text::read_string(self.vm.heap(), input)?;
+                let value = self
+                    .vm
+                    .heap_mut()
+                    .alloc_string(&source.replace('[', "[["))?;
                 self.respond_ready(ticket, value)?;
             }
             Log => {
                 use std::io::Write;
                 let value = self.vm.host_arguments(ticket)?[0];
-                let text = text::read_string(self.vm.heap(), value, self.read_limit)?;
+                let text = text::read_string(self.vm.heap(), value)?;
                 let _ = writeln!(std::io::stderr().lock(), "{text}");
                 self.respond_ready(ticket, Value::NULL)?;
             }
@@ -225,7 +239,7 @@ impl SessionVm {
             AudioGroupVolume => self.audio_group_volume(ticket)?,
             PlaybackLevel => self.playback_level(ticket)?,
             Playback(call) => self.dispatch_playback(ticket, call)?,
-            Narrative => self.dispatch_narrative(session, ticket, symbol)?,
+            Narrative(command) => self.dispatch_narrative(session, ticket, command)?,
             View => self.dispatch_view(ticket)?,
             When => self.dispatch_when(ticket)?,
             EvaluateWhen => self.evaluate_condition(ticket)?,
@@ -233,26 +247,16 @@ impl SessionVm {
             ListScrollTo => self.dispatch_list_scroll_to(ticket)?,
             Geometry => self.dispatch_geometry(ticket)?,
             ScrollReveal => self.dispatch_scroll_reveal(ticket)?,
-            List => return self.dispatch_list(ticket, budget),
-            LayeredImage => {
-                let work = self.dispatch_layered_image(ticket)?;
-                return Ok(NativeDispatch::Ready { work });
-            }
             Derive => call.deliver(Vm::respond_derive)?,
             Model => {
                 let work = call.deliver(|vm, ticket| vm.respond_model(ticket, work))?;
                 return Ok(NativeDispatch::Ready { work });
-            }
-            GameConfigure => {
-                self.configure_game(session, ticket)?;
-                return Ok(NativeDispatch::Ready { work: 4 });
             }
             Scope => self.dispatch_scope(session, ticket, symbol)?,
             ExitScope(exit) => self.dispatch_scope_exit(ticket, exit)?,
             ScopeWait => self.dispatch_scope_wait(ticket)?,
             ScopeOverride => self.dispatch_scope_override(ticket)?,
             ScopeOffset => self.dispatch_scope_offset(ticket)?,
-            ScopePrefetch => self.dispatch_scope_prefetch(ticket)?,
             OverrideRemove => self.dispatch_override_remove(ticket)?,
             ScopeAdd => self.dispatch_scope_add(ticket)?,
             Activity(request) => return self.dispatch_activity(session, ticket, request, work),
@@ -262,46 +266,14 @@ impl SessionVm {
                     call.deliver(|vm, ticket| activity::action::compose(vm, ticket, kind, work))?;
                 return Ok(NativeDispatch::Ready { work });
             }
-            ActionConstruct(constructor) => {
-                return activity::action::construct(
-                    call,
-                    &self.stage,
-                    constructor,
-                    symbol,
-                    self.read_limit,
-                    budget,
-                );
-            }
-            Emit => return self.dispatch_emit(ticket, budget),
             ClockNext => {
                 Self::check_wait_context(ticket)?;
                 call.deliver(|vm, ticket| self.activities.next_tick(vm, ticket))?;
             }
             Character => self.character(ticket)?,
             CharacterLine => self.character_line(ticket)?,
-            CharacterSpeak => return self.character_speak(session, ticket, locale, budget),
-            Speech(command) => return self.dispatch_speech(session, ticket, command, budget),
-            Unbind => {
-                let reference = self.vm.host_arguments(ticket)?[0];
-                let value = self.vm.heap_mut().unbind_property(reference)?;
-                self.respond_ready(ticket, value)?;
-            }
-            Say => return self.dispatch_say(session, ticket, locale, budget),
-            HistoryRecord => return self.record_history(session, ticket, locale, budget),
             ReplayVoice => return self.replay_dialogue_voice(ticket),
-            Narrator => {
-                self.check_story_wait_context(ticket)?;
-                return self.publish_narrator(session, ticket, locale, budget);
-            }
             Choose => return self.dispatch_choose(session, ticket, work),
-            TextInput(command) => {
-                let (progress, change) =
-                    stage::text_input::dispatch(&mut self.stage, call, command, budget)?;
-                if let Some((node, target, closure, value)) = change {
-                    self.start_text_callback(session, node, target, closure, value)?;
-                }
-                return Ok(progress);
-            }
         }
         Ok(NativeDispatch::Ready { work: 1 })
     }
@@ -331,10 +303,9 @@ impl SessionVm {
                         owner,
                         paused,
                         skip,
-                        await_native: self.natives.activity_await,
                     };
                     self.activities.begin_run(
-                        &mut self.vm,
+                        self.vm.heap_mut(),
                         &self.stage,
                         self.root_owner,
                         ticket.task,
@@ -355,7 +326,7 @@ impl SessionVm {
                         Self::check_wait_context(ticket)?;
                     }
                     self.activities.begin_command(
-                        &mut self.vm,
+                        self.vm.heap_mut(),
                         self.root_owner,
                         ticket.task,
                         target,
@@ -367,40 +338,9 @@ impl SessionVm {
         let call = NativeCall {
             vm: &mut self.vm,
             ticket,
-            issued: &mut self.issued,
+            handoff: &mut self.handoff,
         };
         self.activities
             .advance_native(call, &self.stage, self.root_owner, work)
-    }
-
-    fn dispatch_choose(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-        budget: u32,
-    ) -> Result<NativeDispatch, AdapterError> {
-        self.check_story_wait_context(ticket)?;
-        let mut reader = if let Some(reader) = self.choice_reader.take() {
-            reader
-        } else {
-            let args = self.vm.host_arguments(ticket)?;
-            let [options] = args else {
-                return Err(AdapterError::Input("choose arity"));
-            };
-            let options = *options; // end the VM argument borrow before root insertion
-            choice::ChoiceReader::new(self.vm.heap_mut(), options, self.root_owner)?
-        };
-        let result = match reader.step(self.vm.heap_mut(), budget) {
-            Ok((false, work)) => {
-                self.choice_reader = Some(reader);
-                return Ok(NativeDispatch::Decoding { work });
-            }
-            Ok((true, work)) => self
-                .publish_choice(session, ticket, &reader.rows)
-                .map(|interaction| NativeDispatch::Published { interaction, work }),
-            Err(error) => Err(error),
-        };
-        reader.release(self.vm.heap_mut())?;
-        result
     }
 }

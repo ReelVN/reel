@@ -1,8 +1,7 @@
 //! Source-only analysis and lowering against the shared Reel schema.
 use super::{
-    BUILD_MODULE, CatalogProducts, CompiledEffect, CompiledStory, EffectProducts,
-    HOST_BUILD_TARGET, SourceError, TARGET_EXPORT, api, audio, contracts, effects, translations,
-    types,
+    BUILD_MODULE, CatalogProducts, CompiledStory, EffectProductError, EffectProducts,
+    HOST_BUILD_TARGET, TARGET_EXPORT, api, contract, contracts, types,
 };
 use crate::aside::registry;
 use aside_compiler::{
@@ -11,10 +10,53 @@ use aside_compiler::{
     hir::AnalyzedModule,
     lowering::{self, BranchSelection},
     semantic::{
-        ExternalSymbol, MemoryResolver, ModuleDiagnostic, PreparedProjectSources, ProjectAnalysis,
+        CompileConstant, HostEnvironment, HostResolver, ModuleDiagnostic, PreparedProjectSources,
+        ProjectAnalysis,
     },
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+
+mod audio;
+mod effects;
+mod resources;
+mod translations;
+
+pub use audio::audio_diagnostics;
+pub use effects::{
+    CompiledEffect, EffectCompileLimits, EffectDiagnostic, EffectFunction, EffectSource,
+    collect_effects, compile_effect, resolve_effect_function,
+};
+pub use resources::{ResourceLiteral, resource_literals};
+pub use translations::{
+    TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
+    TranslationVariant, analyze_translations, extract_translations,
+};
+
+/// A source compilation failure, with diagnostics from the producing stage.
+#[derive(Debug)]
+pub enum SourceError {
+    Source(aside_compiler::SourceTooLarge),
+    Analysis(aside_compiler::semantic::AnalysisFailure),
+    Lowering(Box<lowering::Error>),
+    Format(aside_vm::bytecode::Error),
+    Entry,
+    ProjectAnalysis(ProjectAnalysis),
+    ProjectLowering(lowering::ProjectError),
+    NativeArgument(ModuleDiagnostic),
+    Translation(TranslationDiagnostic),
+    Effect(EffectDiagnostic),
+    EffectProduct(EffectProductError),
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for SourceError {}
 
 /// One source analysis and its B01 lowering, shared with author tools.
 pub struct SourceCompilation {
@@ -61,71 +103,9 @@ fn collect_source_products(
     })
 }
 
-pub(super) struct SourceEnvironment(MemoryResolver);
-impl aside_compiler::semantic::ModuleResolver for SourceEnvironment {
-    fn has_closed_members(&self, ty: &str) -> bool {
-        api().types.iter().any(|named| named.name == ty)
-    }
-    fn resolve_type_call(&mut self, ty: &str) -> Option<ExternalSymbol> {
-        api()
-            .types
-            .iter()
-            .find(|named| named.name == ty)?
-            .call
-            .as_ref()
-            .map(|declaration| declaration.symbol.clone())
-    }
-    fn resolve_type_await(&mut self, ty: &str) -> Option<aside_compiler::semantic::TypeHint> {
-        api()
-            .types
-            .iter()
-            .find(|named| named.name == ty)?
-            .await_result
-            .clone()
-    }
-    fn resolve_type_member(
-        &mut self,
-        ty: &str,
-        member: &str,
-    ) -> Option<aside_compiler::semantic::ExternalMember> {
-        api().member(ty, member)
-    }
-    fn is_named_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        api().is_subtype(actual, expected)
-    }
-    fn canonical_request<'a>(
-        &self,
-        request: &'a aside_compiler::semantic::ImportRequest,
-    ) -> std::borrow::Cow<'a, aside_compiler::semantic::ImportRequest> {
-        aside_compiler::semantic::ModuleResolver::canonical_request(&self.0, request)
-    }
-    fn resolve(
-        &mut self,
-        request: &aside_compiler::semantic::ImportRequest,
-    ) -> Result<aside_compiler::semantic::ResolvedImport, aside_compiler::semantic::ResolveError>
-    {
-        aside_compiler::semantic::ModuleResolver::resolve(&mut self.0, request)
-    }
-}
-pub(super) fn environment(target: &str) -> (SourceEnvironment, Vec<ExternalSymbol>) {
-    let mut resolver = MemoryResolver::default();
-    for module in &api().modules {
-        resolver.insert(module.clone());
-    }
-    if target != HOST_BUILD_TARGET {
-        let export = resolver
-            .modules
-            .get_mut(BUILD_MODULE)
-            .expect("registered build module")
-            .exports
-            .iter_mut()
-            .find(|export| export.name == TARGET_EXPORT)
-            .expect("registered build target");
-        export.constant = Some(Arc::new(aside_compiler::semantic::CompileConstant::Utf8(
-            target.into(),
-        )));
-    }
-    (SourceEnvironment(resolver), api().globals.clone())
+pub(crate) fn environment() -> &'static HostEnvironment {
+    static ENVIRONMENT: OnceLock<HostEnvironment> = OnceLock::new();
+    ENVIRONMENT.get_or_init(|| api().environment())
 }
 
 pub fn compile_module(
@@ -150,14 +130,10 @@ fn compile_module_for_target(
     content_version: u64,
     target: &str,
 ) -> Result<SourceCompilation, SourceError> {
-    let (mut resolver, prelude) = environment(target);
-    let options = AnalysisOptions {
-        module: module_path.into(),
-        source_path: Some(source_path.into()),
-        version: content_version.to_string(),
-        hosts: prelude,
-        ..Default::default()
-    };
+    let aliases = BTreeMap::new();
+    let (mut resolver, mut options) = project_environment(&aliases, content_version, target);
+    options.module = module_path.into();
+    options.source_path = Some(source_path.into());
     let module = analyze_module(source, &options, &mut resolver)
         .map_err(SourceError::Source)?
         .into_module()
@@ -254,9 +230,8 @@ pub fn compile_story_for_target(
         entry,
         catalogs,
         effects,
-        visual_plan: None,
     };
-    story.validate()?;
+    story.validate().map_err(|_| SourceError::Entry)?;
     Ok(story)
 }
 
@@ -335,16 +310,25 @@ pub fn compile_prepared_project_with_module_check(
     compile_analyzed_project(analysis, content_version, progress, check)
 }
 
-fn project_environment(
-    aliases: &BTreeMap<String, String>,
+fn project_environment<'a>(
+    aliases: &'a BTreeMap<String, String>,
     content_version: u64,
     target: &str,
-) -> (SourceEnvironment, AnalysisOptions) {
-    let (mut resolver, prelude) = environment(target);
-    resolver.0.aliases = aliases.clone();
+) -> (HostResolver<'a>, AnalysisOptions) {
+    let host = environment();
+    let mut resolver = host.resolver(aliases);
+    if target != HOST_BUILD_TARGET {
+        resolver
+            .override_constant(
+                BUILD_MODULE,
+                TARGET_EXPORT,
+                CompileConstant::Utf8(target.into()),
+            )
+            .expect("registered build target");
+    }
     let options = AnalysisOptions {
         version: content_version.to_string(),
-        hosts: prelude,
+        hosts: host.globals(),
         ..Default::default()
     };
     (resolver, options)

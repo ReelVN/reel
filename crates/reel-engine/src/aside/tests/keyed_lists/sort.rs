@@ -39,7 +39,7 @@ fn object_key_sort_resumes_merge_without_replaying_completed_callbacks() {
             .collect();
         assert_eq!(keys.len(), 5);
         assert!(keys.windows(2).all(|pair| {
-            crate::aside::keys::compare(heap, pair[0], pair[1], 256)
+            crate::aside::keys::compare(heap, pair[0], pair[1])
                 .unwrap()
                 .is_lt()
         }));
@@ -128,7 +128,7 @@ fn at_sort(
                         }
                     }
                 }
-                vm.dispatch(session, t, "en", NativeBudget::Exact(7))
+                vm.dispatch(session, t, "en", NativeBudget::RetryMinimum(7))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),

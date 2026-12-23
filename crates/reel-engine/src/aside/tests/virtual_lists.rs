@@ -11,7 +11,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) {
     for _ in 0..2_000_000 {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(32));
+                dispatch_or_reject(vm, session, ticket, 32);
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
             SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
@@ -147,7 +147,7 @@ fn next_row_boundary(vm: &mut SessionVm, session: &mut Session) {
     for _ in 0..100_000 {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                vm.dispatch(session, t, "en", NativeBudget::Exact(32))
+                vm.dispatch(session, t, "en", NativeBudget::RetryMinimum(32))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {
@@ -156,7 +156,7 @@ fn next_row_boundary(vm: &mut SessionVm, session: &mut Session) {
             _ => {}
         }
         if vm.reactive_ready
-            && vm.derived_task.is_none()
+            && vm.scheduler.derived().is_none()
             && vm.vm.heap().derived_pending()
             && vm.stage().nodes().count() > nodes
         {
@@ -225,7 +225,7 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
     request_feedback(&mut vm, &mut session, 15_000., &[]);
     next_row_boundary(&mut vm, &mut session);
     assert!(
-        vm.derived_task.is_none(),
+        vm.scheduler.derived().is_none(),
         "the first row factory has returned"
     );
     let detached = vm
@@ -250,7 +250,7 @@ fn virtual_list_source_reorder_after_row_boundary_cannot_reuse_retired_candidate
                 let scroll = event(&vm, 15_001., 320., &[]);
                 queue_feedback(&mut vm, &mut session, scroll, true);
             }
-            vm.dispatch(&mut session, t, "en", NativeBudget::Exact(32))
+            vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(32))
                 .unwrap();
             if built {
                 delivered = true;
@@ -340,7 +340,7 @@ fn virtual_list_native_capture_survives_gc_and_cancellation_inside_factory() {
         if let SessionStep::Vm(RunOutcome::HostCall(ticket)) =
             stage_driver::step_one_instruction(&mut vm, &mut session)
         {
-            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
             if vm
                 .stage()
@@ -541,14 +541,14 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
         if let SessionStep::Vm(RunOutcome::HostCall(t)) =
             stage_driver::step_one_instruction(&mut vm, &mut session)
         {
-            vm.dispatch(&mut session, t, "en", NativeBudget::Exact(1))
+            vm.dispatch(&mut session, t, "en", NativeBudget::RetryMinimum(1))
                 .unwrap();
             if vm.stage().nodes().count() > previous_nodes {
                 break;
             }
         }
     }
-    assert!(vm.derived_task.is_some());
+    assert!(vm.scheduler.derived().is_some());
     assert!(vm.vm.heap().reactive_evaluating());
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
     // A newer drag supersedes the one in progress; no FIFO of distant windows.
@@ -559,7 +559,7 @@ fn virtual_list_derived_factory_keeps_old_projection_until_ready() {
     assert!(view.rows.iter().all(|r| r.index < 20));
     assert!(vm.stage().nodes().count() < 70);
     stage_driver::revoke_and_drain(&mut vm, &mut session, 8, instructions(1));
-    assert!(vm.derived_task.is_none());
+    assert!(vm.scheduler.derived().is_none());
     assert!(!vm.vm.heap().reactive_evaluating());
 }
 
@@ -585,7 +585,11 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     loop {
         match stage_driver::step_one_instruction(&mut vm, &mut session) {
             SessionStep::Vm(RunOutcome::HostCall(t)) => {
-                dispatch_or_reject(&mut vm, &mut session, t, NativeBudget::Exact(1));
+                assert!(matches!(
+                    vm.step_reactive(&session, SessionBudget::Exact(instructions(1)), || 0).unwrap(),
+                    Some(SessionStep::Vm(RunOutcome::HostCall(retry))) if retry == t
+                ));
+                dispatch_or_reject(&mut vm, &mut session, t, 1);
             }
             SessionStep::Vm(RunOutcome::Fault(id)) => {
                 assert!(
@@ -612,7 +616,11 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
     vm.advance_time(&session, 0., 64).unwrap();
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
-    let delivery = vm.delivery.unwrap();
+    let delivery = vm.handoff.delivery().unwrap();
+    assert!(
+        vm.step_reactive(&session, SessionBudget::Exact(instructions(1)), || 0)
+            .is_err()
+    );
     assert!(
         vm.vm
             .delivery_fault(delivery)
@@ -622,9 +630,9 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
             .source
             .is_some()
     );
-    assert_eq!(Some(delivery.task()), vm.derived_task);
+    assert_eq!(Some(delivery.task()), vm.scheduler.derived());
     vm.discard_delivery(&mut session).unwrap();
-    assert!(vm.derived_task.is_none());
+    assert!(vm.scheduler.derived().is_none());
 }
 
 #[test]

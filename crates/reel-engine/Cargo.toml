@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+authoring = ["aside-compiler/frontend", "aside-host/compiler"]
+
 [dependencies]
 arrayvec = { version = "=0.7.9", default-features = false }
 smallvec.workspace = true
@@ -23,10 +26,9 @@ unic-langid = "=0.9.6"
 serde = { version = "=1.0.230", features = ["derive", "rc"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc", "use-std"] }
 
-[target.'cfg(not(target_os = "vita"))'.dependencies]
-aside-host = { path = "../aside-host", default-features = false, features = ["compiler"] }
-
 [dev-dependencies]
+# Integration tests and the story example compile Aside source.
+reel-engine = { path = ".", features = ["authoring"] }
 stats_alloc = "=0.1.10"
 
 [lints]

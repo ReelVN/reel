@@ -38,8 +38,8 @@ fn warp() -> TypeHint {
         TypeHint::Tuple(vec![
             TypeHint::Int,
             TypeHint::Int,
-            TypeHint::Table,
-            TypeHint::Table,
+            TypeHint::Dict,
+            TypeHint::Dict,
         ]),
     ]))
 }
@@ -144,7 +144,7 @@ pub(in crate::aside) enum ImageField {
     /// Assign a new grid to change the shape. To animate it, tween warp_weight.
     /// For independent motions, use (columns, rows, shapes, pose). Each of up to
     /// eight named shapes supplies its own offset array. The matching numeric
-    /// field on a shared model table (up to 64 fields) controls that shape.
+    /// field on a shared model dict (up to 64 fields) controls that shape.
     /// Missing fields contribute zero. Each field clamps to -1..1 and summed
     /// offsets clamp to -2..2 before the overall warp_weight is applied.
     /// Replace the grid to edit its shape data. Use motion or keyframes on the

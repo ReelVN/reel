@@ -9,10 +9,9 @@ use aside_vm::bytecode::{BuiltinType, Const};
 /// A registered stage constructor and its stable script and save identities.
 pub(in crate::aside) struct NodeConstructor {
     pub symbol: &'static str,
-    pub type_name: &'static str,
     pub shape: Shape,
     // Only nodes restored without a view factory have a logical save kind.
-    pub saved_kind: Option<&'static str>,
+    saved_kind: Option<&'static str>,
     abi_version: u32,
     pub children: bool,
 }
@@ -33,57 +32,90 @@ impl NodeConstructor {
     }
 }
 
-// The same stable name identifies the script symbol and its logical save kind.
-// Keep both qualified names static so lookup and capture need no formatting.
-macro_rules! node {
-    ($name:literal, $shape:ident, $ty:literal, $abi:literal) => {
-        NodeConstructor {
-            symbol: concat!("reel::", $name),
-            type_name: concat!("reel::types::", $ty),
-            shape: Shape::$shape,
-            saved_kind: Some(concat!("reel.", $name)),
-            abi_version: $abi,
-            children: false,
+// Derive direct lookups from the same declaration as the ordered constructor
+// list. Field capture and restoration must not scan the list for every edge.
+macro_rules! constructors {
+    ($($name:literal => $shape:ident($ty:literal, $abi:literal) $(.$flag:ident())?,)+) => {
+        enum ConstructorIndex { $($shape,)+ }
+
+        pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
+            $(NodeConstructor {
+                symbol: concat!("reel::", $name),
+                shape: Shape::$shape,
+                saved_kind: Some(concat!("reel.", $name)),
+                abi_version: $abi,
+                children: false,
+            }$(.$flag())?,)+
+        ];
+
+        impl Shape {
+            pub(in crate::aside) fn from_constructor(symbol: &str) -> Option<Self> {
+                match symbol {
+                    $(concat!("reel::", $name) => Some(Self::$shape),)+
+                    _ => None,
+                }
+            }
+
+            pub(in crate::aside) fn type_name(self) -> &'static str {
+                match self {
+                    $(Self::$shape => concat!("reel::types::", $ty),)+
+                    // list(virtual: true) has no separate script constructor.
+                    Self::VirtualList => "reel::types::VirtualListNode",
+                }
+            }
+
+            pub(in crate::aside) fn from_saved_kind(kind: &str) -> Option<Self> {
+                let index = match kind {
+                    $(concat!("reel.", $name) => ConstructorIndex::$shape,)+
+                    _ => return None,
+                };
+                let node = &NODE_CONSTRUCTORS[index as usize];
+                node.saved_kind.map(|_| node.shape)
+            }
+
+            pub(in crate::aside) fn saved_kind(self) -> Option<&'static str> {
+                let index = match self {
+                    $(Shape::$shape => ConstructorIndex::$shape,)+
+                    Shape::VirtualList => return None,
+                };
+                NODE_CONSTRUCTORS[index as usize].saved_kind
+            }
         }
     };
 }
 
-pub(in crate::aside) const NODE_CONSTRUCTORS: &[NodeConstructor] = &[
-    node!("text", Text, "TextNode", 2),
-    node!("text_input", TextInput, "TextInputNode", 2),
-    node!("text_area", TextArea, "TextInputNode", 2),
-    node!("image", Image, "ImageNode", 4),
-    node!("layered_image", LayeredImage, "LayeredImageNode", 5),
-    node!("video", Video, "VideoNode", 4),
-    node!("particles", Particles, "ParticlesNode", 2).unsaved(),
-    node!("row", Row, "FlowNode", 2).with_children(),
-    node!("column", Column, "FlowNode", 2).with_children(),
-    node!("grid", Grid, "GridNode", 2).with_children(),
-    node!("stack", Stack, "Node", 2).with_children(),
-    node!("page_stack", PageStack, "PageStackNode", 3).unsaved(),
-    node!("tab_bar", TabBar, "TabBarNode", 3).unsaved(),
-    node!("cursor", Cursor, "Node", 2).with_children(),
-    node!("button", Button, "ButtonNode", 2).with_children(),
-    node!("input", Input, "InputNode", 3).with_children(),
-    node!("slider", Slider, "SliderNode", 3).with_children(),
-    node!("progress_bar", ProgressBar, "ProgressBarNode", 2).with_children(),
-    node!("toggle", Switch, "ToggleNode", 2).with_children(),
-    node!("checkbox", Checkbox, "ToggleNode", 2).with_children(),
-    node!("radio", Radio, "RadioNode", 2).with_children(),
-    node!("scroll", Scroll, "ScrollNode", 2).with_children(),
-    node!("scrollbar", ScrollBar, "ScrollBarNode", 2).unsaved(),
-    node!("popup", Popup, "PopupNode", 2).with_children(),
-    node!("tooltip", Tooltip, "TooltipNode", 2).with_children(),
-    node!("camera", Camera, "CameraNode", 3).with_children(),
-    node!("camera_plane", CameraPlane, "CameraPlaneNode", 2).with_children(),
-];
-
-pub(in crate::aside) fn node_constructor(symbol: &str) -> Option<&'static NodeConstructor> {
-    NODE_CONSTRUCTORS.iter().find(|node| node.symbol == symbol)
+constructors! {
+    "text" => Text("TextNode", 2),
+    "text_input" => TextInput("TextInputNode", 2),
+    "text_area" => TextArea("TextInputNode", 2),
+    "image" => Image("ImageNode", 4),
+    "layered_image" => LayeredImage("LayeredImageNode", 5),
+    "video" => Video("VideoNode", 4),
+    "particles" => Particles("ParticlesNode", 2).unsaved(),
+    "row" => Row("FlowNode", 2).with_children(),
+    "column" => Column("FlowNode", 2).with_children(),
+    "grid" => Grid("GridNode", 2).with_children(),
+    "stack" => Stack("Node", 2).with_children(),
+    "page_stack" => PageStack("PageStackNode", 3).unsaved(),
+    "tab_bar" => TabBar("TabBarNode", 3).unsaved(),
+    "cursor" => Cursor("Node", 2).with_children(),
+    "button" => Button("ButtonNode", 2).with_children(),
+    "input" => Input("InputNode", 3).with_children(),
+    "slider" => Slider("SliderNode", 3).with_children(),
+    "progress_bar" => ProgressBar("ProgressBarNode", 2).with_children(),
+    "toggle" => Switch("ToggleNode", 2).with_children(),
+    "checkbox" => Checkbox("ToggleNode", 2).with_children(),
+    "radio" => Radio("RadioNode", 2).with_children(),
+    "scroll" => Scroll("ScrollNode", 2).with_children(),
+    "scrollbar" => ScrollBar("ScrollBarNode", 2).unsaved(),
+    "popup" => Popup("PopupNode", 2).with_children(),
+    "tooltip" => Tooltip("TooltipNode", 2).with_children(),
+    "camera" => Camera("CameraNode", 3).with_children(),
+    "camera_plane" => CameraPlane("CameraPlaneNode", 2).with_children(),
 }
 
 pub(in crate::aside) fn is_node_constructor(symbol: &str) -> bool {
-    matches!(symbol, "reel::list" | "reel::view") || node_constructor(symbol).is_some()
+    matches!(symbol, "reel::list" | "reel::view") || Shape::from_constructor(symbol).is_some()
 }
 
 // Node properties may be bound to reactive values. Their schemas validate the

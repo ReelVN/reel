@@ -117,7 +117,7 @@ impl SessionVm {
         }
         let args = self.vm.host_arguments(ticket)?;
         let (host, key) = (args[0], args[1]);
-        let align = match text::read_string(self.vm.heap(), args[2], self.read_limit)?.as_str() {
+        let align = match text::read_string(self.vm.heap(), args[2])?.as_str() {
             "nearest" => 0,
             "start" => 1,
             "center" => 2,
@@ -201,13 +201,7 @@ impl SessionVm {
             return Ok(None);
         }
         let key = field(self.vm.heap(), request, T::Key)?;
-        let Some(row) = find(
-            self.vm.heap(),
-            get(self.vm.heap(), s, S::Sorted)?,
-            key,
-            self.read_limit,
-        )?
-        else {
+        let Some(row) = find(self.vm.heap(), get(self.vm.heap(), s, S::Sorted)?, key)? else {
             self.virtual_target_cancel(s)?;
             return Ok(None);
         };
@@ -449,7 +443,7 @@ impl SessionVm {
 }
 fn gap_padding(h: &Heap, s: Value) -> Result<f64, AdapterError> {
     stage::number(
-        h.table_entry(
+        h.dict_entry(
             h.host_fields(node(h, s)?)?,
             stage::NodeProperty::Padding.index() as u32,
         )?

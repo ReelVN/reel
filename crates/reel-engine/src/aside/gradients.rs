@@ -60,14 +60,14 @@ pub(super) fn contract() -> aside_host::NativeContract {
     )
 }
 
-pub(super) fn create(heap: &mut Heap, args: &[Value], limit: usize) -> Result<Value, AdapterError> {
+pub(super) fn create(heap: &mut Heap, args: &[Value]) -> Result<Value, AdapterError> {
     let from = stage::color(heap, args[0])?;
     let to = stage::color(heap, args[1])?;
     let angle = stage::number(args[2])?;
     if !angle.is_finite() {
         return Err(AdapterError::Input("gradient angle must be finite"));
     }
-    let space = match text::read_string(heap, args[3], limit)?.as_str() {
+    let space = match text::read_string(heap, args[3])?.as_str() {
         "bounds" => 0,
         "glyph" => 1,
         _ => {
@@ -76,7 +76,7 @@ pub(super) fn create(heap: &mut Heap, args: &[Value], limit: usize) -> Result<Va
             ));
         }
     };
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_immutable_host(
         fields,
         &[

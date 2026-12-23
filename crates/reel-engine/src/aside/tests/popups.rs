@@ -22,7 +22,7 @@ fn unhandled_popup_dismissal_allocates_no_callback_state() {
         .id;
     collect(&mut vm);
     let before = vm.vm.heap().stats();
-    let tasks = vm.tasks.len();
+    let tasks = vm.scheduler.callbacks().len();
     for _ in 0..4096 {
         assert!(
             !vm.dismiss_popup(
@@ -36,7 +36,7 @@ fn unhandled_popup_dismissal_allocates_no_callback_state() {
         );
     }
     let after = vm.vm.heap().stats();
-    assert_eq!(vm.tasks.len(), tasks);
+    assert_eq!(vm.scheduler.callbacks().len(), tasks);
     assert_eq!(
         (
             after.live_objects,

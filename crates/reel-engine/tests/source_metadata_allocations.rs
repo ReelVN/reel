@@ -41,7 +41,7 @@ fn run_typed_asb(contracts: &[aside_host::NativeContract], types: &[bc::HostType
     let analysis = aside_compiler::analyze_module(
         "fn opening() -> Node { text(\"typed ASB\") }",
         &AnalysisOptions {
-            hosts: vec![node, text.external()],
+            hosts: [node, text.external()].into(),
             ..Default::default()
         },
         &mut NoModules,

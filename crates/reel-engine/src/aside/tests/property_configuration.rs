@@ -41,7 +41,7 @@ fn run_configuration(
             RunOutcome::Fault(id) => panic!(
                 "configuration fault: {:?}; value {:?}",
                 vm.vm.delivery_fault(id).unwrap(),
-                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
+                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
             ),
             other => panic!("configuration did not return: {other:?}"),
         }
@@ -220,7 +220,7 @@ fn with_exact_zero_and_budgeted_retries_evaluates_arguments_once() {
                 RunOutcome::Fault(id) => panic!(
                     "configuration retry fault: {:?}; value {:?}",
                     vm.vm.delivery_fault(id).unwrap(),
-                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
+                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
                 ),
                 other => panic!("unexpected {other:?}"),
             }
@@ -295,7 +295,7 @@ fn cancelling_a_pending_with_releases_the_plan_and_preserves_old_binding() {
             // The native has responded with its private continuation. Cancellation
             // can now drop it without ever publishing a replacement edge.
             vm.vm.cancel_task(ticket.task).unwrap();
-            vm.task = None;
+            vm.scheduler.set_main(None);
             for _ in 0..10_000 {
                 match vm.vm.run_slice(ticket.task, SliceBudget::default(), || 0) {
                     Ok(RunOutcome::BudgetYield(_)) => {}
@@ -537,7 +537,7 @@ fn with_slider_followers_preserves_budget_yields_during_joint_range_validation()
 }
 
 #[test]
-fn with_revalidates_an_initially_empty_actions_table_before_atomic_commit() {
+fn with_revalidates_an_initially_empty_actions_dict_before_atomic_commit() {
     let code = r#"fn opening() {
         let actions={};
         let pad=input();
@@ -581,11 +581,10 @@ fn with_revalidates_an_initially_empty_actions_table_before_atomic_commit() {
                                 .unwrap();
                             if matches!(progress, aside_vm::PropertyBatchProgress::Prepared { .. })
                             {
-                                let key =
-                                    text::alloc_string(vm.vm.heap_mut(), "bad", 4096).unwrap();
+                                let key = vm.vm.heap_mut().alloc_string("bad").unwrap();
                                 vm.vm
                                     .heap_mut()
-                                    .table_store(actions, 0, key, Value::int(1))
+                                    .dict_store(actions, 0, key, Value::int(1))
                                     .unwrap();
                                 injected = true;
                             }
@@ -602,7 +601,7 @@ fn with_revalidates_an_initially_empty_actions_table_before_atomic_commit() {
                 RunOutcome::Fault(id) => panic!(
                     "empty actions fault: {:?}; value {:?}",
                     vm.vm.delivery_fault(id).unwrap(),
-                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
+                    text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
                 ),
                 other => panic!("unexpected {other:?}"),
             }
@@ -642,8 +641,8 @@ fn prepared(followers: usize) -> (SessionVm, Value, Value) {
             }
             RunOutcome::Returned(id) => {
                 let result = vm.vm.delivery_value(id).unwrap();
-                let control = vm.vm.heap().table_entry(result, 0).unwrap().1;
-                let followers = vm.vm.heap().table_entry(result, 1).unwrap().1;
+                let control = vm.vm.heap().dict_entry(result, 0).unwrap().1;
+                let followers = vm.vm.heap().dict_entry(result, 1).unwrap().1;
                 return (vm, control, followers);
             }
             other => panic!("configuration fixture did not return: {other:?}"),

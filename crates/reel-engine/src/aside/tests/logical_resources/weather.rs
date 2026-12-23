@@ -66,7 +66,7 @@ use std::resume::{{state, root, flow, point}};
 {rain}
 class World {{
     let rain: RainState;
-    let properties: table = {{intensity: 1500.0, direction: 20.0, speed: 500.0}};
+    let properties: dict = {{intensity: 1500.0, direction: 20.0, speed: 500.0}};
     let mut visits: int = 0;
     let mut capture_allowed: bool = false;
 

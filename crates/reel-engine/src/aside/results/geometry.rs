@@ -1,5 +1,6 @@
 //! Geometry requests are attachments on the single presentation-result queue.
 use super::*;
+use aside_vm::HeapReservation;
 pub(super) mod types;
 
 aside_host::native_documentation! {
@@ -13,6 +14,9 @@ aside_host::native_documentation! {
         /// text_caret provides the same caret's transformed {x,y,width,height} bounds,
         /// with its extent taken from the actual final line. Center an overlay at
         /// x + width / 2, y + height / 2 instead of estimating from font size.
+        /// reveal_caret uses the same coordinates at the end of the revealed prefix.
+        /// It follows the accepted frame's reveal boundary, ignoring fade opacity,
+        /// and is null for an empty prefix or a non-text node.
         /// Unavailable geometry rejects with {code: GeometryUnavailable}; retirement cancels
         /// it. Saved pending requests wait for a fresh presentation after restore.
         "reel::stage::geometry";
@@ -46,6 +50,8 @@ pub struct NodeGeometry {
     pub text_end: Option<[f64; 2]>,
     /// Transformed bounds of the complete text's final zero-width insertion caret.
     pub text_caret: Option<[f64; 4]>,
+    /// Transformed insertion caret at the end of the revealed text, if any.
+    pub reveal_caret: Option<[f64; 4]>,
     pub reveal: Option<RevealProjection>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,6 +113,11 @@ fn value(
         Some(bounds) => record::<Bounds, _>(heap, keys, bounds.map(Value::float))?,
         None => Value::NULL,
     };
+    let reveal_caret = match geometry.reveal_caret {
+        Some(bounds) if Some(bounds) == geometry.text_caret => text_caret,
+        Some(bounds) => record::<Bounds, _>(heap, keys, bounds.map(Value::float))?,
+        None => Value::NULL,
+    };
     record::<Geometry, _>(
         heap,
         keys,
@@ -117,6 +128,7 @@ fn value(
             transform,
             text_end,
             text_caret,
+            reveal_caret,
         ],
     )
 }

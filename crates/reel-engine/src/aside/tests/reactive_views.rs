@@ -191,7 +191,7 @@ fn next_reactive_fault(vm: &mut SessionVm, session: &mut Session) -> Option<Faul
     for _ in 0..99_999 {
         match stage_driver::step_one_instruction(vm, session) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(1))
+                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
@@ -459,7 +459,7 @@ fn derived_and_conditional_views_share_model_dependencies() {
 }
 
 #[test]
-fn derived_table_get_tracks_missing_inserted_replaced_and_cleared_values() {
+fn derived_dict_get_tracks_missing_inserted_replaced_and_cleared_values() {
     let code = r#"
     fn opening() {
         let data = model({values: {}});
@@ -495,7 +495,7 @@ fn derived_table_get_tracks_missing_inserted_replaced_and_cleared_values() {
                 vm.stage()
                     .nodes()
                     .any(|n| n.kind == NodeKind::Text((*expected).into())),
-                "table.get must refresh after step {step}, encoded={encoded}"
+                "dict.get must refresh after step {step}, encoded={encoded}"
             );
         }
     }
@@ -504,22 +504,40 @@ fn derived_table_get_tracks_missing_inserted_replaced_and_cleared_values() {
 #[test]
 fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
     let code = r##"
+    use std::core;
     let dialogue = game.dialogue();
     let choices = game.choice();
+    fn check_readonly(object, name) {
+        try { object[name] = null; }
+        catch error {
+            if core.error_info().code != "ReadOnly" { throw; }
+            return;
+        }
+        throw "method was overwritten";
+    }
     fn opening() {
+        check_readonly(dialogue, "clear");
+        check_readonly(choices, "select");
+        let pick = choices.select;
+        let clear_page = dialogue["clear"];
+        let mut previous = null;
         let page = view(|| column() { for line in dialogue.lines { text(value: bind(line.text), reveal: bind(line.reveal)); } });
         let options = view(|| column() { for option in choices.options { button(option.label, on_click: |e| {
-            if !choices.select(option.id) { throw "valid selection rejected"; }
+            if pick(previous) || pick(option) || pick({}) { throw "foreign or expired selection"; }
+            previous = option.id;
+            if !pick(option.id) { throw "valid selection rejected"; }
             if choices.select(option.id) { throw "duplicate selection accepted"; }
         }); } });
         stage.replace(column() { page; options; });
         narrator("first");
         narrator("second");
         if dialogue.lines.len() != 2 { throw "NVL rows lost"; }
-        let answer = choose([{key: "keep", label: "Keep"}, {key: "clear", label: "Clear"}]);
-        if answer != "clear" { throw "wrong key"; }
-        if choices.options.len() != 0 { throw "completed options retained"; }
-        dialogue.clear();
+        for round in [1, 2] {
+            let answer = choose([{key: "keep", label: "Keep"}, {key: "clear", label: "Clear"}]);
+            if answer != "clear" { throw "wrong key"; }
+            if choices.options.len() != 0 { throw "completed options retained"; }
+        }
+        clear_page();
         if dialogue.lines.len() != 0 { throw "page not cleared"; }
         narrator("third");
     }"##;
@@ -554,9 +572,11 @@ fn narrative_models_compose_nvl_clear_pages_and_select_original_keys() {
                 .nodes()
                 .any(|node| node.kind == NodeKind::Text("first".into()))
         );
-        let button = stage_driver::button(&vm, "Clear");
-        vm.click(&mut session, button).unwrap();
-        models::drive(&mut vm, &mut session, true);
+        for _ in 0..2 {
+            let button = stage_driver::button(&vm, "Clear");
+            vm.click(&mut session, button).unwrap();
+            models::drive(&mut vm, &mut session, true);
+        }
         assert!(
             vm.stage()
                 .nodes()
@@ -882,16 +902,22 @@ fn stable_reading_controls_skip_heap_publication_and_publish_changed_fields() {
         false,
     );
     models::drive(&mut vm, &mut session, false);
-    let before = vm.narrative.as_ref().unwrap().reading_publishes;
+    let before = vm.narratives.current.as_ref().unwrap().reading_publishes;
     for _ in 0..4096 {
         vm.sync_narrative(&session).unwrap();
     }
-    assert_eq!(vm.narrative.as_ref().unwrap().reading_publishes, before);
+    assert_eq!(
+        vm.narratives.current.as_ref().unwrap().reading_publishes,
+        before
+    );
     println!(
         "reading_controls syncs=4096 publications={}",
-        vm.narrative.as_ref().unwrap().reading_publishes - before
+        vm.narratives.current.as_ref().unwrap().reading_publishes - before
     );
     session.set_skip_reading(true, true, true);
     vm.sync_narrative(&session).unwrap();
-    assert_eq!(vm.narrative.as_ref().unwrap().reading_publishes - before, 3);
+    assert_eq!(
+        vm.narratives.current.as_ref().unwrap().reading_publishes - before,
+        3
+    );
 }

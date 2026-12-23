@@ -16,9 +16,8 @@ pub(in crate::aside) enum ProgressField {
 }
 
 pub(super) fn progress_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
-    let get = |field: ProgressField| {
-        Ok::<_, HeapError>(heap.table_entry(fields, field.index() as u32)?.1)
-    };
+    let get =
+        |field: ProgressField| Ok::<_, HeapError>(heap.dict_entry(fields, field.index() as u32)?.1);
     let max = progress_max(get(ProgressField::Max)?)?;
     let value = number(get(ProgressField::Value)?)?.clamp(0., max);
     Ok(NodeKind::ProgressBar { value, max })
@@ -95,10 +94,9 @@ pub(super) fn radio_kind(
     heap: &Heap,
     fields: Value,
     revision: u64,
-    limit: usize,
 ) -> Result<NodeKind, AdapterError> {
     let get = |field: RadioField| {
-        heap.table_entry(fields, field.index() as u32)
+        heap.dict_entry(fields, field.index() as u32)
             .map(|(_, v)| v)
     };
     let label = get(RadioField::Label)?;
@@ -107,13 +105,12 @@ pub(super) fn radio_kind(
         label: if label.tag() == ValueTag::Null {
             None
         } else {
-            Some(read_text(heap, label, limit)?)
+            Some(text::read_string(heap, label)?)
         },
         selected: super::super::keys::compare(
             heap,
             get(RadioField::Value)?,
             get(RadioField::Option)?,
-            limit,
         )?
         .is_eq(),
         group: None,
@@ -176,7 +173,7 @@ fn slider_values(
         {
             return Ok(value);
         }
-        Ok(heap.table_entry(fields, index)?.1)
+        Ok(heap.dict_entry(fields, index)?.1)
     };
     let step = get(SliderField::Step)?;
     let step = if step.tag() == ValueTag::Null {
@@ -201,11 +198,11 @@ fn slider_values(
 pub(super) fn slider_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let (range, value) = slider_values(&aside_vm::PropertyRead::current(heap), fields, None)?;
     let callback = heap
-        .table_entry(fields, SliderField::OnChange.index() as u32)?
+        .dict_entry(fields, SliderField::OnChange.index() as u32)?
         .1;
     validate_callback(heap, callback)?;
     let part = |field: SliderField| -> Result<Option<NodeId>, AdapterError> {
-        let value = heap.table_entry(fields, field.index() as u32)?.1;
+        let value = heap.dict_entry(fields, field.index() as u32)?.1;
         if value.tag() == ValueTag::Null {
             return Ok(None);
         }
@@ -225,7 +222,7 @@ pub(super) fn slider_kind(heap: &Heap, fields: Value) -> Result<NodeKind, Adapte
             track: part(SliderField::Track)?,
             thumb: part(SliderField::Thumb)?,
             thumb_width: thumb_width(
-                heap.table_entry(fields, SliderField::ThumbWidth.index() as u32)?
+                heap.dict_entry(fields, SliderField::ThumbWidth.index() as u32)?
                     .1,
             )?,
         },
@@ -234,24 +231,23 @@ pub(super) fn slider_kind(heap: &Heap, fields: Value) -> Result<NodeKind, Adapte
 pub(super) fn toggle_kind(
     heap: &Heap,
     fields: Value,
-    limit: usize,
     appearance: ToggleAppearance,
 ) -> Result<NodeKind, AdapterError> {
     let label = heap
-        .table_entry(fields, ToggleField::Label.index() as u32)?
+        .dict_entry(fields, ToggleField::Label.index() as u32)?
         .1;
     let label = if label.tag() == ValueTag::Null {
         None
     } else {
-        Some(read_text(heap, label, limit)?)
+        Some(text::read_string(heap, label)?)
     };
     let value = heap
-        .table_entry(fields, ToggleField::Value.index() as u32)?
+        .dict_entry(fields, ToggleField::Value.index() as u32)?
         .1
         .as_bool()
         .ok_or(AdapterError::Input("toggle value must be boolean"))?;
     let callback = heap
-        .table_entry(fields, ToggleField::OnChange.index() as u32)?
+        .dict_entry(fields, ToggleField::OnChange.index() as u32)?
         .1;
     validate_callback(heap, callback)?;
     Ok(NodeKind::Toggle {
@@ -322,7 +318,7 @@ impl StageBinding {
                 return Ok(None);
             }
             let option = heap
-                .table_entry(fields, RadioField::Option.index() as u32)?
+                .dict_entry(fields, RadioField::Option.index() as u32)?
                 .1;
             // A script can change option after presentation but before stage sync.
             if !self.handles[&change.node].source.matches_radio(option) {
@@ -343,11 +339,11 @@ impl StageBinding {
                 Value::bool(value),
             )
         };
-        let (_, old) = heap.table_entry(fields, index as u32)?;
+        let (_, old) = heap.dict_entry(fields, index as u32)?;
         let equal = if slider {
             number(old)? == number(value)?
         } else if radio {
-            super::super::keys::compare(heap, old, value, 256)?.is_eq()
+            super::super::keys::compare(heap, old, value)?.is_eq()
         } else {
             old.same_bits(value)
         };
@@ -386,7 +382,7 @@ impl StageBinding {
             _ => unreachable!(),
         }
         self.scene.update(change.node, kind, node.props.clone())?;
-        let closure = heap.table_entry(fields, handler as u32)?.1;
+        let closure = heap.dict_entry(fields, handler as u32)?.1;
         Ok(Some((target, closure, value)))
     }
 }

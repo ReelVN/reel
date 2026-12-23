@@ -38,7 +38,7 @@ impl Capture {
         if !heap.data_is_observable(host)? {
             return Ok(());
         }
-        let field = if heap.is_model_table(host)? {
+        let field = if heap.is_model_dict(host)? {
             heap.model_field(host, position as u32)?
         } else {
             0 // State cells each own a single property.
@@ -50,13 +50,13 @@ impl Capture {
         let Atom::Object(id) = self.atom(heap, binding, Some(context))? else {
             unreachable!("a stored binding is a property reference")
         };
-        let Object::Table(entries) = &mut self.document.objects[id as usize] else {
+        let Object::Dict(entries) = &mut self.document.objects[id as usize] else {
             unreachable!()
         };
         let before = entries.capacity();
         typed::reserve_slot(entries, &mut self.charge)?;
         self.document.payload_bytes += (entries.capacity() - before) * size_of::<(Atom, Atom)>();
-        // Use the serialized table position, never a runtime field ID that may have
+        // Use the serialized dict position, never a runtime field ID that may have
         // gaps after remove(). State positions are remapped by schema on restore.
         entries.push((Atom::Int(position as i64), Atom::Object(owner as u32)));
         self.typed.as_mut().unwrap().add_binding_target(id)?;
@@ -79,7 +79,7 @@ impl Capture {
             .binding_source(heap, context, value)?;
         let owner = self.atom(heap, owner, Some(context))?;
         let key = self.resource_name("source")?;
-        let Object::Table(entries) = &mut self.document.objects[object as usize] else {
+        let Object::Dict(entries) = &mut self.document.objects[object as usize] else {
             unreachable!()
         };
         entries[0] = (key, owner);

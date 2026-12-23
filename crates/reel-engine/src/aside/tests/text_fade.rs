@@ -194,10 +194,7 @@ fn interaction_feedback_waits_for_text_and_fade_ranges_to_settle() {
                     field: stage::appearance::TextField::Value.index() as u32,
                 })
                 .unwrap();
-            if text::read_string(vm.vm.heap(), value, 32)
-                .unwrap()
-                .is_empty()
-            {
+            if text::read_string(vm.vm.heap(), value).unwrap().is_empty() {
                 reached_pending_text = true;
                 break;
             }

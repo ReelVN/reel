@@ -1,4 +1,5 @@
 //! Sprite emission producers reuse the common stage clock and result protocol.
+use super::queue::ChargedQueue;
 use super::{AdapterError, HostTicket, SessionVm, activity::Command, results, stage, text};
 
 aside_host::native_documentation! {
@@ -29,7 +30,7 @@ aside_host::native_documentation! {
         "reel::emit";
     }
 }
-use aside_vm::{Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag};
+use aside_vm::{Heap, HeapError, RootKind, RootToken, Value, ValueTag};
 use reel_ui::stage::{
     NodeId, NodeKind,
     particles::{
@@ -37,7 +38,6 @@ use reel_ui::stage::{
         ParticleNode,
     },
 };
-use std::collections::VecDeque;
 
 #[derive(aside_host::Properties)]
 #[expect(
@@ -124,9 +124,8 @@ pub(super) fn kind(
     heap: &Heap,
     args: &[Value],
     origin: Option<std::sync::Arc<str>>,
-    limit: usize,
 ) -> Result<NodeKind, AdapterError> {
-    let source = text::read_string(heap, args[0], limit)?;
+    let source = text::read_string(heap, args[0])?;
     if source.is_empty() {
         return Err(AdapterError::Input("particle source must not be empty"));
     }
@@ -316,8 +315,7 @@ impl Live {
 }
 #[derive(Default)]
 pub(super) struct Particles {
-    live: VecDeque<Live>,
-    charge: Option<HeapReservation>,
+    live: ChargedQueue<Live>,
     time: f64,
     remaining: usize,
     // Last node-retirement version checked; ordinary property changes keep this pass valid.
@@ -384,8 +382,7 @@ impl Particles {
     }
     pub fn clear(&mut self) {
         // Session owner-root retirement releases the producer roots.
-        self.live = VecDeque::new();
-        self.charge = None;
+        self.live = Default::default();
         self.remaining = 0;
     }
 }
@@ -400,7 +397,7 @@ impl SessionVm {
         }
         let mut work = 0;
         while work < budget && self.particles.remaining != 0 {
-            let live = self.particles.live.front_mut().unwrap();
+            let live = &mut self.particles.live[0];
             let result = self.vm.heap().root_value(live.root)?;
             let node = self.stage.scene.node(live.target);
             let cancelled = node.is_none()
@@ -450,7 +447,7 @@ impl SessionVm {
                 results::finish_task(self.vm.heap_mut(), result, terminal)?;
                 self.vm
                     .heap_mut()
-                    .release_root(self.particles.live.front().unwrap().root)?;
+                    .release_root(self.particles.live[0].root)?;
                 self.results.changed();
                 self.particles.woke = true;
                 self.particles.live.pop_front();
@@ -461,8 +458,7 @@ impl SessionVm {
                 if pending_completion {
                     break;
                 }
-                let live = self.particles.live.pop_front().unwrap();
-                self.particles.live.push_back(live);
+                self.particles.live.rotate_front();
             }
             self.particles.remaining -= 1;
         }
@@ -592,11 +588,7 @@ impl SessionVm {
             dimension(stage::NodeProperty::Width)?,
             dimension(stage::NodeProperty::Height)?,
         ];
-        results::reserve_queue(
-            self.vm.heap(),
-            &mut self.particles.live,
-            &mut self.particles.charge,
-        )?;
+        self.particles.live.reserve_one(self.vm.heap())?;
         let completed = if completion
             .as_ref()
             .is_some_and(|end| end.next == 0 && end.end <= prewarm)
@@ -652,7 +644,7 @@ impl SessionVm {
             self.stage
                 .scene
                 .set_particle_time(id, self.particles.time)?;
-            self.particles.live.push_back(Live {
+            self.particles.live.push_reserved(Live {
                 root,
                 target: id,
                 sequence,

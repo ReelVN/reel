@@ -1,6 +1,7 @@
 //! Decode the authored shapes once. Pose updates touch only the selected
 //! model fields and publish one immutable grid for all drawing backends.
 use super::*;
+use crate::aside::model;
 use aside_vm::HeapReservation;
 use reel_ui::frame::{ImageWarp, WarpOffsets};
 use std::rc::Rc;
@@ -42,6 +43,16 @@ pub(super) fn pose_changed(heap: &Heap, stamp: Option<&Stamp>) -> Result<bool, A
     Ok(heap.info(heap.import_handle(mix.pose)?)?.content_version != stamp.pose_version)
 }
 
+fn dimensions(columns: Value, rows: Value) -> Result<(u8, u8, u32), AdapterError> {
+    let invalid = AdapterError::Input("warp requires 1..32 cells per axis");
+    let cells = |value: Value| value.as_int().and_then(|n| u8::try_from(n).ok());
+    let (Some(columns), Some(rows)) = (cells(columns), cells(rows)) else {
+        return Err(invalid);
+    };
+    let count = ImageWarp::vertex_count(columns, rows).ok_or(invalid)?;
+    Ok((columns, rows, count))
+}
+
 struct Grid {
     columns: u8,
     rows: u8,
@@ -53,34 +64,21 @@ struct Grid {
 
 impl Grid {
     fn read(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
-        let invalid = || {
-            AdapterError::Input(
-                "warp requires (columns, rows, offsets) or (columns, rows, shapes, pose) with 1..32 cells per axis",
-            )
-        };
         let info = heap.info(value)?;
         if info.kind != ObjectKind::Tuple || !(3..=4).contains(&info.len) {
-            return Err(invalid());
+            return Err(AdapterError::Input(
+                "warp requires (columns, rows, offsets) or (columns, rows, shapes, pose)",
+            ));
         }
-        let dimension = |index| {
-            heap.sequence_get(value, index)?
-                .as_int()
-                .filter(|n| (1..=32).contains(n))
-                .map(|n| n as u8)
-                .ok_or_else(invalid)
-        };
-        let columns = dimension(0)?;
-        let rows = dimension(1)?;
+        let (columns, rows, count) =
+            dimensions(heap.sequence_get(value, 0)?, heap.sequence_get(value, 1)?)?;
         let points = heap.sequence_get(value, 2)?;
-        let count = (u32::from(columns) + 1) * (u32::from(rows) + 1);
         let pose = if info.len == 4 {
             let pose = heap.sequence_get(value, 3)?;
-            if !heap.is_model_table(pose)? || heap.table_len(pose)? > 64 {
-                return Err(AdapterError::Input(
-                    "warp pose requires a model table of up to 64 fields",
-                ));
+            if !model::is_pose(heap, pose)? {
+                return Err(AdapterError::Input("warp pose requires a model dict"));
             }
-            if !(1..=MAX_SHAPES as u32).contains(&heap.table_len(points)?) {
+            if !(1..=MAX_SHAPES as u32).contains(&heap.dict_len(points)?) {
                 return Err(AdapterError::Input("warp requires 1..8 named shapes"));
             }
             Some(pose)
@@ -147,7 +145,7 @@ impl Grid {
     }
 
     fn mix(&self, heap: &Heap, pose: Value) -> Result<Mix, AdapterError> {
-        let count = heap.table_len(self.points)? as usize;
+        let count = heap.dict_len(self.points)? as usize;
         let bytes = size_of::<Mix>()
             + 2 * size_of::<usize>()
             + count * (size_of::<Channel>() + self.count as usize * size_of::<Offset>());
@@ -159,7 +157,7 @@ impl Grid {
         let mut allocated = bytes + (channels.capacity() - count) * size_of::<Channel>();
         charge.resize(allocated as u64)?;
         for i in 0..count {
-            let (name, points) = heap.table_entry(self.points, i as u32)?;
+            let (name, points) = heap.dict_entry(self.points, i as u32)?;
             let position = channel_position(heap, pose, name)?;
             let mut offsets = self.offsets()?;
             allocated += (offsets.capacity() - self.count as usize) * size_of::<Offset>();
@@ -196,16 +194,7 @@ pub(in crate::aside) fn sample_field(
 ) -> Result<(), AdapterError> {
     use aside_vm::executor::{Continuation, FaultRetention, HostResponse, NativeInput};
     let args = vm.host_arguments(ticket)?;
-    let dimension = |n: Value| {
-        n.as_int()
-            .filter(|n| (1..=32).contains(n))
-            .map(|n| n as u32)
-            .ok_or(AdapterError::Input(
-                "warp_field requires 1..32 cells per axis",
-            ))
-    };
-    let columns = dimension(args[0])?;
-    let rows = dimension(args[1])?;
+    let (columns, rows, count) = dimensions(args[0], args[1])?;
     let closure = args[2];
     // Only the private result array crosses the callback boundary. The next
     // vertex follows from its length, even when the VM yields mid-callback.
@@ -226,11 +215,12 @@ pub(in crate::aside) fn sample_field(
         _ => return Err(AdapterError::Input("warp_field callback interrupted")),
     };
     let next = vm.heap().sequence_len(points)?;
-    if next == (columns + 1) * (rows + 1) {
+    if next == count {
         vm.respond(ticket, HostResponse::Ready(points))?;
     } else {
-        let x = f64::from(next % (columns + 1)) / f64::from(columns);
-        let y = f64::from(next / (columns + 1)) / f64::from(rows);
+        let stride = u32::from(columns) + 1;
+        let x = f64::from(next % stride) / f64::from(columns);
+        let y = f64::from(next / stride) / f64::from(rows);
         vm.respond(
             ticket,
             HostResponse::CallScript {
@@ -249,26 +239,12 @@ pub(in crate::aside) fn sample_field(
 }
 
 fn channel_position(heap: &Heap, pose: Value, key: Value) -> Result<Option<u32>, AdapterError> {
-    let info = heap.info(key)?;
-    if info.kind != ObjectKind::String || !(1..=64).contains(&info.len) {
-        return Err(AdapterError::Input(
-            "warp shape names require 1..64 UTF-8 bytes",
-        ));
-    }
-    let name = text::read_string(heap, key, 64)?;
-    let table = heap.table_read(pose)?;
-    for index in 0..table.len() {
-        let (key, value) = table.entry(index)?;
-        if heap
-            .info(key)
-            .is_ok_and(|info| info.kind == ObjectKind::String)
-            && text::matches_string(heap, key, &name, 64)?
-        {
-            number(value)?;
-            return Ok(Some(index));
-        }
-    }
-    Ok(None)
+    let name = model::pose_name(heap, key)?;
+    let Some((position, value)) = model::entry(heap, pose, &name)? else {
+        return Ok(None);
+    };
+    number(value)?;
+    Ok(Some(position))
 }
 
 pub(super) fn validate_grid(heap: &Heap, value: Value) -> Result<(), HeapError> {
@@ -278,8 +254,8 @@ pub(super) fn validate_grid(heap: &Heap, value: Value) -> Result<(), HeapError> 
     Grid::read(heap, value)
         .and_then(|grid| {
             if let Some(pose) = grid.pose {
-                for i in 0..heap.table_len(grid.points)? {
-                    let (key, points) = heap.table_entry(grid.points, i)?;
+                for i in 0..heap.dict_len(grid.points)? {
+                    let (key, points) = heap.dict_entry(grid.points, i)?;
                     channel_position(heap, pose, key)?;
                     grid.visit(heap, points, |_| {})?;
                 }
@@ -311,11 +287,11 @@ fn weight(value: Value) -> Result<f32, AdapterError> {
 
 impl Mix {
     fn sample(&self, heap: &Heap, pose: Value) -> Result<[f32; MAX_SHAPES], AdapterError> {
-        let table = heap.table_read(pose)?;
+        let dict = heap.dict_read(pose)?;
         let mut weights = [0.; MAX_SHAPES];
         for (weight, channel) in weights.iter_mut().zip(&self.channels) {
             if let Some(index) = channel.position {
-                *weight = number(table.value(index)?)?.clamp(-1., 1.) as f32;
+                *weight = number(dict.value(index)?)?.clamp(-1., 1.) as f32;
             }
         }
         Ok(weights)

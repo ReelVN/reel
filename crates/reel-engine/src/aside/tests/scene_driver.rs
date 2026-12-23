@@ -16,9 +16,9 @@ pub(super) fn dispatch_or_reject(
     vm: &mut SessionVm,
     session: &mut Session,
     ticket: HostTicket,
-    budget: NativeBudget,
+    work: u32,
 ) {
-    if let Err(error) = vm.dispatch(session, ticket, "en", budget) {
+    if let Err(error) = vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(work)) {
         vm.reject_native(session, ticket, error).unwrap();
     }
 }
@@ -85,7 +85,6 @@ pub(super) fn restore_scene(
         activities: &mut vm.activities,
         media: &mut vm.media,
         owner,
-        limit: vm.read_limit,
     };
     let mut restore = TypedRestore::new(vm.vm.heap_mut(), owner, document).unwrap();
     while !restore

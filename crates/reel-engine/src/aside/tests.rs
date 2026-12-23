@@ -1,7 +1,9 @@
 //! Runtime regressions for real source compilation, waits, GC and cancellation.
 use super::*;
-use crate::{Epoch, InputAction, OwnerLifecycle, SessionId};
+use crate::{ChoiceInput, CompletionDelivery, Epoch, InputAction, OwnerLifecycle, SessionId};
 use aside_vm::bytecode as bc;
+use choice::{RetainedKey, RetainedKeys};
+use story_wait::{PendingInteractionKind, StoryInput};
 mod activities;
 mod asset_reads;
 mod auto_condition;
@@ -35,7 +37,6 @@ mod media_startup;
 mod models;
 mod native_pages;
 mod native_scrollbar;
-mod page_prediction;
 mod particles;
 mod persistent;
 mod popups;
@@ -111,11 +112,11 @@ fn setup(source: &str, context: Context) -> (Session, SessionVm) {
     assert!(matches!(next(&mut vm, &mut s), RunOutcome::Returned(_)));
     vm.discard_delivery(&mut s).unwrap();
     // Tests exercise effective caller restrictions without forging a ticket.
-    vm.task = Some(
-        vm.vm
-            .start(story.entry, &[], vm.root_owner, context)
-            .unwrap(),
-    );
+    let task = vm
+        .vm
+        .start(story.entry, &[], vm.root_owner, context)
+        .unwrap();
+    vm.scheduler.set_main(Some(task));
     (s, vm)
 }
 fn collect(vm: &mut SessionVm) {
@@ -138,7 +139,7 @@ fn next_scene_line<'a>(vm: &mut SessionVm, session: &'a mut Session) -> Option<&
             other => panic!("unexpected scene outcome: {other:?}"),
         };
         let dispatch = vm
-            .dispatch(session, ticket, "en", NativeBudget::Exact(8))
+            .dispatch(session, ticket, "en", NativeBudget::RetryMinimum(8))
             .unwrap();
         if let NativeDispatch::Published { interaction, .. } = dispatch {
             let Some(crate::InteractionView::Dialogue(line)) = session.view().interaction else {
@@ -405,13 +406,22 @@ fn malformed_duplicate_choices_leave_no_publication_or_decoder_roots() {
         assert!(s.view().interaction.is_none());
         assert!(s.view().history.is_empty());
         assert!(vm.pending.is_none());
-        assert!(vm.choice_reader.is_none());
+        assert!(vm.handoff.reader().is_none());
         assert_eq!(vm.vm.heap().stats().roots, before);
     }
 }
 
-// This source additionally requires the collection executor increment. The
-// shared read-interface dependency alone does not provide MakeArray/MakeTable.
+fn retained_choice_key(vm: &SessionVm, index: usize) -> Value {
+    let PendingInteractionKind::Input {
+        reply: StoryInput::Choice(keys),
+        ..
+    } = &vm.pending.as_ref().unwrap().kind
+    else {
+        panic!("expected a pending choice");
+    };
+    keys.entries[index].value
+}
+
 #[test]
 fn choice_decode_yields_with_roots_and_returns_original_key_once() {
     let (mut s, mut vm) = setup(
@@ -435,6 +445,12 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
             NativeDispatch::Decoding { work } => {
                 assert!(work <= 1);
                 assert!(s.view().interaction.is_none());
+                assert!(matches!(
+                    vm.step_reactive(&s, SessionBudget::Exact(instructions(1)), || 0)
+                        .unwrap(),
+                    Some(SessionStep::Idle)
+                ));
+                assert_eq!(vm.handoff.ticket(), Some(ticket));
                 collect(&mut vm);
             }
             NativeDispatch::Published { work, .. } => {
@@ -445,7 +461,7 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
         }
     }
     assert!(published);
-    let original = vm.pending.as_ref().unwrap().keys.as_ref().unwrap().entries[3].value;
+    let original = retained_choice_key(&vm, 3);
     collect(&mut vm);
     let crate::InteractionView::Choice(choice) = s.view().interaction.unwrap() else {
         panic!("choice")
@@ -607,17 +623,16 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         .respond(ticket, HostResponse::Ready(Value::NULL))
         .unwrap();
     assert!(
-        vm.accept_advance(
+        vm.accept_story_input(
             ticket,
             staged.id(),
-            Some(RetainedKeys {
+            StoryInput::Choice(RetainedKeys {
                 root,
                 entries: vec![RetainedKey {
                     key: "key".into(),
                     value: key
                 }],
             }),
-            None,
         )
         .map(|()| staged.commit(&mut s))
         .is_err()
@@ -704,12 +719,11 @@ fn text_read_chunks_can_split_utf8_and_accept_64k_without_a_large_heap_read() {
     let mut heap = aside_vm::Heap::new(SessionEpoch(1), limits).unwrap();
     let text = format!("{}é{}", "a".repeat(4095), "b".repeat(65536 - 4097));
     let value = heap.alloc_string(&text).unwrap();
-    assert_eq!(text::read_string(&heap, value, 4096).unwrap(), text);
-    assert!(text::read_string(&heap, value, 0).is_err());
+    assert_eq!(text::read_string(&heap, value).unwrap(), text);
     let mut normal = aside_vm::Heap::new(SessionEpoch(2), Default::default()).unwrap();
     let small = normal.alloc_string("é").unwrap();
     assert!(normal.read_bytes(small, 0, &mut [0; 4097]).is_err());
-    assert_eq!(text::read_string(&normal, small, 1).unwrap(), "é");
+    assert_eq!(text::read_string(&normal, small).unwrap(), "é");
     assert!(normal.alloc_string(&"x".repeat(4096)).is_ok());
     assert!(normal.alloc_string(&"x".repeat(4097)).is_ok());
 }
@@ -773,11 +787,7 @@ fn long_story_and_many_choices_keep_complete_text_and_original_key_across_gc() {
                             crate::InteractionView::Choice(choice) => {
                                 assert_eq!(choice.options().len(), 1025);
                                 let selected = choice.options()[1024].id().clone();
-                                original = Some(
-                                    vm.pending.as_ref().unwrap().keys.as_ref().unwrap().entries
-                                        [1024]
-                                        .value,
-                                );
+                                original = Some(retained_choice_key(&vm, 1024));
                                 assert!(vm.vm.heap().stats().roots <= choice_roots.unwrap() + 2);
                                 collect(&mut vm);
                                 session
@@ -901,7 +911,7 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
             None
         };
         let dispatch = vm
-            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
+            .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8))
             .unwrap();
         assert!(!matches!(dispatch, NativeDispatch::Published { .. }));
         if let Some(handles) = handles {
@@ -955,7 +965,7 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
             RunOutcome::Returned(_) => break,
             other => panic!("unexpected scene outcome: {other:?}"),
         };
-        match vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(8)) {
+        match vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8)) {
             Ok(NativeDispatch::Published { .. }) => panic!("unexpected dialogue after replacement"),
             Ok(_) => {}
             Err(error) => {
@@ -990,7 +1000,7 @@ fn authored_components_keep_node_identity_across_gc_updates_and_replacement() {
         loop {
             match next(&mut vm, &mut session) {
                 RunOutcome::HostCall(ticket) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(8))
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(8))
                         .unwrap();
                 }
                 RunOutcome::Fault(delivery) => {

@@ -117,7 +117,7 @@ fn scope_offsets_reuse_storage_for_idle_projection_motion_and_removal() {
                         &mut session,
                         ticket,
                         "en",
-                        reel_engine::aside::NativeBudget::Exact(64),
+                        reel_engine::aside::NativeBudget::RetryMinimum(64),
                     )
                     .unwrap();
                     if closing {
@@ -162,7 +162,7 @@ fn prepared(code: &str) -> (Session, SessionVm) {
     let mut vm = SessionVm::load(&session, story.program, VmLimits::default()).unwrap();
     for entry in [story.initializer, story.entry] {
         vm.start(&session, entry).unwrap();
-        drive(&mut vm, &mut session, NativeBudget::Exact(64));
+        drive(&mut vm, &mut session, NativeBudget::RetryMinimum(64));
     }
     (session, vm)
 }

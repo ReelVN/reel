@@ -431,7 +431,7 @@ fn particles_stop_during_a_partial_clock_pass_keeps_the_pending_prefix_exact() {
                     if native_symbol(&vm, ticket) == "reel::activity::stop" {
                         break ticket;
                     }
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => {
@@ -706,7 +706,7 @@ fn particle_keeps_paint_order_after_emit_during_a_clock_slice() {
                             break ticket;
                         }
                     }
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Fault(id)) => {

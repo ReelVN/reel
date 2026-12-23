@@ -37,7 +37,7 @@ const B: &str = r#"
     fn moved_before_class(){17}
     let calls={count:0};
     class CurrentProfile {
-        let extra:table={enabled:true,values:[3,4]};
+        let extra:dict={enabled:true,values:[3,4]};
         let mut peer:CurrentProfile|null=null;
         let mut alias:array=[];
         let mut points:int=0;
@@ -115,10 +115,8 @@ fn state_and_root_source_and_bytecode_register_automatically_across_versions() {
         let root = restore.value_root(current.vm.heap_mut(), owner).unwrap();
         let loaded = current.vm.heap().root_value(root).unwrap();
         current
-            .vm
             .respond(ticket, HostResponse::Ready(loaded))
             .unwrap();
-        current.issued = None;
         loop {
             match next(&mut current, &mut session) {
                 RunOutcome::HostCall(ticket) => {

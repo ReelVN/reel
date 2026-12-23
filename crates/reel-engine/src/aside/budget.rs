@@ -1,12 +1,22 @@
-use super::{RunOutcome, SliceBudget, TaskId, VmError};
-use aside_vm::executor::Vm;
+use super::{AdapterError, NativeDispatch, RunOutcome, SliceBudget, TaskId, VmError};
+use aside_vm::{
+    GcPhase,
+    executor::{SliceUsage, Vm},
+};
+
+// One host transfer unit bounds copying even on heaps with larger mutation windows.
+pub(super) const MAX_TRANSFER_BYTES: usize = 4096;
+
+pub(super) fn transfer_bytes(vm: &Vm) -> usize {
+    (vm.limits().heap.max_mutation_bytes as usize).min(MAX_TRANSFER_BYTES)
+}
 
 /// Explicit policy for a session's next VM slice.
 #[derive(Clone, Copy, Debug)]
 pub enum SessionBudget {
     /// Preserve every supplied limit, including work and allocation.
     Exact(SliceBudget),
-    /// Grant this task's last reported minimum work/allocation requirement.
+    /// Grant the interrupted VM operation's last reported minimum work and allocation.
     /// Instruction limits, deadlines and hard heap quotas remain unchanged.
     RetryMinimum(SliceBudget),
 }
@@ -21,10 +31,17 @@ pub enum NativeBudget {
 }
 
 impl NativeBudget {
-    pub(super) fn work(self) -> u32 {
-        match self {
-            Self::Exact(work) | Self::RetryMinimum(work) => work,
+    // Admit one indivisible step and charge it at the quoted cost.
+    pub(super) fn run_atomic(
+        self,
+        cost: u32,
+        execute: impl FnOnce() -> Result<(), AdapterError>,
+    ) -> Result<NativeDispatch, AdapterError> {
+        if self.with_minimum(cost) < cost {
+            return Ok(NativeDispatch::need_work(cost));
         }
+        execute()?;
+        Ok(NativeDispatch::Ready { work: cost })
     }
 
     pub(super) fn with_minimum(self, required: u32) -> u32 {
@@ -35,8 +52,24 @@ impl NativeBudget {
     }
 }
 
-/// Scheduling advice only; the VM continuation remains the source of truth.
-/// Each task owns its hint so another task's slice cannot overwrite it.
+/// Whether a hard-capacity interruption can be retried after a collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionRetry {
+    /// Finish the current collection before resuming this task.
+    Collecting,
+    /// The same step has already used its retry.
+    Exhausted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capacity {
+    Clear,
+    Blocked,
+    RetryRequested,
+}
+
+// A minimum belongs to a single interrupted VM operation, either an
+// ordinary task slice or a checkpoint frame under construction.
 #[derive(Default)]
 pub(super) struct SliceMinimum {
     work: u64,
@@ -44,38 +77,105 @@ pub(super) struct SliceMinimum {
 }
 
 impl SliceMinimum {
-    pub(super) fn run(
-        &mut self,
-        vm: &mut Vm,
-        task: TaskId,
-        policy: SessionBudget,
-        now: impl FnMut() -> u64,
-    ) -> Result<RunOutcome, VmError> {
-        let budget = match policy {
+    pub(super) fn grant(&self, policy: SessionBudget) -> SliceBudget {
+        match policy {
             SessionBudget::Exact(budget) => budget,
             SessionBudget::RetryMinimum(mut budget) => {
                 budget.work = budget.work.max(self.work);
                 budget.allocation_bytes = budget.allocation_bytes.max(self.allocation);
                 budget
             }
-        };
+        }
+    }
+
+    pub(super) fn record(&mut self, usage: SliceUsage) {
+        // A deadline can interrupt the retry before the VM attempts any work.
+        if usage.consumed_budget() || usage.required_work != 0 || usage.required_allocation != 0 {
+            self.work = usage.required_work;
+            self.allocation = usage.required_allocation;
+        }
+    }
+}
+
+/// Both the soft grant and the hard-capacity retry belong to one task step.
+pub(super) struct TaskSlice {
+    pub(super) id: TaskId,
+    minimum: SliceMinimum,
+    capacity: Capacity,
+}
+
+impl TaskSlice {
+    pub(super) fn new(id: TaskId) -> Self {
+        Self {
+            id,
+            minimum: SliceMinimum::default(),
+            capacity: Capacity::Clear,
+        }
+    }
+
+    pub(super) fn reset_retries(&mut self) {
+        self.minimum = SliceMinimum::default();
+        self.capacity = Capacity::Clear;
+    }
+
+    pub(super) fn collect_for_retry(
+        &mut self,
+        vm: &mut Vm,
+    ) -> Result<CollectionRetry, AdapterError> {
+        match self.capacity {
+            Capacity::Clear => return Err(AdapterError::Input("task has no capacity block")),
+            Capacity::RetryRequested => return Ok(CollectionRetry::Exhausted),
+            Capacity::Blocked => {}
+        }
+        if vm.heap().phase() == GcPhase::Idle {
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionGcBegin);
+            vm.begin_collection()?;
+        }
+        self.capacity = Capacity::RetryRequested;
+        Ok(CollectionRetry::Collecting)
+    }
+
+    pub(super) fn run(
+        &mut self,
+        vm: &mut Vm,
+        policy: SessionBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<RunOutcome, VmError> {
+        let budget = self.minimum.grant(policy);
         let outcome = {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::VmSlice);
-            vm.run_slice(task, budget, now)
+            vm.run_slice(self.id, budget, now)
         };
         match &outcome {
-            Ok(RunOutcome::BudgetYield(usage))
-                if usage.required_work != 0 || usage.required_allocation != 0 =>
-            {
-                self.work = usage.required_work;
-                self.allocation = usage.required_allocation;
+            Ok(RunOutcome::BudgetYield(usage)) => {
+                self.minimum.record(*usage);
+                if usage.consumed_budget() {
+                    self.capacity = Capacity::Clear;
+                }
             }
-            // An expired deadline (or zero instruction grant) did not consume
-            // the pending operation. Retain its minimum for the next attempt.
-            Ok(RunOutcome::BudgetYield(usage))
-                if usage.instructions == 0 && usage.work == 0 && usage.allocation_bytes == 0 => {}
-            _ => *self = Self::default(),
+            Ok(RunOutcome::ResourceBlocked(blocked)) => {
+                self.minimum = SliceMinimum::default();
+                if blocked.progressed || self.capacity != Capacity::RetryRequested {
+                    self.capacity = Capacity::Blocked;
+                }
+            }
+            _ => self.reset_retries(),
         }
         outcome
+    }
+
+    pub(super) fn cleanup(
+        &mut self,
+        vm: &mut Vm,
+        budget: SessionBudget,
+        now: impl FnMut() -> u64,
+        unexpected: &'static str,
+    ) -> Result<bool, AdapterError> {
+        match self.run(vm, budget, now) {
+            Err(VmError::Idle) => Ok(true),
+            Ok(RunOutcome::BudgetYield(_) | RunOutcome::ResourceBlocked(_)) => Ok(false),
+            Err(error) => Err(error.into()),
+            Ok(_) => Err(AdapterError::Input(unexpected)),
+        }
     }
 }

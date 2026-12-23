@@ -96,7 +96,7 @@ impl StageBinding {
         };
         let target = heap.import_handle(binding.handle)?;
         let callback = heap
-            .table_entry(
+            .dict_entry(
                 heap.host_fields(target)?,
                 callback_field(binding.interaction_offset),
             )?

@@ -12,11 +12,11 @@ pub(in crate::aside) enum InputField {
     /// `on_change`, `on_release`, `on_cancel`, or exclusive `on_action`.
     /// Plain control strings use scale 1 and dead_zone 0; configured controls use
     /// `binding`. Construction installs immediately; an assigned replacement
-    /// table installs bindings and handlers together at stage synchronization.
-    /// Once installed, internal edits do not update the map: assign a new table.
+    /// dict installs bindings and handlers together at stage synchronization.
+    /// Once installed, internal edits do not update the map: assign a new dict.
     /// Unhandled phases
     /// update held values without creating callback tasks or event objects.
-    #[aside(name = "actions", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Table), default = null, validate = validate_actions)]
+    #[aside(name = "actions", ty = Any, doc_type = aside_host::source::nullable(aside_compiler::semantic::TypeHint::Dict), default = null, validate = validate_actions)]
     Actions,
     /// Receive `target`, physical `code`, logical `key`, and modifier flags
     /// `shift`, `ctrl`, `alt`, `meta`. The `phase` is `pressed`, `repeated`,
@@ -48,9 +48,9 @@ fn validate_actions_view(heap: &aside_vm::PropertyRead<'_>, value: Value) -> Res
         if value.tag() == ValueTag::Null {
             return Ok(());
         }
-        for index in 0..heap.table_len(value)? {
+        for index in 0..heap.dict_len(value)? {
             heap.charge_property_validation_work(8)?;
-            let (name, record) = heap.table_entry(value, index)?;
+            let (name, record) = heap.dict_entry(value, index)?;
             let row = read_action(heap, name, record)?;
             for index in 0..heap.sequence_len(row[1])? {
                 read_control(heap, heap.sequence_get(row[1], index)?)?;
@@ -82,10 +82,10 @@ struct Source {
 
 impl Source {
     fn read(heap: &Heap, fields: Value) -> Result<Self, HeapError> {
-        let table = heap.table_read(fields)?;
+        let dict = heap.dict_read(fields)?;
         Ok(Self {
-            actions: table.value(InputField::Actions.index() as u32)?,
-            back: table.value(InputField::OnBack.index() as u32)?,
+            actions: dict.value(InputField::Actions.index() as u32)?,
+            back: dict.value(InputField::OnBack.index() as u32)?,
         })
     }
 
@@ -192,12 +192,12 @@ fn read_action(
     if info.kind != ObjectKind::String || info.len == 0 {
         return Err(AdapterError::Input("an action requires a nonempty name"));
     }
-    // Table keys already enforce unique string names.
+    // Dict keys already enforce unique string names.
     let mut row = [Value::NULL; 7];
     row[0] = name;
-    for j in 0..heap.table_len(record)? {
+    for j in 0..heap.dict_len(record)? {
         heap.charge_property_validation_work(8)?;
-        let (field, value) = heap.table_entry(record, j)?;
+        let (field, value) = heap.dict_entry(record, j)?;
         let index = with_string(heap, field, |field| {
             if field == "bindings" {
                 Ok(1)
@@ -230,8 +230,8 @@ fn read_actions(heap: &Heap, source: Source) -> Result<Declaration, AdapterError
     let mut definitions = Vec::new();
     let mut rows = Vec::new();
     if source.actions.tag() != ValueTag::Null {
-        for i in 0..heap.table_len(source.actions)? {
-            let (key, record) = heap.table_entry(source.actions, i)?;
+        for i in 0..heap.dict_len(source.actions)? {
+            let (key, record) = heap.dict_entry(source.actions, i)?;
             let name: Arc<str> = String::from_value(heap, key)?.into();
             let row = read_action(heap, key, record)?;
             definitions.push(ActionDefinition {
@@ -350,7 +350,7 @@ pub(super) fn kind(
         .enumerate()
         .skip(InputField::OnKey.index())
     {
-        let value = view.table_entry(fields, index as u32)?.1;
+        let value = view.dict_entry(fields, index as u32)?.1;
         validate(&view, index as u32, value)?;
         *active = value.tag() != ValueTag::Null;
     }
@@ -430,7 +430,7 @@ impl StageBinding {
         }
         let target = self.value(heap, id)?;
         let callback = heap
-            .table_entry(heap.host_fields(target)?, field.index() as u32)?
+            .dict_entry(heap.host_fields(target)?, field.index() as u32)?
             .1;
         Ok((callback.tag() != ValueTag::Null).then_some((target, callback)))
     }
@@ -626,8 +626,8 @@ pub(crate) fn value(
             return Ok(0.);
         }
         if source.actions.tag() != ValueTag::Null {
-            for index in 0..heap.table_len(source.actions)? {
-                if String::from_value(heap, heap.table_entry(source.actions, index)?.0)? == action {
+            for index in 0..heap.dict_len(source.actions)? {
+                if String::from_value(heap, heap.dict_entry(source.actions, index)?.0)? == action {
                     return Ok(0.);
                 }
             }

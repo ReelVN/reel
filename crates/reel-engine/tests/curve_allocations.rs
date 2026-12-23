@@ -39,7 +39,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> (u64, u64) {
                         session,
                         ticket,
                         "en",
-                        reel_engine::aside::NativeBudget::Exact(64),
+                        reel_engine::aside::NativeBudget::RetryMinimum(64),
                     )
                     .unwrap()
                 {

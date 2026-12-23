@@ -30,7 +30,7 @@ pub(super) fn drive_stage(
     for _ in 0..step_limit {
         match vm.step(session, budget, || 0).unwrap() {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                dispatch_or_reject(vm, session, ticket, NativeBudget::RetryMinimum(native_work));
+                dispatch_or_reject(vm, session, ticket, native_work);
                 if matches!(gc, StageGc::AfterDispatch) {
                     collect(vm);
                 }

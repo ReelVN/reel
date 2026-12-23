@@ -19,7 +19,7 @@ pub struct LogicalReference {
 }
 
 impl LogicalReference {
-    /// Version 1 stores these resources entirely as named edges in the graph.
+    /// A version 1 descriptor with named graph edges and no payload yet.
     pub(in crate::aside) fn v1(kind: impl Into<String>, fields: u32) -> Self {
         Self {
             kind: kind.into(),
@@ -29,6 +29,28 @@ impl LogicalReference {
         }
     }
 }
+
+// Generate both directions so adding a new portable resource cannot leave
+// capture and restoration with different names.
+macro_rules! resource_names {
+    ($kind:ty { $($variant:ident $(($payload:path))? => $name:literal,)+ }) => {
+        impl $kind {
+            fn saved_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant $(($payload))? => $name,)+
+                }
+            }
+
+            pub(in crate::aside) fn from_saved_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant $(($payload))?),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+pub(in crate::aside) use resource_names;
 
 /// Read native identities and their named edges from a frozen session.
 pub trait CaptureReferences {
@@ -202,18 +224,8 @@ impl TypedDocument {
         postcard::to_io(self, writer).map(|_| ())
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let (value, tail) = Self::decode_prefix(bytes)?;
-        if !tail.is_empty() {
-            return Err("unsupported typed State document".into());
-        }
-        Ok(value)
-    }
-
-    pub(in crate::aside) fn decode_prefix(
-        bytes: &[u8],
-    ) -> Result<(Self, &[u8]), Box<dyn std::error::Error + Send + Sync>> {
         let (mut value, tail): (Self, _) = postcard::take_from_bytes(bytes)?;
-        if value.version != VERSION {
+        if value.version != VERSION || !tail.is_empty() {
             return Err("unsupported typed State document".into());
         }
         let count = value.data.objects.len();
@@ -232,7 +244,7 @@ impl TypedDocument {
         for (&id, &schema) in &value.metadata.instances {
             if id as usize >= count
                 || schema as usize >= value.metadata.schemas.len()
-                || !matches!(value.data.objects[id as usize], Object::Table(_))
+                || !matches!(value.data.objects[id as usize], Object::Dict(_))
             {
                 return Err("invalid State object metadata".into());
             }
@@ -257,7 +269,7 @@ impl TypedDocument {
             let reference = &value.metadata.references[&id];
             let model_binding = reference.kind == "aside.property" && reference.version == 2;
             if (!model_binding && reference.version != 1)
-                || !matches!(&value.data.objects[id as usize],Object::Table(v) if v.len() == reference.fields as usize)
+                || !matches!(&value.data.objects[id as usize],Object::Dict(v) if v.len() == reference.fields as usize)
             {
                 return Err("logical resource fields do not match their header".into());
             }
@@ -278,7 +290,7 @@ impl TypedDocument {
         Arc::get_mut(&mut value.data).unwrap().validate()?;
         value.metadata.bytes = metadata_bytes(&value.metadata);
         value.validated = true;
-        Ok((value, tail))
+        Ok(value)
     }
     /// Return cached retained storage without traversing schemas or field contracts.
     pub fn retained_bytes(&self) -> u64 {
@@ -668,7 +680,7 @@ impl RestoreState {
                 field: 0,
             }
         } else {
-            if !heap.is_model_table(value)? || position >= heap.table_len(value)? {
+            if !heap.is_model_dict(value)? || position >= heap.dict_len(value)? {
                 return Err(invalid);
             }
             aside_vm::PropertyId {
@@ -692,7 +704,7 @@ impl RestoreState {
         references: &dyn RestoreReferences,
     ) -> Result<(), TypedDataError> {
         use super::bindings::Address;
-        let Object::Table(entries) = &self.document.data.objects[id as usize] else {
+        let Object::Dict(entries) = &self.document.data.objects[id as usize] else {
             unreachable!()
         };
         let Some(&(_, Atom::Object(source_id))) = entries.first() else {
@@ -908,7 +920,7 @@ impl RestoreState {
         };
         if !self.filled {
             let document = self.document.clone();
-            let Object::Table(entries) = &document.data.objects[id as usize] else {
+            let Object::Dict(entries) = &document.data.objects[id as usize] else {
                 unreachable!()
             };
             if self.fill(heap, values, id, entries, registry)? == Some(true) {
@@ -949,7 +961,7 @@ impl RestoreState {
             if self.resources_connected {
                 // Node fields and model values must all be populated before a
                 // binding can read a source. Reconnect before activity claims.
-                let Object::Table(entries) = &self.document.data.objects[id as usize] else {
+                let Object::Dict(entries) = &self.document.data.objects[id as usize] else {
                     unreachable!()
                 };
                 if let Some(&entry) = entries.get(self.resource_field as usize + 1) {
@@ -983,7 +995,7 @@ impl RestoreState {
             self.next_resource = id + 1;
             return Ok(false);
         }
-        let Object::Table(entries) = &self.document.data.objects[id as usize] else {
+        let Object::Dict(entries) = &self.document.data.objects[id as usize] else {
             unreachable!()
         };
         let value = heap.sequence_get(values, id)?;
@@ -994,7 +1006,7 @@ impl RestoreState {
             }
         } else if let Some(&(key, field)) = entries.get(self.resource_field as usize) {
             let key = Restore::value(heap, values, key)?;
-            let name = crate::aside::text::read_string(heap, key, 256)?;
+            let name = crate::aside::text::read_string(heap, key)?;
             references.connect(
                 heap,
                 value,
@@ -1026,11 +1038,29 @@ impl TypedRestore {
         owner: RootOwner,
         document: Arc<TypedDocument>,
     ) -> Result<Self, TypedDataError> {
+        Self::begin(heap, owner, document, size_of::<Self>() as u64)
+    }
+
+    /// The enclosing cursor already accounts for the restore's inline storage.
+    pub(in crate::aside) fn embedded(
+        heap: &mut Heap,
+        owner: RootOwner,
+        document: Arc<TypedDocument>,
+    ) -> Result<Self, TypedDataError> {
+        Self::begin(heap, owner, document, 0)
+    }
+
+    fn begin(
+        heap: &mut Heap,
+        owner: RootOwner,
+        document: Arc<TypedDocument>,
+        cursor_bytes: u64,
+    ) -> Result<Self, TypedDataError> {
         if document.version != VERSION || !document.validated {
             return Err(TypedDataError::Contract("unsupported typed State document"));
         }
         let metadata_charge =
-            document.retained_bytes() - document.data.retained_bytes() + size_of::<Self>() as u64;
+            document.retained_bytes() - document.data.retained_bytes() + cursor_bytes;
         let charge = heap.budget_usage().reserve(metadata_charge)?;
         let prepared = document.metadata.schemas.is_empty();
         let inner = Restore::new(heap, owner, document.data.clone())?;

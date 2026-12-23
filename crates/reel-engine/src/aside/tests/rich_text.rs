@@ -340,16 +340,18 @@ fn projected_rich_text_keeps_the_same_immutable_graph_through_gc() {
     let markup = "[b]Hello[/b] [link=star][ruby=ほし]星[/ruby][/link][pause=0.5]";
     let parsed = Text::parse(markup).unwrap();
     for encoded in [false, true] {
-        let (_session, mut vm) = models::prepared("fn opening() {}", encoded);
         for chunk in [1, 3, 64] {
+            let mut limits = VmLimits::default();
+            limits.heap.max_mutation_bytes = chunk;
+            let (_session, mut vm) = models::prepared_with("fn opening() {}", encoded, 1, limits);
             let heap = vm.vm.heap_mut();
             let unstyled = Text::parse("星").unwrap();
-            let shared = super::super::rich_text::alloc(heap, &unstyled, chunk).unwrap();
+            let shared = super::super::rich_text::alloc(heap, &unstyled).unwrap();
             let plain = heap.host_payload(shared, 2).unwrap();
             assert!(plain.same_bits(heap.host_payload(shared, 1).unwrap()));
-            let source = text::alloc_string(heap, markup, chunk).unwrap();
-            let created = super::super::rich_text::create(heap, source, chunk).unwrap();
-            let projected = super::super::rich_text::alloc(heap, &parsed, chunk).unwrap();
+            let source = heap.alloc_string(markup).unwrap();
+            let created = super::super::rich_text::create(heap, source).unwrap();
+            let projected = super::super::rich_text::alloc(heap, &parsed).unwrap();
             let values = heap.alloc_array(&[created, projected]).unwrap();
             let root = heap.add_root(RootOwner(1), RootKind::Host, values).unwrap();
             let handles = [created, projected].map(|value| heap.handle(value).unwrap());
@@ -359,26 +361,17 @@ fn projected_rich_text_keeps_the_same_immutable_graph_through_gc() {
             for handle in handles {
                 let value = heap.import_handle(handle).unwrap();
                 let fields = heap.host_fields(value).unwrap();
-                let plain = heap.table_entry(fields, 0).unwrap().1;
-                let markup_value = heap.table_entry(fields, 1).unwrap().1;
+                let plain = heap.dict_entry(fields, 0).unwrap().1;
+                let markup_value = heap.dict_entry(fields, 1).unwrap().1;
                 assert!(plain.same_bits(heap.host_payload(value, 2).unwrap()));
                 assert!(markup_value.same_bits(heap.host_payload(value, 1).unwrap()));
-                assert_eq!(
-                    text::read_string(heap, plain, chunk).unwrap(),
-                    parsed.as_ref()
-                );
-                assert_eq!(
-                    text::read_string(heap, markup_value, chunk).unwrap(),
-                    markup
-                );
+                assert_eq!(text::read_string(heap, plain).unwrap(), parsed.as_ref());
+                assert_eq!(text::read_string(heap, markup_value).unwrap(), markup);
                 assert_eq!(
                     super::super::rich_text::len(heap, value).unwrap(),
                     parsed.len()
                 );
-                assert_eq!(
-                    super::super::rich_text::read(heap, value, chunk).unwrap(),
-                    parsed
-                );
+                assert_eq!(super::super::rich_text::read(heap, value).unwrap(), parsed);
             }
             vm.vm.heap_mut().release_root(root).unwrap();
             collect(&mut vm);

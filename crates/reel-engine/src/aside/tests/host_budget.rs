@@ -16,6 +16,74 @@ fn wide_source(body: &str) -> String {
 }
 
 #[test]
+fn atomic_native_steps_quote_and_charge_once_before_publishing() {
+    let (mut session, mut vm) = models::prepared(
+        r#"fn opening() {
+            game.configure(frame_rate:60);
+            let portrait = layered_image([{source:"body.png", x:7}, null]);
+            stage.replace(stack() { portrait; });
+        }"#,
+        true,
+    );
+    for _ in 0..64 {
+        let RunOutcome::HostCall(ticket) = next(&mut vm, &mut session) else {
+            panic!("stage replacement not reached");
+        };
+        let symbol = native_symbol(&vm, ticket);
+        let replacing = symbol == "reel::stage::replace";
+        let fixed = match symbol {
+            "reel::game::configure" => Some(4),
+            "reel::stack" => Some(vm.vm.host_arguments(ticket).unwrap().len() as u32),
+            "reel::layered_image" => None,
+            _ => Some(1),
+        };
+        let before = vm.vm.heap().mutation_revision();
+        let rate = vm.game_settings().frame_rate_millihertz;
+        let quote = vm
+            .dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
+            .unwrap();
+        let NativeDispatch::BudgetYield {
+            work: 0,
+            required_work: cost,
+        } = quote
+        else {
+            panic!("expected non-mutating quote, got {quote:?}");
+        };
+        if cost > 1 {
+            assert_eq!(
+                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(cost - 1))
+                    .unwrap(),
+                quote
+            );
+        }
+        assert_eq!(vm.vm.heap().mutation_revision(), before);
+        assert_eq!(vm.game_settings().frame_rate_millihertz, rate);
+        assert!(vm.stage().root().is_none());
+        let budget = if let Some(expected) = fixed {
+            assert_eq!(cost, expected);
+            NativeBudget::RetryMinimum(0)
+        } else {
+            NativeBudget::Exact(cost)
+        };
+        let RunOutcome::HostCall(retry) = next(&mut vm, &mut session) else {
+            panic!("waiting ticket disappeared");
+        };
+        assert_eq!(retry, ticket);
+        assert_eq!(
+            vm.dispatch(&mut session, retry, "en", budget).unwrap(),
+            NativeDispatch::Ready { work: cost }
+        );
+        assert!(vm.dispatch(&mut session, ticket, "en", budget).is_err());
+        if replacing {
+            break;
+        }
+    }
+    vm.sync_stage(&session).unwrap();
+    assert_eq!(vm.stage().nodes().count(), 3);
+    assert_eq!(vm.game_settings().frame_rate_millihertz, Some(60_000));
+}
+
+#[test]
 fn native_heap_failures_keep_their_kind_through_vm_calls() {
     for (error, expected) in [
         (
@@ -152,7 +220,7 @@ fn host_budget_retries_real_window_minima_for_main_spawn_and_derive_source_asb()
                         measured = true;
                     }
                     SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                        vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                        vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
                             .unwrap();
                     }
                     SessionStep::Vm(RunOutcome::Returned(_)) => {
@@ -210,7 +278,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
             outcome => panic!("{outcome:?}"),
         }
     }
-    assert_eq!(vm.tasks.len(), 4);
+    assert_eq!(vm.scheduler.callbacks().len(), 4);
     let small = SliceBudget {
         instructions: 1,
         work: 0,
@@ -220,7 +288,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
     // Exercise task-local hints with deliberate scheduler rotation between
     // retries; production still keeps each synchronous script segment together.
     for index in 1..=4 {
-        vm.schedule_cursor = index;
+        vm.scheduler.select_slot(index);
         let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
             .step(&mut session, SessionBudget::Exact(small), || 0)
             .unwrap()
@@ -230,7 +298,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         assert!(usage.required_work > 0 || usage.required_allocation > 0);
     }
     for index in 1..=4 {
-        vm.schedule_cursor = index;
+        vm.scheduler.select_slot(index);
         vm.step(&mut session, SessionBudget::RetryMinimum(small), || 0)
             .unwrap();
         let usage = vm.vm.stats().usage;
@@ -241,7 +309,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         // A completed native boundary clears the grant. Resuming with zero work
         // must request a new minimum, even though this task received one before.
         let ticket = loop {
-            vm.schedule_cursor = index;
+            vm.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::HostCall(ticket)) = vm
                 .step(
                     &mut session,
@@ -256,7 +324,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
             .unwrap();
         loop {
-            vm.schedule_cursor = index;
+            vm.scheduler.select_slot(index);
             if let SessionStep::Vm(RunOutcome::BudgetYield(usage)) = vm
                 .step(&mut session, SessionBudget::RetryMinimum(small), || 0)
                 .unwrap()
@@ -282,7 +350,7 @@ fn host_budget_keeps_each_rotating_callback_minimum_and_cleans_cancelled_tasks()
         "cancellation did not exercise its hidden BudgetYield"
     );
     assert!(!vm.cleanup_pending());
-    assert!(vm.tasks.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
     collect(&mut vm);
     assert_eq!(vm.vm.heap().stats().roots, 0);
 }
@@ -311,7 +379,7 @@ fn host_budget_retries_hidden_cleanup_minima_for_main_and_derived_tasks() {
                     break;
                 }
                 SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                    vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                    vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
                         .unwrap();
                 }
                 SessionStep::Vm(RunOutcome::Returned(_)) => {

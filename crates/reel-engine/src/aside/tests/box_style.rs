@@ -138,14 +138,16 @@ fn box_style_source_asb_tween_completion_and_stop_preserve_bound_values() {
 #[test]
 fn box_style_schema_exposes_typed_writes_and_numeric_animation_targets() {
     use aside_compiler::semantic::TypeHint;
-    let api = source::api();
+    let environment = source::environment();
     for owner in ["Node", "TextNode", "TextInputNode", "SliderNode"] {
         for (name, ty) in [
             ("border_width", aside_host::source::number()),
             ("border_color", TypeHint::String),
             ("corner_radius", aside_host::source::number()),
         ] {
-            let member = api.member(&format!("reel::types::{owner}"), name).unwrap();
+            let member = environment
+                .member(&format!("reel::types::{owner}"), name)
+                .unwrap();
             assert_eq!(member.symbol.ty, ty);
             assert_eq!(
                 member.write_type,

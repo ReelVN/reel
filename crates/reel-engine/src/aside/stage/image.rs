@@ -6,7 +6,7 @@ use super::property_values::{
     read_image_corners, read_image_repeat, read_repeat, read_sampling, read_slice,
 };
 use super::*;
-use aside_vm::TableRead;
+use aside_vm::DictRead;
 use reel_ui::{
     frame::{ImageColorAdjustment, ImageWarp},
     kurbo::{Insets, Point},
@@ -23,7 +23,7 @@ pub(super) struct Geometry {
 impl Geometry {
     pub(super) fn read(
         heap: &Heap,
-        fields: &TableRead<'_>,
+        fields: &DictRead<'_>,
         pool: &BudgetPool,
         previous_corners: Option<&Arc<[Point; 4]>>,
         previous_warp: Option<(&ImageWarp, &warp::Stamp)>,
@@ -61,7 +61,7 @@ impl Geometry {
     pub(super) fn into_kind(
         self,
         heap: &Heap,
-        fields: &TableRead<'_>,
+        fields: &DictRead<'_>,
         source: ImageSource,
         rect: Value,
         origin: Option<Arc<str>>,

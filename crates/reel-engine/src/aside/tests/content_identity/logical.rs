@@ -255,7 +255,7 @@ fn issued_and_waiting_share_the_stack_proof_and_borrow_stable_keys() {
         };
         assert!(required_work as u64 >= bound.work);
         assert!(session.view().interaction.is_none());
-        assert_eq!(vm.issued, Some(ticket));
+        assert_eq!(vm.handoff.ticket(), Some(ticket));
         assert_eq!(
             vm.dispatch(
                 &mut session,

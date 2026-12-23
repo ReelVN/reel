@@ -293,8 +293,9 @@ fn shared_results_survive_waiter_cancellation_and_bounded_delivery_rounds() {
                 data.count += 1;
             }));
         }
+        let resolve = result["resolve"];
         root.add(button("resolve", on_click: |event| {
-            if !result.resolve({score: 42}) || result.resolve(9) || result.cancel() || result.reject("late") {
+            if !resolve({score: 42}) || result.resolve(9) || result.cancel() || result.reject("late") {
                 throw "settlement replaced";
             }
         }));

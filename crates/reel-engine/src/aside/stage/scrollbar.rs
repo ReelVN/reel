@@ -30,11 +30,9 @@ pub(in crate::aside) enum ScrollBarField {
     InsetEnd,
 }
 fn axis(h: &Heap, v: Value) -> Result<ScrollAxis, HeapError> {
-    let word = super::super::text::read_string(h, v, 10).map_err(|_| HeapError::TypeMismatch)?;
-    match word.as_str() {
-        "vertical" => Ok(ScrollAxis::Vertical),
-        "horizontal" => Ok(ScrollAxis::Horizontal),
-        _ => Err(HeapError::TypeMismatch),
+    match scroll::axis(h, v).map_err(|_| HeapError::TypeMismatch)? {
+        ScrollAxis::Both => Err(HeapError::TypeMismatch),
+        axis => Ok(axis),
     }
 }
 fn validate_axis(h: &Heap, v: Value) -> Result<(), HeapError> {
@@ -63,7 +61,7 @@ pub(super) fn validate(h: &Heap, i: u32, v: Value) -> Result<(), HeapError> {
     }
 }
 fn field(h: &Heap, fields: Value, index: usize) -> Result<Value, HeapError> {
-    h.table_entry(fields, index as u32).map(|p| p.1)
+    h.dict_entry(fields, index as u32).map(|p| p.1)
 }
 pub(in crate::aside::stage) fn target(h: &Heap, fields: Value) -> Result<Value, HeapError> {
     field(h, fields, ScrollBarField::Viewport.index())
@@ -158,12 +156,10 @@ pub(super) fn change(
 }
 
 impl StageBinding {
-    pub(super) fn create_scrollbar(
+    pub(in crate::aside) fn create_scrollbar(
         &mut self,
         heap: &mut Heap,
-        owner: RootOwner,
         args: &[Value],
-        limit: usize,
         origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
         let viewport = self.id(heap, args[0])?;
@@ -175,23 +171,17 @@ impl StageBinding {
                 "scrollbar viewport must be a ScrollNode",
             ));
         }
-        let root = self.create(
-            heap,
-            (shape::Shape::ScrollBar, "reel::types::ScrollBarNode"),
-            args,
-            limit,
-            origin,
-        )?;
+        let root = self.create(heap, shape::Shape::ScrollBar, args, origin)?;
         let built = (|| {
             for (index, name, color) in [(0, "track", "#30343b"), (1, "thumb", "#a0a8b4")] {
-                let wrapper = self.scrollbar_part(heap, owner, root, None, limit)?;
-                let content = self.scrollbar_part(heap, owner, wrapper, Some(color), limit)?;
+                let wrapper = self.scrollbar_part(heap, root, None)?;
+                let content = self.scrollbar_part(heap, wrapper, Some(color))?;
                 let key = self.property_key(heap, name)?;
                 let fields = heap.host_fields(root)?;
-                heap.table_store(fields, parts_offset() + index, key, content)?;
+                heap.dict_store(fields, parts_offset() + index, key, content)?;
             }
             let id = self.id(heap, root)?;
-            self.sync_tree(heap, id, limit)?;
+            self.sync_tree(heap, id)?;
             Ok(root)
         })();
         if built.is_err() {
@@ -202,17 +192,15 @@ impl StageBinding {
     fn scrollbar_part(
         &mut self,
         heap: &mut Heap,
-        owner: RootOwner,
         parent: Value,
         color: Option<&str>,
-        limit: usize,
     ) -> Result<Value, AdapterError> {
         let mut args = defaults::layout(heap)?;
         args[NodeProperty::Stretch.index()] = heap.alloc_string("both")?;
         if let Some(color) = color {
             args[NodeProperty::Background.index()] = heap.alloc_string(color)?;
         }
-        let node = self.dispatch(heap, owner, "reel::stack", &args, limit, None)?;
+        let node = self.create(heap, shape::Shape::Stack, &args, None)?;
         if let Err(error) = self.add_node(heap, parent, node, None) {
             self.discard_unmounted(heap, node)?;
             return Err(error);

@@ -61,12 +61,12 @@ fn record_with_keys(
     payload: &[Value],
     mut key: impl FnMut(&mut Heap, &'static str) -> Result<Value, HeapError>,
 ) -> Result<Value, AdapterError> {
-    let table = heap.alloc_table()?;
+    let dict = heap.alloc_dict()?;
     for (i, &(name, value)) in fields.iter().enumerate() {
         let key = key(heap, name)?;
-        heap.table_store(table, i as u32, key, value)?;
+        heap.dict_store(dict, i as u32, key, value)?;
     }
-    let value = heap.alloc_host(table, payload, None)?;
+    let value = heap.alloc_host(dict, payload, None)?;
     heap.observe_host_properties(value, 0, fields.len() as u32)?;
     Ok(value)
 }

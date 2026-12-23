@@ -52,7 +52,7 @@ fn object_kind(object: &Object) -> &'static str {
         Object::Bytes(_) => "Bytes",
         Object::Array(_) => "Array",
         Object::Tuple(_) => "Tuple",
-        Object::Table(_) => "Table",
+        Object::Dict(_) => "Dict",
         Object::TypedArray(_) => "TypedArray",
     }
 }
@@ -63,7 +63,7 @@ struct NativeDetail<'a> {
     kind: &'a str,
     version: u32,
     fields: BTreeMap<Cow<'a, str>, FieldSummary<'a>>,
-    incoming_table_fields: Vec<IncomingField<'a>>,
+    incoming_dict_fields: Vec<IncomingField<'a>>,
     omitted_incoming_fields: usize,
 }
 
@@ -126,7 +126,7 @@ impl TypedDocument {
                         graph.count(atom);
                     }
                 }
-                Object::Table(fields) => {
+                Object::Dict(fields) => {
                     for &(key, value) in fields {
                         graph.count(key);
                         graph.count(value);
@@ -197,13 +197,13 @@ impl TypedDocument {
             if !kinds.contains(&reference.kind) {
                 continue;
             }
-            let Some(Object::Table(table)) = self.data.objects.get(index as usize) else {
+            let Some(Object::Dict(dict)) = self.data.objects.get(index as usize) else {
                 return Err(TypedDataError::Contract(
                     "production native object is missing",
                 ));
             };
             let mut fields = BTreeMap::new();
-            for &(key, value) in table {
+            for &(key, value) in dict {
                 let name = match (reference.kind.as_str(), reference.version, key, value) {
                     ("aside.property", 2, Atom::Int(position), Atom::Object(owner)) => {
                         Cow::Owned(format!("target.{owner}.{position}"))
@@ -222,7 +222,7 @@ impl TypedDocument {
                     kind: &reference.kind,
                     version: reference.version,
                     fields,
-                    incoming_table_fields: Vec::new(),
+                    incoming_dict_fields: Vec::new(),
                     omitted_incoming_fields: 0,
                 },
             );
@@ -231,17 +231,17 @@ impl TypedDocument {
             return Ok(Vec::new());
         }
         for (parent_index, parent) in self.data.objects.iter().enumerate() {
-            let Object::Table(table) = parent else {
+            let Object::Dict(dict) = parent else {
                 continue;
             };
-            for &(key, value) in table {
+            for &(key, value) in dict {
                 let Atom::Object(index) = value else {
                     continue;
                 };
                 let Some(detail) = selected.get_mut(&index) else {
                     continue;
                 };
-                if detail.incoming_table_fields.len() == INCOMING_LIMIT {
+                if detail.incoming_dict_fields.len() == INCOMING_LIMIT {
                     detail.omitted_incoming_fields += 1;
                     continue;
                 }
@@ -250,7 +250,7 @@ impl TypedDocument {
                     .and_then(|parent| self.metadata.instances.get(&parent))
                     .and_then(|&schema| self.metadata.schemas.get(schema as usize))
                     .map(|schema| &schema.key);
-                detail.incoming_table_fields.push(IncomingField {
+                detail.incoming_dict_fields.push(IncomingField {
                     object: parent_index,
                     state_schema,
                     field: self.short_string(key),
@@ -274,9 +274,9 @@ mod tests {
     fn inspection_counts_payloads_and_caps_incoming_native_fields() {
         let pixels = "pixels".as_bytes().to_vec();
         let mut objects = vec![
-            Object::Table(vec![(Atom::Object(1), Atom::Object(2))]),
+            Object::Dict(vec![(Atom::Object(1), Atom::Object(2))]),
             Object::String(b"picture".to_vec()),
-            Object::Table(vec![
+            Object::Dict(vec![
                 (Atom::Object(3), Atom::Object(4)),
                 (Atom::Object(5), Atom::Float(f64::INFINITY.to_bits())),
             ]),
@@ -285,7 +285,7 @@ mod tests {
             Object::String(b"timestamp".to_vec()),
         ];
         for index in 0..33 {
-            objects.push(Object::Table(vec![(Atom::Int(index), Atom::Object(2))]));
+            objects.push(Object::Dict(vec![(Atom::Int(index), Atom::Object(2))]));
         }
         let document = TypedDocument {
             version: VERSION,
@@ -322,9 +322,9 @@ mod tests {
         let [detail] = details.as_slice() else {
             panic!("expected one native resource");
         };
-        assert_eq!(detail.incoming_table_fields.len(), 32);
+        assert_eq!(detail.incoming_dict_fields.len(), 32);
         assert_eq!(detail.omitted_incoming_fields, 2);
-        assert_eq!(detail.incoming_table_fields[0].field, Some("picture"));
+        assert_eq!(detail.incoming_dict_fields[0].field, Some("picture"));
         assert!(matches!(
             &detail.fields["pixels"],
             FieldSummary::Object {

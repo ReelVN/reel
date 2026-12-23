@@ -129,7 +129,7 @@ fn defaults(heap: &mut Heap, container: Value) -> Result<Value, HeapError> {
 fn update_slot_field(heap: &mut Heap, property: PropertyId, value: Value) -> Result<(), HeapError> {
     if ImageField::COLORS.contains(&(property.field as usize)) {
         let binding = heap.property_binding(property)?;
-        // Authored bindings are resolved by description(). Only an inherited
+        // Authored bindings are resolved by Description. Only an inherited
         // color reaches this point as a reference.
         if heap.is_property_ref(value) {
             if !binding.same_bits(value) {
@@ -150,61 +150,91 @@ fn update_slot_field(heap: &mut Heap, property: PropertyId, value: Value) -> Res
     Ok(())
 }
 
-fn observed(heap: &mut Heap, value: Value) -> Result<Value, HeapError> {
-    if !heap.is_property_ref(value) {
-        return Ok(value);
+fn observe_binding(heap: &mut Heap, value: Value) -> Result<(), HeapError> {
+    if heap.is_property_ref(value) {
+        let (property, _) = heap.property_ref(value)?;
+        heap.observe_read(property.host, Some(property.field))?;
     }
-    let (property, _) = heap.property_ref(value)?;
-    heap.observe_read(property.host, Some(property.field))?;
+    Ok(())
+}
+
+fn observed(heap: &mut Heap, value: Value) -> Result<Value, HeapError> {
+    observe_binding(heap, value)?;
     heap.property_argument(value)
 }
 
-// The first two entries identify a reusable scalar descriptor. Remaining pairs
-// hold only its authored property indices and values, in constructor order.
-fn description(
-    heap: &mut Heap,
-    part: Value,
-    previous: Value,
-) -> Result<(Value, u32), AdapterError> {
-    let part = observed(heap, part)?;
-    if part.tag() == ValueTag::Null {
-        return Ok((Value::NULL, 1));
+// Key lookup determines the charge. Keep raw values in the existing scratch
+// list so a refused grant creates neither VM objects nor reactive dependencies.
+enum Description {
+    Empty,
+    Reuse(Value),
+    Fields {
+        version: Value,
+        fields: Vec<(usize, Value)>,
+    },
+}
+
+impl Description {
+    fn prepare(heap: &Heap, part: Value, previous: Value) -> Result<(Self, u32), AdapterError> {
+        if part.tag() == ValueTag::Null {
+            return Ok((Self::Empty, 2));
+        }
+        let count = heap.dict_len(part)?;
+        if count as usize > registry::IMAGE_PREFIX.len() + NodeProperty::PROPERTIES.len() {
+            return Err(AdapterError::Input("unknown image layer property"));
+        }
+        let version = Value::int(heap.info(part)?.content_version as i64);
+        if previous.tag() != ValueTag::Null
+            && heap.sequence_get(previous, 0)?.same_bits(part)
+            && heap.sequence_get(previous, 1)?.same_bits(version)
+        {
+            return Ok((Self::Reuse(previous), 4));
+        }
+        let mut fields = Vec::with_capacity(count as usize);
+        let mut cost = 4;
+        for i in 0..count {
+            let (key, raw) = heap.dict_entry(part, i)?;
+            let (field, compared) = image_field(heap, key)?;
+            cost += compared + 1;
+            fields.push((field, raw));
+        }
+        Ok((Self::Fields { version, fields }, cost))
     }
-    let count = heap.table_len(part)?;
-    if count as usize > registry::IMAGE_PREFIX.len() + NodeProperty::PROPERTIES.len() {
-        return Err(AdapterError::Input("unknown image layer property"));
+
+    fn resolve(self, heap: &mut Heap, part: Value) -> Result<Value, AdapterError> {
+        if part.tag() != ValueTag::Null {
+            heap.observe_read(part, None)?;
+        }
+        let (version, mut fields) = match self {
+            Self::Empty => return Ok(Value::NULL),
+            Self::Reuse(previous) => return Ok(previous),
+            Self::Fields { version, fields } => (version, fields),
+        };
+        // Preserve author order for property reads and validation.
+        let mut reusable = true;
+        for (field, raw) in &mut fields {
+            let value = observed(heap, *raw)?;
+            stage::image::validate_property(heap, *field as u32, value)?;
+            reusable &= raw.tag() != ValueTag::Object
+                || matches!(
+                    heap.info(*raw)?.kind,
+                    ObjectKind::String | ObjectKind::Bytes
+                );
+            *raw = value;
+        }
+        fields.sort_unstable_by_key(|&(field, _)| field);
+        if fields.first().map(|&(field, _)| field) != Some(0) {
+            return Err(AdapterError::Input("image layer requires a source"));
+        }
+        // The first pair identifies a reusable scalar descriptor. Remaining
+        // pairs hold only authored fields, in constructor order.
+        let mut values = Vec::with_capacity(2 + 2 * fields.len());
+        values.extend([if reusable { part } else { Value::NULL }, version]);
+        for (field, value) in fields {
+            values.extend([Value::int(field as i64), value]);
+        }
+        Ok(heap.alloc_array(&values)?)
     }
-    heap.observe_read(part, None)?;
-    let version = Value::int(heap.info(part)?.content_version as i64);
-    if previous.tag() != ValueTag::Null
-        && heap.sequence_get(previous, 0)?.same_bits(part)
-        && heap.sequence_get(previous, 1)?.same_bits(version)
-    {
-        return Ok((previous, 3));
-    }
-    let mut fields = Vec::with_capacity(count as usize);
-    let mut reusable = true;
-    let mut work = 3;
-    for i in 0..count {
-        let (key, raw) = heap.table_entry(part, i)?;
-        let (field, compared) = image_field(heap, key)?;
-        work += compared + 1;
-        let value = observed(heap, raw)?;
-        stage::image::validate_property(heap, field as u32, value)?;
-        reusable &= raw.tag() != ValueTag::Object
-            || matches!(heap.info(raw)?.kind, ObjectKind::String | ObjectKind::Bytes);
-        fields.push((field, value));
-    }
-    fields.sort_unstable_by_key(|&(field, _)| field);
-    if fields.first().map(|&(field, _)| field) != Some(0) {
-        return Err(AdapterError::Input("image layer requires a source"));
-    }
-    let mut values = Vec::with_capacity(2 + 2 * fields.len());
-    values.extend([if reusable { part } else { Value::NULL }, version]);
-    for (field, value) in fields {
-        values.extend([Value::int(field as i64), value]);
-    }
-    Ok((heap.alloc_array(&values)?, work))
 }
 
 fn image_field(heap: &Heap, key: Value) -> Result<(usize, u32), AdapterError> {
@@ -245,8 +275,9 @@ impl SessionVm {
     pub(super) fn dispatch_layered_image(
         &mut self,
         ticket: HostTicket,
-    ) -> Result<u32, AdapterError> {
-        let result = self.layered_step(ticket);
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
+        let result = self.layered_step(ticket, budget);
         if result.is_err() && ticket.input != NativeInput::Entry {
             let output = self.vm.host_continuation(ticket)?[0];
             self.vm.heap_mut().end_derived(output)?;
@@ -254,112 +285,68 @@ impl SessionVm {
         result
     }
 
-    fn layered_step(&mut self, ticket: HostTicket) -> Result<u32, AdapterError> {
+    fn layered_step(
+        &mut self,
+        ticket: HostTicket,
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
         if ticket.input == NativeInput::Entry {
-            let (output, state) = if let Some(output) = self.vm.reactive_output(ticket)? {
+            let existing = if let Some(output) = self.vm.reactive_output(ticket)? {
                 let state = self.vm.heap().derived_state(output)?;
                 let node = self.vm.heap().sequence_get(state, State::Node as u32)?;
                 if self.stage.id(self.vm.heap(), node).is_err() {
-                    self.vm.heap_mut().disconnect_derived(output)?;
-                    self.respond_ready(ticket, Value::NULL)?;
-                    return Ok(1);
+                    return budget.run_atomic(1, || {
+                        self.vm.heap_mut().disconnect_derived(output)?;
+                        self.respond_ready(ticket, Value::NULL)
+                    });
                 }
-                (output, state)
+                Some((output, state))
             } else {
-                let origin = self.stage_origin(ticket);
-                let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                let node = self.stage.dispatch(
-                    heap,
-                    self.root_owner,
-                    "reel::layered_image",
-                    &args[1..],
-                    self.read_limit,
-                    origin,
-                )?;
-                let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
-                let defaults = defaults(self.vm.heap_mut(), node)?;
-                let slots = self.vm.heap_mut().alloc_array(&[])?;
-                let descriptions = self.vm.heap_mut().alloc_array(&[])?;
-                let state =
-                    self.vm
-                        .heap_mut()
-                        .alloc_array(&[node, defaults, slots, descriptions])?;
-                self.vm.heap_mut().set_derived_state(output, state)?;
-                self.vm.heap_mut().set_host_payload(
-                    node,
-                    stage::node_payload::VIEW_OR_INPUT,
-                    output,
-                )?;
-                (output, state)
+                None
             };
-            let work = Work {
-                output,
-                state,
-                source: Value::NULL,
-                descriptions: self.vm.heap_mut().alloc_array(&[])?,
-                slots: self.vm.heap_mut().alloc_array(&[])?,
-                children: self.vm.heap_mut().alloc_array(&[])?,
-                index: 0,
-                version: 0,
-            };
-            self.begin_reactive(ticket, output, true, Phase::Source as u64, &work.values())?;
-            return Ok((NodeProperty::PROPERTIES.len() + ImageField::COLOR_COUNT) as u32);
+            let cost = (NodeProperty::PROPERTIES.len() + ImageField::COLOR_COUNT) as u32;
+            return budget.run_atomic(cost, || self.begin_layers(ticket, existing));
         }
 
         let mut work = Work::load(self.vm.host_continuation(ticket)?);
-        let mut cost = 1;
         match ticket.continuation.unwrap().stage {
-            phase if phase == Phase::Source as u64 => {
+            phase if phase == Phase::Source as u64 => budget.run_atomic(1, || {
                 let input = self.vm.host_arguments(ticket)?[0];
                 work.source = observed(self.vm.heap_mut(), input)?;
-                if self.vm.heap().info(work.source)?.kind != ObjectKind::Array {
+                let info = self.vm.heap().info(work.source)?;
+                if info.kind != ObjectKind::Array {
                     return Err(AdapterError::Input(
                         "layered_image expects an array of image descriptors",
                     ));
                 }
-                work.version = self.vm.heap().info(work.source)?.content_version;
+                work.version = info.content_version;
                 self.vm.heap_mut().observe_read(work.source, None)?;
-                self.continue_at(ticket, Phase::Read as u64, &work.values())?;
-            }
+                self.continue_at(ticket, Phase::Read as u64, &work.values())
+            }),
             phase if phase == Phase::Read as u64 => {
                 if self.vm.heap().info(work.source)?.content_version != work.version {
                     return Err(HeapError::ConcurrentModification.into());
                 }
                 if work.index < self.vm.heap().sequence_len(work.source)? {
-                    let part = self.vm.heap().sequence_get(work.source, work.index)?;
-                    let old = work.state(self.vm.heap(), State::Descriptions)?;
-                    let previous = if work.index < self.vm.heap().sequence_len(old)? {
-                        self.vm.heap().sequence_get(old, work.index)?
-                    } else {
-                        Value::NULL
-                    };
-                    let (args, work_cost) = description(self.vm.heap_mut(), part, previous)?;
-                    cost += work_cost;
-                    self.vm.heap_mut().array_push(work.descriptions, args)?;
-                    work.index += 1;
-                    self.continue_at(ticket, Phase::Read as u64, &work.values())?;
-                } else {
+                    return self.read_image_slot(ticket, work, budget);
+                }
+                budget.run_atomic(1, || {
                     let node = work.state(self.vm.heap(), State::Node)?;
                     self.vm.heap_mut().commit_derived(work.output, node)?;
                     self.vm.heap_mut().begin_untracked(work.output)?;
                     work.index = 0;
-                    self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
-                }
+                    self.continue_at(ticket, Phase::Apply as u64, &work.values())
+                })
             }
             phase if phase == Phase::Apply as u64 => {
                 if work.index < self.vm.heap().sequence_len(work.descriptions)? {
-                    cost += self.apply_image_slot(ticket, &work)?;
-                    work.index += 1;
-                    self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
-                } else {
+                    return self.apply_image_slot(ticket, work, budget);
+                }
+                let cost = 1 + self.vm.heap().sequence_len(work.children)?;
+                budget.run_atomic(cost, || {
                     let node = work.state(self.vm.heap(), State::Node)?;
-                    cost += self.vm.heap().sequence_len(work.children)?;
-                    self.stage.reconcile_list(
-                        self.vm.heap_mut(),
-                        node,
-                        work.children,
-                        self.read_limit,
-                    )?;
+                    self.stage
+                        .reconcile_list(self.vm.heap_mut(), node, work.children)?;
                     self.vm
                         .heap_mut()
                         .set_field(work.state, State::Slots as u32, work.slots)?;
@@ -369,15 +356,87 @@ impl SessionVm {
                         work.descriptions,
                     )?;
                     self.vm.heap_mut().end_derived(work.output)?;
-                    self.respond_ready(ticket, node)?;
-                }
+                    self.respond_ready(ticket, node)
+                })
             }
-            _ => return Err(AdapterError::Input("layered image continuation")),
+            _ => Err(AdapterError::Input("layered image continuation")),
         }
-        Ok(cost)
     }
 
-    fn apply_image_slot(&mut self, ticket: HostTicket, work: &Work) -> Result<u32, AdapterError> {
+    fn begin_layers(
+        &mut self,
+        ticket: HostTicket,
+        existing: Option<(Value, Value)>,
+    ) -> Result<(), AdapterError> {
+        let (output, state) = if let Some(existing) = existing {
+            existing
+        } else {
+            let origin = self.stage_origin(ticket);
+            let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
+            let node =
+                self.stage
+                    .create(heap, stage::shape::Shape::LayeredImage, &args[1..], origin)?;
+            let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
+            let defaults = defaults(self.vm.heap_mut(), node)?;
+            let slots = self.vm.heap_mut().alloc_array(&[])?;
+            let descriptions = self.vm.heap_mut().alloc_array(&[])?;
+            let state = self
+                .vm
+                .heap_mut()
+                .alloc_array(&[node, defaults, slots, descriptions])?;
+            self.vm.heap_mut().set_derived_state(output, state)?;
+            self.vm.heap_mut().set_host_payload(
+                node,
+                stage::node_payload::VIEW_OR_INPUT,
+                output,
+            )?;
+            (output, state)
+        };
+        let work = Work {
+            output,
+            state,
+            source: Value::NULL,
+            descriptions: self.vm.heap_mut().alloc_array(&[])?,
+            slots: self.vm.heap_mut().alloc_array(&[])?,
+            children: self.vm.heap_mut().alloc_array(&[])?,
+            index: 0,
+            version: 0,
+        };
+        self.begin_reactive(ticket, output, true, Phase::Source as u64, &work.values())
+    }
+
+    fn read_image_slot(
+        &mut self,
+        ticket: HostTicket,
+        mut work: Work,
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
+        let heap = self.vm.heap();
+        let raw = heap.sequence_get(work.source, work.index)?;
+        let part = heap.property_argument(raw)?;
+        let old = work.state(heap, State::Descriptions)?;
+        let previous = if work.index < heap.sequence_len(old)? {
+            heap.sequence_get(old, work.index)?
+        } else {
+            Value::NULL
+        };
+        let (description, cost) = Description::prepare(heap, part, previous)?;
+        budget.run_atomic(cost, || {
+            let heap = self.vm.heap_mut();
+            observe_binding(heap, raw)?;
+            let args = description.resolve(heap, part)?;
+            heap.array_push(work.descriptions, args)?;
+            work.index += 1;
+            self.continue_at(ticket, Phase::Read as u64, &work.values())
+        })
+    }
+
+    fn apply_image_slot(
+        &mut self,
+        ticket: HostTicket,
+        mut work: Work,
+        budget: NativeBudget,
+    ) -> Result<NativeDispatch, AdapterError> {
         let old = work.state(self.vm.heap(), State::Slots)?;
         // Store the field revision alongside the node. Script and animation writes
         // invalidate the fast path even when the descriptor itself did not change.
@@ -388,7 +447,6 @@ impl SessionVm {
             Value::NULL
         };
         let args = self.vm.heap().sequence_get(work.descriptions, work.index)?;
-        let mut cost = 2;
         let unchanged = if node.tag() != ValueTag::Null && args.tag() != ValueTag::Null {
             let heap = self.vm.heap();
             let previous = work.state(heap, State::Descriptions)?;
@@ -398,6 +456,16 @@ impl SessionVm {
         } else {
             false
         };
+        let update = if args.tag() != ValueTag::Null && !unchanged {
+            let defaults = work.state(self.vm.heap(), State::Defaults)?;
+            Some((defaults, self.vm.heap().sequence_len(defaults)?))
+        } else {
+            None
+        };
+        let cost = 3 + update.map_or(0, |(_, count)| count);
+        if budget.with_minimum(cost) < cost {
+            return Ok(NativeDispatch::need_work(cost));
+        }
         if args.tag() == ValueTag::Null {
             if node.tag() != ValueTag::Null {
                 let property = PropertyId {
@@ -410,10 +478,7 @@ impl SessionVm {
                         .write_host_property(property, Value::bool(false), true)?;
                 }
             }
-        } else if !unchanged {
-            let defaults = work.state(self.vm.heap(), State::Defaults)?;
-            let field_count = self.vm.heap().sequence_len(defaults)?;
-            cost += field_count;
+        } else if let Some((defaults, field_count)) = update {
             let creating = node.tag() == ValueTag::Null;
             let mut constructor = Vec::new();
             if creating {
@@ -447,12 +512,10 @@ impl SessionVm {
             }
             if creating {
                 let origin = self.stage_origin(ticket);
-                node = self.stage.dispatch(
+                node = self.stage.create(
                     self.vm.heap_mut(),
-                    self.root_owner,
-                    "reel::image",
+                    stage::shape::Shape::Image,
                     &constructor,
-                    self.read_limit,
                     origin,
                 )?;
             }
@@ -472,6 +535,8 @@ impl SessionVm {
         if node.tag() != ValueTag::Null {
             self.vm.heap_mut().array_push(work.children, node)?;
         }
-        Ok(cost)
+        work.index += 1;
+        self.continue_at(ticket, Phase::Apply as u64, &work.values())?;
+        Ok(NativeDispatch::Ready { work: cost })
     }
 }

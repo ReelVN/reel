@@ -29,7 +29,7 @@ const PROPERTIES: &[&str] = &[
 aside_host::native_documentation! {
     pub(in crate::aside) fn documentation {
         /// Create immutable, shareable interaction appearance for common stage nodes.
-        /// Each argument is a table of visual properties, copied and validated once.
+        /// Each argument is a dict of visual properties, copied and validated once.
         /// Precedence is base, highlight, hover, focus_visible, pressed, disabled, then scope
         /// overrides. Unspecified properties retain the node's ordinary values.
         /// Selection preserves bindings, node identity, focus and ongoing presses.
@@ -63,7 +63,7 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
         named("reel::types::Appearance"),
         &VisualState::NAMES
             .iter()
-            .map(|&name| (name, nullable(TypeHint::Table)))
+            .map(|&name| (name, nullable(TypeHint::Dict)))
             .collect::<Vec<_>>(),
     );
     api.types.push(NamedType::new("reel::types::Appearance",
@@ -85,25 +85,21 @@ pub(in crate::aside) fn contract() -> aside_host::NativeContract {
     }
 }
 
-pub(in crate::aside) fn create(
-    heap: &mut Heap,
-    args: &[Value],
-    limit: usize,
-) -> Result<Value, AdapterError> {
+pub(in crate::aside) fn create(heap: &mut Heap, args: &[Value]) -> Result<Value, AdapterError> {
     let mut payload = [Value::NULL; 1 + VisualState::NAMES.len()];
     payload[0] = Value::int(TAG);
-    for (state, &table) in args.iter().enumerate() {
-        if table.tag() == ValueTag::Null {
+    for (state, &dict) in args.iter().enumerate() {
+        if dict.tag() == ValueTag::Null {
             continue;
         }
-        let count = heap.table_len(table)?;
+        let count = heap.dict_len(dict)?;
         if count == 0 {
             continue;
         }
         let entries = heap.alloc_array(&[])?;
         for entry in 0..count {
-            let (key, value) = heap.table_entry(table, entry)?;
-            let name = text::read_string(heap, key, limit)?;
+            let (key, value) = heap.dict_entry(dict, entry)?;
+            let name = text::read_string(heap, key)?;
             if !PROPERTIES.contains(&name.as_str()) {
                 return Err(AdapterError::Input(
                     "appearance accepts only its documented paint and transform properties",
@@ -120,7 +116,7 @@ pub(in crate::aside) fn create(
         }
         payload[state + 1] = entries;
     }
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_immutable_host(fields, &payload)?)
 }
 
@@ -164,13 +160,13 @@ impl Selection {
         }
         validate(heap, appearance)?;
         let interaction = (offset + NodeProperty::PROPERTIES.len()) as u32;
-        let table = heap.table_read(fields)?;
+        let dict = heap.dict_read(fields)?;
         let state = |field: Field| -> Result<bool, HeapError> {
             let index = interaction + field.index() as u32;
-            if table.len() <= index {
+            if dict.len() <= index {
                 return Ok(false);
             }
-            Ok(table.value(index)?.as_bool() == Some(true))
+            Ok(dict.value(index)?.as_bool() == Some(true))
         };
         let enabled = overrides::get(
             heap,

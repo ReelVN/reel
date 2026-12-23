@@ -41,7 +41,7 @@ fn moving_images_reuse_fixed_property_storage() {
         let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
         for entry in entries {
             vm.start(&session, entry).unwrap();
-            drive(&mut vm, &mut session, NativeBudget::Exact(64));
+            drive(&mut vm, &mut session, NativeBudget::RetryMinimum(64));
         }
         sample(&mut vm, &session, 1.);
         let before = vm.vm().heap().stats();

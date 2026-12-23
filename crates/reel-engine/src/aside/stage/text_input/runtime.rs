@@ -8,7 +8,7 @@ use aside_host::{
 };
 use aside_vm::{
     bytecode::{BuiltinType, Const},
-    executor::{HostResponse, NativeInput, Vm},
+    executor::{HostResponse, HostTicket, NativeInput, Vm},
 };
 
 aside_host::native_documentation! {
@@ -229,6 +229,139 @@ pub(super) fn publication<R>(
     Ok(Publication::Pending(progress))
 }
 
+const RESTART: u64 = 0;
+const COPY_HISTORY: u64 = 1;
+const PUBLISH_HISTORY: u64 = 3;
+const SELECT: u64 = 4;
+const RESET: u64 = 5;
+
+pub(super) fn roots(vm: &Vm, ticket: HostTicket) -> Result<[Value; 4], AdapterError> {
+    vm.host_continuation(ticket)?
+        .try_into()
+        .map_err(|_| AdapterError::Input("editor continuation roots"))
+}
+
+pub(super) fn byte_offset(value: Value) -> Result<usize, HeapError> {
+    usize::try_from(value.as_int().ok_or(HeapError::TypeMismatch)?)
+        .map_err(|_| HeapError::OutOfBounds)
+}
+
+pub(super) enum Replacement<'a> {
+    History {
+        delta: &'a history::Delta,
+        redo: bool,
+    },
+    Filtered {
+        range: &'a std::ops::Range<usize>,
+        value: Value,
+        length: usize,
+    },
+}
+
+pub(super) enum CopyProgress {
+    Blocked(u32),
+    Pending { offset: usize, work: u32 },
+    Complete { work: u32 },
+}
+
+impl Replacement<'_> {
+    /// Stream the two unchanged slices and replacement through one bounded
+    /// scratch buffer. Offsets count bytes of the result, including on resume.
+    pub(super) fn copy(
+        self,
+        vm: &mut Vm,
+        original: Value,
+        builder: Value,
+        mut offset: usize,
+        budget: NativeBudget,
+    ) -> Result<CopyProgress, AdapterError> {
+        const SEGMENT_WORK: u32 = 16;
+        let (start, removed, inserted, mut used) = match self {
+            Self::History { delta, redo } => (
+                delta.start,
+                delta.replaced_len(redo),
+                delta.replacement_len(redo),
+                32,
+            ),
+            Self::Filtered { range, length, .. } => (range.start, range.len(), length, 16),
+        };
+        let total = (vm.heap().info(original)?.len as usize)
+            .checked_sub(removed)
+            .and_then(|prefix_suffix| prefix_suffix.checked_add(inserted))
+            .ok_or(HeapError::OutOfBounds)?;
+        let work = budget.with_minimum(64);
+        let required = match self {
+            Self::Filtered { .. } => 64,
+            Self::History { .. } if offset < total => used + SEGMENT_WORK + 1,
+            Self::History { .. } => used,
+        };
+        if work < required {
+            return Ok(CopyProgress::Blocked(required));
+        }
+        let mut scratch = [0; 1024];
+        let limit = scratch.len().min(crate::aside::budget::transfer_bytes(vm));
+        while offset < total && work - used > SEGMENT_WORK {
+            let count = limit
+                .min((work - used - SEGMENT_WORK) as usize)
+                .min(total - offset);
+            let read = |value: Value, index: usize, dst: &mut [u8]| -> Result<usize, HeapError> {
+                let bytes = vm.heap().byte_segment(value, index as u32)?;
+                let len = bytes.len().min(dst.len());
+                dst[..len].copy_from_slice(&bytes[..len]);
+                Ok(len)
+            };
+            let dst = &mut scratch[..count];
+            let length = if offset < start {
+                read(original, offset, &mut dst[..count.min(start - offset)])?
+            } else if offset < start + inserted {
+                let index = offset - start;
+                match self {
+                    Self::History { delta, redo } => delta.read_replacement(redo, index, dst),
+                    Self::Filtered { value, .. } => read(value, index, dst)?,
+                }
+            } else {
+                read(original, offset - inserted + removed, dst)?
+            };
+            vm.heap_mut().bytes_append(builder, &scratch[..length])?;
+            offset += length;
+            used += length as u32 + SEGMENT_WORK;
+        }
+        if offset < total {
+            return Ok(CopyProgress::Pending { offset, work: used });
+        }
+        vm.heap_mut().seal_string(builder)?;
+        Ok(CopyProgress::Complete { work: used })
+    }
+}
+
+fn requested_selection(
+    vm: &Vm,
+    ticket: HostTicket,
+    current: Value,
+    command: Command,
+) -> Result<TextSelection, AdapterError> {
+    let length = vm.heap().info(current)?.len as usize;
+    if matches!(command, Command::SelectAll) {
+        return Ok(TextSelection {
+            anchor: 0,
+            focus: length,
+        });
+    }
+    let args = vm.host_arguments(ticket)?;
+    let anchor = byte_offset(args[1])?;
+    let focus = if args[2].tag() == ValueTag::Null {
+        anchor
+    } else {
+        byte_offset(args[2])?
+    };
+    for offset in [anchor, focus] {
+        if !byte_boundary(vm.heap(), current, length, offset)? {
+            return Err(HeapError::OutOfBounds.into());
+        }
+    }
+    Ok(TextSelection { anchor, focus })
+}
+
 pub(in crate::aside) fn dispatch(
     stage: &mut StageBinding,
     call: NativeCall<'_>,
@@ -250,155 +383,94 @@ pub(in crate::aside) fn dispatch(
     }
     let current = vm.heap().host_property(value_property(receiver))?;
     let expected = vm.heap().handle(current)?;
-    let binding = &stage.handles[&id];
-    let stale = binding.text_history.as_ref().map_or_else(
-        || binding.source.text_input() != Some(expected),
-        |history| history.state == HistoryState::Invalidated || history.expected != expected,
-    );
-    if stale {
-        if stage.handles[&id].text_history.is_none() {
-            let minimum = aside_vm::PropertyBatch::INITIAL_WORK as u32;
-            if budget.with_minimum(minimum) < minimum {
-                return Ok((blocked(minimum), None));
-            }
-            let mut marker = History::new(vm.heap(), expected)?;
-            marker.state = HistoryState::Invalidated;
-            stage.handles.get_mut(&id).unwrap().text_history = Some(marker);
-        }
-        let (requested, plan) = if let NativeInput::Continue {
+    let continuing_history = matches!(
+        ticket.input,
+        NativeInput::Continue {
             version: 1,
-            stage: 5,
-        } = ticket.input
-        {
-            let roots = vm.host_continuation(ticket)?;
-            if !roots[0].same_bits(current) {
-                return Err(HeapError::ConcurrentModification.into());
-            }
-            (
-                TextSelection {
-                    anchor: roots[1].as_int().unwrap() as usize,
-                    focus: roots[2].as_int().unwrap() as usize,
-                },
-                roots[3],
-            )
-        } else {
-            let mut selected = selection(vm.heap(), receiver)?;
-            for offset in [&mut selected.anchor, &mut selected.focus] {
-                *offset = (*offset).min(vm.heap().info(current)?.len as usize);
-                while *offset < vm.heap().info(current)?.len as usize
-                    && vm.heap().byte_segment(current, *offset as u32)?[0] & 0xc0 == 0x80
-                {
-                    *offset -= 1;
-                }
-            }
-            (selected, Value::NULL)
-        };
-        let updates = metric_writes(receiver, requested, false, false);
-        let mut roots = [
-            current,
-            Value::int(requested.anchor as i64),
-            Value::int(requested.focus as i64),
-            plan,
-        ];
-        let next_revision = revision(vm.heap(), receiver)?
-            .checked_add(1)
-            .ok_or(HeapError::IdentityExhausted)?;
-        let work = match publication(vm, &mut roots[3], &updates, budget, 0, |_| Ok(()))? {
-            Publication::Committed((), work) => work,
-            Publication::Pending(progress) => {
-                call.respond(HostResponse::Continue(native_continuation(5, &roots)))?;
-                return Ok((progress, None));
-            }
-        };
-        set_revision(vm.heap_mut(), receiver, next_revision)?;
-        let length = vm.heap().info(current)?.len as usize;
-        stage
-            .handles
-            .get_mut(&id)
-            .unwrap()
-            .text_history
-            .as_mut()
-            .unwrap()
-            .reset_published(expected, length);
-        stage.mark_text_projection(id);
-        return defer(call, 0, &[], work);
+            stage: COPY_HISTORY | PUBLISH_HISTORY
+        }
+    );
+    if continuing_history && !stage.owns_text_operation(id, ticket.task) {
+        return Err(HeapError::ConcurrentModification.into());
     }
-    if matches!(command, Command::SelectBytes | Command::SelectAll) {
-        let (original, requested, plan) = match ticket.input {
+    let binding = stage.handles.get_mut(&id).unwrap();
+    let reset_needed = !binding.text_model_current(expected);
+    if reset_needed && continuing_history {
+        return Err(HeapError::ConcurrentModification.into());
+    }
+    if reset_needed || matches!(command, Command::SelectBytes | Command::SelectAll) {
+        let phase = if reset_needed { RESET } else { SELECT };
+        let (resumed, mut plan) = match ticket.input {
+            NativeInput::Continue { version: 1, stage } if stage == phase => {
+                let [original, anchor, focus, plan] = roots(vm, ticket)?;
+                if !original.same_bits(current) {
+                    return Err(HeapError::ConcurrentModification.into());
+                }
+                (
+                    Some(TextSelection {
+                        anchor: byte_offset(anchor)?,
+                        focus: byte_offset(focus)?,
+                    }),
+                    plan,
+                )
+            }
+            _ if reset_needed => {
+                let minimum = aside_vm::PropertyBatch::INITIAL_WORK as u32;
+                if binding.text_history.is_none() && budget.with_minimum(minimum) < minimum {
+                    return Ok((blocked(minimum), None));
+                }
+                (None, Value::NULL)
+            }
             NativeInput::Entry
             | NativeInput::Continue {
                 version: 1,
-                stage: 0,
-            } => {
-                let requested = if matches!(command, Command::SelectAll) {
-                    TextSelection {
-                        anchor: 0,
-                        focus: vm.heap().info(current)?.len as usize,
-                    }
-                } else {
-                    let args = vm.host_arguments(ticket)?;
-                    let anchor = usize::try_from(args[1].as_int().ok_or(HeapError::TypeMismatch)?)
-                        .map_err(|_| HeapError::OutOfBounds)?;
-                    let focus = if args[2].tag() == ValueTag::Null {
-                        anchor
-                    } else {
-                        usize::try_from(args[2].as_int().ok_or(HeapError::TypeMismatch)?)
-                            .map_err(|_| HeapError::OutOfBounds)?
-                    };
-                    for offset in [anchor, focus] {
-                        let len = vm.heap().info(current)?.len as usize;
-                        if offset > len
-                            || offset < len
-                                && vm.heap().byte_segment(current, offset as u32)?[0] & 0xc0 == 0x80
-                        {
-                            return Err(HeapError::OutOfBounds.into());
-                        }
-                    }
-                    TextSelection { anchor, focus }
-                };
-                (current, requested, Value::NULL)
-            }
-            NativeInput::Continue {
-                version: 1,
-                stage: 4,
-            } => {
-                let r = vm.host_continuation(ticket)?;
-                (
-                    r[0],
-                    TextSelection {
-                        anchor: r[1].as_int().unwrap() as usize,
-                        focus: r[2].as_int().unwrap() as usize,
-                    },
-                    r[3],
-                )
-            }
+                stage: RESTART,
+            } => (None, Value::NULL),
             _ => return Err(AdapterError::Input("selection continuation")),
         };
-        if !original.same_bits(current) {
-            return Err(HeapError::ConcurrentModification.into());
-        }
-        let h = stage.handles[&id].text_history.as_ref();
-        let (undo, redo) = h.map_or((false, false), |h| (h.can_undo(), h.can_redo()));
-        let updates = metric_writes(receiver, requested, undo, redo);
-        let mut roots = [
-            original,
-            Value::int(requested.anchor as i64),
-            Value::int(requested.focus as i64),
-            plan,
-        ];
-        let work = match publication(vm, &mut roots[3], &updates, budget, 0, |_| Ok(()))? {
+        let reset = reset_needed
+            .then(|| SelectionReset::prepare(vm.heap(), receiver, current, resumed))
+            .transpose()?;
+        let (selected, undo, redo) = if let Some(reset) = &reset {
+            (reset.selection, false, false)
+        } else {
+            let selected = match resumed {
+                Some(requested) => requested,
+                None => requested_selection(vm, ticket, current, command)?,
+            };
+            let (undo, redo) = binding
+                .text_history
+                .as_ref()
+                .map_or((false, false), |history| {
+                    (history.can_undo(), history.can_redo())
+                });
+            (selected, undo, redo)
+        };
+        let updates = metric_writes(receiver, selected, undo, redo);
+        let work = match publication(vm, &mut plan, &updates, budget, 0, |_| Ok(()))? {
             Publication::Committed((), work) => work,
             Publication::Pending(progress) => {
-                call.respond(HostResponse::Continue(native_continuation(4, &roots)))?;
+                let values = [
+                    current,
+                    Value::int(selected.anchor as i64),
+                    Value::int(selected.focus as i64),
+                    plan,
+                ];
+                call.respond(HostResponse::Continue(native_continuation(phase, &values)))?;
                 return Ok((progress, None));
             }
         };
-        if let Some(h) = stage.handles.get_mut(&id).unwrap().text_history.as_mut() {
-            h.split();
+        if let Some(reset) = reset {
+            reset.commit(vm.heap_mut(), receiver, binding, expected)?;
+            stage.invalidate_projection(id);
+            return defer(call, RESTART, &[], work);
+        }
+        if let Some(history) = binding.text_history.as_mut() {
+            history.split();
         }
         let revision = revision(vm.heap(), receiver)?.wrapping_add(1);
         set_revision(vm.heap_mut(), receiver, revision)?;
-        stage.mark_text_projection(id);
+        stage.invalidate_projection(id);
         call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work }, None));
     }
@@ -414,13 +486,9 @@ pub(in crate::aside) fn dispatch(
         return Err(HeapError::ReadOnly.into());
     }
     let redo = matches!(command, Command::Redo);
-    let idle_noop = stage.handles[&id]
-        .text_history
-        .as_ref()
-        .is_none_or(|history| {
-            history.delta(redo).is_none()
-                && history.queue.as_ref().is_none_or(|queue| !queue.pending())
-        });
+    let idle_noop = binding.text_history.as_ref().is_none_or(|history| {
+        history.delta(redo).is_none() && history.queue.as_ref().is_none_or(|queue| !queue.pending())
+    });
     if idle_noop {
         if budget.with_minimum(1) == 0 {
             return Ok((blocked(1), None));
@@ -428,14 +496,9 @@ pub(in crate::aside) fn dispatch(
         call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     }
-    let queue = stage.ensure_text_queue(vm.heap(), id)?;
-    if queue.active.is_some_and(|task| task != ticket.task)
-        || queue.active.is_none() && !queue.entries.is_empty()
-    {
-        return Err(HeapError::ConcurrentModification.into());
+    if !continuing_history {
+        stage.claim_history(vm.heap(), id, ticket.task)?;
     }
-    queue.active = Some(ticket.task);
-    stage.mark_text_projection(id);
     let history = stage.handles[&id].text_history.as_ref().unwrap();
     let Some(delta) = history.delta(redo) else {
         if budget.with_minimum(1) == 0 {
@@ -445,119 +508,66 @@ pub(in crate::aside) fn dispatch(
         call.respond(HostResponse::Ready(receiver))?;
         return Ok((NativeDispatch::Ready { work: 1 }, None));
     };
-    let total = vm.heap().info(current)?.len as usize - delta.replaced_len(redo)
-        + delta.replacement_len(redo);
-    let (original, builder, mut offset, history_revision, plan) = match ticket.input {
-        NativeInput::Entry
-        | NativeInput::Continue {
-            version: 1,
-            stage: 0,
-        } => {
-            if budget.with_minimum(64) < 64 {
-                return Ok((blocked(64), None));
-            }
-            (
-                current,
-                vm.heap_mut().alloc_byte_buffer(&[])?,
-                0usize,
-                history.revision,
-                Value::NULL,
-            )
+    let history_revision = Value::int(history.revision as i64);
+    let check_source = |original: Value, saved_revision: Value| -> Result<(), HeapError> {
+        if !original.same_bits(current) || !saved_revision.same_bits(history_revision) {
+            return Err(HeapError::ConcurrentModification);
         }
-        NativeInput::Continue {
-            version: 1,
-            stage: 1,
-        } => {
-            let r = vm.host_continuation(ticket)?;
-            (
-                r[0],
-                r[1],
-                r[2].as_int().unwrap() as usize,
-                r[3].as_int().unwrap() as u64,
-                Value::NULL,
-            )
-        }
-        NativeInput::Continue {
-            version: 1,
-            stage: 3,
-        } => {
-            let r = vm.host_continuation(ticket)?;
-            (r[0], r[1], total, r[2].as_int().unwrap() as u64, r[3])
-        }
-        _ => return Err(AdapterError::Input("editor continuation")),
+        Ok(())
     };
-    if !original.same_bits(current) || history_revision != history.revision {
-        return Err(HeapError::ConcurrentModification.into());
-    }
-    if !matches!(ticket.input, NativeInput::Continue { stage: 3, .. }) {
-        const COPY_WORK: u32 = 32;
-        const SEGMENT_WORK: u32 = 16;
-        let work = budget.with_minimum(64);
-        let required_work = if offset < total {
-            COPY_WORK + SEGMENT_WORK + 1
-        } else {
-            COPY_WORK
+    let (builder, mut plan) = if let NativeInput::Continue {
+        version: 1,
+        stage: PUBLISH_HISTORY,
+    } = ticket.input
+    {
+        let [original, builder, revision, plan] = roots(vm, ticket)?;
+        check_source(original, revision)?;
+        (builder, plan)
+    } else {
+        let (builder, offset) = match ticket.input {
+            NativeInput::Entry
+            | NativeInput::Continue {
+                version: 1,
+                stage: RESTART,
+            } => {
+                if budget.with_minimum(64) < 64 {
+                    return Ok((blocked(64), None));
+                }
+                (vm.heap_mut().alloc_byte_buffer(&[])?, 0)
+            }
+            NativeInput::Continue {
+                version: 1,
+                stage: COPY_HISTORY,
+            } => {
+                let [original, builder, offset, revision] = roots(vm, ticket)?;
+                check_source(original, revision)?;
+                (builder, byte_offset(offset)?)
+            }
+            _ => return Err(AdapterError::Input("editor continuation")),
         };
-        if work < required_work {
-            return Ok((blocked(required_work), None));
-        }
-        let mut used = COPY_WORK;
-        let mut scratch = [0; 1024];
-        while offset < total && work - used > SEGMENT_WORK {
-            let count = scratch
-                .len()
-                .min((work - used - SEGMENT_WORK) as usize)
-                .min(total - offset);
-            let length = if offset < delta.start {
-                let bytes = vm.heap().byte_segment(current, offset as u32)?;
-                let n = count.min(bytes.len()).min(delta.start - offset);
-                scratch[..n].copy_from_slice(&bytes[..n]);
-                n
-            } else if offset < delta.start + delta.replacement_len(redo) {
-                delta.read_replacement(redo, offset - delta.start, &mut scratch[..count])
-            } else {
-                let source = offset - delta.replacement_len(redo) + delta.replaced_len(redo);
-                let bytes = vm.heap().byte_segment(current, source as u32)?;
-                let n = count.min(bytes.len());
-                scratch[..n].copy_from_slice(&bytes[..n]);
-                n
-            };
-            vm.heap_mut().bytes_append(builder, &scratch[..length])?;
-            offset += length;
-            used += length as u32 + SEGMENT_WORK;
-        }
-        if offset != total {
-            return defer(
+        let replacement = Replacement::History { delta, redo };
+        return match replacement.copy(vm, current, builder, offset, budget)? {
+            CopyProgress::Blocked(required) => Ok((blocked(required), None)),
+            CopyProgress::Pending { offset, work } => defer(
                 call,
-                1,
+                COPY_HISTORY,
                 &[
-                    original,
+                    current,
                     builder,
                     Value::int(offset as i64),
-                    Value::int(history_revision as i64),
+                    history_revision,
                 ],
-                used,
-            );
-        }
-        vm.heap_mut().seal_string(builder)?;
-        return defer(
-            call,
-            3,
-            &[
-                original,
-                builder,
-                Value::int(history_revision as i64),
-                Value::NULL,
-            ],
-            used,
-        );
-    }
+                work,
+            ),
+            CopyProgress::Complete { work } => defer(
+                call,
+                PUBLISH_HISTORY,
+                &[current, builder, history_revision, Value::NULL],
+                work,
+            ),
+        };
+    };
     let selected = delta.selection(redo);
-    let replacement = (
-        delta.start,
-        delta.replaced_len(redo),
-        delta.replacement_len(redo),
-    );
     let next = if redo {
         history.position + 1
     } else {
@@ -572,25 +582,29 @@ pub(in crate::aside) fn dispatch(
     );
     // Prepare immutable selection replacements before the atomic publication. Old
     // frames keep their original replay values; the final queue swap allocates nothing.
-    let mut roots = [original, builder, Value::int(history_revision as i64), plan];
+    let queue = history.queue.as_ref().unwrap();
     let (remap, work) = match publication(
         vm,
-        &mut roots[3],
+        &mut plan,
         &updates,
         budget,
-        history.queue.as_ref().unwrap().entries.len() as u64 * 8,
+        queue.remap_work(),
         |heap| {
-            history.queue.as_ref().unwrap().prepare_remap(
+            queue.prepare_remap(
                 heap,
-                replacement.0,
-                replacement.1,
-                replacement.2,
+                delta.start,
+                delta.replaced_len(redo),
+                delta.replacement_len(redo),
             )
         },
     )? {
         Publication::Committed(remap, work) => (remap, work),
         Publication::Pending(progress) => {
-            call.respond(HostResponse::Continue(native_continuation(3, &roots)))?;
+            let values = [current, builder, history_revision, plan];
+            call.respond(HostResponse::Continue(native_continuation(
+                PUBLISH_HISTORY,
+                &values,
+            )))?;
             return Ok((progress, None));
         }
     };
@@ -602,7 +616,7 @@ pub(in crate::aside) fn dispatch(
         .text_history
         .as_mut()
         .unwrap()
-        .moved(redo, expected);
-    stage.finish_text_operation(vm.heap_mut(), id, ticket.task, Some(remap))?;
+        .moved(redo);
+    stage.finish_text_operation(vm.heap_mut(), id, ticket.task, Some((expected, remap)))?;
     respond_changed(call, id, receiver, builder, work)
 }

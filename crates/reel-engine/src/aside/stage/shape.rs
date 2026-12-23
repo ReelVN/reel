@@ -172,7 +172,6 @@ impl Shape {
         heap: &Heap,
         fields: Value,
         origin: Option<&Arc<str>>,
-        limit: usize,
         projection_pool: &BudgetPool,
     ) -> Result<InitialProjection, AdapterError> {
         let mut input_declaration = None;
@@ -185,39 +184,42 @@ impl Shape {
             }
             Self::Image | Self::Video => {
                 use appearance::ImageField;
-                let table = heap.table_read(fields)?;
-                let raw_source = table.value(ImageField::Source.index() as u32)?;
-                let raw_rect = table.value(ImageField::SourceRect.index() as u32)?;
+                let dict = heap.dict_read(fields)?;
+                let raw_source = dict.value(ImageField::Source.index() as u32)?;
+                let raw_rect = dict.value(ImageField::SourceRect.index() as u32)?;
                 let (asset, rect) = if self == Self::Image {
                     image_skin::select(heap, raw_source, raw_rect)?
                 } else {
                     (raw_source, raw_rect)
                 };
                 let (geometry, stamp) =
-                    image::Geometry::read(heap, &table, projection_pool, None, None)?;
+                    image::Geometry::read(heap, &dict, projection_pool, None, None)?;
                 warp_source = stamp.map(Box::new);
                 let source = if self == Self::Video {
-                    let path = text::read_string(heap, asset, limit)?;
+                    let path = text::read_string(heap, asset)?;
                     if path.is_empty() {
                         return Err(AdapterError::Input("video source must not be empty"));
                     }
                     reel_ui::stage::ImageSource::empty()
                 } else {
-                    let mut source = read_source(heap, asset, limit)?;
-                    if image_skin::is_skin(heap, raw_source) {
-                        source.skin_paths = image_skin::paths(heap, raw_source, limit)?;
-                    }
-                    source
+                    read_source(heap, asset)?
                 };
-                geometry.into_kind(heap, &table, source, rect, origin.cloned())?
+                geometry.into_kind(heap, &dict, source, rect, origin.cloned())?
             }
             Self::Particles => {
                 let args = (0..self.prefix() as u32)
-                    .map(|index| heap.table_entry(fields, index).map(|(_, value)| value))
+                    .map(|index| heap.dict_entry(fields, index).map(|(_, value)| value))
                     .collect::<Result<Vec<_>, _>>()?;
-                super::super::particles::kind(heap, &args, origin.cloned(), limit)?
+                super::super::particles::kind(heap, &args, origin.cloned())?
             }
-            _ => self.project_fields(heap, fields, limit)?,
+            Self::VirtualList => NodeKind::VirtualList(reel_ui::stage::VirtualListView {
+                revision: 0,
+                total_height: 0.,
+                total_rows: 0,
+                rows: Default::default(),
+                navigation: None,
+            }),
+            _ => self.project_fields(heap, fields)?,
         };
         Ok(InitialProjection {
             kind,
@@ -230,32 +232,29 @@ impl Shape {
         self,
         heap: &Heap,
         fields: Value,
-        limit: usize,
     ) -> Result<NodeKind, AdapterError> {
-        let get = |index| Ok::<_, HeapError>(heap.table_entry(fields, index)?.1);
+        let get = |index| Ok::<_, HeapError>(heap.dict_entry(fields, index)?.1);
         Ok(match self {
             Self::Text => NodeKind::Text(super::super::rich_text::read(
                 heap,
                 get(appearance::TextField::Value.index() as u32)?,
-                limit,
             )?),
             Self::TextInput | Self::TextArea => {
-                text_input::kind(heap, fields, limit, self == Self::TextArea)?
+                text_input::kind(heap, fields, self == Self::TextArea)?
             }
-            Self::Button => button_kind(heap, get(0)?, get(1)?, get(2)?, get(3)?, limit)?,
+            Self::Button => button_kind(heap, get(0)?, get(1)?, get(2)?, get(3)?)?,
             Self::Slider => controls::slider_kind(heap, fields)?,
             Self::ProgressBar => controls::progress_kind(heap, fields)?,
             Self::Switch | Self::Checkbox => controls::toggle_kind(
                 heap,
                 fields,
-                limit,
                 if matches!(self, Self::Checkbox) {
                     reel_ui::stage::ToggleAppearance::Checkbox
                 } else {
                     reel_ui::stage::ToggleAppearance::Switch
                 },
             )?,
-            Self::Radio => controls::radio_kind(heap, fields, 0, limit)?,
+            Self::Radio => controls::radio_kind(heap, fields, 0)?,
             Self::Camera => camera::kind(heap, fields)?,
             Self::CameraPlane => camera::plane_kind(heap, fields)?,
             Self::Scroll => scroll::kind(heap, fields)?,
@@ -274,7 +273,7 @@ impl Shape {
                 }
                 NodeKind::Stack
             }
-            Self::TabBar => super::super::pages::tab_kind(heap, fields, limit)?,
+            Self::TabBar => super::super::pages::tab_kind(heap, fields)?,
             Self::Cursor => NodeKind::Cursor,
             Self::Input | Self::Image | Self::Video | Self::Particles | Self::VirtualList => {
                 unreachable!("this node requires a dedicated initial or live projection")

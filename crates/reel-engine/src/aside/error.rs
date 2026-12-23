@@ -3,7 +3,8 @@ use super::{FaultKind, HeapError, SessionError, VmError, source};
 
 #[derive(Debug)]
 pub enum AdapterError {
-    Source(source::SourceError),
+    /// The supplied story's initializer or game entry is invalid.
+    StoryEntry(source::InvalidStoryEntry),
     Declaration(aside_host::DeclarationError),
     Vm(VmError),
     Heap(HeapError),
@@ -16,6 +17,11 @@ pub enum AdapterError {
     Stage(reel_ui::stage::StageError),
     State(aside_vm::typed_data::SchemaError),
     Resume(aside_vm::resume::ResumeError),
+}
+impl From<source::InvalidStoryEntry> for AdapterError {
+    fn from(error: source::InvalidStoryEntry) -> Self {
+        Self::StoryEntry(error)
+    }
 }
 impl From<aside_vm::resume::ResumeError> for AdapterError {
     fn from(error: aside_vm::resume::ResumeError) -> Self {
@@ -71,9 +77,12 @@ impl From<SessionError> for AdapterError {
 impl std::fmt::Display for AdapterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::StoryEntry(error) => write!(f, "{error}"),
             Self::Input(message) => f.write_str(message),
             Self::Heap(HeapError::PropertyInput(message))
             | Self::Vm(VmError::Heap(HeapError::PropertyInput(message))) => f.write_str(message),
+            Self::Heap(error) => write!(f, "{error}"),
+            Self::Vm(error) => write!(f, "{error}"),
             Self::Declaration(error) => write!(f, "{error}"),
             Self::Asset(message) => f.write_str(message),
             Self::State(error) => write!(f, "{error}"),

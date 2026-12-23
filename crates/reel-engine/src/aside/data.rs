@@ -1,5 +1,5 @@
 //! Code-independent values for system records. No VM handles cross the IO lane.
-use super::AdapterError;
+use super::{AdapterError, budget::MAX_TRANSFER_BYTES};
 use aside_vm::typed_data::DataType;
 use aside_vm::{
     Heap, HeapHandle, HeapReservation, InstanceField, ObjectKind, RootKind, RootOwner, RootToken,
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 mod bindings;
 mod typed;
+pub(in crate::aside) use typed::resource_names;
 pub use typed::{
     CaptureReferences, GraphInspection, LogicalReference, NoReferences, RestoreReferences,
     TypedCapture, TypedDataError, TypedDocument, TypedRestore,
@@ -28,7 +29,7 @@ enum Object {
     Bytes(Vec<u8>),
     Array(Vec<Atom>),
     Tuple(Vec<Atom>),
-    Table(Vec<(Atom, Atom)>),
+    Dict(Vec<(Atom, Atom)>),
     TypedArray(Box<TypedArray>),
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,7 +47,7 @@ impl Object {
                     + array.element.retained_bytes()
                     + array.values.capacity() * size_of::<Atom>()
             }
-            Self::Table(v) => v.capacity() * size_of::<(Atom, Atom)>(),
+            Self::Dict(v) => v.capacity() * size_of::<(Atom, Atom)>(),
         }
     }
     fn len(&self) -> usize {
@@ -54,7 +55,7 @@ impl Object {
             Self::String(v) | Self::Bytes(v) => v.len(),
             Self::Array(v) | Self::Tuple(v) => v.len(),
             Self::TypedArray(array) => array.values.len(),
-            Self::Table(v) => v.len(),
+            Self::Dict(v) => v.len(),
         }
     }
 }
@@ -126,7 +127,7 @@ impl DataDocument {
                         check(value)?;
                     }
                 }
-                Object::Table(entries) => {
+                Object::Dict(entries) => {
                     for &(key, value) in entries {
                         check(key)?;
                         check(value)?;
@@ -224,7 +225,7 @@ impl Capture {
                     match info.kind {
                         ObjectKind::String | ObjectKind::Bytes => 1,
                         ObjectKind::Array | ObjectKind::Tuple => size_of::<Atom>(),
-                        ObjectKind::Table | ObjectKind::Instance => size_of::<(Atom, Atom)>(),
+                        ObjectKind::Dict | ObjectKind::Instance => size_of::<(Atom, Atom)>(),
                         _ => {
                             return Err(AdapterError::Input(
                                 "persistent data requires data values; convert buffers, executable values and host resources first",
@@ -252,7 +253,7 @@ impl Capture {
                         // Targets may be visited before the source State has been discovered.
                         entries.push((Atom::Null, Atom::Null));
                     }
-                    Object::Table(entries)
+                    Object::Dict(entries)
                 } else {
                     match info.kind {
                         ObjectKind::String => Object::String(buffer(len)?),
@@ -281,7 +282,7 @@ impl Capture {
                             }
                         }
                         ObjectKind::Tuple => Object::Tuple(buffer(len)?),
-                        ObjectKind::Table | ObjectKind::Instance => Object::Table(buffer(len)?),
+                        ObjectKind::Dict | ObjectKind::Instance => Object::Dict(buffer(len)?),
                         _ => unreachable!(),
                     }
                 };
@@ -359,7 +360,7 @@ impl Capture {
         let Object::String(bytes) = &mut self.document.objects[id as usize] else {
             unreachable!()
         };
-        let end = field.name.len().min(bytes.len() + chunk.min(4096));
+        let end = field.name.len().min(bytes.len() + chunk);
         bytes.extend_from_slice(&field.name.as_bytes()[bytes.len()..end]);
         Ok((Atom::Object(id), end == field.name.len()))
     }
@@ -420,6 +421,7 @@ impl Capture {
         chunk: usize,
         context: Option<&typed::CaptureContext<'_>>,
     ) -> Result<(bool, u32), GraphError> {
+        let chunk = chunk.min(MAX_TRANSFER_BYTES);
         for used in 1..=work {
             if self.cursor == self.sources.len() {
                 if self.binding_cursor < self.bindings.len() {
@@ -462,14 +464,14 @@ impl Capture {
             let value = source.value;
             match &mut self.document.objects[object] {
                 Object::String(bytes) | Object::Bytes(bytes) => {
-                    let count = chunk.min(4096).min(source.len as usize - offset);
+                    let count = chunk.min(source.len as usize - offset);
                     let end = offset + count;
                     while bytes.len() < end {
                         let part = heap.byte_segment(value, bytes.len() as u32)?;
                         bytes.extend_from_slice(&part[..part.len().min(end - bytes.len())]);
                     }
                 }
-                Object::Table(_) => {
+                Object::Dict(_) => {
                     let resource = self
                         .typed
                         .as_ref()
@@ -502,7 +504,7 @@ impl Capture {
                         if let Some(context) = context {
                             self.capture_model_binding(heap, context, value, object, offset)?;
                         }
-                        let (key, value) = heap.table_entry(value, offset as u32)?;
+                        let (key, value) = heap.dict_entry(value, offset as u32)?;
                         (self.atom(heap, key, context)?, value)
                     };
                     let value = match self.atom(heap, value, context) {
@@ -523,7 +525,7 @@ impl Capture {
                         }
                         Err(error) => return Err(error),
                     };
-                    let Object::Table(entries) = &mut self.document.objects[object] else {
+                    let Object::Dict(entries) = &mut self.document.objects[object] else {
                         unreachable!()
                     };
                     entries.push((key, value));
@@ -657,6 +659,7 @@ impl Restore {
         chunk: usize,
         mut context: Option<typed::RestoreContext<'_>>,
     ) -> Result<bool, GraphError> {
+        let chunk = chunk.min(MAX_TRANSFER_BYTES);
         let values = heap.root_value(self.root)?;
         for _ in 0..work {
             let len = heap.sequence_len(values)? as usize;
@@ -677,7 +680,7 @@ impl Restore {
                     match &self.document.objects[len] {
                         Object::String(_) | Object::Bytes(_) => heap.alloc_byte_buffer(&[])?,
                         Object::Array(_) | Object::Tuple(_) => heap.alloc_array(&[])?,
-                        Object::Table(_) => heap.alloc_table()?,
+                        Object::Dict(_) => heap.alloc_dict()?,
                         Object::TypedArray(array) => {
                             let registry = context.as_ref().map(|ctx| ctx.registry);
                             let restored = heap
@@ -744,7 +747,7 @@ impl Restore {
                 self.cursor += 1;
                 continue;
             }
-            if let (Some(context), Object::Table(entries)) = (context.as_mut(), object)
+            if let (Some(context), Object::Dict(entries)) = (context.as_mut(), object)
                 && let Some(done) = context.state.fill(
                     heap,
                     values,
@@ -766,7 +769,7 @@ impl Restore {
             }
             match object {
                 Object::String(bytes) | Object::Bytes(bytes) => {
-                    let end = bytes.len().min(self.offset + chunk.min(4096));
+                    let end = bytes.len().min(self.offset + chunk);
                     heap.bytes_append(value, &bytes[self.offset..end])?;
                     self.offset = end;
                 }
@@ -781,9 +784,9 @@ impl Restore {
                     )?;
                     self.offset += 1;
                 }
-                Object::Table(entries) => {
+                Object::Dict(entries) => {
                     let (key, entry) = entries[self.offset];
-                    heap.table_store(
+                    heap.dict_store(
                         value,
                         self.offset as u32,
                         Self::value(heap, values, key)?,
@@ -815,8 +818,8 @@ aside_host::native_documentation! {
         "reel::persistent::read";
         /// Store a detached plain value graph under a nonempty persistent key.
         /// Supported values are null, bool, int, float, strings, Bytes, arrays, tuples and
-        /// tables, including shared references and cycles. Completed instances store their
-        /// data fields as plain tables, including inherited fields. Static fields, methods
+        /// dicts, including shared references and cycles. Completed instances store their
+        /// data fields as plain dicts, including inherited fields. Static fields, methods
         /// and class identity stay in code. Reads return ordinary records for your constructor.
         /// Convert closures, buffers and native resources to data first. Incremental capture
         /// produces a consistent data graph; edits that conflict with values already read fail.

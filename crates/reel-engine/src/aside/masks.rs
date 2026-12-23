@@ -200,7 +200,6 @@ pub(super) fn create(
     heap: &mut Heap,
     constructor: Constructor,
     args: &[Value],
-    limit: usize,
 ) -> Result<Value, AdapterError> {
     use Constructor::*;
     let mut payload: SmallVec<[Value; 2 + SAMPLE_ARGUMENTS]> =
@@ -209,20 +208,19 @@ pub(super) fn create(
     let values = &mut payload[2..];
     match constructor {
         Alpha | Gray => {
-            let source = text::read_string(heap, args[0], limit)?;
+            let source = text::read_string(heap, args[0])?;
             validate_source(&source)?;
             for &value in &args[1..5] {
                 validate(heap, value)?;
             }
-            let repeat =
-                stage::property_values::mask_repeat(&text::read_string(heap, args[5], limit)?)
-                    .ok_or(AdapterError::Input(
-                        "mask repeat must be none, x, y or both",
-                    ))?;
+            let repeat = stage::property_values::mask_repeat(&text::read_string(heap, args[5])?)
+                .ok_or(AdapterError::Input(
+                    "mask repeat must be none, x, y or both",
+                ))?;
             values[5] = Value::int(i64::from(repeat));
         }
         Parameter => {
-            let index = parameter_index(&text::read_string(heap, args[0], limit)?).ok_or(
+            let index = parameter_index(&text::read_string(heap, args[0])?).ok_or(
                 AdapterError::Input("mask parameter must be progress, softness, x or y"),
             )?;
             values[0] = Value::int(i64::from(index));
@@ -245,22 +243,18 @@ pub(super) fn create(
             }
         }
     }
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_immutable_host(fields, &payload)?)
 }
 
-pub(super) fn project(
-    heap: &Heap,
-    root: Value,
-    limit: usize,
-) -> Result<Arc<MaskProgram>, AdapterError> {
+pub(super) fn project(heap: &Heap, root: Value) -> Result<Arc<MaskProgram>, AdapterError> {
     if heap.info(root)?.kind == ObjectKind::String {
         let _charge = heap.budget_usage().reserve(
             heap.info(root)?.len as u64
                 + (size_of::<MaskProgram>() + 5 * size_of::<MaskOp>() + size_of::<Arc<str>>())
                     as u64,
         )?;
-        let source = text::read_string(heap, root, limit)?;
+        let source = text::read_string(heap, root)?;
         validate_source(&source)?;
         return Ok(MaskProgram::image(Arc::from(source)));
     }
@@ -332,7 +326,7 @@ pub(super) fn project(
         let operation = match constructor {
             Alpha | Gray => {
                 charge.resize(charge.bytes() + heap.info(args[0])?.len as u64)?;
-                let source: Arc<str> = text::read_string(heap, args[0], limit)?.into();
+                let source: Arc<str> = text::read_string(heap, args[0])?.into();
                 let image = if let Some(index) = sources.iter().position(|s| *s == source) {
                     index
                 } else {

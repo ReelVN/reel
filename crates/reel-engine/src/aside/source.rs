@@ -1,5 +1,7 @@
 //! Source compilation and editor metadata share ABI v1 descriptions with runtime admission.
-use super::{AdapterError, registry};
+//! The `authoring` feature enables source analysis and compilation. Loading and
+//! validating a [`CompiledStory`] only requires the shared declarations.
+use super::registry;
 use aside_compiler::semantic::{ExternalSymbol, MemoryResolver, ModuleInterface};
 use aside_host::source::{Api, Declaration};
 use aside_vm::bytecode as bc;
@@ -9,17 +11,17 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-#[cfg(not(target_os = "vita"))]
-mod audio;
-#[cfg(not(target_os = "vita"))]
-mod compile;
+#[cfg(feature = "authoring")]
+mod authoring;
 mod effect_products;
-#[cfg(not(target_os = "vita"))]
-mod effects;
-#[cfg(not(target_os = "vita"))]
-mod resources;
-#[cfg(not(target_os = "vita"))]
-mod translations;
+
+#[cfg(feature = "authoring")]
+pub use authoring::*;
+pub use effect_products::{
+    EffectBinding, EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation,
+    EffectOrigin, EffectProductError, EffectProducts, EncodedEffectBinding, decode_definition,
+    encode_definition, encode_mask_template,
+};
 
 /// Offer literal spellings from native parsers while keeping dynamic strings valid.
 pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> Vec<&'static str> {
@@ -33,15 +35,27 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
                 (_, "stretch") => property_values::STRETCH_CHOICES.to_vec(),
                 (_, "text_align") => property_values::TEXT_ALIGN_CHOICES.to_vec(),
                 (_, "text_fit") => property_values::TEXT_FIT_CHOICES.to_vec(),
-                ("text_input" | "text_area", _) => {
-                    property_values::WRITING_MODE_CHOICES[..1].to_vec()
-                }
+                ("text_input" | "text_area", _) => property_values::WRITING_MODE_CHOICES
+                    .iter()
+                    .copied()
+                    .filter(|word| {
+                        property_values::writing_mode_word(word.as_bytes())
+                            .is_some_and(|mode| !mode.is_vertical())
+                    })
+                    .collect(),
                 _ => property_values::WRITING_MODE_CHOICES.to_vec(),
             }
         }
         ("reel", "popup" | "tooltip", "placement") => popup::PLACEMENT_CHOICES.to_vec(),
         ("reel", "row" | "column", "justify") => flow::JUSTIFY_CHOICES.to_vec(),
         ("reel", "image" | "video", "repeat") => property_values::REPEAT_CHOICES.to_vec(),
+        ("reel", "image" | "video", "fit") => property_values::FIT_CHOICES.to_vec(),
+        ("reel", "image" | "video", "sampling") => property_values::SAMPLING_CHOICES.to_vec(),
+        ("reel", "image" | "video", "alpha_layout") => {
+            property_values::ALPHA_LAYOUT_CHOICES.to_vec()
+        }
+        ("reel", "scroll", "content_align") => scroll::ALIGN_CHOICES.to_vec(),
+        ("reel", "scroll", "overscroll") => scroll::OVERSCROLL_CHOICES.to_vec(),
         ("reel", "scroll", "axis") => scroll::AXIS_CHOICES.to_vec(),
         ("reel", "tween" | "motion" | "keyframes", "easing")
         | ("reel::stage", "transition", "easing") => super::activity::easing::CHOICES.to_vec(),
@@ -50,48 +64,9 @@ pub fn literal_argument_choices(module: &str, export: &str, parameter: &str) -> 
             .into_iter()
             .chain(super::media::GROUP_CHOICES.iter().copied())
             .collect(),
-        ("reel", "image" | "video", "fit") => property_values::FIT_CHOICES
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect(),
-        ("reel", "image" | "video", "sampling") => property_values::SAMPLING_CHOICES
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect(),
-        ("reel", "scroll", "overscroll") => scroll::OVERSCROLL_CHOICES
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect(),
         _ => Vec::new(),
     }
 }
-
-#[cfg(not(target_os = "vita"))]
-pub use audio::audio_diagnostics;
-#[cfg(all(test, not(target_os = "vita")))]
-use compile::environment;
-#[cfg(not(target_os = "vita"))]
-pub use compile::{
-    ProjectSourceCompilation, SourceCompilation, compile_module,
-    compile_prepared_project_with_module_check, compile_project, compile_project_with_module_check,
-    compile_project_with_progress, compile_story, compile_story_for_target,
-};
-pub use effect_products::{
-    EffectDefinition, EffectDefinitionId, EffectLoadLimits, EffectLocation, EffectOrigin,
-    EffectProductError, EffectProducts, decode_definition, encode_definition, encode_mask_template,
-};
-#[cfg(not(target_os = "vita"))]
-pub use effects::{
-    CompiledEffect, EffectCompileLimits, EffectDiagnostic, EffectFunction, EffectSource,
-    collect_effects, compile_effect, resolve_effect_function,
-};
-#[cfg(not(target_os = "vita"))]
-pub use resources::{ResourceLiteral, resource_literals};
-#[cfg(not(target_os = "vita"))]
-pub use translations::{
-    TranslationAnalysis, TranslationDiagnostic, TranslationHole, TranslationSite,
-    TranslationVariant, analyze_translations, extract_translations,
-};
 
 /// Locale catalog text emitted by the same analyzed source compilation. These
 /// are build products; release packaging stores each locale as a seekable asset.
@@ -156,7 +131,7 @@ pub fn types() -> &'static [bc::HostTypeSupport] {
     static TYPES: OnceLock<Vec<bc::HostTypeSupport>> = OnceLock::new();
     TYPES.get_or_init(|| match SOURCE_API.get() {
         Some(api) => api.registrations(),
-        None => api_for_target(HOST_BUILD_TARGET).registrations(),
+        None => host_declarations().registrations(),
     })
 }
 
@@ -253,6 +228,7 @@ pub fn node_property_documentation()
         })
 }
 
+/// Verified bytecode, entry points and products shared by source and ASB playback.
 pub struct CompiledStory {
     pub program: bc::VerifiedProgram,
     /// Stable continuation metadata verified against this compilation.
@@ -265,20 +241,29 @@ pub struct CompiledStory {
     pub catalogs: Arc<CatalogProducts>,
     /// Validated effect definitions indexed by final linked FunctionId.
     pub effects: Arc<EffectProducts>,
-    /// Optional build-time image candidates for the admitted code.
-    pub visual_plan: Option<Arc<super::visual_plan::VisualPlan>>,
 }
+
+/// The selected initializer or game entry violates the story calling convention.
+#[derive(Debug)]
+pub struct InvalidStoryEntry;
+
+impl std::fmt::Display for InvalidStoryEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid story initializer or game entry")
+    }
+}
+impl std::error::Error for InvalidStoryEntry {}
 
 impl CompiledStory {
     /// Validate host entry metadata in addition to B01 verification. Native
     /// admission happens when the session loads the program.
-    pub fn validate(&self) -> Result<(), SourceError> {
+    pub fn validate(&self) -> Result<(), InvalidStoryEntry> {
         let p = self.program.package();
         validate_entry(&self.program, self.entry)?;
         let initializer = p
             .functions
             .get(self.initializer.index())
-            .ok_or(SourceError::Entry)?;
+            .ok_or(InvalidStoryEntry)?;
         let init_signature = &p.signatures[initializer.signature.index()];
         if initializer.kind != bc::FunctionKind::Plain
             || initializer.context != bc::Context::Init
@@ -287,7 +272,7 @@ impl CompiledStory {
             || init_signature.rest.is_some()
             || p.modules[initializer.module.index()].initializer != Some(self.initializer)
         {
-            return Err(SourceError::Entry);
+            return Err(InvalidStoryEntry);
         }
         Ok(())
     }
@@ -296,9 +281,9 @@ impl CompiledStory {
 pub(super) fn validate_entry(
     program: &bc::VerifiedProgram,
     entry: bc::FunctionId,
-) -> Result<(), SourceError> {
+) -> Result<(), InvalidStoryEntry> {
     let p = program.package();
-    let function = p.functions.get(entry.index()).ok_or(SourceError::Entry)?;
+    let function = p.functions.get(entry.index()).ok_or(InvalidStoryEntry)?;
     let signature = &p.signatures[function.signature.index()];
     if !function.captures.is_empty()
         || function.kind != bc::FunctionKind::Plain
@@ -308,39 +293,10 @@ pub(super) fn validate_entry(
             .iter()
             .any(|parameter| parameter.default.is_none())
     {
-        return Err(SourceError::Entry);
+        return Err(InvalidStoryEntry);
     }
     Ok(())
 }
-
-#[derive(Debug)]
-pub enum SourceError {
-    #[cfg(not(target_os = "vita"))]
-    Source(aside_compiler::SourceTooLarge),
-    #[cfg(not(target_os = "vita"))]
-    Analysis(aside_compiler::semantic::AnalysisFailure),
-    #[cfg(not(target_os = "vita"))]
-    Lowering(Box<aside_compiler::lowering::Error>),
-    Format(bc::Error),
-    Entry,
-    #[cfg(not(target_os = "vita"))]
-    ProjectAnalysis(aside_compiler::semantic::ProjectAnalysis),
-    #[cfg(not(target_os = "vita"))]
-    ProjectLowering(aside_compiler::lowering::ProjectError),
-    #[cfg(not(target_os = "vita"))]
-    NativeArgument(aside_compiler::semantic::ModuleDiagnostic),
-    #[cfg(not(target_os = "vita"))]
-    Translation(TranslationDiagnostic),
-    #[cfg(not(target_os = "vita"))]
-    Effect(EffectDiagnostic),
-    EffectProduct(EffectProductError),
-}
-impl std::fmt::Display for SourceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-impl std::error::Error for SourceError {}
 
 fn compiler_intrinsic(
     name: &str,
@@ -412,10 +368,9 @@ fn compiler_intrinsic(
     declaration
 }
 
-/// Build an independent editor schema with the selected `build.target` value.
-/// Use [`api`] to share the host's default declarations across compilations.
-pub fn api_for_target(target: &str) -> Api {
-    let contracts = contracts();
+// Runtime admission only needs the types declared here. Module resolution
+// and the target-specific prelude are built separately for source clients.
+fn host_declarations() -> Api {
     let mut api = Api {
         functions: documentation()
             .into_iter()
@@ -461,6 +416,14 @@ pub fn api_for_target(target: &str) -> Api {
         aside_host::source::named("Binding"),
         &[("compute", aside_compiler::semantic::TypeHint::Closure)],
     );
+    api
+}
+
+/// Build an independent editor schema with the selected `build.target` value.
+/// Use [`api`] to share the host's default declarations across compilations.
+pub fn api_for_target(target: &str) -> Api {
+    let mut api = host_declarations();
+    let contracts = contracts();
     let references = contracts
         .iter()
         .map(registry::NativeContract::reference)
@@ -505,7 +468,7 @@ pub fn api_for_target(target: &str) -> Api {
         .filter(|(_, reference)| reference.module == "reel")
         .map(|(export, _)| export.clone())
         .collect::<Vec<_>>();
-    prelude.extend(aside_std::prelude());
+    prelude.extend_from_slice(&aside_std::prelude());
     use aside_compiler::semantic::{Intrinsic, TypeHint};
     for declaration in [
         compiler_intrinsic(
@@ -632,13 +595,7 @@ pub fn api_for_target(target: &str) -> Api {
             symbol.signature = declaration.symbol.signature.clone();
         }
     }
-    api.globals = prelude;
+    api.globals = prelude.into();
     api.modules = resolver.modules.into_values().collect();
     api
-}
-
-impl From<SourceError> for AdapterError {
-    fn from(error: SourceError) -> Self {
-        Self::Source(error)
-    }
 }

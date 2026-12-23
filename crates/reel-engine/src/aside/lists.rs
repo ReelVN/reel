@@ -37,7 +37,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         SequenceCallback, SequenceCallbackArgument, SequenceCallbackContext, TypeHint,
     };
     use aside_host::source::{Member, NamedType, named};
-    let type_name = "reel::types::VirtualListNode";
+    let type_name = stage::shape::Shape::VirtualList.type_name();
     api.refine(
         "reel::list::scroll_to",
         named("reel::types::Presentation"),
@@ -322,13 +322,7 @@ impl SessionVm {
     ) -> Result<NativeDispatch, AdapterError> {
         let mut work = Work::load(self.vm.host_continuation(ticket)?);
         work.check_source(self.vm.heap())?;
-        let used = match sort::advance(
-            self.vm.heap_mut(),
-            work.entries,
-            work.sorted,
-            budget,
-            self.read_limit,
-        )? {
+        let used = match sort::advance(self.vm.heap_mut(), work.entries, work.sorted, budget)? {
             sort::Step::Budget { required_work } => {
                 return Ok(NativeDispatch::BudgetYield {
                     work: 0,
@@ -374,18 +368,16 @@ impl SessionVm {
                 }
                 (output, state)
             } else {
-                let justify = text::alloc_string(self.vm.heap_mut(), "start", self.read_limit)?;
+                let justify = self.vm.heap_mut().alloc_string("start")?;
                 let properties = &self.vm.host_arguments(ticket)?[4..];
                 let mut layout = Vec::with_capacity(3 + properties.len());
                 layout.extend([Value::bool(false), justify, Value::NULL]);
                 layout.extend_from_slice(properties);
                 let origin = self.stage_origin(ticket);
-                let node = self.stage.dispatch(
+                let node = self.stage.create(
                     self.vm.heap_mut(),
-                    self.root_owner,
-                    "reel::column",
+                    stage::shape::Shape::Column,
                     &layout,
-                    self.read_limit,
                     origin,
                 )?;
                 let output = self.vm.heap_mut().alloc_derived(source)?;
@@ -419,7 +411,7 @@ impl SessionVm {
                         let candidate = heap.sequence_get(work.entries, work.index)?;
                         let key = entry(heap, candidate, Entry::Key)?;
                         let old = heap.sequence_get(work.state, State::Entries as u32)?;
-                        if let Some(old) = find(heap, old, key, self.read_limit)? {
+                        if let Some(old) = find(heap, old, key)? {
                             let row = entry(heap, old, Entry::Row)?;
                             let child = entry(heap, old, Entry::Node)?;
                             self.vm
@@ -462,12 +454,8 @@ impl SessionVm {
                             .vm
                             .heap()
                             .sequence_get(work.state, State::Node as u32)?;
-                        self.stage.reconcile_list(
-                            self.vm.heap_mut(),
-                            node,
-                            work.pending_layout,
-                            self.read_limit,
-                        )?;
+                        self.stage
+                            .reconcile_list(self.vm.heap_mut(), node, work.pending_layout)?;
                         self.vm.heap_mut().set_field(
                             work.state,
                             State::Entries as u32,

@@ -32,7 +32,7 @@ fn native_page_workers_are_registered_without_author_exports() {
     }
     for field in ["key", "label", "selected", "control"] {
         assert!(
-            source::api()
+            source::environment()
                 .member("reel::types::TabItem", field)
                 .unwrap()
                 .write_type
@@ -59,24 +59,20 @@ fn text_id(vm: &SessionVm, label: &str) -> reel_ui::stage::NodeId {
 }
 
 #[test]
-fn focused_tab_predicts_the_lazy_page_without_building_it() {
+fn manual_tab_focus_defers_page_construction_until_selection() {
     use reel_ui::stage::{ControlValue, InteractionState, NodeChange, NodeEvent, NodeInteraction};
 
     let code = r#"fn opening() {
+        let content = model({caption: "Second page"});
         let items = [
             {key: "one", label: "One", build: || text("First page")},
-            {key: "two", label: "Two", build: || stack {
-                image("second.png", width: 100, height: 100);
-                text("Second page");
-            }},
+            {key: "two", label: "Two", build: || text(content.caption)},
         ];
         let pages = page_stack(value: "one", items: items);
         let tabs = tab_bar(value: bind(pages.value), items: items, activation: "manual");
         stage.replace(column { tabs; pages; });
     }"#;
     let (mut session, mut vm) = prepared(code, false);
-    vm.visual_plan =
-        visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
     drive(&mut vm, &mut session, true);
     let (node, revision) = vm
         .stage()
@@ -102,14 +98,12 @@ fn focused_tab_predicts_the_lazy_page_without_building_it() {
         })]
     };
     vm.interactions(&mut session, &feedback(true)).unwrap();
-    assert_eq!(&*vm.predicted_images(&session)[0], "second.png");
     assert!(vm.stage().nodes().all(|node| !matches!(
         &node.kind,
         NodeKind::Text(label) if label.as_ref() == "Second page"
     )));
 
     vm.interactions(&mut session, &feedback(false)).unwrap();
-    assert!(vm.predicted_images(&session).is_empty());
     vm.change(
         &mut session,
         &NodeChange {
@@ -157,13 +151,14 @@ fn pages_retain_binding_identity_and_inactive_eviction() {
             {key:"one",build:|| {data.count+=1; text("one",visible:bind(data.shown))}},
             {key:"two",build:|| {data.count+=1; text("two")}}
         ],width:300,height:200);
+        let cached = pages["get"];
         stage.replace(column {
             pages;
             button("two",on_click:|| {data.key="two";});
             button("one",on_click:|| {data.key="one";});
             button("hide",on_click:|| {data.shown=false;});
             button("evict",on_click:|| {if !pages.evict("two") {throw "missing cached page";}});
-            button("check",on_click:|| {if data.count!=3 {throw "build count";} if pages.get("two")==null {throw "missing second";}});
+            button("check",on_click:|| {if data.count!=3 {throw "build count";} if cached("two")==null {throw "missing second";}});
         });
     }"#;
     let (mut session, mut vm) = prepared(code, false);
@@ -434,7 +429,7 @@ fn factories_reject_external_waits_and_stack_retirement_settles_producers() {
         let (mut s, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut s, true);
         assert!(vm.stage_ready());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
     }
 }
 

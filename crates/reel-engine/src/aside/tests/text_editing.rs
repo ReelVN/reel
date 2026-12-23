@@ -234,6 +234,9 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
             stage.replace(column { editor; status;
                 button("undo", on_click: || editor.undo());
                 button("redo", on_click: || editor.redo());
+                button("interrupted", on_click: || {
+                    try { editor.undo(); } catch _ { status.y = 1; }
+                });
             });
             narrator("waiting");
         }"#,
@@ -301,6 +304,27 @@ fn resumed_undo_respects_the_exact_budget_and_keeps_its_ticket() {
     drive(&mut vm, &mut session);
     assert!(matches!(&vm.stage().node(node).unwrap().kind,
         NodeKind::TextInput { value, .. } if value.is_empty()));
+    assert_eq!(text_x(&vm, "status"), 3.);
+
+    // A replacement published between slices retires the old journal. Its
+    // suspended undo must report a conflict, even if the new journal is empty.
+    vm.click(&mut session, button(&vm, "interrupted")).unwrap();
+    let entry = next_call(&mut vm, &mut session);
+    assert_eq!(
+        vm.dispatch(&mut session, entry, "en", NativeBudget::Exact(64))
+            .unwrap(),
+        NativeDispatch::Decoding { work: 64 }
+    );
+    let host = vm.stage.value(vm.vm.heap(), node).unwrap();
+    let heap = vm.vm.heap_mut();
+    let replacement = heap.alloc_string("new").unwrap();
+    heap.publish_host_properties(&[(aside_vm::PropertyId { host, field: 0 }, replacement)])
+        .unwrap();
+    vm.stage.sync(heap).unwrap();
+    drive(&mut vm, &mut session);
+    assert!(matches!(&vm.stage().node(node).unwrap().kind,
+        NodeKind::TextInput { value, .. } if value.as_ref() == "new"));
+    assert_eq!(node_y(&vm, "status"), 1.);
     assert_eq!(text_x(&vm, "status"), 3.);
 }
 

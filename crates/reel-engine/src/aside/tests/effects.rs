@@ -103,6 +103,32 @@ fn opening() {
 }
 
 #[test]
+fn texture_paths_can_span_heap_segments_without_accepting_image_regions() {
+    use crate::aside::effects::create_texture;
+
+    let mut heap = aside_vm::Heap::new(
+        aside_vm::SessionEpoch(1),
+        aside_vm::HeapLimits {
+            max_mutation_bytes: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prefix = "a".repeat(4091);
+    let whole = heap
+        .alloc_string(&format!("{prefix}.reel-texture"))
+        .unwrap();
+    let region = heap.alloc_string(&format!("{prefix}.reel-image")).unwrap();
+    create_texture(&mut heap, whole).unwrap();
+    assert!(matches!(
+        create_texture(&mut heap, region),
+        Err(AdapterError::Input(
+            "texture requires a whole image or prepared texture"
+        ))
+    ));
+}
+
+#[test]
 fn texture_parameters_and_scalar_masks_update_in_source_and_asb() {
     let code = r##"
 use reel::types::{Fragment, Texture};

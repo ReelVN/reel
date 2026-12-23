@@ -51,10 +51,10 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
             "ABC",
             "retiring A must leave B next, then C can run while B awaits"
         );
-        assert_eq!(vm.tasks.len(), 1);
+        assert_eq!(vm.scheduler.callbacks().len(), 1);
         assert!(
-            vm.tasks[0]
-                .wait
+            vm.scheduler.callbacks()[0]
+                .wait()
                 .is_some_and(|wait| vm.vm.wait_is_pending(wait))
         );
         for label in ["A", "C"] {
@@ -73,7 +73,7 @@ fn callback_retirement_preserves_next_task_and_wait_order() {
             "ABCACRb",
             "the resumed task follows the resolver's synchronous segment"
         );
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         for label in ["A", "C"] {
             click(&mut vm, &mut session, label);
         }
@@ -160,7 +160,7 @@ fn owned_script_tasks_share_results_faults_and_cancellation_from_source_and_asb(
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("tasks completed".into()))
         );
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(!vm.has_runnable_tasks());
         stage_driver::revoke_and_drain(&mut vm, &mut session, 1, SliceBudget::default());
     }
@@ -176,7 +176,7 @@ fn session_shutdown_releases_waiting_script_task_roots() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
-        assert_eq!(vm.tasks.len(), 1);
+        assert_eq!(vm.scheduler.callbacks().len(), 1);
         vm.revoke(&mut session).unwrap();
         for _ in 0..100_000 {
             if !vm.cleanup_pending() {
@@ -191,7 +191,7 @@ fn session_shutdown_releases_waiting_script_task_roots() {
             .unwrap();
         }
         assert!(!vm.cleanup_pending());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         collect(&mut vm);
         assert_eq!(vm.vm.heap().stats().roots, 0);
     }
@@ -233,7 +233,7 @@ fn task_fault_keeps_original_source_as_a_cause_after_gc_and_await() {
             }
             collect(&mut vm);
         }
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
     }
 }
 
@@ -253,7 +253,7 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                 }}"#
                 );
                 let (mut session, mut vm) = prepared(&code, encoded);
-                let main = vm.task.unwrap();
+                let main = vm.task().unwrap();
                 let mut ready_awaits = 0;
                 let mut finished = false;
                 for step in 0..2000 {
@@ -272,7 +272,7 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                         .unwrap()
                     {
                         SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                            vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(32))
+                            vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(32))
                                 .unwrap();
                             if ticket.task != main
                                 && ticket.await_activation.is_some()
@@ -307,7 +307,10 @@ fn completed_awaits_yield_to_other_tasks_even_on_a_slow_host() {
                         .nodes()
                         .any(|n| n.kind == NodeKind::Text("continued".into()))
                 );
-                assert!(vm.tasks.is_empty(), "owner retirement cleans up the loop");
+                assert!(
+                    vm.scheduler.callbacks().is_empty(),
+                    "owner retirement cleans up the loop"
+                );
             }
         }
     }

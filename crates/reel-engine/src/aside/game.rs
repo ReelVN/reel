@@ -125,7 +125,7 @@ impl SessionVm {
     ) -> Result<(), AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
         let mut next = (*self.game).clone();
-        let read = |value| text::read_string(self.vm.heap(), value, self.read_limit);
+        let read = |value| text::read_string(self.vm.heap(), value);
         if args[0].tag() != ValueTag::Null {
             next.title = read(args[0])?;
         }

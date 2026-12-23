@@ -2,9 +2,14 @@ use super::*;
 use reel_ui::stage::{ControlValue, NodeChange, NodeKind};
 
 pub(super) fn prepared(code: &str, encoded: bool) -> (Session, SessionVm) {
-    prepared_version(code, encoded, 1)
+    prepared_with(code, encoded, 1, VmLimits::default())
 }
-pub(super) fn prepared_version(code: &str, encoded: bool, version: u64) -> (Session, SessionVm) {
+pub(super) fn prepared_with(
+    code: &str,
+    encoded: bool,
+    version: u64,
+    limits: VmLimits,
+) -> (Session, SessionVm) {
     let mut session = session();
     let mut story = source::compile_story(code, "model", version, "opening").unwrap();
     if encoded {
@@ -17,7 +22,7 @@ pub(super) fn prepared_version(code: &str, encoded: bool, version: u64) -> (Sess
     }
     let initializer = story.initializer;
     let entry = story.entry;
-    let mut vm = SessionVm::load_story(&session, story, VmLimits::default()).unwrap();
+    let mut vm = SessionVm::load_story(&session, story, limits).unwrap();
     vm.start(&session, initializer).unwrap();
     drive(&mut vm, &mut session, true);
     vm.start(&session, entry).unwrap();
@@ -41,12 +46,7 @@ pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: b
                 if model {
                     copies += 1;
                 }
-                dispatch_or_reject(
-                    vm,
-                    session,
-                    ticket,
-                    NativeBudget::Exact(if model { 1 } else { 32 }),
-                );
+                dispatch_or_reject(vm, session, ticket, if model { 1 } else { 32 });
                 if model && collect_copies {
                     collect(vm);
                 }
@@ -54,7 +54,7 @@ pub(super) fn drive(vm: &mut SessionVm, session: &mut Session, collect_copies: b
             SessionStep::Vm(RunOutcome::Fault(id)) => panic!(
                 "model source fault: {:?}, value: {:?}",
                 vm.vm.delivery_fault(id).unwrap(),
-                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap(), 4096)
+                text::read_string(vm.vm.heap(), vm.vm.delivery_value(id).unwrap())
             ),
             SessionStep::Vm(RunOutcome::ResourceBlocked(error)) => {
                 panic!("model resource: {error:?}")
@@ -193,7 +193,7 @@ fn sequence_search_tracks_content_and_source_replacement_in_derived_properties()
 }
 
 #[test]
-fn table_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_source_and_asb() {
+fn dict_remove_preserves_model_bindings_and_recomputes_derived_lookup_from_source_and_asb() {
     let code = r#"fn opening() {
         let data=model({removed:1, middle:2, last:3});
         let original=bind(data.removed);
@@ -264,7 +264,7 @@ fn model_graphs_bind_controls_and_views_from_source_and_asb() {
         let shared = {score: 2, caption: "initial"};
         let mut ordinary = false;
         try { bind(shared.score); } catch e { ordinary = true; }
-        if !ordinary { throw "ordinary table became observable"; }
+        if !ordinary { throw "ordinary dict became observable"; }
         let defaults = {first: shared, second: shared, items: [shared], pair: (shared,)};
         defaults.self = defaults;
         let data = model(defaults);

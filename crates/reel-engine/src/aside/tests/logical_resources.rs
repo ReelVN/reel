@@ -177,19 +177,14 @@ fn tween_original_curve_delay_and_clock_phase_resume_after_adoption_source_asb()
         current.activities = activity::Activities::default();
         let registry = registry(&mut current);
         let (root, loaded) = restore_scene(&mut current, document, &registry);
+        assert!(!current.prepare_checkpoint_resources(0).unwrap());
+        assert!(!current.prepare_checkpoint_resources(1).unwrap());
         while !current.prepare_checkpoint_resources(1).unwrap() {}
         assert!(!current.activities.needs_time());
         let sprite = field(&current, loaded, "sprite");
         current
             .stage
-            .dispatch(
-                current.vm.heap_mut(),
-                current.root_owner,
-                "reel::stage::replace",
-                &[sprite],
-                current.read_limit,
-                None,
-            )
+            .replace(current.vm.heap_mut(), current.root_owner, sprite)
             .unwrap();
         let id = current.stage.id(current.vm.heap(), sprite).unwrap();
         assert!((current.stage.scene.node(id).unwrap().props.x - 2.7).abs() < 1e-9);
@@ -267,10 +262,8 @@ fn inactive_explicit_start_and_terminal_activity_keep_public_controls_source_asb
         while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
         assert!(!current.activities.needs_time());
         current
-            .vm
             .respond(ticket, HostResponse::Ready(loaded))
             .unwrap();
-        current.issued = None;
         models::drive(&mut current, &mut session, true);
         let sprite = field(&current, loaded, "sprite");
         let id = current.stage.id(current.vm.heap(), sprite).unwrap();
@@ -345,14 +338,7 @@ fn restore_document(
 
 fn mount(vm: &mut SessionVm, session: &Session, node: Value) -> reel_ui::stage::NodeId {
     vm.stage
-        .dispatch(
-            vm.vm.heap_mut(),
-            vm.root_owner,
-            "reel::stage::replace",
-            &[node],
-            vm.read_limit,
-            None,
-        )
+        .replace(vm.vm.heap_mut(), vm.root_owner, node)
         .unwrap();
     vm.sync_stage(session).unwrap();
     vm.stage.id(vm.vm.heap(), node).unwrap()
@@ -631,10 +617,8 @@ fn character_aliases_data_and_current_native_callable_restore_source_asb() {
         assert!(speaker.same_bits(field(&current, loaded, "alias")));
         assert!(current.vm.callable_has_parameters(speaker).unwrap());
         current
-            .vm
             .respond(ticket, HostResponse::Ready(loaded))
             .unwrap();
-        current.issued = None;
         models::drive(&mut current, &mut session, true);
         let Some(crate::InteractionView::Dialogue(dialogue)) = session.view().interaction else {
             panic!("expected restored character speech")

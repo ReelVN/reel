@@ -33,7 +33,7 @@ pub(in crate::aside) enum GridField {
     RowGap,
 }
 text::word_options! {
-    JUSTIFY_CHOICES, justify_word -> Justify {
+    JUSTIFY_CHOICES, justify_word, fn justify -> Justify {
         b"start" => Justify::Start,
         b"center" => Justify::Center,
         b"end" => Justify::End,
@@ -41,15 +41,6 @@ text::word_options! {
         b"space_around" => Justify::SpaceAround,
         b"space_evenly" => Justify::SpaceEvenly,
     }
-}
-fn justify(heap: &Heap, value: Value) -> Result<Justify, HeapError> {
-    let info = heap.info(value)?;
-    if info.kind != ObjectKind::String || info.len > 13 {
-        return Err(HeapError::TypeMismatch);
-    }
-    let mut bytes = [0; 13];
-    heap.read_bytes(value, 0, &mut bytes[..info.len as usize])?;
-    justify_word(&bytes[..info.len as usize]).ok_or(HeapError::TypeMismatch)
 }
 fn validate_justify(heap: &Heap, value: Value) -> Result<(), HeapError> {
     justify(heap, value).map(|_| ())
@@ -70,7 +61,7 @@ fn optional(value: Value) -> Result<Option<f32>, AdapterError> {
 }
 pub(super) fn flow_kind(heap: &Heap, fields: Value, row: bool) -> Result<NodeKind, AdapterError> {
     let get =
-        |field: FlowField| Ok::<_, HeapError>(heap.table_entry(fields, field.index() as u32)?.1);
+        |field: FlowField| Ok::<_, HeapError>(heap.dict_entry(fields, field.index() as u32)?.1);
     let options = FlowOptions {
         wrap: boolean(get(FlowField::Wrap)?)?,
         justify: justify(heap, get(FlowField::Justify)?)?,
@@ -84,7 +75,7 @@ pub(super) fn flow_kind(heap: &Heap, fields: Value, row: bool) -> Result<NodeKin
 }
 pub(super) fn grid_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let get =
-        |field: GridField| Ok::<_, HeapError>(heap.table_entry(fields, field.index() as u32)?.1);
+        |field: GridField| Ok::<_, HeapError>(heap.dict_entry(fields, field.index() as u32)?.1);
     let columns = get(GridField::Columns)?;
     validate_columns(heap, columns)?;
     Ok(NodeKind::Grid(GridOptions {

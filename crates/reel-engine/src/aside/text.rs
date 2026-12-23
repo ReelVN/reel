@@ -1,25 +1,55 @@
-use aside_vm::{Heap, ObjectKind, Value};
+use aside_host::FromValue;
+use aside_vm::{Heap, HeapError, ObjectKind, Value};
 use std::sync::Arc;
 
 use super::AdapterError;
 
 /// Keep editor choices and the VM's allocation-free string dispatch in sync.
 macro_rules! word_options {
-    ($choices:ident, $parse:ident -> $ty:ty { $($word:literal => $value:expr),+ $(,)? }) => {
+    ($choices:ident, $parse:ident, $vis:vis fn $read:ident -> $ty:ty { $($word:literal => $value:expr),+ $(,)? }) => {
         pub(in crate::aside) const $choices: &[&str] = &[$(match std::str::from_utf8($word) {
             Ok(word) => word,
             Err(_) => panic!("invalid UTF-8 in native option"),
         }),+];
 
-        fn $parse(word: &[u8]) -> Option<$ty> {
+        $vis fn $parse(word: &[u8]) -> Option<$ty> {
             match word {
                 $($word => Some($value),)+
                 _ => None,
             }
         }
+
+        $vis fn $read(heap: &aside_vm::Heap, value: aside_vm::Value) -> Result<$ty, aside_vm::HeapError> {
+            let mut bytes = [0; $crate::aside::text::longest_word($choices)];
+            let word = $crate::aside::text::read_word(heap, value, &mut bytes)?;
+            $parse(word).ok_or(aside_vm::HeapError::TypeMismatch)
+        }
     };
 }
 pub(super) use word_options;
+
+pub(super) const fn longest_word(choices: &[&str]) -> usize {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < choices.len() {
+        let len = choices[index].len();
+        if len > longest {
+            longest = len;
+        }
+        index += 1;
+    }
+    longest
+}
+
+pub(super) fn enum_input<T>(
+    value: Result<T, HeapError>,
+    message: &'static str,
+) -> Result<T, AdapterError> {
+    value.map_err(|error| match error {
+        HeapError::WrongKind | HeapError::TypeMismatch => AdapterError::Input(message),
+        error => error.into(),
+    })
+}
 
 /// Copy a validated fixed-size property through bounded borrowed heap segments.
 /// The caller supplies the exact byte length; each segment respects the heap's
@@ -43,98 +73,78 @@ pub(super) fn read_fixed_bytes(
     Ok(())
 }
 
-/// Copy an immutable VM string without exceeding Heap's per-call input limit.
-/// Decode only after the complete byte sequence has arrived: a read boundary
-/// may bisect a UTF-8 scalar. `read_limit` comes from the same VmLimits as load.
-pub(super) fn read_string(
+/// Borrow the part of the caller's scratch space occupied by a short option.
+pub(super) fn read_word<'a>(
     heap: &Heap,
     value: Value,
-    read_limit: usize,
-) -> Result<String, AdapterError> {
+    scratch: &'a mut [u8],
+) -> Result<&'a [u8], HeapError> {
     let info = heap.info(value)?;
-    if info.kind != ObjectKind::String {
-        return Err(AdapterError::Input("expected immutable string"));
+    if info.kind != ObjectKind::String || info.len as usize > scratch.len() {
+        return Err(HeapError::TypeMismatch);
     }
-    let len = info.len as usize;
-    if read_limit == 0 {
-        return Err(AdapterError::Input("string read chunk must be nonzero"));
-    }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(len)
-        .map_err(|_| AdapterError::Allocation)?;
-    bytes.resize(len, 0);
-    let mut offset = 0;
-    while offset < len {
-        let end = len.min(offset.saturating_add(read_limit));
-        let count = heap.read_bytes(value, offset as u32, &mut bytes[offset..end])?;
-        if count == 0 || count > end - offset {
-            return Err(AdapterError::Input("short string read"));
-        }
-        offset += count;
-    }
-    String::from_utf8(bytes).map_err(|_| AdapterError::Input("invalid UTF-8 string"))
+    let word = &mut scratch[..info.len as usize];
+    read_fixed_bytes(heap, value, word)?;
+    Ok(word)
 }
 
-/// Reuse projected immutable text when the VM bytes still match it. Comparing
-/// borrowed segments avoids a temporary string during unrelated node updates.
+/// Use the host's segmented UTF-8 decoder, keeping Reel's argument diagnostics.
+pub(super) fn read_string(heap: &Heap, value: Value) -> Result<String, AdapterError> {
+    match String::from_value(heap, value) {
+        Err(aside_host::Error::Heap(HeapError::TypeMismatch)) => {
+            let message = if heap.info(value)?.kind == ObjectKind::String {
+                "invalid UTF-8 string"
+            } else {
+                "expected immutable string"
+            };
+            Err(AdapterError::Input(message))
+        }
+        result => result.map_err(Into::into),
+    }
+}
+
+/// Reuse projected immutable text when the VM bytes still match it.
 pub(super) fn read_shared_string(
     heap: &Heap,
     value: Value,
-    read_limit: usize,
     previous: &Arc<str>,
 ) -> Result<Arc<str>, AdapterError> {
-    if matches_string(heap, value, previous, read_limit)? {
+    if matches_string(heap, value, previous)? {
         Ok(previous.clone())
     } else {
-        read_string(heap, value, read_limit).map(Arc::from)
+        read_string(heap, value).map(Arc::from)
     }
 }
 
-/// Compare immutable UTF-8 through borrowed heap segments without copying it.
 pub(super) fn matches_string(
     heap: &Heap,
     value: Value,
     expected: &str,
-    read_limit: usize,
 ) -> Result<bool, AdapterError> {
     let info = heap.info(value)?;
     if info.kind != ObjectKind::String {
         return Err(AdapterError::Input("expected immutable string"));
     }
-    if read_limit == 0 {
-        return Err(AdapterError::Input("string read chunk must be nonzero"));
-    }
-    if info.len as usize == expected.len() {
-        let mut offset = 0;
-        while offset < expected.len() {
-            let bytes = heap.byte_segment(value, offset as u32)?;
-            let count = bytes.len().min(read_limit);
-            if count == 0 {
-                return Err(AdapterError::Input("short string read"));
-            }
-            if bytes[..count] != expected.as_bytes()[offset..offset + count] {
-                return Ok(false);
-            }
-            offset += count;
-        }
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(info.len as usize == expected.len() && matches_at(heap, value, 0, expected.as_bytes())?)
 }
 
-/// Construct an immutable VM string through its existing chunked byte buffer.
-pub(super) fn alloc_string(
-    heap: &mut Heap,
-    text: &str,
-    chunk: usize,
-) -> Result<Value, AdapterError> {
-    let value = heap.alloc_byte_buffer(&[])?;
-    for bytes in text.as_bytes().chunks(chunk) {
-        heap.bytes_append(value, bytes)?;
+/// Compare bytes in place, including across physical or VM segment boundaries.
+pub(super) fn matches_at(
+    heap: &Heap,
+    value: Value,
+    mut offset: u32,
+    mut expected: &[u8],
+) -> Result<bool, HeapError> {
+    while !expected.is_empty() {
+        let bytes = heap.byte_segment(value, offset)?;
+        let count = bytes.len().min(expected.len());
+        if count == 0 || bytes[..count] != expected[..count] {
+            return Ok(false);
+        }
+        offset += count as u32;
+        expected = &expected[count..];
     }
-    heap.seal_string(value)?;
-    Ok(value)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -153,7 +163,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let value = alloc_string(&mut heap, "#aB01fF80", limit as usize).unwrap();
+            let value = heap.alloc_string("#aB01fF80").unwrap();
             let mut bytes = [0x55; 11];
             read_fixed_bytes(&heap, value, &mut bytes[1..10]).unwrap();
             assert_eq!(&bytes[1..10], b"#aB01fF80");
@@ -167,22 +177,30 @@ mod tests {
 
     #[test]
     fn shared_projection_reuses_equal_utf8_across_small_read_boundaries() {
-        let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let previous: Arc<str> = Arc::from("明朝体, Noto Sans, 👋");
-        let same = heap.alloc_string(&previous).unwrap();
         for limit in [1, 2, 3, 7, 4096] {
-            let projected = read_shared_string(&heap, same, limit, &previous).unwrap();
+            let mut heap = Heap::new(
+                SessionEpoch(1),
+                HeapLimits {
+                    max_mutation_bytes: limit,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let same = heap.alloc_string(&previous).unwrap();
+            let projected = read_shared_string(&heap, same, &previous).unwrap();
             assert!(Arc::ptr_eq(&previous, &projected));
+
+            let changed = heap.alloc_string("明朝体, Noto Sans, 🌙").unwrap();
+            let projected = read_shared_string(&heap, changed, &previous).unwrap();
+            assert_eq!(&*projected, "明朝体, Noto Sans, 🌙");
+            assert!(!Arc::ptr_eq(&previous, &projected));
+            let empty = heap.alloc_string("").unwrap();
+            assert!(
+                read_shared_string(&heap, empty, &previous)
+                    .unwrap()
+                    .is_empty()
+            );
         }
-        let changed = heap.alloc_string("明朝体, Noto Sans, 🌙").unwrap();
-        let projected = read_shared_string(&heap, changed, 1, &previous).unwrap();
-        assert_eq!(&*projected, "明朝体, Noto Sans, 🌙");
-        assert!(!Arc::ptr_eq(&previous, &projected));
-        let empty = heap.alloc_string("").unwrap();
-        assert!(
-            read_shared_string(&heap, empty, 1, &previous)
-                .unwrap()
-                .is_empty()
-        );
     }
 }

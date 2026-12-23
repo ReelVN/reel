@@ -1,17 +1,17 @@
 use super::*;
 
 fn analyzed(code: &str) -> h::AnalyzedModule {
-    let (mut resolver, hosts) = super::super::environment(std::env::consts::OS);
+    let environment = super::super::environment();
     aside_compiler::analyze_module(
         code,
         &aside_compiler::AnalysisOptions {
             module: "game::effects".into(),
             source_path: Some("src/effects.aside".into()),
             version: "1".into(),
-            hosts,
+            hosts: environment.globals(),
             ..Default::default()
         },
-        &mut resolver,
+        &mut environment.resolver(&Default::default()),
     )
     .unwrap()
     .into_module()
@@ -248,14 +248,14 @@ fn imported_helpers_follow_canonical_module_and_export_identities() {
         SourceModule { canonical_path: "game::math".into(), source_path: Some("src/math.aside".into()), version: "1".into(), source: "pub fn double(value: float) -> float { value * 2.0 }".into() },
         SourceModule { canonical_path: "game::surface".into(), source_path: Some("src/surface.aside".into()), version: "1".into(), source: "use game::math::double as scale; fn surface(pixel, time: float) { (scale(time),0.0,0.0,1.0) }".into() },
     ];
-    let (mut resolver, hosts) = super::super::environment(std::env::consts::OS);
+    let environment = super::super::environment();
     let modules = analyze_project(
         &sources,
         &aside_compiler::AnalysisOptions {
-            hosts,
+            hosts: environment.globals(),
             ..Default::default()
         },
-        &mut resolver,
+        &mut environment.resolver(&Default::default()),
     )
     .unwrap()
     .into_modules()

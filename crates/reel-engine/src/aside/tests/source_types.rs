@@ -139,7 +139,7 @@ fn geometry_fields_are_readonly_in_source_and_have_no_constructor_defaults() {
         ("Point", &["x", "y"]),
     ] {
         for field in fields {
-            let member = api
+            let member = source::environment()
                 .member(&format!("reel::types::{record}"), field)
                 .unwrap();
             assert!(member.write_type.is_none());
@@ -163,7 +163,7 @@ fn geometry_fields_are_readonly_in_source_and_have_no_constructor_defaults() {
 
 #[test]
 fn callable_annotations_pass_functions_and_bound_methods_to_real_host_callbacks() {
-    use crate::aside::transitions::TransitionPhase;
+    use crate::aside::transitions::{TransitionAcceptance, TransitionPhase};
     for annotation in ["closure", "fn()->null"] {
         for callback in [
             "plain",
@@ -190,10 +190,11 @@ fn callable_annotations_pass_functions_and_bound_methods_to_real_host_callbacks(
                     .transition_views()
                     .next()
                     .expect("transition awaits final presentation");
-                assert_eq!(view.phase, TransitionPhase::FinalPending);
-                assert!(
-                    vm.accept_transition(view.id, view.phase, view.progress, vm.logical_time())
-                        .unwrap()
+                assert_eq!(view.phase(), TransitionPhase::FinalPending);
+                let receipt = view.receipt(vm.presentation_request());
+                assert_eq!(
+                    vm.accept_transition(receipt, vm.logical_time()).unwrap(),
+                    TransitionAcceptance::Finished,
                 );
                 models::drive(&mut vm, &mut session, false);
                 assert!(vm.task().is_none());
@@ -208,27 +209,31 @@ fn registered_source_types_share_defaults_members_and_definition_locations() {
     let api = source::api();
     assert!(std::ptr::eq(api, source::api()));
     assert!(std::ptr::eq(source::contracts(), source::contracts()));
-    let x = api.member("reel::types::TextNode", "x").unwrap();
+    let environment = source::environment();
+    let x = environment.member("reel::types::TextNode", "x").unwrap();
     assert_eq!(x.symbol.ty, aside_host::source::number());
-    let write = x.write_type.unwrap();
+    let write = x.write_type.as_ref().unwrap();
     assert!(
-        matches!(write,TypeHint::Union(ref types) if types.contains(&TypeHint::Named("Binding".into())))
+        matches!(write,TypeHint::Union(types) if types.contains(&TypeHint::Named("Binding".into())))
     );
     assert!(
-        api.member("reel::types::Task", "pending")
+        environment
+            .member("reel::types::Task", "pending")
             .unwrap()
             .write_type
             .is_none()
     );
     assert!(
-        api.member("reel::types::VideoNode", "source")
+        environment
+            .member("reel::types::VideoNode", "source")
             .unwrap()
             .write_type
             .is_none()
     );
     for field in ["source", "seed"] {
         assert!(
-            api.member("reel::types::ParticlesNode", field)
+            environment
+                .member("reel::types::ParticlesNode", field)
                 .unwrap()
                 .write_type
                 .is_none()
@@ -253,7 +258,10 @@ fn registered_source_types_share_defaults_members_and_definition_locations() {
             .result,
         TypeHint::Named("reel::types::LayeredImageNode".into())
     );
-    let append = api.member("reel::types::Speech", "append").unwrap().symbol;
+    let append = &environment
+        .member("reel::types::Speech", "append")
+        .unwrap()
+        .symbol;
     assert_eq!(
         append.signature.as_ref().unwrap().parameters[0].name,
         "text"
@@ -279,11 +287,11 @@ fn registered_source_types_share_defaults_members_and_definition_locations() {
         .unwrap();
     assert!(x_location.uri.ends_with("reel/types/Node.aside"));
     assert_eq!(
-        api.is_subtype("reel::types::TextNode", "reel::types::Node"),
+        environment.is_subtype("reel::types::TextNode", "reel::types::Node"),
         Some(true)
     );
     assert_eq!(
-        api.is_subtype("reel::types::TextNode", "reel::types::Speech"),
+        environment.is_subtype("reel::types::TextNode", "reel::types::Speech"),
         Some(false)
     );
     let narrator = api

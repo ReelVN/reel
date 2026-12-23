@@ -30,13 +30,13 @@ impl Properties {
     }
     fn count(&self, heap: &Heap) -> Result<u32, HeapError> {
         match self {
-            Self::Override(value) => heap.table_len(*value),
+            Self::Override(value) => heap.dict_len(*value),
             Self::Offset(_) => Ok(2),
         }
     }
     fn raw(&self, heap: &Heap, field: u32) -> Result<Value, HeapError> {
         match self {
-            Self::Override(value) => Ok(heap.table_entry(*value, field)?.1),
+            Self::Override(value) => Ok(heap.dict_entry(*value, field)?.1),
             Self::Offset(values) => Ok(values[field as usize]),
         }
     }
@@ -177,8 +177,8 @@ pub(super) fn apply_offsets(
         let offsets = heap.sequence_get(state, OFFSETS)?;
         for index in 0..heap.sequence_len(offsets)? {
             let fields = heap.host_fields(heap.sequence_get(offsets, index)?)?;
-            props.x += number(heap.table_entry(fields, 0)?.1)?;
-            props.y += number(heap.table_entry(fields, 1)?.1)?;
+            props.x += number(heap.dict_entry(fields, 0)?.1)?;
+            props.y += number(heap.dict_entry(fields, 1)?.1)?;
         }
     }
     Ok(())
@@ -209,7 +209,7 @@ pub(super) fn get(
 ) -> Result<Value, HeapError> {
     Ok(match selected_value(heap, selected, index)? {
         Some(value) => value,
-        None => heap.table_entry(fields, (offset + index) as u32)?.1,
+        None => heap.dict_entry(fields, (offset + index) as u32)?.1,
     })
 }
 
@@ -248,7 +248,7 @@ impl StageBinding {
         heap: &Heap,
         target: Value,
     ) -> Result<(), AdapterError> {
-        if heap.is_model_table(target)? {
+        if heap.is_model_dict(target)? {
             return Ok(());
         }
         self.animation_target(heap, target)
@@ -289,10 +289,9 @@ impl StageBinding {
         &mut self,
         heap: &mut Heap,
         arguments: [Value; 3],
-        limit: usize,
     ) -> Result<Value, AdapterError> {
         let [scope, node, properties] = arguments;
-        self.create_layer(heap, scope, node, Properties::Override(properties), limit)
+        self.create_layer(heap, scope, node, Properties::Override(properties))
     }
     pub(in crate::aside) fn create_offset(
         &mut self,
@@ -300,7 +299,7 @@ impl StageBinding {
         arguments: [Value; 4],
     ) -> Result<Value, AdapterError> {
         let [scope, node, x, y] = arguments;
-        self.create_layer(heap, scope, node, Properties::Offset([x, y]), 0)
+        self.create_layer(heap, scope, node, Properties::Offset([x, y]))
     }
     fn create_layer(
         &mut self,
@@ -308,18 +307,17 @@ impl StageBinding {
         scope: Value,
         node: Value,
         properties: Properties,
-        limit: usize,
     ) -> Result<Value, AdapterError> {
         let id = self.id(heap, node)?;
         let kind = properties.kind();
         let count = properties.count(heap)?;
-        let fields = heap.alloc_table()?;
+        let fields = heap.alloc_dict()?;
         let indices = heap.alloc_array(&[])?;
         for field in 0..count {
             let (key, index) = match properties {
                 Properties::Override(properties) => {
-                    let key = heap.table_entry(properties, field)?.0;
-                    let name = text::read_string(heap, key, limit)?;
+                    let key = heap.dict_entry(properties, field)?.0;
+                    let name = text::read_string(heap, key)?;
                     let index = NodeProperty::PROPERTIES
                         .iter()
                         .position(|p| p.name == name)
@@ -340,7 +338,7 @@ impl StageBinding {
             let raw = properties.raw(heap, field)?;
             let value = heap.property_argument(raw)?;
             NodeProperty::validate(heap, index as u32, value)?;
-            heap.table_store(fields, field, key, value)?;
+            heap.dict_store(fields, field, key, value)?;
             heap.array_push(indices, Value::int(index as i64))?;
         }
         let references = if kind == Kind::Override {
@@ -425,8 +423,7 @@ impl StageBinding {
         if cache.is_some() {
             binding.overrides = cache;
         }
-        binding.projection_dirty = true;
-        self.last_sync = None;
+        self.invalidate_dependencies(id);
         Ok(token)
     }
     pub(in crate::aside) fn remove_layer(
@@ -489,8 +486,7 @@ impl StageBinding {
             heap.set_host_payload(node, node_payload::RESTORE_OR_OVERRIDES, Value::NULL)?;
             binding.overrides = None;
         }
-        binding.projection_dirty = true;
-        self.last_sync = None;
+        self.invalidate_dependencies(id);
         heap.retire_host(token)?;
         Ok(())
     }

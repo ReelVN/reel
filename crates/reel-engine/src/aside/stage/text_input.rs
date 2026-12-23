@@ -8,10 +8,143 @@ pub(in crate::aside) mod filter;
 mod history;
 mod queue;
 mod runtime;
-pub(super) use history::{History, HistoryState};
-pub(super) use queue::project as project_queue;
+pub(super) use history::History;
 pub(super) use runtime::describe;
 pub(in crate::aside) use runtime::{Command, contracts, dispatch, documentation};
+
+/// UI batches and editor transactions can commit at different times. Both
+/// handles are weak, even while an older frame still displays its own string.
+#[derive(Clone, Copy)]
+pub(super) struct Source {
+    displayed: Option<HeapHandle>,
+    published: HeapHandle,
+}
+
+impl Source {
+    pub(super) fn displayed(value: HeapHandle) -> Self {
+        Self {
+            displayed: Some(value),
+            published: value,
+        }
+    }
+}
+
+impl NodeBinding {
+    fn text_source(&self) -> Option<Source> {
+        match self.source {
+            NodeSource::TextInput(source) => Some(source),
+            _ => None,
+        }
+    }
+
+    fn text_model_current(&self, value: HeapHandle) -> bool {
+        self.text_source()
+            .is_some_and(|source| source.published == value)
+    }
+
+    fn commit_text_value(&mut self, value: HeapHandle) {
+        self.source = NodeSource::TextInput(Source {
+            displayed: self.text_source().and_then(|source| source.displayed),
+            published: value,
+        });
+    }
+
+    pub(super) fn project_text_input(
+        &mut self,
+        heap: &mut Heap,
+        host: Value,
+        fields: Value,
+        previous: &Arc<str>,
+        multiline: bool,
+        previous_options: &TextInputOptions,
+    ) -> Result<(NodeKind, NodeSource), AdapterError> {
+        let current = heap
+            .dict_entry(fields, TextInputField::Value.index() as u32)?
+            .1;
+        let handle = heap.handle(current)?;
+        let displayed = self.text_source().and_then(|source| source.displayed);
+        let value = if displayed == Some(handle)
+            || displayed.is_none() && text::matches_string(heap, current, previous)?
+        {
+            previous.clone()
+        } else {
+            Arc::from(text::read_string(heap, current)?)
+        };
+        if !self.text_model_current(handle) {
+            let reset = SelectionReset::prepare(heap, host, current, None)?;
+            publish(heap, host, None, reset.selection, false, false)?;
+            reset.commit(heap, host, self, handle)?;
+        }
+        let mut kind = NodeKind::TextInput {
+            multiline,
+            options: options(heap, fields, Some(previous_options))?,
+            value,
+        };
+        project(heap, host, &mut kind)?;
+        queue::project(self.text_history.as_deref(), &mut kind);
+        Ok((kind, NodeSource::TextInput(Source::displayed(handle))))
+    }
+}
+
+fn byte_boundary(
+    heap: &Heap,
+    value: Value,
+    length: usize,
+    offset: usize,
+) -> Result<bool, HeapError> {
+    Ok(offset == length
+        || offset < length && heap.byte_segment(value, offset as u32)?[0] & 0xc0 != 0x80)
+}
+
+struct SelectionReset {
+    selection: TextSelection,
+    revision: u64,
+}
+
+impl SelectionReset {
+    fn prepare(
+        heap: &Heap,
+        host: Value,
+        current: Value,
+        resumed: Option<TextSelection>,
+    ) -> Result<Self, HeapError> {
+        let selection = if let Some(requested) = resumed {
+            requested
+        } else {
+            let mut selected = selection(heap, host)?;
+            let length = heap.info(current)?.len as usize;
+            for offset in [&mut selected.anchor, &mut selected.focus] {
+                *offset = (*offset).min(length);
+                while !byte_boundary(heap, current, length, *offset)? {
+                    *offset -= 1;
+                }
+            }
+            selected
+        };
+        let revision = revision(heap, host)?
+            .checked_add(1)
+            .ok_or(HeapError::IdentityExhausted)?;
+        Ok(Self {
+            selection,
+            revision,
+        })
+    }
+
+    // Both synchronous projection and a resumable native command publish the
+    // metric writes first. Only an accepted publication retires the journal.
+    fn commit(
+        self,
+        heap: &mut Heap,
+        host: Value,
+        binding: &mut NodeBinding,
+        value: HeapHandle,
+    ) -> Result<(), HeapError> {
+        set_revision(heap, host, self.revision)?;
+        binding.text_history = None;
+        binding.commit_text_value(value);
+        Ok(())
+    }
+}
 
 pub(super) const METRICS: [&str; 4] = [
     "selection_anchor",
@@ -24,7 +157,7 @@ pub(super) fn metrics() -> u32 {
         + NodeProperty::PROPERTIES.len()
         + interaction::Field::NAMES.len()) as u32
 }
-pub(super) fn selection(heap: &Heap, host: Value) -> Result<TextSelection, HeapError> {
+fn selection(heap: &Heap, host: Value) -> Result<TextSelection, HeapError> {
     Ok(TextSelection {
         anchor: heap
             .host_property(PropertyId {
@@ -42,13 +175,13 @@ pub(super) fn selection(heap: &Heap, host: Value) -> Result<TextSelection, HeapE
             .unwrap() as usize,
     })
 }
-pub(in crate::aside) fn revision(heap: &Heap, host: Value) -> Result<u64, HeapError> {
+fn revision(heap: &Heap, host: Value) -> Result<u64, HeapError> {
     Ok(heap
         .host_payload(host, node_payload::COUNTER)?
         .as_int()
         .unwrap() as u64)
 }
-pub(super) fn set_revision(heap: &mut Heap, host: Value, revision: u64) -> Result<(), HeapError> {
+fn set_revision(heap: &mut Heap, host: Value, revision: u64) -> Result<(), HeapError> {
     heap.set_host_payload(host, node_payload::COUNTER, Value::int(revision as i64))
 }
 pub(super) fn project(heap: &Heap, host: Value, kind: &mut NodeKind) -> Result<(), HeapError> {
@@ -95,7 +228,7 @@ fn edit_writes(
     [anchor, focus, undo, redo, (value_property(host), value)]
 }
 
-pub(super) fn publish(
+fn publish(
     heap: &mut Heap,
     host: Value,
     value: Option<Value>,
@@ -206,14 +339,9 @@ pub(super) fn validate(
         validate_layout_property(heap, index - count, value)
     }
 }
-pub(super) fn kind(
-    heap: &Heap,
-    fields: Value,
-    limit: usize,
-    multiline: bool,
-) -> Result<NodeKind, AdapterError> {
+pub(super) fn kind(heap: &Heap, fields: Value, multiline: bool) -> Result<NodeKind, AdapterError> {
     let gradient = heap
-        .table_entry(
+        .dict_entry(
             fields,
             (TextInputField::PROPERTIES.len() + NodeProperty::TextGradient.index()) as u32,
         )?
@@ -224,49 +352,33 @@ pub(super) fn kind(
         ));
     }
     for index in 0..TextInputField::PROPERTIES.len() as u32 {
-        validate(heap, index, heap.table_entry(fields, index)?.1, multiline)?;
+        validate(heap, index, heap.dict_entry(fields, index)?.1, multiline)?;
     }
     Ok(NodeKind::TextInput {
-        value: read_text(heap, heap.table_entry(fields, 0)?.1, limit)?.into(),
+        value: text::read_string(heap, heap.dict_entry(fields, 0)?.1)?.into(),
         multiline,
-        options: options(heap, fields, None, limit)?,
+        options: options(heap, fields, None)?,
     })
 }
 
-pub(super) fn matches_text(heap: &Heap, value: Value, expected: &str) -> Result<bool, HeapError> {
-    if heap.info(value)?.len as usize != expected.len() {
-        return Ok(false);
-    }
-    let mut offset = 0;
-    while offset < expected.len() {
-        let bytes = heap.byte_segment(value, offset as u32)?;
-        if expected.as_bytes()[offset..offset + bytes.len()] != *bytes {
-            return Ok(false);
-        }
-        offset += bytes.len();
-    }
-    Ok(true)
-}
-
-pub(super) fn options(
+fn options(
     heap: &Heap,
     fields: Value,
     previous: Option<&TextInputOptions>,
-    limit: usize,
 ) -> Result<TextInputOptions, AdapterError> {
     let get = |field: TextInputField| -> Result<Value, HeapError> {
-        Ok(heap.table_entry(fields, field.index() as u32)?.1)
+        Ok(heap.dict_entry(fields, field.index() as u32)?.1)
     };
     let hint = get(TextInputField::Placeholder)?;
     // An unchanged hint shares the existing Arc instead of copying text on every sync.
     let placeholder = if heap.info(hint)?.len == 0 {
         None
     } else if let Some(old) = previous.and_then(|old| old.placeholder.as_ref())
-        && matches_text(heap, hint, old)?
+        && text::matches_string(heap, hint, old)?
     {
         Some(old.clone())
     } else {
-        Some(read_text(heap, hint, limit)?.into())
+        Some(text::read_string(heap, hint)?.into())
     };
     let caret = get(TextInputField::CaretColor)?;
     Ok(TextInputOptions {
@@ -287,6 +399,25 @@ pub(super) fn options(
     })
 }
 
+pub(in crate::aside) enum InputAction {
+    Ignored,
+    Applied,
+    Notify {
+        target: Value,
+        callback: Value,
+        value: Value,
+    },
+    History {
+        target: Value,
+        redo: bool,
+    },
+    Filter {
+        target: Value,
+        proposal: Value,
+        filter: Value,
+    },
+}
+
 impl StageBinding {
     #[cfg(test)]
     pub(in crate::aside) fn text_history_entries(
@@ -299,138 +430,138 @@ impl StageBinding {
             .as_ref()
             .map(|h| h.entries.len())
     }
-    #[cfg(test)]
-    pub(in crate::aside) fn text_queue_budget(
-        &self,
-        node: reel_ui::stage::NodeId,
-    ) -> Option<reel_core::budget::BudgetPool> {
-        Some(
-            self.handles
-                .get(&node)?
-                .text_history
-                .as_ref()?
-                .queue
-                .as_ref()?
-                .pool
-                .clone(),
-        )
-    }
-    pub(in crate::aside) fn text_target_current(
-        &self,
-        heap: &Heap,
-        node: reel_ui::stage::NodeId,
-    ) -> Result<bool, AdapterError> {
-        Ok(self
-            .scene
-            .node(node)
-            .is_some_and(|n| matches!(n.kind, NodeKind::TextInput { .. }))
-            && self.permits_input(heap, node)?)
-    }
-    pub(in crate::aside) fn text_action(
-        &self,
-        heap: &Heap,
-        node: reel_ui::stage::NodeId,
-        value: &str,
-        requested: u64,
-    ) -> Result<bool, AdapterError> {
-        if !self.text_target_current(heap, node)? {
-            return Ok(false);
-        }
-        let target = self.value(heap, node)?;
-        Ok(revision(heap, target)? == requested
-            && heap
-                .host_property(PropertyId {
-                    host: target,
-                    field: TextInputField::ReadOnly.index() as u32,
-                })?
-                .as_bool()
-                == Some(false)
-            && matches_text(heap, heap.host_property(value_property(target))?, value)?)
-    }
     pub(in crate::aside) fn text_input(
         &mut self,
         heap: &mut Heap,
         input: &NodeText,
-    ) -> Result<Option<(Value, Value, Value)>, AdapterError> {
-        if !self.text_target_current(heap, input.node)? {
-            return Ok(None);
+    ) -> Result<InputAction, AdapterError> {
+        let node = input.node;
+        let replay = input.event.replay_id();
+        if let Some(id) = replay
+            && !self.text_replay_current(node, id)
+        {
+            return Ok(InputAction::Ignored);
         }
-        let target = self.value(heap, input.node)?;
-        let fields = heap.host_fields(target)?;
+        match &input.event {
+            TextInputEvent::CompositionCancelled => {
+                self.cancel_text_composition(node);
+                return Ok(InputAction::Applied);
+            }
+            TextInputEvent::ReplayCompleted(id) => {
+                self.complete_text_replay(node, *id);
+                return Ok(InputAction::Applied);
+            }
+            _ => {}
+        }
+        if !self
+            .scene
+            .node(node)
+            .is_some_and(|node| matches!(node.kind, NodeKind::TextInput { .. }))
+            || !self.permits_input(heap, node)?
+        {
+            return Ok(InputAction::Ignored);
+        }
+        let target = self.value(heap, node)?;
+        let property = |field: TextInputField| PropertyId {
+            host: target,
+            field: field.index() as u32,
+        };
         if matches!(
             input.event,
             TextInputEvent::Changed { .. }
                 | TextInputEvent::Undo { .. }
                 | TextInputEvent::Redo { .. }
         ) && heap
-            .table_entry(fields, TextInputField::ReadOnly.index() as u32)?
-            .1
+            .host_property(property(TextInputField::ReadOnly))?
             .as_bool()
             == Some(true)
         {
-            return Ok(None);
+            return Ok(InputAction::Ignored);
         }
-        let current = heap
-            .table_entry(fields, TextInputField::Value.index() as u32)?
-            .1;
-        if let TextInputEvent::Selection {
-            value,
-            selection,
-            revision: requested,
-            replay,
-        } = &input.event
-        {
-            if *requested != revision(heap, target)? || !matches_text(heap, current, value)? {
-                return Ok(None);
-            }
-            validate_selection(value, *selection)?;
-            let history = self
-                .handles
-                .get_mut(&input.node)
-                .unwrap()
-                .text_history
-                .as_mut();
-            let (undo, redo) = history
-                .as_ref()
-                .map_or((false, false), |h| (h.can_undo(), h.can_redo()));
-            publish(heap, target, None, *selection, undo, redo)?;
-            if let Some(history) = history {
-                history.split();
-            }
-            if let Some(sequence) = replay {
-                self.complete_text_replay(input.node, *sequence);
-            }
-            return Ok(Some((target, Value::NULL, current)));
-        }
-        let (baseline, value, callback) = match &input.event {
-            TextInputEvent::Changed {
-                previous, value, ..
-            } => (previous, value, TextInputField::OnChange),
-            TextInputEvent::Submitted { value, .. } => (value, value, TextInputField::OnSubmit),
-            _ => return Ok(None),
-        };
-        // An edit queued against an older model must not overwrite an author's replacement.
-        if !matches_text(heap, current, baseline)? {
-            return Ok(None);
-        }
-        let value = match &input.event {
-            TextInputEvent::Changed { edit, .. } => {
-                if edit.revision != revision(heap, target)? {
+        let current_value =
+            |baseline: &str, requested: Option<u64>| -> Result<Option<Value>, AdapterError> {
+                if let Some(requested) = requested
+                    && requested != revision(heap, target)?
+                {
                     return Ok(None);
                 }
-                let (removed, inserted) = replacement(baseline, value, edit)?;
-                let value = crate::aside::text::alloc_string(heap, value, 1024)?;
-                let expected = heap.handle(current)?;
-                let binding = self.handles.get_mut(&input.node).unwrap();
-                let stale = binding
-                    .text_history
+                let current = heap.host_property(value_property(target))?;
+                Ok(text::matches_string(heap, current, baseline)?.then_some(current))
+            };
+        let action = match &input.event {
+            TextInputEvent::Deferred {
+                intent,
+                revision: requested,
+            } => {
+                return self.queue_text_intent(
+                    heap,
+                    node,
+                    intent,
+                    *requested,
+                    revision(heap, target)?,
+                );
+            }
+            TextInputEvent::Undo {
+                value, revision, ..
+            }
+            | TextInputEvent::Redo {
+                value, revision, ..
+            } => {
+                if current_value(value, Some(*revision))?.is_none() {
+                    return Ok(InputAction::Ignored);
+                }
+                return Ok(InputAction::History {
+                    target,
+                    redo: matches!(input.event, TextInputEvent::Redo { .. }),
+                });
+            }
+            TextInputEvent::Selection {
+                value: baseline,
+                selection,
+                revision,
+                ..
+            } => {
+                if current_value(baseline, Some(*revision))?.is_none() {
+                    return Ok(InputAction::Ignored);
+                }
+                validate_selection(baseline, *selection)?;
+                let history = self.handles.get_mut(&node).unwrap().text_history.as_mut();
+                let (undo, redo) = history
                     .as_ref()
-                    .is_some_and(|history| history.expected != expected);
-                let mut candidate = if binding.text_history.is_none() || stale {
-                    Some(History::new(heap, expected)?)
-                } else {
-                    None
+                    .map_or((false, false), |h| (h.can_undo(), h.can_redo()));
+                publish(heap, target, None, *selection, undo, redo)?;
+                if let Some(history) = history {
+                    history.split();
+                }
+                InputAction::Applied
+            }
+            TextInputEvent::Changed {
+                edit,
+                value,
+                previous: baseline,
+            } => {
+                let Some(current) = current_value(baseline, Some(edit.revision))? else {
+                    return Ok(InputAction::Ignored);
                 };
+                let (removed, inserted) = replacement(baseline, value, edit)?;
+                let filter = heap.host_property(property(TextInputField::EditFilter))?;
+                if filter.tag() != ValueTag::Null {
+                    let proposal = filter::alloc_proposal(heap, current, value, inserted, edit)?;
+                    return Ok(InputAction::Filter {
+                        target,
+                        proposal,
+                        filter,
+                    });
+                }
+                let value = heap.alloc_string(value)?;
+                let expected = heap.handle(current)?;
+                let binding = self.handles.get_mut(&node).unwrap();
+                let mut candidate =
+                    if binding.text_history.is_none() || !binding.text_model_current(expected) {
+                        Some(History::new(heap)?)
+                    } else {
+                        None
+                    };
                 let history = candidate
                     .as_deref_mut()
                     .unwrap_or_else(|| binding.text_history.as_deref_mut().unwrap());
@@ -439,37 +570,38 @@ impl StageBinding {
                     history.abort(prepared);
                     return Err(error.into());
                 }
-                history.commit(prepared, edit, removed, inserted, heap.handle(value)?);
+                history.commit(prepared, edit, removed, inserted);
+                binding.commit_text_value(heap.handle(value)?);
                 if let Some(candidate) = candidate {
                     binding.text_history = Some(candidate);
                 }
-                if let Some(sequence) = edit.replay {
-                    self.complete_text_replay(input.node, sequence);
+                InputAction::Notify {
+                    target,
+                    callback: heap.host_property(property(TextInputField::OnChange))?,
+                    value,
                 }
-                value
             }
-            TextInputEvent::Submitted { replay, .. } => {
-                if let Some(history) = self
-                    .handles
-                    .get_mut(&input.node)
-                    .unwrap()
-                    .text_history
-                    .as_mut()
-                {
+            TextInputEvent::Submitted { value, .. } => {
+                let Some(current) = current_value(value, None)? else {
+                    return Ok(InputAction::Ignored);
+                };
+                if let Some(history) = self.handles.get_mut(&node).unwrap().text_history.as_mut() {
                     history.split();
                 }
-                if let Some(sequence) = replay {
-                    self.complete_text_replay(input.node, *sequence);
+                InputAction::Notify {
+                    target,
+                    callback: heap.host_property(property(TextInputField::OnSubmit))?,
+                    value: current,
                 }
-                current
             }
-            _ => unreachable!("committed text event"),
+            TextInputEvent::ReplayCompleted(_) | TextInputEvent::CompositionCancelled => {
+                unreachable!("queue event already handled")
+            }
         };
-        Ok(Some((
-            target,
-            heap.table_entry(fields, callback.index() as u32)?.1,
-            value,
-        )))
+        if let Some(id) = replay {
+            self.complete_text_replay(node, id);
+        }
+        Ok(action)
     }
 }
 

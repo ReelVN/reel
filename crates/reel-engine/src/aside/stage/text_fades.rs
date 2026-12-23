@@ -5,7 +5,7 @@ use reel_ui::core::RevealFadeRange;
 const MAX_RANGES: u32 = 32;
 
 fn range(heap: &Heap, value: Value) -> Result<RevealFadeRange, AdapterError> {
-    if heap.table_len(value)? != 4 {
+    if heap.dict_len(value)? != 4 {
         return Err(AdapterError::Input(
             "reveal_fades records require from, to, progress and step",
         ));
@@ -13,7 +13,7 @@ fn range(heap: &Heap, value: Value) -> Result<RevealFadeRange, AdapterError> {
     let mut fields = [Value::NULL; 4];
     let mut present = [false; 4];
     for index in 0..4 {
-        let (key, value) = heap.table_entry(value, index)?;
+        let (key, value) = heap.dict_entry(value, index)?;
         let info = heap.info(key)?;
         if info.kind != ObjectKind::String || info.len > 8 {
             return Err(AdapterError::Input("unknown reveal_fades record field"));

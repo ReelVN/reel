@@ -10,7 +10,7 @@ pub(super) fn pending_write_version(
     encoded: bool,
     version: u64,
 ) -> (Session, SessionVm, HostTicket, Value) {
-    let (mut session, mut vm) = models::prepared_version(code, encoded, version);
+    let (mut session, mut vm) = models::prepared_with(code, encoded, version, VmLimits::default());
     for _ in 0..20_000 {
         match next(&mut vm, &mut session) {
             RunOutcome::HostCall(ticket) => {
@@ -72,7 +72,7 @@ fn instance_records_preserve_inherited_data_aliases_cycles_and_model_values_sour
             let mut rows: array = [];
             let mut alias: array = [];
             let mut parent = null;
-            fn init(self, record: table | null = null) {
+            fn init(self, record: dict | null = null) {
                 if record != null { self.volume = record.volume; }
             }
         }
@@ -227,11 +227,11 @@ fn instance_capture_includes_unread_field_edits_at_its_consistent_capture_point(
     restore.release(vm.vm.heap_mut()).unwrap();
     let record = vm.vm.heap().root_value(root).unwrap();
     assert_eq!(
-        vm.vm.heap().table_entry(record, 0).unwrap().1.as_int(),
+        vm.vm.heap().dict_entry(record, 0).unwrap().1.as_int(),
         Some(1)
     );
     assert_eq!(
-        vm.vm.heap().table_entry(record, 1).unwrap().1.as_int(),
+        vm.vm.heap().dict_entry(record, 1).unwrap().1.as_int(),
         Some(3)
     );
     vm.vm.heap_mut().release_root(root).unwrap();

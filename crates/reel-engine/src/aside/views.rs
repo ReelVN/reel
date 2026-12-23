@@ -27,14 +27,9 @@ impl SessionVm {
                 } else {
                     let origin = self.stage_origin(ticket);
                     let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
-                    let node = self.stage.dispatch(
-                        heap,
-                        self.root_owner,
-                        "reel::stack",
-                        &args[1..],
-                        self.read_limit,
-                        origin,
-                    )?;
+                    let node =
+                        self.stage
+                            .create(heap, stage::shape::Shape::Stack, &args[1..], origin)?;
                     let output = heap.alloc_derived(build)?;
                     heap.set_derived_state(output, node)?;
                     heap.set_host_payload(node, stage::node_payload::VIEW_OR_INPUT, output)?;
@@ -52,10 +47,7 @@ impl SessionVm {
                     .heap_mut()
                     .commit_derived(output, node)
                     .map_err(AdapterError::from)
-                    .and_then(|()| {
-                        self.stage
-                            .replace_view(self.vm.heap_mut(), node, child, self.read_limit)
-                    });
+                    .and_then(|()| self.stage.replace_view(self.vm.heap_mut(), node, child));
                 self.vm.heap_mut().end_derived(output)?;
                 result?;
                 self.respond_ready(ticket, node)

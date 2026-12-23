@@ -110,7 +110,7 @@ fn invalid_inline_forms_report_the_original_source_expression() {
         ),
         (
             r#"let translations={en:"English"}; tr("source", translations);"#,
-            "static locale table",
+            "static locale dict",
             "translations",
         ),
         (
@@ -185,11 +185,11 @@ fn catalog_count_does_not_change_runtime_argument_construction() {
             .functions
             .iter()
             .flat_map(|function| &function.code)
-            .any(|instruction| instruction.unwrap().opcode == bc::Opcode::MakeTable as u16)
+            .any(|instruction| instruction.unwrap().opcode == bc::Opcode::MakeDict as u16)
     );
     assert_eq!(many.catalogs.catalogs.len(), 8);
     eprintln!(
-        "inline runtime shape: locales=1/8, entry instructions={}, registers={}, runtime locale tables=0",
+        "inline runtime shape: locales=1/8, entry instructions={}, registers={}, runtime locale dicts=0",
         many.program.package().functions[many.entry.index()]
             .code
             .len(),
@@ -199,20 +199,17 @@ fn catalog_count_does_not_change_runtime_argument_construction() {
 
 #[test]
 fn editor_validation_preserves_previews_and_regions_after_semantic_errors() {
-    use aside_compiler::{AnalysisOptions, editor, semantic::MemoryResolver};
+    use aside_compiler::{AnalysisOptions, editor};
     let code = r#"fn opening(){let player="Ada";tr(f"Hello {player}",{en:f"Hi {player}",fr:f"Bonjour {missing}"});}"#;
-    let mut resolver = MemoryResolver::default();
-    for module in &source::api().modules {
-        resolver.insert(module.clone());
-    }
+    let environment = source::environment();
     let parsed = aside_compiler::parse(code).unwrap();
     let recovered = editor::analyze(
         &parsed,
         &AnalysisOptions {
-            hosts: source::api().globals.clone(),
+            hosts: environment.globals(),
             ..Default::default()
         },
-        &mut resolver,
+        &mut environment.resolver(&Default::default()),
     );
     assert!(!recovered.diagnostics.is_empty());
     let result = source::analyze_translations(recovered.module().unwrap());
@@ -223,7 +220,7 @@ fn editor_validation_preserves_previews_and_regions_after_semantic_errors() {
         Some("Bonjour {missing}")
     );
     assert_eq!(result.calls[0].locales, ["en", "fr"]);
-    assert!(result.calls[0].table_node.is_some());
+    assert!(result.calls[0].dict_node.is_some());
     assert_eq!(result.calls[0].holes.len(), 3);
     assert_eq!(result.calls[0].holes[1].source_slot, Some(0));
     assert_eq!(result.calls[0].holes[2].source_slot, None);

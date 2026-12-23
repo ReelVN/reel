@@ -1,0 +1,878 @@
+//! Ordinary tasks keep the same turn across budget slices. Only script
+//! boundaries rotate the queue. Derived work settles between ordinary turns.
+use super::*;
+use budget::TaskSlice;
+use reel_ui::stage::NodeId;
+
+struct OrdinaryTask {
+    slice: TaskSlice,
+    wait: Option<WaitId>,
+}
+
+impl OrdinaryTask {
+    fn new(id: TaskId) -> Self {
+        Self {
+            slice: TaskSlice::new(id),
+            wait: None,
+        }
+    }
+
+    fn runnable(&self, vm: &Vm) -> bool {
+        self.wait.is_none_or(|wait| !vm.wait_is_pending(wait))
+    }
+}
+
+// A node handler has no consumer for its return value. Spawn and page work
+// instead publish into a rooted result, which supplies the script owner.
+pub(super) enum CallbackTarget {
+    Node(NodeId),
+    PointerMove(NodeId),
+    Result(Value),
+}
+
+#[derive(Clone, Copy)]
+enum CallbackLifetime {
+    Node(NodeId),
+    Result(RootToken),
+}
+
+pub(super) struct Callback {
+    execution: OrdinaryTask,
+    pub(super) owner: OwnerHandle,
+    target: CallbackLifetime,
+    state: CallbackState,
+}
+
+enum CallbackState {
+    Active,
+    // The unstarted VM argument roots the event until the first slice. A
+    // zero-argument handler needs the coalescing marker but no event value.
+    PointerMove {
+        handler: Value,
+        event: Option<Value>,
+    },
+    Cancelling,
+}
+
+impl Callback {
+    pub(super) fn node(&self) -> Option<NodeId> {
+        match self.target {
+            CallbackLifetime::Node(node) => Some(node),
+            CallbackLifetime::Result(_) => None,
+        }
+    }
+
+    pub(super) fn cancelling(&self) -> bool {
+        matches!(self.state, CallbackState::Cancelling)
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait(&self) -> Option<WaitId> {
+        self.execution.wait
+    }
+
+    fn lifetime_live(&self, heap: &aside_vm::Heap, stage: &stage::StageBinding) -> bool {
+        match self.target {
+            CallbackLifetime::Node(node) => stage.scene.node(node).is_some(),
+            CallbackLifetime::Result(root) => {
+                let result = heap.root_value(root).expect("task result root");
+                scopes::owner_live(heap, results::owner(heap, result).expect("task owner"))
+            }
+        }
+    }
+
+    fn begin_slice(&mut self) -> &mut OrdinaryTask {
+        if matches!(self.state, CallbackState::PointerMove { .. }) {
+            self.state = CallbackState::Active;
+        }
+        &mut self.execution
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Scheduler {
+    main: Option<OrdinaryTask>,
+    derived: Option<TaskSlice>,
+    callbacks: Vec<Callback>,
+    // Slot zero always belongs to main, even while it is absent.
+    cursor: usize,
+    blocked_revision: Option<u64>,
+    checked_lifetimes: Option<(u64, u64, u64)>,
+    #[cfg(test)]
+    pub(super) lifetime_checks: u64,
+}
+
+impl Scheduler {
+    pub(super) fn derived(&self) -> Option<TaskId> {
+        self.derived.as_ref().map(|task| task.id)
+    }
+
+    pub(super) fn has_root_tasks(&self) -> bool {
+        self.main.is_some() || self.derived.is_some()
+    }
+
+    pub(super) fn has_tasks(&self) -> bool {
+        self.has_root_tasks() || !self.callbacks.is_empty()
+    }
+
+    pub(super) fn set_main(&mut self, task: Option<TaskId>) {
+        self.main = task.map(OrdinaryTask::new);
+        self.blocked_revision = None;
+    }
+
+    fn main_runnable(&self, vm: &Vm) -> bool {
+        self.main.as_ref().is_some_and(|main| main.runnable(vm))
+    }
+
+    pub(super) fn main_wait(&self) -> Option<WaitId> {
+        self.main.as_ref().and_then(|main| main.wait)
+    }
+
+    pub(super) fn reconnect_main_wait(&mut self, vm: &Vm, ticket: HostTicket) {
+        let main = self.main.as_mut().expect("restored point belongs to main");
+        debug_assert_eq!(main.slice.id, ticket.task);
+        let wait = ticket.wait_id();
+        main.wait = vm.wait_is_pending(wait).then_some(wait);
+    }
+
+    pub(super) fn callback(&self, task: TaskId) -> Option<&Callback> {
+        self.callbacks
+            .iter()
+            .find(|callback| callback.execution.slice.id == task)
+    }
+
+    pub(super) fn pending_move(&self, node: NodeId) -> Option<(Value, Option<Value>)> {
+        let last = self.callbacks.last()?;
+        match last.state {
+            CallbackState::PointerMove { handler, event } if last.node() == Some(node) => {
+                Some((handler, event))
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn callbacks(&self) -> &[Callback] {
+        &self.callbacks
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_slot(&mut self, slot: usize) {
+        self.cursor = slot;
+    }
+
+    // A wait is rechecked only after VM completion or cancellation. Admitting
+    // any new task independently invalidates the all-blocked observation.
+    fn next_slot(&self, vm: &Vm) -> Option<usize> {
+        if self.blocked_revision == Some(vm.wait_revision()) {
+            return None;
+        }
+        let count = self.callbacks.len() + 1;
+        (self.cursor..count)
+            .chain(0..self.cursor)
+            .find(|&slot| match slot {
+                0 => self.main_runnable(vm),
+                _ => self.callbacks[slot - 1].execution.runnable(vm),
+            })
+    }
+
+    fn select(&mut self, vm: &Vm) -> Option<(&mut OrdinaryTask, Option<usize>)> {
+        let Some(slot) = self.next_slot(vm) else {
+            self.blocked_revision = Some(vm.wait_revision());
+            return None;
+        };
+        self.blocked_revision = None;
+        self.cursor = slot;
+        match slot.checked_sub(1) {
+            None => Some((self.main.as_mut().expect("runnable main"), None)),
+            Some(index) => Some((self.callbacks[index].begin_slice(), Some(index))),
+        }
+    }
+
+    fn remove_callback(&mut self, index: usize) -> Callback {
+        let callback = self.callbacks.remove(index);
+        // A removal shifts later slots. Preserve the next task's identity,
+        // including when the last callback disappears before main restarts.
+        if self.cursor > index + 1 {
+            self.cursor -= 1;
+        }
+        self.cursor %= self.callbacks.len() + 1;
+        callback
+    }
+}
+
+enum MainEntry {
+    Function(FunctionId),
+    Root(Option<Value>),
+}
+
+impl SessionVm {
+    /// Current story task, including while waiting for its delivery to be consumed.
+    pub fn task(&self) -> Option<TaskId> {
+        self.scheduler.main.as_ref().map(|main| main.slice.id)
+    }
+
+    pub(super) fn main_occupied(&self) -> bool {
+        self.scheduler.main.is_some() || self.pending.is_some() || self.handoff.delivery().is_some()
+    }
+
+    /// Start the selected entry without arguments.
+    pub fn start(&mut self, session: &Session, entry: FunctionId) -> Result<TaskId, AdapterError> {
+        self.start_main(session, MainEntry::Function(entry))
+    }
+
+    /// Start the current declared Root. A loaded State follows the same argument
+    /// binding and type checks as a normal script call.
+    pub fn start_root(
+        &mut self,
+        session: &Session,
+        saved: Option<Value>,
+    ) -> Result<TaskId, AdapterError> {
+        self.start_main(session, MainEntry::Root(saved))
+    }
+
+    fn start_main(&mut self, session: &Session, entry: MainEntry) -> Result<TaskId, AdapterError> {
+        self.live(session)?;
+        if self.main_occupied() {
+            return Err(AdapterError::Input("main task already occupied"));
+        }
+        let (function, state) = match entry {
+            MainEntry::Function(function) => (function, None),
+            MainEntry::Root(state) => {
+                let root = self
+                    .resume
+                    .table()
+                    .root
+                    .as_ref()
+                    .ok_or(AdapterError::Input("story has no declared Root"))?;
+                (root.function, state)
+            }
+        };
+        let task = self.vm.start(
+            function,
+            state.as_slice(),
+            self.root_owner,
+            Context::Ordinary,
+        )?;
+        self.scheduler.set_main(Some(task));
+        Ok(task)
+    }
+
+    pub(super) fn start_owned_task(
+        &mut self,
+        session: &mut Session,
+        target: CallbackTarget,
+        closure: Value,
+        arguments: &[Value],
+        context: Context,
+    ) -> Result<TaskId, AdapterError> {
+        self.scheduler
+            .callbacks
+            .try_reserve(1)
+            .map_err(|_| AdapterError::Allocation)?;
+        let owner = session.create_owner()?;
+        let root_owner = RootOwner(owner.owner_id().0);
+        let (target, state) = match target {
+            CallbackTarget::Node(node) => (CallbackLifetime::Node(node), CallbackState::Active),
+            CallbackTarget::PointerMove(node) => (
+                CallbackLifetime::Node(node),
+                CallbackState::PointerMove {
+                    handler: closure,
+                    event: arguments.first().copied(),
+                },
+            ),
+            CallbackTarget::Result(value) => {
+                match self
+                    .vm
+                    .heap_mut()
+                    .add_root(root_owner, RootKind::Host, value)
+                {
+                    Ok(root) => (CallbackLifetime::Result(root), CallbackState::Active),
+                    Err(error) => {
+                        session.revoke_owner(owner)?;
+                        return Err(error.into());
+                    }
+                }
+            }
+        };
+        let task = match self
+            .vm
+            .start_closure(closure, arguments, root_owner, context)
+        {
+            Ok(task) => task,
+            Err(error) => {
+                if let CallbackLifetime::Result(root) = target {
+                    self.vm.heap_mut().release_root(root)?;
+                }
+                session.revoke_owner(owner)?;
+                return Err(error.into());
+            }
+        };
+        self.scheduler.callbacks.push(Callback {
+            execution: OrdinaryTask::new(task),
+            owner,
+            target,
+            state,
+        });
+        self.scheduler.checked_lifetimes = None;
+        self.scheduler.blocked_revision = None;
+        Ok(task)
+    }
+
+    /// Whether the main story task can resume without an outstanding wait.
+    /// Reactive work and callback tasks are reported by `has_runnable_tasks`.
+    pub fn main_task_runnable(&self) -> bool {
+        !self.revoked
+            && !self.exit_requested
+            && self.handoff.delivery().is_none()
+            && self.scheduler.main_runnable(&self.vm)
+    }
+
+    /// Whether the scheduler has local work that can advance without an external wake.
+    pub fn has_runnable_tasks(&self) -> bool {
+        if self.revoked || self.exit_requested || self.handoff.delivery().is_some() {
+            return false;
+        }
+        !self.reactive_settled()
+            || self.scopes_pending()
+            || self.transitions_pending()
+            || self.transitions.pending(self.activities.time())
+            || self.particles.needs_work(self.stage.retirement_revision)
+            || self
+                .results
+                .needs_work(self.stage.scene.revision(), self.stage.retirement_revision)
+            || self.handoff.ticket().is_some()
+            || !self.scheduler.callbacks.is_empty()
+                && self
+                    .scheduler
+                    .checked_lifetimes
+                    .is_none_or(|(host, stage, _)| {
+                        host != self.vm.heap().host_retirement_revision()
+                            || stage != self.stage.retirement_revision
+                    })
+            || self.scheduler.next_slot(&self.vm).is_some()
+    }
+
+    /// Whether callbacks, presentation, or host services keep the session
+    /// alive after the main task ends, including while waiting for input.
+    pub fn has_live_work(&self) -> bool {
+        !self.reactive_settled()
+            || !self.scheduler.callbacks.is_empty()
+            || self.activities.has_active()
+            || self.particles.has_active()
+            || self.media.active()
+            || self.saves.active()
+            || self.captures.active()
+            || self.asset_reads.active()
+            || self.transitions.active()
+            || self.stage.has_handlers()
+    }
+
+    pub(super) fn task_owner(&self, session: &Session, task: TaskId) -> Option<RootOwner> {
+        if self.task() == Some(task) || self.scheduler.derived() == Some(task) {
+            return Some(self.root_owner);
+        }
+        self.scheduler
+            .callback(task)
+            .filter(|callback| {
+                !callback.cancelling()
+                    && session.is_owner_live(callback.owner)
+                    && callback.lifetime_live(self.vm.heap(), &self.stage)
+            })
+            .map(|callback| RootOwner(callback.owner.owner_id().0))
+    }
+
+    pub(super) fn default_activity_owner(&self, task: TaskId) -> Result<Value, AdapterError> {
+        if let Some(scope) = self.current_scope(task)? {
+            return Ok(scope);
+        }
+        let Some(callback) = self.scheduler.callback(task) else {
+            return Ok(Value::NULL);
+        };
+        match callback.target {
+            CallbackLifetime::Result(root) => {
+                results::owner(self.vm.heap(), self.vm.heap().root_value(root)?)
+            }
+            CallbackLifetime::Node(node) => self.stage.value(self.vm.heap(), node),
+        }
+    }
+
+    pub(super) fn cancel_result_task(
+        &mut self,
+        session: &mut Session,
+        object: Value,
+    ) -> Result<(), AdapterError> {
+        let index = self
+            .scheduler
+            .callbacks
+            .iter()
+            .position(|callback| match callback.target {
+                CallbackLifetime::Node(_) => false,
+                CallbackLifetime::Result(root) => self
+                    .vm
+                    .heap()
+                    .root_value(root)
+                    .is_ok_and(|value| value.same_bits(object)),
+            })
+            .ok_or(AdapterError::Input("pending task missing from scheduler"))?;
+        self.cancel_callback(session, index)
+    }
+
+    fn cancel_callback(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
+        let callback = &self.scheduler.callbacks[index];
+        if callback.cancelling() {
+            return Ok(());
+        }
+        let task = callback.execution.slice.id;
+        self.cancel_task_regions(session, task)?;
+        let callback = &mut self.scheduler.callbacks[index];
+        callback.state = CallbackState::Active;
+        callback.execution.slice.reset_retries();
+        // A spawned task keeps its result root through cancellation. Readers
+        // observe the final cancellation only after the task's frames retire.
+        if let CallbackLifetime::Result(root) = callback.target {
+            let object = self.vm.heap().root_value(root)?;
+            results::cancelling(self.vm.heap_mut(), object)?;
+        }
+        session.revoke_owner_with_retirement(
+            callback.owner,
+            OwnerRetirementRequirements {
+                tasks_pending: true,
+                ..Default::default()
+            },
+        )?;
+        self.activities.cancel_native(self.vm.heap_mut(), task)?;
+        self.vm.cancel_task(task)?;
+        self.results.changed();
+        callback.state = CallbackState::Cancelling;
+        callback.execution.wait = None;
+        self.cancel_issued(task)
+    }
+
+    fn retire_callback(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
+        let callback = self.scheduler.remove_callback(index);
+        match callback.target {
+            CallbackLifetime::Node(node) => self
+                .stage
+                .retire_text_operation(node, callback.execution.slice.id),
+            CallbackLifetime::Result(root) => {
+                if callback.cancelling() {
+                    let object = self.vm.heap().root_value(root)?;
+                    results::finish_task(
+                        self.vm.heap_mut(),
+                        object,
+                        results::TaskResult::Cancelled,
+                    )?;
+                    self.results.changed();
+                }
+                self.vm.heap_mut().release_root(root)?;
+            }
+        }
+        if callback.cancelling() {
+            session.confirm_owner_task_cleanup(callback.owner)?;
+        } else {
+            session.revoke_owner(callback.owner)?;
+        }
+        Ok(())
+    }
+
+    fn maintain_callbacks(&mut self, session: &mut Session) -> Result<(), AdapterError> {
+        let lifetimes = (
+            self.vm.heap().host_retirement_revision(),
+            self.stage.retirement_revision,
+            session.owner_revocation_revision(),
+        );
+        if self.scheduler.checked_lifetimes == Some(lifetimes) {
+            return Ok(());
+        }
+        for index in 0..self.scheduler.callbacks.len() {
+            #[cfg(test)]
+            {
+                self.scheduler.lifetime_checks += 1;
+            }
+            let callback = &self.scheduler.callbacks[index];
+            if !callback.lifetime_live(self.vm.heap(), &self.stage)
+                || !session.is_owner_live(callback.owner)
+            {
+                self.cancel_callback(session, index)?;
+            }
+        }
+        // Cancellation may retire another owner; the next entry observes it.
+        self.scheduler.checked_lifetimes = Some(lifetimes);
+        Ok(())
+    }
+
+    pub(super) fn step_tasks(
+        &mut self,
+        session: &mut Session,
+        budget: SessionBudget,
+        mut now: impl FnMut() -> u64,
+    ) -> Result<SessionStep, AdapterError> {
+        self.live(session)?;
+        self.narratives
+            .maintain_skip_input(session, &self.stage.scene);
+        self.sync_effect_reading(session);
+        if self.reactive_ready && self.reactive_settled() {
+            self.sync_auto_condition(session)?;
+            self.sync_narrative(session)?;
+        }
+        self.deliver_completion(session)?;
+        self.maintain_scopes(session)?;
+        self.maintain_transitions(session)?;
+        self.maintain_callbacks(session)?;
+        self.activities.maintain(&mut self.vm)?;
+        self.maintain_particles(64)?;
+        if self.particles.needs_work(self.stage.retirement_revision) {
+            return Ok(SessionStep::Progress);
+        }
+        let evaluating = self
+            .scheduler
+            .derived()
+            .map(|task| self.vm.reactive_task_output(task))
+            .transpose()?
+            .flatten();
+        if self.results.maintain(
+            &mut self.vm,
+            self.stage.scene.revision(),
+            self.stage.retirement_revision,
+            |heap, result, owner| {
+                lists::virtualized::presentation_current(
+                    heap,
+                    &self.stage,
+                    result,
+                    owner,
+                    evaluating,
+                )
+            },
+        )? {
+            return Ok(SessionStep::Progress);
+        }
+        if self.activities.pending() {
+            self.activities.drain(&mut self.vm, 64)?;
+            return Ok(SessionStep::Progress);
+        }
+        if self.transitions.pending(self.activities.time()) {
+            self.advance_transitions(64)?;
+            return Ok(SessionStep::Progress);
+        }
+        if let Some(progress) = self.poll_reactive(session, budget, &mut now)? {
+            return Ok(progress);
+        }
+        self.step_ordinary(session, budget, now)
+    }
+
+    fn step_ordinary(
+        &mut self,
+        session: &mut Session,
+        budget: SessionBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<SessionStep, AdapterError> {
+        let Some((selected, callback)) = self.scheduler.select(&self.vm) else {
+            return Ok(self
+                .scheduler
+                .main_wait()
+                .map(|wait| SessionStep::Vm(RunOutcome::Waiting(wait)))
+                .unwrap_or(SessionStep::Idle));
+        };
+        self.stage.record_change(stage::ProjectionOrigin::Authored);
+        self.reactive_ready = false;
+        let task = selected.slice.id;
+        let before = self.vm.last_slice_usage().0;
+        let outcome = selected.slice.run(&mut self.vm, budget, now);
+        let (slices, usage) = self.vm.last_slice_usage();
+        self.ordinary_step_executed = slices != before && usage.instructions != 0;
+        // Only the current suspension can block this task. Once it resumes,
+        // a reading scope or caller never has to clear a stale wait.
+        selected.wait = match outcome {
+            Ok(RunOutcome::Waiting(wait)) => Some(wait),
+            _ => None,
+        };
+        let outcome = match (outcome, callback) {
+            (Ok(outcome), _) => outcome,
+            (Err(VmError::Idle), Some(index)) if self.scheduler.callbacks[index].cancelling() => {
+                self.media.finish_batch(task, false);
+                self.scheduler.cursor += 1;
+                self.retire_callback(session, index)?;
+                self.reactive_ready = true;
+                self.sync_narrative(session)?;
+                self.activities.after_script();
+                return Ok(SessionStep::Progress);
+            }
+            (Err(error), _) => return Err(error.into()),
+        };
+
+        let boundary = match outcome {
+            RunOutcome::HostCall(ticket) => {
+                ticket.input == NativeInput::Entry && ticket.await_activation.is_some()
+            }
+            RunOutcome::Waiting(_) | RunOutcome::Returned(_) | RunOutcome::Fault(_) => true,
+            RunOutcome::BudgetYield(_) | RunOutcome::ResourceBlocked(_) => false,
+        };
+        if boundary {
+            self.finish_script_batch(session, task, !matches!(outcome, RunOutcome::Fault(_)))?;
+            // A budget slice yields to the host, not to another script task.
+            self.scheduler.cursor += 1;
+        }
+
+        if let RunOutcome::Returned(delivery) | RunOutcome::Fault(delivery) = outcome
+            && let Some(index) = callback
+            && self.consume_callback_delivery(
+                session,
+                index,
+                delivery,
+                matches!(outcome, RunOutcome::Fault(_)),
+            )?
+        {
+            return Ok(SessionStep::Progress);
+        }
+        Ok(self.handoff.publish(outcome))
+    }
+
+    // Faults in unobserved node handlers propagate to the host. Spawn and
+    // page results capture faults for their consumers, just like return values.
+    fn consume_callback_delivery(
+        &mut self,
+        session: &mut Session,
+        index: usize,
+        delivery: DeliveryId,
+        faulted: bool,
+    ) -> Result<bool, AdapterError> {
+        match self.scheduler.callbacks[index].target {
+            CallbackLifetime::Node(_) if faulted => return Ok(false),
+            CallbackLifetime::Node(_) => {}
+            CallbackLifetime::Result(root) => {
+                let object = self.vm.heap().root_value(root)?;
+                let result = match self.vm.delivery_fault(delivery)? {
+                    Some(fault) => results::TaskResult::Faulted(fault.as_value()),
+                    None => results::TaskResult::Returned(self.vm.delivery_value(delivery)?),
+                };
+                results::finish_task(self.vm.heap_mut(), object, result)?;
+                self.results.changed();
+            }
+        }
+        self.vm.discard_delivery(delivery)?;
+        self.retire_callback(session, index)?;
+        Ok(true)
+    }
+
+    pub(super) fn finish_script_batch(
+        &mut self,
+        session: &Session,
+        task: TaskId,
+        commit: bool,
+    ) -> Result<(), AdapterError> {
+        self.media.finish_batch(task, commit);
+        self.reactive_ready = true;
+        self.sync_narrative(session)?;
+        self.activities.after_script();
+        Ok(())
+    }
+
+    /// Request one GC retry for the capacity block just returned by `step` or
+    /// `step_reactive`. Finish the active collection before scheduling more work.
+    pub fn begin_collection_for_block(
+        &mut self,
+        blocked: ResourceBlocked,
+    ) -> Result<CollectionRetry, AdapterError> {
+        // Hard blocks retain the selected turn. Check the identity before
+        // assigning the retry, even if a callback was removed in the meantime.
+        let scheduler = &mut self.scheduler;
+        let slice = match (&mut scheduler.derived, scheduler.cursor) {
+            (Some(derived), _) => Some(derived),
+            (None, 0) => scheduler.main.as_mut().map(|main| &mut main.slice),
+            (None, slot) => scheduler
+                .callbacks
+                .get_mut(slot - 1)
+                .map(|callback| &mut callback.execution.slice),
+        }
+        .filter(|slice| slice.id == blocked.task)
+        .ok_or(AdapterError::Input("capacity block from another task"))?;
+        slice.collect_for_retry(&mut self.vm)
+    }
+
+    /// Rebuild only derived presentation values. A pending derived ticket is
+    /// returned again. An ordinary host call blocks this path with `Some(Idle)`
+    /// until its caller dispatches it through the ordinary scheduler.
+    pub fn step_reactive(
+        &mut self,
+        session: &Session,
+        budget: SessionBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<Option<SessionStep>, AdapterError> {
+        self.ordinary_step_executed = false;
+        self.live(session)?;
+        if let Some(ticket) = self.handoff.ticket()
+            && self.scheduler.derived() != Some(ticket.task)
+        {
+            return Ok(Some(SessionStep::Idle));
+        }
+        self.poll_reactive(session, budget, now)
+    }
+
+    fn poll_reactive(
+        &mut self,
+        session: &Session,
+        budget: SessionBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<Option<SessionStep>, AdapterError> {
+        if let Some(ticket) = self.handoff.ticket() {
+            return Ok(Some(SessionStep::Vm(RunOutcome::HostCall(ticket))));
+        }
+        if self.handoff.delivery().is_some() {
+            return Err(AdapterError::Input("delivery not retired"));
+        }
+        if self.reactive_ready
+            && self.scheduler.derived.is_none()
+            && let Some(output) = self.vm.heap_mut().next_derived()?
+        {
+            let task = self.vm.start_derived(output, self.root_owner)?;
+            self.scheduler.derived = Some(TaskSlice::new(task));
+        }
+        if let Some(task) = &mut self.scheduler.derived {
+            let outcome = task.run(&mut self.vm, budget, now)?;
+            if let RunOutcome::Returned(id) = outcome {
+                self.vm.discard_delivery(id)?;
+                self.scheduler.derived = None;
+                self.sync_stage(session)?;
+                return Ok(Some(SessionStep::Progress));
+            }
+            return Ok(Some(self.handoff.publish(outcome)));
+        }
+        Ok(None)
+    }
+}
+
+impl SessionVm {
+    /// Consume a successful main-task delivery and retain its value in the
+    /// session's result root, replacing any previous return value.
+    pub fn retain_return(&mut self, session: &Session) -> Result<Value, AdapterError> {
+        self.live(session)?;
+        let delivery = self
+            .handoff
+            .delivery()
+            .ok_or(AdapterError::Input("no delivery"))?;
+        if self.vm.delivery_fault(delivery)?.is_some() {
+            return Err(AdapterError::Input("fault delivery"));
+        }
+        let root = match self.result_root {
+            Some(root) => root,
+            None => {
+                let root =
+                    self.vm
+                        .heap_mut()
+                        .add_root(self.root_owner, RootKind::Host, Value::NULL)?;
+                self.result_root = Some(root);
+                root
+            }
+        };
+        self.vm.take_delivery_root(delivery, root)?;
+        self.handoff = HostHandoff::Vacant;
+        self.scheduler.set_main(None);
+        Ok(self.vm.heap().root_value(root)?)
+    }
+
+    /// Release the pending result or fault and retire the task that produced it.
+    pub fn discard_delivery(&mut self, session: &mut Session) -> Result<(), AdapterError> {
+        self.live(session)?;
+        let delivery = self
+            .handoff
+            .delivery()
+            .ok_or(AdapterError::Input("no delivery"))?;
+        self.vm.discard_delivery(delivery)?;
+        self.handoff = HostHandoff::Vacant;
+        let task = delivery.task();
+        if self.task() == Some(task) {
+            self.scheduler.set_main(None);
+        } else if self.scheduler.derived() == Some(task) {
+            self.scheduler.derived = None;
+        } else if let Some(index) = self
+            .scheduler
+            .callbacks
+            .iter()
+            .position(|callback| callback.execution.slice.id == task)
+        {
+            self.retire_callback(session, index)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel_session_tasks(
+        &mut self,
+        session: &mut Session,
+    ) -> Result<(), AdapterError> {
+        for index in 0..self.scheduler.callbacks.len() {
+            self.cancel_callback(session, index)?;
+        }
+        self.flow.clear(self.vm.heap_mut())?;
+        if let Some(task) = self.task() {
+            self.cancel_task_regions(session, task)?;
+        }
+        Ok(())
+    }
+
+    // A retired task keeps its own minimum through subsequent cleanup slices,
+    // but never inherits a grant from the interrupted script operation.
+    pub(super) fn cancel_root_tasks(&mut self) -> Result<(), AdapterError> {
+        if let Some(main) = &mut self.scheduler.main {
+            main.slice.reset_retries();
+            main.wait = None;
+        }
+        if let Some(derived) = &mut self.scheduler.derived {
+            derived.reset_retries();
+        }
+        self.cancel_root_owner()
+    }
+
+    pub(super) fn cancel_root_owner(&mut self) -> Result<(), AdapterError> {
+        match self.vm.cancel(self.root_owner) {
+            Ok(()) | Err(VmError::Idle) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // Each callback retires a separate owner. The derived and main tasks
+    // share the root owner, which is released after the last task is gone.
+    pub(super) fn cleanup_task(
+        &mut self,
+        session: &mut Session,
+        budget: SessionBudget,
+        now: impl FnMut() -> u64,
+    ) -> Result<(), AdapterError> {
+        if let Some(callback) = self.scheduler.callbacks.first_mut() {
+            if callback.execution.slice.cleanup(
+                &mut self.vm,
+                budget,
+                now,
+                "unexpected callback cancellation outcome",
+            )? {
+                self.retire_callback(session, 0)?;
+            }
+            return Ok(());
+        }
+        if let Some(derived) = &mut self.scheduler.derived {
+            if !derived.cleanup(
+                &mut self.vm,
+                budget,
+                now,
+                "unexpected derived cancellation outcome",
+            )? {
+                return Ok(());
+            }
+            self.scheduler.derived = None;
+        } else if let Some(main) = &mut self.scheduler.main {
+            if !main
+                .slice
+                .cleanup(&mut self.vm, budget, now, "unexpected cancellation outcome")?
+            {
+                return Ok(());
+            }
+            self.scheduler.set_main(None);
+        } else {
+            return Ok(());
+        }
+        if !self.scheduler.has_root_tasks() {
+            session.confirm_owner_task_cleanup(self.owner)?;
+        }
+        Ok(())
+    }
+}

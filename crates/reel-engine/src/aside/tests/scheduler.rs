@@ -16,7 +16,7 @@ fn waiting_tasks(count: usize) -> (Session, SessionVm) {
     );
     let (mut session, mut vm) = prepared(&code, false);
     drive(&mut vm, &mut session, false);
-    assert_eq!(vm.tasks.len(), count);
+    assert_eq!(vm.scheduler.callbacks().len(), count);
     assert_eq!(vm.scopes.live.len(), count);
     (session, vm)
 }
@@ -34,7 +34,7 @@ fn unchanged_waits_reuse_checks_and_clock_completion_releases_every_scope() {
     let (mut session, mut vm) = waiting_tasks(16);
     settle_once(&mut vm, &mut session);
     let checks = (
-        vm.callback_lifetime_checks,
+        vm.scheduler.lifetime_checks,
         vm.scopes.lifetime_checks,
         vm.activities.wait_checks,
     );
@@ -45,14 +45,14 @@ fn unchanged_waits_reuse_checks_and_clock_completion_releases_every_scope() {
     assert_eq!(
         checks,
         (
-            vm.callback_lifetime_checks,
+            vm.scheduler.lifetime_checks,
             vm.scopes.lifetime_checks,
             vm.activities.wait_checks
         )
     );
     activities::advance_clock(&mut vm, &session, 1., 1);
     drive(&mut vm, &mut session, false);
-    assert!(vm.tasks.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
     assert!(vm.scopes.live.is_empty());
     assert!(vm.activities.wait_checks > checks.2);
 }
@@ -62,7 +62,7 @@ fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
     let (mut session, mut vm) = waiting_tasks(2);
     settle_once(&mut vm, &mut session);
     let before = vm.activities.time();
-    let owner = vm.tasks[0].owner;
+    let owner = vm.scheduler.callbacks()[0].owner;
     session
         .revoke_owner_with_retirement(
             owner,
@@ -73,7 +73,7 @@ fn owner_revocation_cancels_a_cached_blocked_task_without_advancing_time() {
         )
         .unwrap();
     drive(&mut vm, &mut session, false);
-    assert_eq!(vm.tasks.len(), 1);
+    assert_eq!(vm.scheduler.callbacks().len(), 1);
     assert_eq!(vm.scopes.live.len(), 1);
     assert_eq!(
         session.owner_lifecycle(owner),
@@ -87,14 +87,15 @@ fn cached_waits_remain_live_until_callbacks_resume() {
     let (mut session, mut vm) = waiting_tasks(16);
     settle_once(&mut vm, &mut session);
     assert!(
-        vm.tasks
+        vm.scheduler
+            .callbacks()
             .iter()
-            .all(|task| vm.vm.wait_is_pending(task.wait.unwrap()))
+            .all(|task| vm.vm.wait_is_pending(task.wait().unwrap()))
     );
     collect(&mut vm);
     activities::advance_clock(&mut vm, &session, 1., 1);
     drive(&mut vm, &mut session, false);
-    assert!(vm.tasks.is_empty());
+    assert!(vm.scheduler.callbacks().is_empty());
     assert!(vm.scopes.live.is_empty());
 }
 
@@ -121,7 +122,7 @@ fn scope_host_retirement_invalidates_cached_callbacks_at_the_same_time() {
                 .unwrap();
         }
         drive(&mut vm, &mut session, false);
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(vm.scopes.live.is_empty());
         assert_eq!(vm.activities.time(), time);
         assert_eq!(vm.stage.retirement_revision, stage_retirement);

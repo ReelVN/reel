@@ -1,5 +1,9 @@
 //! One-shot component results. Pending native frames own all subscription values.
-use super::{AdapterError, FaultKind, HostTicket, Session, SessionVm, host_tag::HostTag};
+use super::queue::ChargedQueue;
+use super::{
+    AdapterError, CallbackTarget, Context, FaultKind, HostTicket, Session, SessionVm,
+    host_tag::HostTag,
+};
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
@@ -35,67 +39,58 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         TypeHint::Bool,
         &[("task", named("reel::types::Task"))],
     );
-    for (name, documentation, observable, methods) in [
+    for (kind, documentation, methods) in [
         (
-            "Completion",
+            Kind::Completion,
             "A one-shot result. Resolve it with a value to deliver that value to every waiter, or reject it to make awaiting throw.",
-            true,
             &["resolve", "reject", "cancel"][..],
         ),
         (
-            "Task",
+            Kind::Task,
             "A script task started with spawn. Await it to receive the function's return value or propagate its fault.",
-            true,
             &["cancel"][..],
         ),
         (
-            "Presentation",
+            Kind::Presentation,
             "A request from stage.presented. Await it until the host accepts a frame containing the current stage changes and prepared assets.",
-            false,
             &["cancel"][..],
         ),
         (
-            "Capture",
+            Kind::Capture,
             "A frame capture request from stage.capture. Await it to receive PNG Bytes.",
-            false,
             &["cancel"][..],
         ),
         (
-            "AssetRead",
+            Kind::AssetRead,
             "A request from assets.read. Await it to receive the asset's Bytes.",
-            false,
             &["cancel"][..],
         ),
         (
-            "WindowOperation",
+            Kind::Window,
             "A window configuration or pointer request. Await it to receive the resulting window information or a boolean indicating whether the pointer moved.",
-            false,
             &["cancel"][..],
         ),
         (
-            "Condition",
+            Kind::Condition,
             "An observable condition created by when. Await it until the predicate becomes true.",
-            true,
             &["cancel"][..],
         ),
         (
-            "ParticleActivity",
+            Kind::Particle,
             "A running particle emission. Await it to receive the activity's terminal status.",
-            false,
             &[][..],
         ),
         (
-            "Operation",
+            Kind::Operation,
             "A save-slot or persistent-data request. Await it to receive the result of the requested operation.",
-            false,
             &[][..],
         ),
     ] {
-        let ty = format!("reel::types::{name}");
+        let (_, ty) = kind.registration();
         let mut members = Vec::new();
-        if observable {
+        if kind.observable() {
             members.push(Member::field(
-                &ty,
+                ty,
                 "pending",
                 TypeHint::Bool,
                 None,
@@ -104,19 +99,19 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ));
         }
         for method in methods {
-            let native = if name == "Task" {
+            let native = if kind == Kind::Task {
                 "reel::task::cancel".into()
             } else {
                 format!("reel::completion::{method}")
             };
             members.push(Member::method(api.native(&native).clone().bound(method)));
         }
-        let mut descriptor = NamedType::new(&ty, documentation, members);
-        descriptor.await_result = Some(match name {
-            "Capture" | "AssetRead" => named("Bytes"),
-            "WindowOperation" => TypeHint::Union(vec![TypeHint::Table, TypeHint::Bool]),
-            "Condition" => TypeHint::Bool,
-            "ParticleActivity" => TypeHint::String,
+        let mut descriptor = NamedType::new(ty, documentation, members);
+        descriptor.await_result = Some(match kind {
+            Kind::Capture | Kind::AssetRead => named("Bytes"),
+            Kind::Window => TypeHint::Union(vec![TypeHint::Dict, TypeHint::Bool]),
+            Kind::Condition => TypeHint::Bool,
+            Kind::Particle => TypeHint::String,
             _ => TypeHint::Any,
         });
         descriptor.await_adapter = Some(api.native("reel::completion::await").clone());
@@ -177,11 +172,9 @@ aside_host::native_documentation! {
     }
 }
 use aside_vm::{
-    Heap, HeapError, HeapReservation, RootKind, RootToken, Value, ValueTag,
-    bytecode::{FunctionId, NativeId},
+    Heap, HeapError, RootKind, RootToken, Value, ValueTag,
     executor::{Completion, HostResponse, Vm, WaitId},
 };
-use std::collections::VecDeque;
 pub(super) mod geometry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,75 +258,21 @@ enum State {
     Cancelling,
     Faulted,
 }
-#[derive(Default)]
-pub(super) struct Methods {
-    resolve: Option<FunctionId>,
-    reject: Option<FunctionId>,
-    cancel: Option<FunctionId>,
-    cancel_task: Option<FunctionId>,
-    wait: Option<(NativeId, FunctionId)>,
-}
-impl Methods {
-    pub(super) fn link(&mut self, command: Command, id: NativeId, function: Option<FunctionId>) {
-        match command {
-            Command::Resolve => self.resolve = function,
-            Command::Reject => self.reject = function,
-            Command::Cancel => self.cancel = function,
-            Command::CancelTask => self.cancel_task = function,
-            Command::Await => self.wait = function.map(|function| (id, function)),
-            _ => {}
-        }
-    }
-}
 
-pub(super) fn reserve_queue<T>(
-    heap: &Heap,
-    queue: &mut VecDeque<T>,
-    charge: &mut Option<HeapReservation>,
-) -> Result<(), AdapterError> {
-    if queue.len() < queue.capacity() {
-        return Ok(());
-    }
-    let capacity = queue
-        .len()
-        .max(4)
-        .checked_mul(2)
-        .ok_or(AdapterError::Allocation)?;
-    let bytes = capacity
-        .checked_mul(size_of::<T>())
-        .ok_or(AdapterError::Allocation)? as u64;
-    // Account for old and replacement storage until the move is complete.
-    let mut next_charge = heap.budget_usage().reserve(bytes)?;
-    let mut next = VecDeque::new();
-    next.try_reserve_exact(capacity)
-        .map_err(|_| AdapterError::Allocation)?;
-    let actual = (next.capacity() * size_of::<T>()) as u64;
-    if actual != bytes {
-        next_charge = heap.budget_usage().reserve(actual)?;
-    }
-    next.append(queue);
-    *queue = next;
-    *charge = Some(next_charge);
-    Ok(())
-}
 #[derive(Default)]
 pub(super) struct Results {
     type_ids: [Option<aside_vm::HostTypeId>; Kind::COUNT],
     geometry_keys: super::observable::SchemaKeys,
-    methods: Methods,
-    waits: VecDeque<(WaitId, Value)>,
-    charge: Option<HeapReservation>,
+    waits: ChargedQueue<(WaitId, Value)>,
     remaining: usize,
     dirty: bool,
     stage_revision: u64,
     requested: u64,
     presented: u64,
     accepted_frames: i64,
-    presentations: VecDeque<RootToken>,
-    presentation_charge: Option<HeapReservation>,
+    presentations: ChargedQueue<RootToken>,
     presentation_remaining: usize,
-    owned: VecDeque<RootToken>,
-    owned_charge: Option<HeapReservation>,
+    owned: ChargedQueue<RootToken>,
     owned_remaining: usize,
     owned_dirty: bool,
     owner_revision: u64,
@@ -341,17 +280,6 @@ pub(super) struct Results {
     pub(super) owned_inspections: usize,
 }
 impl Results {
-    pub(super) fn new(methods: Methods) -> Self {
-        Self {
-            methods,
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn await_function(&self) -> Option<FunctionId> {
-        self.methods.wait.map(|(_, function)| function)
-    }
-
     pub(super) fn request_presentation(&mut self) -> Result<u64, AdapterError> {
         self.requested = self
             .requested
@@ -378,8 +306,8 @@ pub(super) fn readonly(
     field: u32,
     value: Value,
 ) -> Result<(), HeapError> {
-    // The property is registered read-only. This validator also runs when the
-    // producer publishes it; methods remain immutable ordinary fields.
+    // Script writes are blocked by the property schema. Producers still
+    // pass through this validator when publishing the pending flag.
     if field == 0
         && heap
             .host_payload(object, Slot::Tag as u32)?
@@ -552,13 +480,9 @@ impl Results {
         ty: Option<aside_vm::HostTypeId>,
     ) -> Result<Value, AdapterError> {
         let result = self.create_typed(vm, owner, Kind::Presentation, ty)?;
-        reserve_queue(
-            vm.heap(),
-            &mut self.presentations,
-            &mut self.presentation_charge,
-        )?;
+        self.presentations.reserve_one(vm.heap())?;
         let root = vm.heap_mut().add_root(root_owner, RootKind::Host, result)?;
-        self.presentations.push_back(root);
+        self.presentations.push_reserved(root);
         self.changed();
         Ok(result)
     }
@@ -618,7 +542,6 @@ impl Results {
         vm: &mut Vm,
         owner: Value,
         path: Value,
-        chunk: usize,
     ) -> Result<Value, AdapterError> {
         let result = self.create(vm, owner, Kind::AssetRead)?;
         vm.heap_mut()
@@ -626,11 +549,9 @@ impl Results {
         // A transfer can exhaust VM capacity. Preserve a catchable terminal
         // message before IO begins, while constructing this result can fail
         // through the ordinary native admission boundary.
-        let fallback = super::text::alloc_string(
-            vm.heap_mut(),
-            "asset data could not be retained within the VM budget",
-            chunk,
-        )?;
+        let fallback = vm
+            .heap_mut()
+            .alloc_string("asset data could not be retained within the VM budget")?;
         vm.heap_mut()
             .set_host_payload(result, Slot::Value as u32, fallback)?;
         Ok(result)
@@ -645,18 +566,8 @@ impl Results {
         kind: Kind,
         ty: Option<aside_vm::HostTypeId>,
     ) -> Result<Value, AdapterError> {
-        let Methods {
-            resolve: Some(resolve),
-            reject: Some(reject),
-            cancel: Some(cancel),
-            cancel_task: Some(cancel_task),
-            wait: Some((wait, _)),
-        } = self.methods
-        else {
-            return Err(AdapterError::Input("completion adapter missing"));
-        };
         let heap = vm.heap_mut();
-        let fields = heap.alloc_table()?;
+        let fields = heap.alloc_dict()?;
         let (tag, type_name) = kind.registration();
         let slots = [
             Value::int(tag as i64),
@@ -683,25 +594,11 @@ impl Results {
             id
         };
         heap.set_host_type(object, type_id)?;
-        let observable = kind.observable();
-        if observable {
+        if kind.observable() {
             let key = heap.alloc_string("pending")?;
-            heap.table_store(fields, 0, key, Value::bool(true))?;
+            heap.dict_store(fields, 0, key, Value::bool(true))?;
             heap.observe_host_properties(object, 0, 1)?;
         }
-        let methods: &[(&str, FunctionId)] = match kind {
-            Kind::Completion => &[("resolve", resolve), ("reject", reject), ("cancel", cancel)],
-            Kind::Task => &[("cancel", cancel_task)],
-            Kind::Particle | Kind::Operation => &[],
-            _ => &[("cancel", cancel)],
-        };
-        for (index, &(name, function)) in methods.iter().enumerate() {
-            let method = vm.bind_native(object, function)?;
-            let heap = vm.heap_mut();
-            let key = heap.alloc_string(name)?;
-            heap.table_store(fields, u32::from(observable) + index as u32, key, method)?;
-        }
-        vm.bind_awaitable(object, wait)?;
         Ok(object)
     }
     fn track_completion(
@@ -713,10 +610,10 @@ impl Results {
         if owner(vm.heap(), result)?.tag() == ValueTag::Null {
             return Ok(());
         }
-        reserve_queue(vm.heap(), &mut self.owned, &mut self.owned_charge)?;
+        self.owned.reserve_one(vm.heap())?;
         let weak = vm.heap_mut().alloc_weakref(result)?;
         let root = vm.heap_mut().add_root(root_owner, RootKind::Host, weak)?;
-        self.owned.push_back(root);
+        self.owned.push_reserved(root);
         Ok(())
     }
     pub(super) fn create_operation(&mut self, vm: &mut Vm) -> Result<Value, AdapterError> {
@@ -774,7 +671,7 @@ impl Results {
             {
                 self.owned_inspections += 1;
             }
-            let root = *self.owned.front().unwrap();
+            let root = self.owned[0];
             let heap = vm.heap_mut();
             let weak = heap.root_value(root)?;
             let keep = if let Some(object) = heap.peek_weakref(weak)? {
@@ -782,21 +679,18 @@ impl Results {
             } else {
                 false
             };
-            self.owned.pop_front();
             if keep {
-                self.owned.push_back(root);
+                self.owned.rotate_front();
             } else {
                 heap.release_root(root)?;
+                self.owned.pop_front();
             }
             self.owned_remaining -= 1;
         }
         if self.owned_remaining != 0 {
             return Ok(true);
         }
-        if self.owned.is_empty() {
-            self.owned = VecDeque::new();
-            self.owned_charge = None;
-        }
+        self.owned.release_if_empty();
         if self.remaining == 0 && self.presentation_remaining == 0 {
             self.remaining = self.waits.len();
             self.presentation_remaining = self.presentations.len();
@@ -806,7 +700,7 @@ impl Results {
         // Producers settle before consumers or scripts run, including requests
         // whose callers have not awaited them yet. Keep only their result rooted.
         for _ in 0..self.presentation_remaining.min(64) {
-            let root = *self.presentations.front().unwrap();
+            let root = self.presentations[0];
             let object = vm.heap().root_value(root)?;
             let heap = vm.heap_mut();
             let pending = state(heap, object)? == State::Pending;
@@ -825,23 +719,20 @@ impl Results {
                 let value = heap.sequence_get(barrier, 1)?;
                 settle(heap, object, State::Resolved, value)?;
             }
-            self.presentations.pop_front();
             if keep {
-                self.presentations.push_back(root);
+                self.presentations.rotate_front();
             } else {
                 heap.release_root(root)?;
+                self.presentations.pop_front();
             }
             self.presentation_remaining -= 1;
         }
         if self.presentation_remaining != 0 {
             return Ok(true);
         }
-        if self.presentations.is_empty() {
-            self.presentations = VecDeque::new();
-            self.presentation_charge = None;
-        }
+        self.presentations.release_if_empty();
         for _ in 0..self.remaining.min(64) {
-            let &(wait, object) = self.waits.front().unwrap();
+            let (wait, object) = self.waits[0];
             let keep = if vm.wait_is_pending(wait) {
                 if let Some(result) = response(vm.heap_mut(), object)? {
                     vm.complete(wait, result)?;
@@ -852,29 +743,24 @@ impl Results {
             } else {
                 false
             };
-            self.waits.pop_front();
             if keep {
-                self.waits.push_back((wait, object));
+                self.waits.rotate_front();
+            } else {
+                self.waits.pop_front();
             }
             self.remaining -= 1;
         }
-        if self.waits.is_empty() {
-            self.waits = VecDeque::new();
-            self.charge = None;
-        }
+        self.waits.release_if_empty();
         Ok(self.needs_work(stage_revision, owner_revision))
     }
     pub fn clear(&mut self) {
         // The session's bounded owner scan retires outstanding producer roots.
-        self.presentations = VecDeque::new();
-        self.presentation_charge = None;
+        self.presentations = Default::default();
         self.presentation_remaining = 0;
-        self.waits = VecDeque::new();
-        self.charge = None;
+        self.waits = Default::default();
         self.remaining = 0;
         self.dirty = false;
-        self.owned = VecDeque::new();
-        self.owned_charge = None;
+        self.owned = Default::default();
         self.owned_remaining = 0;
         self.owned_dirty = false;
     }
@@ -991,7 +877,13 @@ impl SessionVm {
                     self.activity_owner(ticket.task, requested)?
                 };
                 let result = self.results.create_task(&mut self.vm, owner)?;
-                self.start_owned_task(session, None, callback, &[], Some(result))?;
+                self.start_owned_task(
+                    session,
+                    CallbackTarget::Result(result),
+                    callback,
+                    &[],
+                    Context::Ordinary,
+                )?;
                 self.respond_ready(ticket, result)
             }
             Command::CancelTask => self.cancel_task_result(session, ticket),
@@ -1021,16 +913,15 @@ impl SessionVm {
         if let AwaitContext::RestoreRoot = context {
             // Only the main task must reach run_flow before any frame can be accepted.
             // Other waiters can still use a shared presentation after the switch.
-            let error = match kind(self.vm.heap(), object)? {
-                Kind::Presentation => Some(super::text::alloc_string(
-                    self.vm.heap_mut(),
-                    "cannot await presentation before run_flow during restore",
-                    self.read_limit,
-                )?),
-                Kind::Capture => self.reject_bootstrap_capture(object)?,
-                Kind::Window => self.reject_bootstrap_focus(object)?,
-                _ => None,
-            };
+            let error =
+                match kind(self.vm.heap(), object)? {
+                    Kind::Presentation => Some(self.vm.heap_mut().alloc_string(
+                        "cannot await presentation before run_flow during restore",
+                    )?),
+                    Kind::Capture => self.reject_bootstrap_capture(object)?,
+                    Kind::Window => self.reject_bootstrap_focus(object)?,
+                    _ => None,
+                };
             if let Some(error) = error {
                 return self.respond(
                     ticket,
@@ -1039,14 +930,10 @@ impl SessionVm {
             }
         }
 
-        reserve_queue(
-            self.vm.heap(),
-            &mut self.results.waits,
-            &mut self.results.charge,
-        )?;
+        self.results.waits.reserve_one(self.vm.heap())?;
         let wait = ticket.wait_id();
         self.respond(ticket, HostResponse::Pending(wait))?;
-        self.results.waits.push_back((wait, object));
+        self.results.waits.push_reserved((wait, object));
         Ok(())
     }
 
@@ -1055,7 +942,7 @@ impl SessionVm {
         object: Value,
         message: &str,
     ) -> Result<Value, AdapterError> {
-        let error = super::text::alloc_string(self.vm.heap_mut(), message, self.read_limit)?;
+        let error = self.vm.heap_mut().alloc_string(message)?;
         finish_task(self.vm.heap_mut(), object, TaskResult::Rejected(error))?;
         self.results.changed();
         Ok(error)
@@ -1075,19 +962,7 @@ impl SessionVm {
         if !pending {
             return Ok(());
         }
-        let index = self
-            .tasks
-            .iter()
-            .position(|task| {
-                task.result.is_some_and(|root| {
-                    self.vm
-                        .heap()
-                        .root_value(root)
-                        .is_ok_and(|value| value.same_bits(object))
-                })
-            })
-            .ok_or(AdapterError::Input("pending task missing from scheduler"))?;
-        self.cancel_callback(session, index)
+        self.cancel_result_task(session, object)
     }
 
     fn settle_completion(
@@ -1139,10 +1014,9 @@ mod tests {
             },
         )
         .unwrap();
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         let name = heap.alloc_string("pending").unwrap();
-        heap.table_store(fields, 0, name, Value::bool(true))
-            .unwrap();
+        heap.dict_store(fields, 0, name, Value::bool(true)).unwrap();
         let result = heap
             .alloc_host(
                 fields,
@@ -1160,7 +1034,7 @@ mod tests {
         let full = usage.reserve(usage.remaining_bytes()).unwrap();
         assert!(settle(&mut heap, result, State::Resolved, Value::int(42)).is_err());
         assert!(pending(&mut heap, result).unwrap());
-        assert_eq!(heap.table_entry(fields, 0).unwrap().1.as_bool(), Some(true));
+        assert_eq!(heap.dict_entry(fields, 0).unwrap().1.as_bool(), Some(true));
         assert!(
             heap.host_payload(result, Slot::Value as u32)
                 .unwrap()
@@ -1169,10 +1043,7 @@ mod tests {
         drop(full);
         settle(&mut heap, result, State::Resolved, Value::int(42)).unwrap();
         assert!(!pending(&mut heap, result).unwrap());
-        assert_eq!(
-            heap.table_entry(fields, 0).unwrap().1.as_bool(),
-            Some(false)
-        );
+        assert_eq!(heap.dict_entry(fields, 0).unwrap().1.as_bool(), Some(false));
         assert_eq!(
             heap.host_payload(result, Slot::Value as u32)
                 .unwrap()

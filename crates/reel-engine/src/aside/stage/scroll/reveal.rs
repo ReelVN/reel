@@ -52,7 +52,7 @@ impl SessionVm {
                     ));
                 }
                 let request = self.request_geometry(node, viewport, owner, Some(margins))?;
-                self.scroll_reveal_call(ticket, self.results.await_function(), request, &[], 0)
+                self.scroll_reveal_call(ticket, self.natives.result_await, request, &[], 0)
             }
             NativeInput::CallbackFault => self.forward_host_fault(ticket),
             _ if ticket.continuation.unwrap().stage == 1 => {
@@ -102,7 +102,6 @@ impl SessionVm {
                         duration,
                         easing,
                         &goals[..count],
-                        self.read_limit,
                     )?;
                     self.scroll_reveal_call(
                         ticket,

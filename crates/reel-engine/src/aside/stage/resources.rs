@@ -1,7 +1,8 @@
 //! Current native identities for the shared logical data graph.
 use super::*;
-use crate::aside::activity::Activities;
+use crate::aside::activity::{Activities, resources::Resource as ActivityResource};
 use crate::aside::data::{CaptureReferences, LogicalReference, RestoreReferences, TypedDataError};
+use crate::aside::media::MediaKind;
 use crate::aside::{dialogue, rich_text, scopes};
 use crate::reading::ReadingId;
 use std::borrow::Cow;
@@ -17,7 +18,6 @@ pub(in crate::aside) struct SceneRestore<'a> {
     pub activities: &'a mut Activities,
     pub media: &'a mut crate::aside::media::Media,
     pub owner: RootOwner,
-    pub limit: usize,
 }
 
 /// Read-only capture borrows the stage independently from the VM heap.
@@ -46,37 +46,37 @@ pub(in crate::aside) fn logical_owner(
         "logical resource owner must be a Node, the current Root scope or null",
     ))
 }
-fn saved_kind(shape: shape::Shape) -> Option<&'static str> {
-    registry::NODE_CONSTRUCTORS
-        .iter()
-        .find(|node| node.shape == shape)?
-        .saved_kind
-}
-// Only capture needs to inspect a live host. Every later step already has
-// its saved identity. Unknown node kinds are rejected during allocation.
+
+// Only capture inspects the live object. Every later stage dispatches from
+// its exact saved identity, even while the new shell is only partly connected.
 enum Resource {
-    Node,
+    Node(shape::Shape),
     Character,
     Speech,
     RichText,
     Curve,
     Random,
-    Media,
-    Activity,
+    Media(MediaKind),
+    Activity(ActivityResource),
 }
 
-fn resource(reference: &LogicalReference) -> Resource {
-    match reference.kind.as_str() {
-        dialogue::CHARACTER_KIND => Resource::Character,
-        dialogue::SPEECH_KIND => Resource::Speech,
-        rich_text::RESOURCE_KIND => Resource::RichText,
-        curve::KIND => Resource::Curve,
-        random::KIND => Resource::Random,
-        kind if kind.starts_with("reel.media.") => Resource::Media,
-        kind if kind.starts_with("reel.action.") || kind.starts_with("reel.activity.") => {
-            Resource::Activity
-        }
-        _ => Resource::Node,
+fn resource(reference: &LogicalReference) -> Result<Resource, TypedDataError> {
+    let name = reference.kind.as_str();
+    if let Some(shape) = shape::Shape::from_saved_kind(name) {
+        return Ok(Resource::Node(shape));
+    }
+    match name {
+        dialogue::CHARACTER_KIND => Ok(Resource::Character),
+        dialogue::SPEECH_KIND => Ok(Resource::Speech),
+        rich_text::RESOURCE_KIND => Ok(Resource::RichText),
+        curve::KIND => Ok(Resource::Curve),
+        random::KIND => Ok(Resource::Random),
+        _ => MediaKind::from_saved_name(name)
+            .map(Resource::Media)
+            .or_else(|| ActivityResource::from_saved_name(name).map(Resource::Activity))
+            .ok_or(TypedDataError::Contract(
+                "unsupported logical scene resource kind",
+            )),
     }
 }
 
@@ -104,7 +104,7 @@ impl CaptureReferences for SceneCapture<'_> {
             if rich_text::is_rich(heap, value).unwrap_or(false) {
                 return Some(Ok(LogicalReference::v1(rich_text::RESOURCE_KIND, 2)));
             }
-            if let Some(header) = self.media.resource_header(heap, value) {
+            if let Some(header) = self.media.resource_header(heap, value).transpose() {
                 return Some(header);
             }
             if dialogue::is_speech(heap, value) {
@@ -116,10 +116,10 @@ impl CaptureReferences for SceneCapture<'_> {
             if random::recognizes(heap, value) {
                 return Some(Ok(LogicalReference::v1(random::KIND, 1)));
             }
-            return self.activities.resource_header(heap, value);
+            return ActivityResource::capture(heap, value).transpose();
         };
         let shape = stage.handles[&id].shape;
-        let Some(kind) = saved_kind(shape) else {
+        let Some(kind) = shape.saved_kind() else {
             return Some(Err(TypedDataError::Contract(
                 "this scene node requires the current view factory",
             )));
@@ -138,9 +138,8 @@ impl CaptureReferences for SceneCapture<'_> {
         reference: &LogicalReference,
         index: u32,
     ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
-        let stage = self.stage;
-        let id = match resource(reference) {
-            Resource::Node => stage.id(heap, value)?,
+        let shape = match resource(reference)? {
+            Resource::Node(shape) => shape,
             Resource::Character => return dialogue::character_resource_field(heap, value, index),
             Resource::Speech => return dialogue::speech_resource_field(heap, value, index),
             Resource::RichText => return rich_text::resource_field(heap, value, index),
@@ -148,23 +147,18 @@ impl CaptureReferences for SceneCapture<'_> {
             Resource::Random => {
                 return random::field(aside_std::random_resource_state(heap, value)?, index);
             }
-            Resource::Media => {
-                return self
-                    .media
-                    .resource_field(heap, stage, value, index, self.default_owner);
-            }
-            Resource::Activity => {
-                return self.activities.resource_field(
+            Resource::Media(kind) => {
+                return self.media.resource_field(
                     heap,
-                    stage,
+                    self.stage,
+                    kind,
                     value,
                     index,
                     self.default_owner,
-                    self.reading,
                 );
             }
+            Resource::Activity(kind) => return kind.field(self, heap, value, index),
         };
-        let shape = stage.handles[&id].shape;
         if index as usize == shape.field_count() {
             return Ok((
                 "children".into(),
@@ -218,11 +212,10 @@ impl CaptureReferences for SceneCapture<'_> {
 
 impl RestoreReferences for SceneRestore<'_> {
     fn property_index(&self, heap: &Heap, value: Value, name: &str) -> Result<u32, TypedDataError> {
-        let stage = &self.stage;
-        if !heap.is_model_table(value)? && stage.id(heap, value).is_err() {
-            return Activities::resource_property_index(name);
+        if let Some(index) = Activities::resource_property_index(heap, value, name)? {
+            return Ok(index);
         }
-        Ok(stage.resource_property_index(heap, value, name)?)
+        Ok(self.stage.resource_property_index(heap, value, name)?)
     }
     fn allocate(
         &mut self,
@@ -235,24 +228,20 @@ impl RestoreReferences for SceneRestore<'_> {
                 "unsupported scene resource version",
             ));
         }
-        match resource(reference) {
-            Resource::Node => {}
+        let shape = match resource(reference)? {
+            Resource::Node(shape) => shape,
             Resource::Character => return Ok(dialogue::allocate_character_resource(heap)?),
             Resource::Speech => return Ok(dialogue::allocate_speech(heap, Value::NULL)?),
             Resource::RichText => return rich_text::allocate_resource(heap),
             Resource::Curve => return Ok(aside_std::allocate_curve_resource(heap)?),
             Resource::Random => return random::allocate(heap, reference),
-            Resource::Media => return self.media.resource_allocate(heap, reference),
-            Resource::Activity => return self.activities.resource_allocate(heap, reference),
-        }
-        let constructor = registry::NODE_CONSTRUCTORS
-            .iter()
-            .find(|node| node.saved_kind == Some(reference.kind.as_str()))
-            .ok_or(TypedDataError::Contract(
-                "unsupported logical scene resource kind",
-            ))?;
+            Resource::Media(kind) => return self.media.resource_allocate(heap, kind, reference),
+            Resource::Activity(kind) => {
+                return self.activities.resource_allocate(heap, kind, reference);
+            }
+        };
         self.stage
-            .resource_shell(heap, constructor)
+            .resource_shell(heap, shape)
             .map_err(|error| TypedDataError::Field {
                 path: reference.kind.clone(),
                 reason: error.to_string(),
@@ -267,8 +256,8 @@ impl RestoreReferences for SceneRestore<'_> {
         field: Value,
     ) -> Result<(), TypedDataError> {
         let stage = &self.stage;
-        let id = match resource(reference) {
-            Resource::Node => stage.id(heap, value)?,
+        let shape = match resource(reference)? {
+            Resource::Node(shape) => shape,
             Resource::Character => {
                 return Ok(dialogue::connect_character_resource(
                     heap, value, name, field,
@@ -278,11 +267,15 @@ impl RestoreReferences for SceneRestore<'_> {
             Resource::RichText => return rich_text::connect_resource(heap, value, name, field),
             Resource::Curve => return curve::connect(heap, value, name, field),
             Resource::Random => return random::connect(heap, value, name, field),
-            Resource::Media => return self.media.resource_connect(heap, stage, value, name, field),
-            Resource::Activity => {
+            Resource::Media(kind) => {
+                return self
+                    .media
+                    .resource_connect(heap, stage, kind, value, name, field);
+            }
+            Resource::Activity(kind) => {
                 return self
                     .activities
-                    .resource_connect(heap, stage, value, name, field);
+                    .resource_connect(heap, stage, kind, value, name, field);
             }
         };
         if name == "children" {
@@ -290,7 +283,6 @@ impl RestoreReferences for SceneRestore<'_> {
             heap.set_host_payload(value, node_payload::CHILDREN, field)?;
             return Ok(());
         }
-        let shape = stage.handles[&id].shape;
         if let Some(name) = name.strip_prefix("binding.") {
             let field_index = shape
                 .field_index(name)
@@ -301,8 +293,8 @@ impl RestoreReferences for SceneRestore<'_> {
             .field_index(name)
             .ok_or(TypedDataError::Contract("unknown scene resource property"))?;
         let fields = heap.host_fields(value)?;
-        let key = heap.table_entry(fields, index)?.0;
-        heap.table_store(fields, index, key, field)
+        let key = heap.dict_entry(fields, index)?.0;
+        heap.dict_store(fields, index, key, field)
             .map_err(|error| TypedDataError::Field {
                 path: format!("{}.{name}", reference.kind),
                 reason: error.to_string(),
@@ -320,8 +312,8 @@ impl RestoreReferences for SceneRestore<'_> {
         if !connections::finish_step(heap, stage)? {
             return Ok(false);
         }
-        match resource(reference) {
-            Resource::Node => return stage.finish_node(heap, value, cursor, self.limit),
+        match resource(reference)? {
+            Resource::Node(_) => return stage.finish_node(heap, value, cursor),
             Resource::Character => dialogue::finish_character_resource(heap, value)?,
             Resource::Speech => dialogue::finish_speech_resource(heap, value)?,
             Resource::RichText => rich_text::finish_resource(heap, value)?,
@@ -331,11 +323,11 @@ impl RestoreReferences for SceneRestore<'_> {
                 )?);
             }
             Resource::Random => {}
-            Resource::Media => return self.media.resource_finish(heap, value),
-            Resource::Activity => {
+            Resource::Media(kind) => return self.media.resource_finish(heap, kind, value),
+            Resource::Activity(kind) => {
                 return self
                     .activities
-                    .resource_finish(heap, stage, self.owner, value, cursor);
+                    .resource_finish(heap, stage, self.owner, kind, value, cursor);
             }
         }
         Ok(true)
@@ -348,7 +340,6 @@ impl StageBinding {
         heap: &mut Heap,
         value: Value,
         cursor: &mut u32,
-        limit: usize,
     ) -> Result<bool, TypedDataError> {
         let id = self.id(heap, value)?;
         if *cursor == 0 {
@@ -358,7 +349,7 @@ impl StageBinding {
                 mut kind,
                 warp_source,
                 input_declaration,
-            } = shape.project_initial(heap, fields, None, limit, &self.projection_pool)?;
+            } = shape.project_initial(heap, fields, None, &self.projection_pool)?;
             let input = input::initialize(heap, value, fields, input_declaration)?;
             controls::project_group(heap, value, &mut kind)?;
             text_input::project(heap, value, &mut kind)?;
@@ -367,7 +358,6 @@ impl StageBinding {
                 fields,
                 shape.prefix(),
                 Value::NULL,
-                limit,
                 property_values::PropertyContext {
                     previous: None,
                     appearance_origin: None,
@@ -416,16 +406,16 @@ impl StageBinding {
         heap: &Heap,
         property: PropertyId,
     ) -> Result<Option<Cow<'static, str>>, AdapterError> {
-        if heap.is_model_table(property.host)? {
+        if heap.is_model_dict(property.host)? {
             let position = heap.model_position(property)?;
-            let key = heap.table_entry(property.host, position)?.0;
+            let key = heap.dict_entry(property.host, position)?.0;
             if !heap
                 .info(key)
                 .is_ok_and(|info| info.kind == ObjectKind::String)
             {
                 return Ok(None);
             }
-            return Ok(Some(Cow::Owned(text::read_string(heap, key, 256)?)));
+            return Ok(Some(Cow::Owned(text::read_string(heap, key)?)));
         }
         let Ok(id) = self.id(heap, property.host) else {
             return Ok(None);
@@ -442,19 +432,8 @@ impl StageBinding {
         value: Value,
         name: &str,
     ) -> Result<u32, AdapterError> {
-        if heap.is_model_table(value)? {
-            let table = heap.table_read(value)?;
-            for position in 0..table.len() {
-                let (key, _) = table.entry(position)?;
-                if heap
-                    .info(key)
-                    .is_ok_and(|info| info.kind == ObjectKind::String)
-                    && text::matches_string(heap, key, name, 256)?
-                {
-                    return Ok(heap.model_field(value, position)?);
-                }
-            }
-            return Err(AdapterError::Input("unknown model field"));
+        if heap.is_model_dict(value)? {
+            return crate::aside::model::field(heap, value, name);
         }
         let id = self.id(heap, value)?;
         self.handles[&id]
@@ -470,7 +449,6 @@ impl StageBinding {
         fields: Value,
         children: Value,
         shape: shape::Shape,
-        type_name: &str,
     ) -> Result<(NodeId, Value), AdapterError> {
         let id = self.scene.next_identity()?;
         let mut payload = [Value::NULL; node_payload::LEN];
@@ -478,7 +456,7 @@ impl StageBinding {
         payload[node_payload::CHILDREN as usize] = children;
         payload[node_payload::COUNTER as usize] = Value::int(0);
         let value = heap.alloc_composable_host(fields, &payload, Some(shape.validator()))?;
-        set_host_type(heap, value, type_name)?;
+        set_host_type(heap, value, shape.type_name())?;
         Ok((id, value))
     }
     pub(super) fn initialize_node_properties(
@@ -493,13 +471,13 @@ impl StageBinding {
         for (i, &name) in interaction::Field::NAMES.iter().enumerate() {
             let key = self.property_key(heap, name)?;
             let state = i == interaction::Field::Disabled.index() && !enabled;
-            heap.table_store(fields, offset + i as u32, key, Value::bool(state))?;
+            heap.dict_store(fields, offset + i as u32, key, Value::bool(state))?;
         }
         heap.observe_host_properties(value, offset, interaction::Field::NAMES.len() as u32)?;
         if matches!(shape, shape::Shape::TextInput | shape::Shape::TextArea) {
             for (i, name) in text_input::METRICS.into_iter().enumerate() {
                 let key = self.property_key(heap, name)?;
-                heap.table_store(
+                heap.dict_store(
                     fields,
                     text_input::metrics() + i as u32,
                     key,
@@ -532,9 +510,8 @@ impl StageBinding {
     fn resource_shell(
         &mut self,
         heap: &mut Heap,
-        constructor: &registry::NodeConstructor,
+        shape: shape::Shape,
     ) -> Result<Value, AdapterError> {
-        let shape = constructor.shape;
         let mut values = shape
             .fields()
             .properties
@@ -542,10 +519,9 @@ impl StageBinding {
             .map(|p| default_value(heap, p.parameter().default.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         values.extend(defaults::layout(heap)?);
-        let fields = self.node_fields(heap, shape, &values)?.table;
+        let fields = self.node_fields(heap, shape, &values)?.dict;
         let children = heap.alloc_array(&[])?;
-        let (id, value) =
-            self.allocate_node_shell(heap, fields, children, shape, constructor.type_name)?;
+        let (id, value) = self.allocate_node_shell(heap, fields, children, shape)?;
         let offset = shape.field_count() as u32;
         self.initialize_node_properties(heap, value, fields, shape, offset, true)?;
         self.scene.create(

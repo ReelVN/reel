@@ -61,7 +61,7 @@ fn node_property_names_share_storage_without_keeping_retired_schemas_alive() {
                 assert_eq!(node.props.x, text.parse::<f64>().unwrap());
                 let value = vm.stage.value(heap, node.id).unwrap();
                 let fields = heap.host_fields(value).unwrap();
-                Some(heap.handle(heap.table_entry(fields, 1).unwrap().0).unwrap())
+                Some(heap.handle(heap.dict_entry(fields, 1).unwrap().0).unwrap())
             })
             .collect::<Vec<_>>()
     };
@@ -93,7 +93,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     loop {
         match next(vm, session) {
             RunOutcome::HostCall(ticket) => {
-                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(256));
+                dispatch_or_reject(vm, session, ticket, 256);
             }
             other => return other,
         }

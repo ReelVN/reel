@@ -79,6 +79,10 @@ pub(super) enum Geometry {
     /// Null for absent text. Center markers using x + width / 2 and y + height / 2.
     #[aside(name="text_caret", ty=Any, doc_type=nullable(named("reel::types::Bounds")), readonly)]
     TextCaret,
+    /// Insertion caret bounds after the last fully revealed text cluster.
+    /// Null for an empty prefix or a non-text node. Fade opacity has no effect.
+    #[aside(name="reveal_caret", ty=Any, doc_type=nullable(named("reel::types::Bounds")), readonly)]
+    RevealCaret,
 }
 
 pub(super) trait Record: PropertySchema {

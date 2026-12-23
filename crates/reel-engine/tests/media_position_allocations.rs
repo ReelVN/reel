@@ -7,7 +7,7 @@ use reel_engine::{
     Epoch, InputAction, Session, SessionId,
     aside::{self, NativeBudget, SessionVm, VmLimits},
     audio::{AudioGroup, AudioRequest},
-    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback},
+    media::{MediaBackend, MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaRetirement},
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{
@@ -41,7 +41,9 @@ impl MediaBackend for Host {
     fn group_volume(&mut self, _: Option<AudioGroup>, _: f64, _: Duration) -> Result<(), String> {
         Ok(())
     }
-    fn cancel(&mut self, _: MediaId) {}
+    fn retire(&mut self, id: MediaId, reason: MediaRetirement) -> Option<MediaCompletion> {
+        Some(MediaCompletion::new(reason.into(), self.position(id)?))
+    }
     fn maintain(&mut self, _: Duration) {}
     fn take_result(&mut self, _: MediaId) -> Option<MediaCompletion> {
         None
@@ -52,8 +54,8 @@ impl MediaBackend for Host {
     fn suspend(&mut self) {}
     fn resume(&mut self) {}
     fn close(&mut self) {}
-    fn cleanup_pending(&self) -> bool {
-        false
+    fn poll_cleanup(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 }
 

@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
+    const CLIP_WORK: u32 = 64 * (4 + 2);
     let (mut session, mut vm) = models::prepared(
         r#"fn opening() {
         let actor = stack();
@@ -21,17 +22,22 @@ fn long_keyframes_admit_once_and_seek_without_visiting_missed_keys() {
         };
         if native_symbol(&vm, ticket) == "reel::keyframes" {
             assert!(matches!(
-                vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
-                    .unwrap(),
+                vm.dispatch(
+                    &mut session,
+                    ticket,
+                    "en",
+                    NativeBudget::Exact(CLIP_WORK - 1)
+                )
+                .unwrap(),
                 NativeDispatch::BudgetYield {
                     work: 0,
-                    required_work: 256
+                    required_work: CLIP_WORK
                 }
             ));
             assert!(matches!(
                 vm.dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap(),
-                NativeDispatch::Ready { work: 256 }
+                NativeDispatch::Ready { work: CLIP_WORK }
             ));
             break;
         }
@@ -223,13 +229,16 @@ fn motion_rejects_invalid_descriptions_before_claiming_properties() {
         try { let bad = motion(pose, {sway: 1}, from: {other: 1}); } catch err { rejected += 1; }
         try { let bad = keyframes(pose, [(0,{sway:0}), (0,{sway:1})]); } catch err { rejected += 1; }
         try { let bad = keyframes(pose, [(0,{sway:0}), (1,{other:1})]); } catch err { rejected += 1; }
+        let keys = [];
+        for i in 0..257 { keys.append((i, {sway: i})); }
+        try { let bad = keyframes(pose, keys); } catch err { rejected += 1; }
         try { let bad = image("hair", warp: (1,1,{sway: [(0,0)]},pose)); } catch err { rejected += 1; }
         try { let bad = warp_field(1,1, |u,v| (u, 3)); } catch err { rejected += 1; }
         try { let bad = warp_field(1,1, |u,v| { throw "sample"; }); } catch err { rejected += 1; }
         try { let bad = spring(pose, {sway:bind(pose.sway)}); } catch err { rejected += 1; }
         try { let bad = spring(pose, {sway:0}, damping:0); } catch err { rejected += 1; }
         try { let bad = blend_pose(pose, pose, model({sway:0}), 1); } catch err { rejected += 1; }
-        if rejected != 11 || pose.sway != 0 { throw "invalid clip accepted"; }
+        if rejected != 12 || pose.sway != 0 { throw "invalid clip accepted"; }
         await parallel(
             motion(pose, {sway:1}, duration: 1, easing: "spring_out"),
             keyframes(actor, [(0,{x:5}), (1,{x:20})])
@@ -256,7 +265,8 @@ fn motion_rejects_invalid_descriptions_before_claiming_properties() {
 fn pose_drivers_sample_after_timed_actions_and_sleep_at_rest() {
     let code = r#"fn opening() {
         let base = model({turn: 2.0});
-        let layer = model({turn: 0.0});
+        let layer = model({unused: 0, turn: 0.0});
+        layer.remove("unused");
         let out = model({turn: 0.0, hair: 0.0, weight: 0.0});
         let actor = stack(x: bind(out.turn), y: bind(out.hair));
         stage.replace(actor);

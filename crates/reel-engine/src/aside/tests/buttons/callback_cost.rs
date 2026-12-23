@@ -269,7 +269,7 @@ fn lazy_callback_payloads_keep_gc_roots_and_node_cancellation() {
                     .find(|n| n.kind == NodeKind::Text("calls".into()))
                     .unwrap();
                 assert_eq!(output.props.y, 0., "{input:?} event={event} ASB={encoded}");
-                assert!(vm.tasks.is_empty());
+                assert!(vm.scheduler.callbacks().is_empty());
             }
         }
     }

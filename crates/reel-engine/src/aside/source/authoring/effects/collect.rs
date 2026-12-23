@@ -100,7 +100,7 @@ fn collect_selected<S: Borrow<lowering::BranchSelection>>(
     Ok(output)
 }
 
-pub(in crate::aside::source) fn collect_registered(
+pub(in crate::aside::source::authoring) fn collect_registered(
     modules: &[h::AnalyzedModule],
     selected: &[lowering::BranchSelection],
 ) -> Result<Vec<CompiledEffect>, EffectDiagnostic> {
@@ -117,7 +117,7 @@ pub(in crate::aside::source) fn collect_registered(
     Ok(entries)
 }
 
-pub(in crate::aside::source) fn bind_single(
+pub(in crate::aside::source::authoring) fn bind_single(
     entries: Vec<CompiledEffect>,
     compiled: &lowering::Compilation,
 ) -> Result<EffectProducts, EffectProductError> {
@@ -139,7 +139,7 @@ pub(in crate::aside::source) fn bind_single(
     Ok(products)
 }
 
-pub(in crate::aside::source) fn bind_project(
+pub(in crate::aside::source::authoring) fn bind_project(
     entries: Vec<CompiledEffect>,
     module_paths: &[String],
     compiled: &lowering::ProjectCompilation,

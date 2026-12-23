@@ -21,7 +21,7 @@ pub(in crate::aside) const TOOLTIP_PROPERTIES: &[aside_host::Property] =
 pub(in crate::aside) const TOOLTIP_NAMES: &[&str] = PopupField::NAMES.split_at(2).0;
 
 text::word_options! {
-    PLACEMENT_CHOICES, placement_word -> PopupPlacement {
+    PLACEMENT_CHOICES, placement_word, fn placement -> PopupPlacement {
         b"bottom-start" => PopupPlacement::BottomStart,
         b"bottom-end" => PopupPlacement::BottomEnd,
         b"top-start" => PopupPlacement::TopStart,
@@ -31,17 +31,6 @@ text::word_options! {
         b"right-start" => PopupPlacement::RightStart,
         b"right-end" => PopupPlacement::RightEnd,
     }
-}
-fn placement(heap: &Heap, value: Value) -> Result<PopupPlacement, HeapError> {
-    let info = heap.info(value)?;
-    if info.kind != ObjectKind::String || info.len > 12 {
-        return Err(HeapError::TypeMismatch);
-    }
-    let mut bytes = [0; 12];
-    for index in 0..info.len {
-        heap.read_bytes(value, index, &mut bytes[index as usize..index as usize + 1])?;
-    }
-    placement_word(&bytes[..info.len as usize]).ok_or(HeapError::TypeMismatch)
 }
 fn validate_placement(heap: &Heap, value: Value) -> Result<(), HeapError> {
     placement(heap, value).map(|_| ())
@@ -68,7 +57,7 @@ pub(super) fn kind(
     fields: Value,
     hint: Option<bool>,
 ) -> Result<NodeKind, AdapterError> {
-    let get = |field: PopupField| heap.table_entry(fields, field.index() as u32).map(|p| p.1);
+    let get = |field: PopupField| heap.dict_entry(fields, field.index() as u32).map(|p| p.1);
     let listening = if hint.is_none() {
         let handler = get(PopupField::OnDismiss)?;
         validate_callback(heap, handler)?;
@@ -109,7 +98,7 @@ impl StageBinding {
             } else {
                 let fields = heap.host_fields(self.value(heap, anchor)?)?;
                 let offset = self.handles[&anchor].interaction_offset;
-                let fields = heap.table_read(fields)?;
+                let fields = heap.dict_read(fields)?;
                 let state = |field: interaction::Field| -> Result<bool, HeapError> {
                     Ok(fields.value(offset + field.index() as u32)?.as_bool() == Some(true))
                 };

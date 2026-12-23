@@ -119,7 +119,7 @@ fn trusted_native_fields_keep_current_types_state_values_and_subtype_aliases_sou
             .iter()
             .position(|field| field.key.name == "base")
             .unwrap() as u32;
-        let fields = current.vm.heap_mut().alloc_table().unwrap();
+        let fields = current.vm.heap_mut().alloc_dict().unwrap();
         let forged = current.vm.heap_mut().alloc_host(fields, &[], None).unwrap();
         let error = registry
             .initialize_field(current.vm.heap_mut(), class, loaded, base, forged)

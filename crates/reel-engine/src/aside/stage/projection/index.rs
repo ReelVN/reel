@@ -57,9 +57,36 @@ impl Index {
         Ok(())
     }
 
+    /// A completed rebuild has already admitted one pending slot for every
+    /// mounted node. Local editor state can change without a watched VM write.
+    pub(super) fn mark_local(&mut self, stage: &Stage, id: NodeId) {
+        if self.invalid || self.topology != stage.topology_revision() {
+            self.invalid = true;
+            return;
+        }
+        let Err(at) = self.pending.binary_search(&id) else {
+            return;
+        };
+        let mut ancestor = Some(id);
+        while let Some(current) = ancestor {
+            let Some(node) = stage.node(current) else {
+                break;
+            };
+            if stage.root() == Some(current) {
+                if self.pending.len() == self.pending.capacity() {
+                    break;
+                }
+                self.pending.insert(at, id);
+                return;
+            }
+            ancestor = node.parent;
+        }
+        // Detached subtrees are decoded before mounting and have no index entries.
+        self.invalid = true;
+    }
+
     /// Return false when topology, session or bounded history requires a rebuild.
     pub fn collect(&mut self, heap: &Heap, stage: &Stage) -> Result<bool, AdapterError> {
-        self.pending.clear();
         if self.invalid || self.topology != stage.topology_revision() {
             return Ok(false);
         }
@@ -112,10 +139,14 @@ impl Index {
         if self.invalid || self.topology != stage.topology_revision() {
             return None;
         }
+        if !self.pending.is_empty() {
+            return Some(false);
+        }
         let mut changes = heap.changes_since(self.cursor?)?;
         Some(!changes.any(|handle| self.dependency_start(handle.key).is_some()))
     }
     pub fn accept(&mut self, heap: &Heap) {
+        self.pending.clear();
         self.cursor = Some(heap.change_cursor());
     }
 
@@ -194,7 +225,6 @@ impl Index {
             self.updates = Vec::new();
             self.update_charge.resize(0)?;
         }
-        self.pending.clear();
         self.topology = scene.topology_revision();
         self.accept(heap);
         self.invalid = false;

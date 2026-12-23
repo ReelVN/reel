@@ -6,7 +6,7 @@ use super::{
 use aside_compiler::semantic::TypeHint;
 use aside_host::{
     PropertyDocumentation,
-    source::{Api, Member, NamedType, named, nullable},
+    source::{Api, Member, NamedType, named, nullable, number},
 };
 
 fn bindable(ty: TypeHint) -> TypeHint {
@@ -71,7 +71,7 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 "sample",
                 TypeHint::Callable(
                     vec![TypeHint::Float; 2],
-                    Box::new(TypeHint::Tuple(vec![aside_host::source::number(); 2])),
+                    Box::new(TypeHint::Tuple(vec![number(); 2])),
                 ),
             ),
         ],
@@ -140,8 +140,8 @@ pub(in crate::aside) fn describe(api: &mut Api) {
     api.types.push(base.clone());
     for constructor in registry::NODE_CONSTRUCTORS {
         let symbol = constructor.symbol;
-        let type_name = constructor.type_name;
         let shape = constructor.shape;
+        let type_name = shape.type_name();
         let property_docs = properties(Some(shape));
         let prefix = shape.prefix();
         let declaration = api.native_mut(symbol);
@@ -203,9 +203,9 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 &[
                     ("viewport", named(type_name)),
                     ("node", node.clone()),
-                    ("margin_start", aside_host::source::number()),
-                    ("margin_end", aside_host::source::number()),
-                    ("duration", aside_host::source::number()),
+                    ("margin_start", number()),
+                    ("margin_end", number()),
+                    ("duration", number()),
                     ("owner", crate::aside::scopes::owner_type()),
                 ],
             );
@@ -234,7 +234,13 @@ pub(in crate::aside) fn describe(api: &mut Api) {
                 named("reel::types::Playback"),
                 &[
                     ("node", named(type_name)),
+                    ("looping", TypeHint::Bool),
+                    ("volume", number()),
+                    ("start", number()),
+                    ("end", nullable(number())),
                     ("owner", crate::aside::scopes::owner_type()),
+                    ("paused", TypeHint::Bool),
+                    ("rate", number()),
                 ],
             );
             members.push(Member::method(

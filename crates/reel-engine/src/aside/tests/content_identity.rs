@@ -309,7 +309,7 @@ fn grouped_identity_reserves_its_work_before_incremental_decoding_and_exact_retr
         else {
             panic!("group admission")
         };
-        assert!(vm.dialogue_reader.is_none());
+        assert!(vm.handoff.reader().is_none());
         assert_eq!(vm.vm.heap().stats().live_objects, objects);
         assert!(session.view().history.is_empty());
         let mut calls = 0;

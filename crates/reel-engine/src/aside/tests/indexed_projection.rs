@@ -148,7 +148,7 @@ fn opening() {
     let child = vm.stage().node(root).unwrap().children[0];
     let field = property(&vm, root, stage::NodeProperty::Effect);
     let fields = vm.vm.heap().host_fields(field.host).unwrap();
-    let effect = vm.vm.heap().table_entry(fields, field.field).unwrap().1;
+    let effect = vm.vm.heap().dict_entry(fields, field.field).unwrap().1;
     let visits = vm.stage.projection_visits;
     for value in [0.25, 0.75] {
         vm.vm

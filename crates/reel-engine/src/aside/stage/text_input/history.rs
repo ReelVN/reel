@@ -1,27 +1,15 @@
 //! Input-owned delta transactions. Preparation reserves before model publication.
 use super::*;
-use aside_vm::{HeapHandle, HeapReservation};
+use aside_vm::HeapReservation;
 use reel_ui::widgets::{TextEdit, TextEditKind, TextSelection};
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::aside::stage) enum HistoryState {
-    Active,
-    // A saved script slice retains its existing readonly fields until maintenance.
-    Invalidated,
-    // A native edit already published the reset; projection only refreshes its cache.
-    ResetPublished,
-}
-
 pub(in crate::aside::stage) struct History {
-    pub expected: HeapHandle,
     pub revision: u64,
     pub position: usize,
-    pub(super) initial_len: usize,
     pub(super) entries: Vec<Delta>,
     pub(super) merging: bool,
-    pub(in crate::aside::stage) state: HistoryState,
-    pub(in crate::aside::stage) queue: Option<Box<super::queue::Queue>>,
+    pub(super) queue: Option<Box<super::queue::Queue>>,
     storage: usize,
     charge: HeapReservation,
 }
@@ -152,35 +140,17 @@ impl DoubleEndedIterator for EditBytes<'_> {
 }
 
 impl History {
-    pub fn new(heap: &Heap, expected: HeapHandle) -> Result<Box<Self>, AdapterError> {
+    pub fn new(heap: &Heap) -> Result<Box<Self>, AdapterError> {
         let charge = heap.budget_usage().reserve(size_of::<Self>() as u64)?;
-        let initial_len = heap.info(heap.import_handle(expected)?)?.len as usize;
         Ok(Box::new(Self {
-            expected,
             revision: 0,
             position: 0,
-            initial_len,
             entries: Vec::new(),
             merging: false,
-            state: HistoryState::Active,
             queue: None,
             storage: 0,
             charge,
         }))
-    }
-
-    pub(super) fn reset_published(&mut self, expected: HeapHandle, length: usize) {
-        self.expected = expected;
-        self.position = 0;
-        self.initial_len = length;
-        self.entries = Vec::new();
-        self.merging = false;
-        self.queue = None;
-        self.storage = 0;
-        self.state = HistoryState::ResetPublished;
-        self.charge
-            .resize(self.bytes())
-            .expect("release invalidated input history");
     }
 
     pub fn split(&mut self) {
@@ -312,7 +282,6 @@ impl History {
         edit: &TextEdit,
         removed: impl Into<EditText<'a>>,
         inserted: impl Into<EditText<'a>>,
-        expected: HeapHandle,
     ) {
         let removed = removed.into();
         let inserted = inserted.into();
@@ -344,8 +313,6 @@ impl History {
         self.merging =
             edit.kind != TextEditKind::Transaction && edit.before.anchor == edit.before.focus;
         self.revision = self.revision.wrapping_add(1);
-        self.expected = expected;
-        self.state = HistoryState::Active;
         // Shrinking after discarding redo cannot fail and releases its retained byte budget.
         self.charge
             .resize(self.bytes())
@@ -362,14 +329,12 @@ impl History {
         }
     }
 
-    pub fn moved(&mut self, redo: bool, expected: HeapHandle) {
+    pub fn moved(&mut self, redo: bool) {
         if redo {
             self.position += 1;
         } else {
             self.position -= 1;
         }
-        self.expected = expected;
-        self.state = HistoryState::Active;
         self.revision = self.revision.wrapping_add(1);
         self.merging = false;
     }
@@ -418,11 +383,8 @@ mod tests {
 
     #[test]
     fn directional_transactions_coalesce_without_retaining_whole_values() {
-        let mut heap =
-            Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
-        let value = heap.alloc_string("").unwrap();
-        let expected = heap.handle(value).unwrap();
-        let mut history = History::new(&heap, expected).unwrap();
+        let heap = Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
+        let mut history = History::new(&heap).unwrap();
         let mut position = 0;
         for text in ["A", "é", "中"] {
             let edit = TextEdit {
@@ -440,7 +402,7 @@ mod tests {
                 replay: None,
             };
             let prepared = history.prepare(&edit, "", text).unwrap();
-            history.commit(prepared, &edit, "", text, expected);
+            history.commit(prepared, &edit, "", text);
             position += text.len();
         }
         assert_eq!(history.entries.len(), 1);
@@ -463,7 +425,7 @@ mod tests {
                 replay: None,
             };
             let prepared = history.prepare(&edit, text, "").unwrap();
-            history.commit(prepared, &edit, text, "", expected);
+            history.commit(prepared, &edit, text, "");
             position = next;
         }
         assert_eq!(history.entries.len(), 2);
@@ -471,7 +433,7 @@ mod tests {
         let delta = history.delta(false).unwrap();
         let count = delta.read_replacement(false, 0, &mut bytes);
         assert_eq!(&bytes[..count], "Aé中".as_bytes());
-        history.moved(false, expected);
+        history.moved(false);
         assert!(history.can_undo() && history.can_redo());
         assert_eq!(
             history.delta(true).unwrap().replaced_len(true),
@@ -481,10 +443,7 @@ mod tests {
 
     #[test]
     fn merged_typing_retains_only_delta_capacity_and_releases_its_charge() {
-        let mut heap =
-            Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
-        let value = heap.alloc_string("").unwrap();
-        let expected = heap.handle(value).unwrap();
+        let heap = Heap::new(aside_vm::SessionEpoch(1), aside_vm::HeapLimits::default()).unwrap();
         println!(
             "text_input_types,props={},node={},kind={},options={}",
             size_of::<reel_ui::stage::NodeProps>(),
@@ -493,7 +452,7 @@ mod tests {
             size_of::<reel_ui::stage::TextInputOptions>()
         );
         let baseline = heap.stats().charged_bytes;
-        let mut history = History::new(&heap, expected).unwrap();
+        let mut history = History::new(&heap).unwrap();
         assert_eq!(history.entries.capacity(), 0);
         for index in 0..1000 {
             let edit = TextEdit {
@@ -511,7 +470,7 @@ mod tests {
                 replay: None,
             };
             let prepared = history.prepare(&edit, "", "A").unwrap();
-            history.commit(prepared, &edit, "", "A", expected);
+            history.commit(prepared, &edit, "", "A");
         }
         assert_eq!(history.entries.len(), 1);
         assert_eq!(history.entries[0].inserted.len(), 1000);
@@ -536,10 +495,8 @@ mod tests {
             max_bytes: 1_000_000,
             ..Default::default()
         };
-        let mut heap = Heap::new(aside_vm::SessionEpoch(1), limits).unwrap();
-        let value = heap.alloc_string("").unwrap();
-        let expected = heap.handle(value).unwrap();
-        let mut history = History::new(&heap, expected).unwrap();
+        let heap = Heap::new(aside_vm::SessionEpoch(1), limits).unwrap();
+        let mut history = History::new(&heap).unwrap();
         let edit = TextEdit {
             range: 0..0,
             before: Default::default(),
@@ -552,8 +509,8 @@ mod tests {
             replay: None,
         };
         let prepared = history.prepare(&edit, "", "A").unwrap();
-        history.commit(prepared, &edit, "", "A", expected);
-        history.moved(false, expected);
+        history.commit(prepared, &edit, "", "A");
+        history.moved(false);
         let bytes = history.charge.bytes();
         let guard = heap
             .budget_usage()

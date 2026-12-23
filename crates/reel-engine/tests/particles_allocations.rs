@@ -101,7 +101,7 @@ fn prepared(code: &str) -> (Session, SessionVm) {
                         &mut session,
                         ticket,
                         "en",
-                        reel_engine::aside::NativeBudget::Exact(64),
+                        reel_engine::aside::NativeBudget::RetryMinimum(64),
                     )
                     .unwrap();
                 }

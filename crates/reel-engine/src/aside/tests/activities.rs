@@ -4,83 +4,6 @@ mod motion;
 mod tween_from;
 
 #[test]
-fn picture_prediction_follows_a_finite_activity_wait() {
-    let (mut session, mut vm) = models::prepared(
-        r#"fn opening() {
-            stage.replace(stack());
-            await wait(0.25);
-            stage.replace(image("next.png"));
-            narrator("ready");
-        }"#,
-        true,
-    );
-    vm.visual_plan =
-        visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
-    assert!(vm.predicted_images(&session).is_empty());
-    models::drive(&mut vm, &mut session, false);
-    assert_eq!(
-        vm.predicted_images(&session),
-        &[Box::<str>::from("next.png")]
-    );
-
-    vm.advance_time(&session, 1., 4096).unwrap();
-    models::drive(&mut vm, &mut session, false);
-    assert!(vm.predicted_images(&session).is_empty());
-}
-
-#[test]
-fn explicit_and_scoped_prefetch_priorities_and_fast_forward_suppression() {
-    let oversized = "界".repeat(342);
-    let code = r#"fn opening() {
-        assets.prefetch(["global/a.png", "global/b.png"]);
-        for sources in ["OVERSIZED", ["valid.png", "OVERSIZED"]] {
-            let mut rejected = false;
-            try { assets.prefetch(sources); } catch error { rejected = true; }
-            if !rejected { throw "oversized path accepted"; }
-        }
-        scope(body: |s| {
-            s.prefetch(["scope/one.png", "global/a.png"]);
-            narrator("inside scope");
-        });
-        narrator("after scope");
-        stage.replace(image("auto/next.png"));
-        narrator("done");
-    }"#
-    .replace("OVERSIZED", &oversized);
-    let (mut session, mut vm) = models::prepared(&code, true);
-    vm.visual_plan =
-        visual_plan::VisualPlan::compile(vm.vm.program(), 64 * 1024).map(std::sync::Arc::new);
-    // A hint changes the prediction before the story reaches a new wait.
-    let RunOutcome::HostCall(prefetch) = next(&mut vm, &mut session) else {
-        panic!("expected the global prefetch call");
-    };
-    assert!(vm.predicted_images(&session).is_empty());
-    vm.dispatch(&mut session, prefetch, "en", NativeBudget::Exact(32))
-        .unwrap();
-    assert_eq!(
-        vm.predicted_images(&session),
-        &["global/a.png", "global/b.png"].map(Box::<str>::from)
-    );
-
-    models::drive(&mut vm, &mut session, false);
-    let in_scope = ["scope/one.png", "global/a.png", "global/b.png"].map(Box::<str>::from);
-    assert_eq!(vm.predicted_images(&session), &in_scope);
-    session.set_skip_reading(true, true, true);
-    assert!(vm.predicted_images(&session).is_empty());
-    session.set_skip_reading(false, true, true);
-    assert_eq!(vm.predicted_images(&session), &in_scope);
-    advance_dialogue(&mut vm, &mut session);
-    assert_eq!(
-        vm.predicted_images(&session),
-        &[
-            Box::<str>::from("global/a.png"),
-            Box::<str>::from("global/b.png"),
-            Box::<str>::from("auto/next.png"),
-        ]
-    );
-}
-
-#[test]
 fn repeating_tracks_keep_their_phase_without_extra_frame_requests() {
     let code = r#"fn opening() {
         game.configure(frame_rate: 60);
@@ -357,7 +280,7 @@ fn drive(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
     loop {
         match next(vm, session) {
             RunOutcome::HostCall(ticket) => {
-                dispatch_or_reject(vm, session, ticket, NativeBudget::Exact(256));
+                dispatch_or_reject(vm, session, ticket, 256);
             }
             RunOutcome::Fault(id) => {
                 let fault = vm.vm.delivery_fault(id).unwrap().unwrap();
@@ -944,7 +867,7 @@ fn deep_graph_admission_and_execution_survive_gc_between_every_work_slice() {
         match next(&mut vm, &mut session) {
             RunOutcome::HostCall(ticket) => {
                 let dispatch = vm
-                    .dispatch(&mut session, ticket, "en", NativeBudget::Exact(1))
+                    .dispatch(&mut session, ticket, "en", NativeBudget::RetryMinimum(1))
                     .unwrap();
                 if matches!(dispatch, NativeDispatch::Decoding { .. }) {
                     slices += 1;

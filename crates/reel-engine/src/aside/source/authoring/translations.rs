@@ -1,5 +1,5 @@
 //! Inline translation extraction from bound HIR, shared with author tools.
-use super::{CatalogProducts, TranslationMessage};
+use crate::aside::source::{CatalogProducts, TranslationMessage};
 use aside_compiler::{
     TextRange,
     hir::{self as h, Form, HirKind as H},
@@ -36,7 +36,7 @@ pub struct TranslationSite {
     pub source_span: Option<TextRange>,
     pub source: Option<String>,
     /// The bound translation object, with parentheses removed.
-    pub table_node: Option<h::NodeId>,
+    pub dict_node: Option<h::NodeId>,
     pub locales: Vec<String>,
     pub variants: Vec<TranslationVariant>,
     pub holes: Vec<TranslationHole>,
@@ -73,14 +73,14 @@ fn translation_site(
         span: node.span,
         source_span: None,
         source: None,
-        table_node: None,
+        dict_node: None,
         locales: Vec::new(),
         variants: Vec::new(),
         holes: Vec::new(),
     };
     let mut positional = 0;
     let mut source_holes = Vec::new();
-    let mut table = None;
+    let mut dict = None;
     for argument in arguments
         .into_iter()
         .flat_map(|args| module.hir().children(args))
@@ -113,16 +113,16 @@ fn translation_site(
                 }
             }
             "translations" => {
-                table = Some(context.ungroup(value));
+                dict = Some(context.ungroup(value));
             }
             _ => {}
         }
     }
-    if let Some(table) = table {
-        if module.hir().node(table).kind == H::Object {
-            site.table_node = Some(table);
+    if let Some(dict) = dict {
+        if module.hir().node(dict).kind == H::Object {
+            site.dict_node = Some(dict);
         }
-        for field in module.hir().children(table) {
+        for field in module.hir().children(dict) {
             let Form::Field { key, value } = module.hir().node(field).form else {
                 continue;
             };
@@ -485,14 +485,14 @@ fn extract_views(
                         if module.hir().node(translations).kind != H::Object {
                             return Err(context.error(
                                 translations,
-                                "tr translations must be a static locale table",
+                                "tr translations must be a static locale dict",
                             ));
                         }
                         for field in module.hir().children(translations) {
                             let Form::Field { key, value } = module.hir().node(field).form else {
                                 return Err(context.error(
                                     field,
-                                    "tr locale tables require explicit locale entries",
+                                    "tr locale dicts require explicit locale entries",
                                 ));
                             };
                             let locale = match key {

@@ -17,6 +17,7 @@ fn reply(sequence: u64) -> GeometryReply {
             transform: [1., 0., 0., 1., 10., 11.],
             text_end: Some([25., 41.]),
             text_caret: Some([25., 11., 0., 30.]),
+            reveal_caret: Some([19., 11., 0., 30.]),
             reveal: None,
         }),
     }
@@ -87,19 +88,23 @@ fn geometry_results_wait_for_geometry_and_acceptance_and_are_readonly_and_reusab
             let target=stack(width:20,height:30);stage.replace(target);
             let request:GeometryRequest=stage.geometry(target);
             let presentation:Presentation=request;
+            let cancel = presentation.cancel;
             let g:Geometry=await request;
             if inspect(g,g.bounds,g.transform,g.text_end)!=81.0 {throw "typed geometry";}
             if g.width!=20 || g.height!=30 || g.bounds.x!=10 || g.transform.tx!=10 {throw "wrong geometry";}
             if g.text_end.x!=25 || g.text_end.y!=41 {throw "wrong text endpoint";}
             if g.text_caret.x!=25 || g.text_caret.y+g.text_caret.height/2.0!=26.0 {throw "wrong caret center";}
+            if g.reveal_caret.x!=19 || !(g.reveal_caret is Bounds) {throw "wrong reveal caret";}
             let mut readonly=false;try{change_x(g.bounds);}catch e{readonly=true;}
             if !readonly {throw "mutable geometry";}
             readonly=false;try{change_x(g.text_caret);}catch e{readonly=true;}
             if !readonly {throw "mutable caret";}
+            readonly=false;try{change_x(g.reveal_caret);}catch e{readonly=true;}
+            if !readonly {throw "mutable reveal caret";}
             readonly=false;try{change_x(g.text_end);}catch e{readonly=true;}
             if !readonly {throw "mutable text endpoint";}
             target.remove();
-            if (await request).bounds.x!=10 || (await request).text_end.y!=41 || request.cancel(){throw "terminal result lost";}
+            if (await request).bounds.x!=10 || (await request).text_end.y!=41 || cancel(){throw "terminal result lost";}
             stage.replace(text("done"));
         }"#,
             encoded,

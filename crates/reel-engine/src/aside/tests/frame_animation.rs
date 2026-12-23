@@ -141,11 +141,15 @@ fn frame_animation_waits_for_presentation_and_preserves_pause_and_retirement() {
 
 #[test]
 fn derived_animation_publishes_one_stage_update_per_tick() {
+    use reel_ui::stage::{InteractionState, NodeEvent, NodeInteraction};
     let code = r#"fn opening() {
         let root=stack(width:960,height:544);
         let timer=clock(interval:0.016,owner:root);
         root.add(text("Animated scenery",x:derive(||timer.ticks*1.0)));
-        for i in 0..29 {
+        let control = button("Menu");
+        control.opacity = derive(|| if control.hover { 0.5 } else { 1 });
+        root.add(control);
+        for i in 1..29 {
             root.add(button("Menu",x:i%6*100,y:i/6*28));
         }
         stage.replace(root);
@@ -153,16 +157,27 @@ fn derived_animation_publishes_one_stage_update_per_tick() {
     }"#;
     let (mut session, mut vm) = models::prepared(code, false);
     models::drive(&mut vm, &mut session, false);
-    let moving = vm
-        .stage()
-        .node(vm.stage().root().unwrap())
-        .unwrap()
-        .children[0];
+    let root = vm.stage().node(vm.stage().root().unwrap()).unwrap();
+    let moving = root.children[0];
+    let control = root.children[1];
+    let authored = vm.stage_authored_revision();
+    let update = NodeEvent::Interaction(NodeInteraction {
+        node: control,
+        state: InteractionState {
+            hover: true,
+            ..Default::default()
+        },
+    });
+    assert!(vm.interactions(&mut session, &[update]).unwrap());
+    models::drive(&mut vm, &mut session, false);
+    assert_eq!(vm.stage().node(control).unwrap().props.opacity, 0.5);
+    assert_eq!(vm.stage_authored_revision(), authored);
     let before = vm.stage.sync_count;
     for frame in 1..=24 {
         activities::advance_clock(&mut vm, &session, f64::from(frame) * 0.016 + 0.001, 64);
         models::drive(&mut vm, &mut session, false);
         assert_eq!(vm.stage().node(moving).unwrap().props.x, f64::from(frame));
+        assert_eq!(vm.stage_authored_revision(), vm.stage().revision());
     }
     assert_eq!(vm.stage.sync_count - before, 24);
 }

@@ -17,7 +17,9 @@ pub use reel_ui::stage::effect::EffectDefinitionId;
 /// One immutable, validated definition. Identity includes parameter names/defaults.
 #[derive(Debug)]
 pub struct EffectDefinition {
+    /// Digest of the canonical encoded program.
     pub id: EffectDefinitionId,
+    /// Portable expression graph shared by all uses of this definition.
     pub program: Arc<EffectProgram>,
 }
 impl EffectDefinition {
@@ -34,12 +36,43 @@ pub struct EffectProducts {
     bindings: Vec<EffectBinding>,
 }
 
+/// One use of a definition in the original order of the encoded table.
 #[derive(Debug)]
-struct EffectBinding {
-    function: bc::FunctionId,
-    definition: EffectDefinitionId,
+pub struct EncodedEffectBinding {
+    /// Function owning the use in the verified bytecode.
+    pub function: bc::FunctionId,
+    /// Zero-based index before definitions are sorted by content identity.
+    pub definition_index: u32,
+    /// Encoded mask construction, absent for a direct effect function.
+    pub mask_key: Option<Vec<u8>>,
+}
+
+/// A linked effect use. Multiple functions or templates may share one definition.
+#[derive(Debug)]
+pub struct EffectBinding {
+    /// Function owning the use in the verified bytecode.
+    pub function: bc::FunctionId,
+    /// Validated program also retained by the definition table.
+    pub definition: Arc<EffectDefinition>,
+    /// Static mask construction, absent for a direct effect function.
+    pub mask: Option<Arc<reel_ui::stage::MaskProgram>>,
     origin: EffectOrigin,
-    mask: Option<Arc<reel_ui::stage::MaskProgram>>,
+}
+
+impl EffectBinding {
+    // A function has at most one direct binding, followed by its mask templates.
+    fn order_key(&self) -> (bc::FunctionId, bool) {
+        (self.function, self.mask.is_some())
+    }
+
+    // The tables cover the inline record, and the definition is charged once.
+    fn storage_bytes(&self) -> usize {
+        self.origin.storage_bytes()
+            + self.mask.as_ref().map_or(0, |mask| {
+                let shared_headers = (1 + mask.sources().len()) * 2 * size_of::<usize>();
+                mask.storage_bytes() + shared_headers
+            })
+    }
 }
 
 /// Function-level diagnostic data reconstructed from ordinary bytecode metadata.
@@ -105,7 +138,7 @@ impl std::error::Error for EffectProductError {}
 pub struct EffectLoadLimits {
     /// Encoded bytes across all admitted definitions.
     pub bytes: usize,
-    /// Definition decoding storage and retained typed program storage.
+    /// Decode and linking storage, including retained tables, programs and bindings.
     pub storage_bytes: usize,
     /// Maximum nodes in one definition, also bounded by its encoded length.
     pub nodes: usize,
@@ -126,50 +159,26 @@ impl Default for EffectLoadLimits {
 impl EffectProducts {
     /// Resolve a real function from this package without executing its body.
     pub fn get(&self, function: bc::FunctionId) -> Option<&Arc<EffectDefinition>> {
-        let first = self
+        let index = self
             .bindings
-            .partition_point(|binding| binding.function < function);
-        let binding = self.bindings[first..]
-            .iter()
-            .take_while(|binding| binding.function == function)
-            .find(|binding| binding.mask.is_none())?;
-        self.by_id(binding.definition)
+            .binary_search_by_key(&(function, false), EffectBinding::order_key)
+            .ok()?;
+        Some(&self.bindings[index].definition)
     }
     /// Definitions in lexicographic content-id order, shared by every binding.
     pub fn definitions(&self) -> impl ExactSizeIterator<Item = &Arc<EffectDefinition>> {
         self.definitions.iter()
     }
-    /// Final linked FunctionId and content identity, in FunctionId order.
-    pub fn bindings(&self) -> impl Iterator<Item = (bc::FunctionId, EffectDefinitionId)> + '_ {
-        self.bindings
-            .iter()
-            .filter(|binding| binding.mask.is_none())
-            .map(|binding| (binding.function, binding.definition))
-    }
-    /// Source owners and typed function/mask-template uses for ASB packaging.
-    pub fn binding_records(
-        &self,
-    ) -> impl Iterator<
-        Item = (
-            bc::FunctionId,
-            EffectDefinitionId,
-            Option<&reel_ui::stage::MaskProgram>,
-        ),
-    > {
-        self.bindings.iter().map(|binding| {
-            (
-                binding.function,
-                binding.definition,
-                binding.mask.as_deref(),
-            )
-        })
+    /// Linked functions and mask templates in function ID order.
+    pub fn bindings(&self) -> impl ExactSizeIterator<Item = &EffectBinding> {
+        self.bindings.iter()
     }
     /// Resolve a construction once. Animation revisions retain the chosen definition.
     pub fn mask_definition(
         &self,
         mask: &reel_ui::stage::MaskProgram,
     ) -> Option<&Arc<EffectDefinition>> {
-        self.by_id(self.mask_binding(mask)?.definition)
+        Some(&self.mask_binding(mask)?.definition)
     }
 
     fn mask_binding(&self, mask: &reel_ui::stage::MaskProgram) -> Option<&EffectBinding> {
@@ -197,49 +206,45 @@ impl EffectProducts {
     pub fn origin(&self, definition: EffectDefinitionId) -> Option<&EffectOrigin> {
         self.bindings
             .iter()
-            .find(|binding| binding.definition == definition)
+            .find(|binding| binding.definition.id == definition)
             .map(|binding| &binding.origin)
     }
 
     /// Retained structural capacities, including the shared Arc control blocks.
     /// A runtime owner holds this charge for the lifetime of the shared products.
     pub fn storage_bytes(&self) -> usize {
-        size_of::<Self>()
-            + 2 * size_of::<usize>()
-            + self.definitions.capacity() * size_of::<Arc<EffectDefinition>>()
-            + self.bindings.capacity() * size_of::<EffectBinding>()
+        self.table_storage_bytes()
             + self
                 .definitions
                 .iter()
                 .map(|definition| definition.storage_bytes())
                 .sum::<usize>()
+    }
+
+    // Admitted definitions carry separate tickets so they can outlive this table.
+    pub(in crate::aside) fn table_storage_bytes(&self) -> usize {
+        size_of::<Self>()
+            + 2 * size_of::<usize>()
+            + self.definitions.capacity() * size_of::<Arc<EffectDefinition>>()
+            + self.bindings.capacity() * size_of::<EffectBinding>()
             + self
                 .bindings
                 .iter()
-                .map(|binding| {
-                    binding.origin.storage_bytes()
-                        + binding.mask.as_ref().map_or(0, |mask| mask.storage_bytes())
-                })
+                .map(EffectBinding::storage_bytes)
                 .sum::<usize>()
     }
-    #[cfg(not(target_os = "vita"))]
-    fn bind(
+}
+
+#[cfg(feature = "authoring")]
+impl EffectProducts {
+    pub(super) fn insert(
         &mut self,
-        program: &bc::VerifiedProgram,
+        code: &bc::VerifiedProgram,
         function: bc::FunctionId,
-        definition: EffectDefinitionId,
+        program: Arc<EffectProgram>,
         mask: Option<Arc<reel_ui::stage::MaskProgram>>,
     ) -> Result<(), EffectProductError> {
-        let index = self
-            .bindings
-            .partition_point(|binding| binding.function <= function);
-        if mask.is_none()
-            && self.bindings[..index]
-                .iter()
-                .rev()
-                .take_while(|binding| binding.function == function)
-                .any(|binding| binding.mask.is_none())
-        {
+        if mask.is_none() && self.get(function).is_some() {
             return Err(EffectProductError(
                 "duplicate effect function binding".into(),
             ));
@@ -250,87 +255,118 @@ impl EffectProducts {
         {
             return Ok(());
         }
+        let id = *blake3::hash(&encode_definition(&program)?).as_bytes();
         self.bindings
             .try_reserve(1)
             .map_err(|error| EffectProductError(error.to_string()))?;
-        self.bindings.insert(
-            index,
-            EffectBinding {
-                function,
-                definition,
-                origin: EffectOrigin::from_function(program, function),
-                mask,
-            },
-        );
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "vita"))]
-    pub(super) fn insert(
-        &mut self,
-        code: &bc::VerifiedProgram,
-        function: bc::FunctionId,
-        program: Arc<EffectProgram>,
-        mask: Option<Arc<reel_ui::stage::MaskProgram>>,
-    ) -> Result<(), EffectProductError> {
-        let bytes = encode_definition(&program)?;
-        let id = *blake3::hash(&bytes).as_bytes();
-        self.bind(code, function, id, mask)?;
-        if let Err(index) = self
+        let definition = match self
             .definitions
             .binary_search_by_key(&id, |definition| definition.id)
         {
-            self.definitions
-                .try_reserve(1)
-                .map_err(|error| EffectProductError(error.to_string()))?;
-            self.definitions
-                .insert(index, Arc::new(EffectDefinition { id, program }));
-        }
+            Ok(index) => self.definitions[index].clone(),
+            Err(index) => {
+                self.definitions
+                    .try_reserve(1)
+                    .map_err(|error| EffectProductError(error.to_string()))?;
+                let definition = Arc::new(EffectDefinition { id, program });
+                self.definitions.insert(index, definition.clone());
+                definition
+            }
+        };
+        let binding = EffectBinding {
+            function,
+            definition,
+            origin: EffectOrigin::from_function(code, function),
+            mask,
+        };
+        let index = self
+            .bindings
+            .partition_point(|other| other.order_key() <= binding.order_key());
+        self.bindings.insert(index, binding);
+        Ok(())
+    }
+}
+
+impl EffectLoadLimits {
+    fn charge(&mut self, bytes: usize) -> Result<(), EffectProductError> {
+        self.storage_bytes = self
+            .storage_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| EffectProductError("effect products storage budget exceeded".into()))?;
         Ok(())
     }
 
-    /// Admit opaque package products without making the engine depend on ASB.
-    /// Bindings carry final module/function ids and their definition content id.
+    fn table<T>(&mut self, count: usize) -> Result<Vec<T>, EffectProductError> {
+        let bytes = count
+            .checked_mul(size_of::<T>())
+            .ok_or_else(|| EffectProductError("effect table storage overflow".into()))?;
+        self.charge(bytes)?;
+        let mut table = Vec::<T>::new();
+        table
+            .try_reserve_exact(count)
+            .map_err(|error| EffectProductError(error.to_string()))?;
+        self.charge((table.capacity() - count) * size_of::<T>())?;
+        Ok(table)
+    }
+}
+
+impl EffectProducts {
+    /// Validate opaque definition bytes and link each use by its original table index.
+    /// The container owns wire digests and module declarations. The engine derives
+    /// identity from the admitted bytes and resolves owners from verified bytecode.
     pub fn decode(
         program: &bc::VerifiedProgram,
-        definitions: impl IntoIterator<Item = (EffectDefinitionId, Vec<u8>)>,
-        bindings: impl IntoIterator<
-            Item = (
-                bc::ModuleId,
-                bc::FunctionId,
-                EffectDefinitionId,
-                Option<Vec<u8>>,
-            ),
-        >,
+        definitions: impl IntoIterator<Item = Vec<u8>, IntoIter: ExactSizeIterator>,
+        bindings: impl IntoIterator<Item = EncodedEffectBinding, IntoIter: ExactSizeIterator>,
         mut limits: EffectLoadLimits,
     ) -> Result<Self, EffectProductError> {
-        let storage_limit = limits.storage_bytes;
-        let mut products = Self::default();
-        for (id, bytes) in definitions {
-            if blake3::hash(&bytes).as_bytes() != &id {
-                return Err(EffectProductError(
-                    "effect definition digest mismatch".into(),
-                ));
-            }
-            let definition = decode_definition(&bytes, limits)?;
-            limits.bytes = limits.bytes.checked_sub(bytes.len()).ok_or_else(|| {
-                EffectProductError("effect definition byte budget exceeded".into())
-            })?;
-            limits.storage_bytes = limits
-                .storage_bytes
-                .checked_sub(definition.storage_bytes())
-                .ok_or_else(|| {
-                    EffectProductError("effect definition storage budget exceeded".into())
-                })?;
-            products
-                .definitions
-                .try_reserve(1)
-                .map_err(|error| EffectProductError(error.to_string()))?;
-            products.definitions.push(Arc::new(EffectDefinition {
-                id,
-                program: definition,
-            }));
+        let definitions = definitions.into_iter();
+        let bindings = bindings.into_iter();
+        if definitions.len() > limits.bytes / MAGIC.len() {
+            return Err(EffectProductError(
+                "effect definition byte budget exceeded".into(),
+            ));
         }
+        if definitions.len() == 0 && bindings.len() != 0 {
+            return Err(EffectProductError(
+                "effect definition index out of range".into(),
+            ));
+        }
+        if definitions.len() > bindings.len() {
+            return Err(EffectProductError("unbound effect definition".into()));
+        }
+        let mut products = Self::default();
+        limits.charge(products.table_storage_bytes())?;
+        products.definitions = limits.table(definitions.len())?;
+        for bytes in definitions {
+            let program = decode_definition(&bytes, limits)?;
+            limits.bytes -= bytes.len();
+            let definition = EffectDefinition {
+                id: *blake3::hash(&bytes).as_bytes(),
+                program,
+            };
+            limits.charge(definition.storage_bytes())?;
+            products.definitions.push(Arc::new(definition));
+        }
+        products.bindings = limits.table(bindings.len())?;
+        let mut used = limits.table(products.definitions.len())?;
+        used.resize(products.definitions.len(), false);
+        for binding in bindings {
+            let index = binding.definition_index as usize;
+            let definition = products
+                .definitions
+                .get(index)
+                .ok_or_else(|| EffectProductError("effect definition index out of range".into()))?;
+            used[index] = true;
+            let binding = binding.link(program, definition)?;
+            limits.charge(binding.storage_bytes())?;
+            products.bindings.push(binding);
+        }
+        if used.contains(&false) {
+            return Err(EffectProductError("unbound effect definition".into()));
+        }
+        // Only the shared references survive linking, so sorting here cannot
+        // change which definition an encoded index selected.
         products
             .definitions
             .sort_unstable_by_key(|definition| definition.id);
@@ -341,115 +377,108 @@ impl EffectProducts {
         {
             return Err(EffectProductError("duplicate effect definition".into()));
         }
-        let mut functions = std::collections::BTreeSet::new();
-        for (module, function, definition, mask_key) in bindings {
-            if mask_key.is_none() && !functions.insert(function) {
-                return Err(EffectProductError(
-                    "duplicate effect function binding".into(),
-                ));
-            }
-            let mask = mask_key.as_deref().map(decode_mask_template).transpose()?;
-            let Some(code) = program.package().functions.get(function.index()) else {
-                return Err(EffectProductError("effect function out of range".into()));
-            };
-            if code.module != module
-                || (mask.is_none()
-                    && (code.kind != bc::FunctionKind::Plain || !code.captures.is_empty()))
-            {
-                return Err(EffectProductError(
-                    "effect function must be plain, unbound and in its declared module".into(),
-                ));
-            }
-            let Some(effect) = products.by_id(definition) else {
-                return Err(EffectProductError("effect definition is missing".into()));
-            };
-            if let Some(mask) = mask {
-                let lowered = reel_ui::stage::effect::lower_mask(&mask)
-                    .ok_or_else(|| EffectProductError("unsupported static mask template".into()))?;
-                if lowered.as_ref() != effect.program.as_ref() {
-                    return Err(EffectProductError(
-                        "mask template differs from its compiled definition".into(),
-                    ));
-                }
-                products.bindings.push(EffectBinding {
-                    function,
-                    definition,
-                    origin: EffectOrigin::from_function(program, function),
-                    mask: Some(mask),
-                });
-                continue;
-            }
-            let signature = &program.package().signatures[code.signature.index()];
-            if signature.rest.is_some()
-                || signature.parameters.len()
-                    != effect.program.parameters().len() + effect.program.textures().len() + 1
-            {
-                return Err(EffectProductError(
-                    "effect parameter count differs from its function".into(),
-                ));
-            }
-            let package = program.package();
-            let mut numeric = effect.program.parameters().iter();
-            let mut textures = effect.program.textures().iter().peekable();
-            for parameter in signature.parameters.iter().skip(1) {
-                let name = package.symbols[parameter.name.index()].as_str();
-                let valid = if textures
-                    .next_if(|texture| texture.name.as_ref() == name)
-                    .is_some()
-                {
-                    parameter.default.is_none()
-                        && matches!(&package.types[parameter.ty.index()], bc::TypeDef::Named { name, .. } if matches!(package.symbols[name.index()].as_str(), "Texture" | "reel::types::Texture"))
-                } else {
-                    numeric.next().is_some_and(|effect| {
-                        name == effect.name.as_ref()
-                            && matches_type(package, parameter.ty, effect.ty)
-                            && parameter.default.is_some() == effect.default.is_some()
-                    })
-                };
-                if !valid {
-                    return Err(EffectProductError(
-                        "effect parameter schema differs from its function".into(),
-                    ));
-                }
-            }
-            let output = effect.program.nodes()[effect.program.output().0 as usize].ty;
-            if package.types[signature.return_type.index()]
-                != bc::TypeDef::Builtin(bc::BuiltinType::Any)
-                && !matches_type(package, signature.return_type, output)
-            {
-                return Err(EffectProductError(
-                    "effect output differs from its function".into(),
-                ));
-            }
-            products
-                .bindings
-                .try_reserve(1)
-                .map_err(|error| EffectProductError(error.to_string()))?;
-            products.bindings.push(EffectBinding {
-                function,
-                definition,
-                origin: EffectOrigin::from_function(program, function),
-                mask: None,
-            });
-        }
         products
             .bindings
-            .sort_unstable_by_key(|binding| binding.function);
-        let used = products
+            .sort_unstable_by_key(EffectBinding::order_key);
+        if products
             .bindings
-            .iter()
-            .map(|binding| binding.definition)
-            .collect::<std::collections::BTreeSet<_>>();
-        if used.len() != products.definitions.len() {
-            return Err(EffectProductError("unbound effect definition".into()));
-        }
-        if products.storage_bytes() > storage_limit {
+            .windows(2)
+            .any(|pair| pair[0].function == pair[1].function && pair[1].mask.is_none())
+        {
             return Err(EffectProductError(
-                "effect products storage budget exceeded".into(),
+                "duplicate effect function binding".into(),
             ));
         }
         Ok(products)
     }
+}
+
+impl EncodedEffectBinding {
+    fn link(
+        self,
+        program: &bc::VerifiedProgram,
+        definition: &Arc<EffectDefinition>,
+    ) -> Result<EffectBinding, EffectProductError> {
+        let package = program.package();
+        let code = package
+            .functions
+            .get(self.function.index())
+            .ok_or_else(|| EffectProductError("effect function out of range".into()))?;
+        let mask = self
+            .mask_key
+            .as_deref()
+            .map(decode_mask_template)
+            .transpose()?;
+        if let Some(mask) = &mask {
+            let lowered = reel_ui::stage::effect::lower_mask(mask)
+                .ok_or_else(|| EffectProductError("unsupported static mask template".into()))?;
+            if lowered.as_ref() != definition.program.as_ref() {
+                return Err(EffectProductError(
+                    "mask template differs from its compiled definition".into(),
+                ));
+            }
+        } else {
+            if code.kind != bc::FunctionKind::Plain || !code.captures.is_empty() {
+                return Err(EffectProductError(
+                    "effect function must be plain and unbound".into(),
+                ));
+            }
+            let signature = &package.signatures[code.signature.index()];
+            validate_signature(package, signature, &definition.program)?;
+        }
+        Ok(EffectBinding {
+            function: self.function,
+            definition: definition.clone(),
+            origin: EffectOrigin::from_function(program, self.function),
+            mask,
+        })
+    }
+}
+
+fn validate_signature(
+    package: &bc::RuntimePackage,
+    signature: &bc::Signature,
+    effect: &EffectProgram,
+) -> Result<(), EffectProductError> {
+    if signature.rest.is_some()
+        || signature.parameters.len() != effect.parameters().len() + effect.textures().len() + 1
+    {
+        return Err(EffectProductError(
+            "effect parameter count differs from its function".into(),
+        ));
+    }
+    let mut numeric = effect.parameters().iter();
+    let mut textures = effect.textures().iter().peekable();
+    for parameter in signature.parameters.iter().skip(1) {
+        let name = package.symbols[parameter.name.index()].as_str();
+        let valid = if textures
+            .next_if(|texture| texture.name.as_ref() == name)
+            .is_some()
+        {
+            parameter.default.is_none()
+                && matches!(&package.types[parameter.ty.index()], bc::TypeDef::Named { name, .. } if matches!(package.symbols[name.index()].as_str(), "Texture" | "reel::types::Texture"))
+        } else {
+            numeric.next().is_some_and(|effect| {
+                name == effect.name.as_ref()
+                    && matches_type(package, parameter.ty, effect.ty)
+                    && parameter.default.is_some() == effect.default.is_some()
+            })
+        };
+        if !valid {
+            return Err(EffectProductError(
+                "effect parameter schema differs from its function".into(),
+            ));
+        }
+    }
+    let output = effect.nodes()[effect.output().0 as usize].ty;
+    if package.types[signature.return_type.index()] != bc::TypeDef::Builtin(bc::BuiltinType::Any)
+        && !matches_type(package, signature.return_type, output)
+    {
+        return Err(EffectProductError(
+            "effect output differs from its function".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn matches_type(package: &bc::RuntimePackage, ty: bc::TypeId, effect: Ty) -> bool {

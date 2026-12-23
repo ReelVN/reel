@@ -46,7 +46,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
         let mut seen = BTreeSet::new();
         let constructors = registry::NODE_CONSTRUCTORS
             .iter()
-            .map(|node| (node.symbol, node.type_name, Some(node.shape)));
+            .map(|node| (node.symbol, node.shape.type_name(), Some(node.shape)));
         std::iter::once(("reel::node", "reel::types::Node", None))
             .chain(constructors)
             .filter_map(|(constructor, type_name, shape)| {
@@ -76,7 +76,7 @@ pub(in crate::aside) fn schemas() -> &'static [Schema] {
                     receivers: shape.map(|_| {
                         registry::NODE_CONSTRUCTORS
                             .iter()
-                            .filter(|node| node.type_name == type_name)
+                            .filter(|node| node.shape.type_name() == type_name)
                             .map(|node| node.shape)
                             .collect()
                     }),
@@ -183,7 +183,8 @@ fn configuration_receivers_follow_the_registered_node_types() {
         for schema in schemas() {
             assert_eq!(
                 schema.accepts(node.shape),
-                schema.type_name == "reel::types::Node" || schema.type_name == node.type_name,
+                schema.type_name == "reel::types::Node"
+                    || schema.type_name == node.shape.type_name(),
                 "{} on {}",
                 schema.symbol,
                 node.symbol

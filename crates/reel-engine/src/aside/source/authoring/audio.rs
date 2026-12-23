@@ -1,3 +1,4 @@
+//! Static diagnostics for the native audio playback contract.
 use aside_compiler::{
     Diagnostic, DiagnosticCode, Severity,
     editor::EditorModule,

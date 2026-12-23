@@ -6,7 +6,7 @@ use aside_vm::bytecode::{BuiltinType, BuiltinType::Any, Const, Effects};
 pub(super) const IMAGE_PREFIX: &[&str] = super::stage::appearance::ImageField::NAMES;
 
 mod nodes;
-pub(super) use nodes::{NODE_CONSTRUCTORS, NodeConstructor, is_node_constructor, node_constructor};
+pub(super) use nodes::{NODE_CONSTRUCTORS, is_node_constructor};
 
 pub(super) const ALLOCATE: Effects = Effects(Effects::ALLOCATE);
 pub(super) const HOST_WRITE: Effects = Effects(Effects::WRITE | Effects::HOST);
@@ -291,23 +291,15 @@ fn register_bindings(contracts: &mut Vec<NativeContract>) {
 }
 
 fn register_storage(contracts: &mut Vec<NativeContract>) {
-    for (symbol, parameters, result) in [
-        (
+    contracts.push(NativeContract {
+        required_capabilities: vec!["reel.assets".into()],
+        ..native(
             "reel::assets::read",
             vec![required("path"), nullable("owner")],
             Any,
-        ),
-        (
-            "reel::assets::prefetch",
-            vec![required("sources")],
-            BuiltinType::Null,
-        ),
-    ] {
-        contracts.push(NativeContract {
-            required_capabilities: vec!["reel.assets".into()],
-            ..native(symbol, parameters, result, COMMAND)
-        });
-    }
+            COMMAND,
+        )
+    });
     for (symbol, parameters) in [
         (
             "reel::saves::save",
@@ -440,18 +432,22 @@ fn register_media(contracts: &mut Vec<NativeContract>) {
         effects: WAIT_COMMAND,
         ..audio("reel::audio::await", vec![required("activity")])
     });
-    contracts.push(stage_command(
-        "reel::video::play",
-        vec![
-            required("node"),
-            optional("looping", Const::Bool(false)),
-            optional("volume", Const::Int(1)),
-            optional("start", Const::Int(0)),
-            nullable("end"),
-            nullable("owner"),
-            optional("paused", Const::Bool(false)),
-        ],
-    ));
+    contracts.push(NativeContract {
+        abi_version: 2,
+        ..stage_command(
+            "reel::video::play",
+            vec![
+                required("node"),
+                optional("looping", Const::Bool(false)),
+                optional("volume", Const::Int(1)),
+                optional("start", Const::Int(0)),
+                nullable("end"),
+                nullable("owner"),
+                optional("paused", Const::Bool(false)),
+                optional("rate", Const::Int(1)),
+            ],
+        )
+    });
 
     let activity = || vec![required("activity")];
     let position = || vec![required("activity"), required("seconds")];
@@ -651,10 +647,6 @@ fn register_scopes(contracts: &mut Vec<NativeContract>) {
             optional("x", Const::Int(0)),
             optional("y", Const::Int(0)),
         ],
-    ));
-    contracts.push(stage_command(
-        "reel::scope::prefetch",
-        vec![required("scope"), required("sources")],
     ));
 }
 

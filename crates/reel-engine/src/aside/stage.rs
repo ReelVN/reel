@@ -12,10 +12,10 @@ aside_host::native_documentation! {
         /// Each action chooses phase handlers or an exclusive `on_action` stream.
         /// Handlers accept zero parameters or one target/action/value/phase event.
         /// Missing handlers create no event or task; held values still update.
-        /// An assigned actions table replaces bindings and handlers together at
+        /// An assigned actions dict replaces bindings and handlers together at
         /// stage synchronization; construction installs immediately. Old held actions
         /// cancel through their old handlers. Internal edits after installation do
-        /// not update the map: assign a new table. Input ownership and callback lifetime
+        /// not update the map: assign a new dict. Input ownership and callback lifetime
         /// follow the node. on_key or keyboard/gamepad bindings enable focus and
         /// unfocused routing. Pointer-only scopes preserve keyboard focus.
         "reel::input";
@@ -441,7 +441,7 @@ pub(super) enum NodeProperty {
 }
 
 struct NodeFields {
-    table: Value,
+    dict: Value,
     bindings: smallvec::SmallVec<[u32; 4]>,
 }
 
@@ -466,7 +466,8 @@ pub(super) struct StageBinding {
     pub(super) projection_visits: u64,
     #[cfg(test)]
     pub(super) detached_root_checks: u64,
-    last_sync: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64, u64)>,
+    last_sync: Option<projection::Published>,
+    pending_origin: Option<ProjectionOrigin>,
     checked_detached_roots: Option<(aside_vm::HeapId, aside_vm::SessionEpoch, u64)>,
     projection_index: projection::Index,
     /// Immutable UI payloads can outlive the VM node that produced them.
@@ -525,6 +526,7 @@ impl NodeBinding {
 
 mod projection;
 use projection::NodeSource;
+pub(super) use projection::ProjectionOrigin;
 
 impl StageBinding {
     pub(in crate::aside) fn discard_unmounted(
@@ -539,15 +541,6 @@ impl StageBinding {
         let retired = self.scene.discard(id)?;
         self.retire(heap, retired)?;
         Ok(true)
-    }
-    pub(in crate::aside) fn make_virtual(
-        &mut self,
-        heap: &Heap,
-        host: Value,
-    ) -> Result<(), AdapterError> {
-        let id = self.id(heap, host)?;
-        self.handles.get_mut(&id).unwrap().shape = shape::Shape::VirtualList;
-        self.publish_virtual(heap, host)
     }
 
     pub(in crate::aside) fn publish_virtual(
@@ -574,6 +567,7 @@ impl StageBinding {
             #[cfg(test)]
             detached_root_checks: 0,
             last_sync: None,
+            pending_origin: None,
             checked_detached_roots: None,
             projection_index: projection::Index::new(heap)?,
             projection_pool: BudgetPool::new(
@@ -634,7 +628,7 @@ impl StageBinding {
             self.field_entries.push((key, value));
         }
         Ok(NodeFields {
-            table: heap.alloc_ordered_table(&self.field_entries)?,
+            dict: heap.alloc_ordered_dict(&self.field_entries)?,
             bindings,
         })
     }
@@ -653,7 +647,6 @@ impl StageBinding {
         heap: &mut Heap,
         container: Value,
         child: Value,
-        read_limit: usize,
     ) -> Result<(), AdapterError> {
         let id = self.id(heap, container)?;
         let old = self.scene.node(id).unwrap().children.clone();
@@ -663,7 +656,7 @@ impl StageBinding {
             if old.as_slice() == [child_id] {
                 return Ok(());
             }
-            self.sync_tree(heap, child_id, read_limit)?;
+            self.sync_tree(heap, child_id)?;
             heap.array_push(references, child)?;
             // Admission precedes retirement: a failed mount keeps the old tree.
             self.scene.add(id, child_id, old.len())?;
@@ -682,7 +675,6 @@ impl StageBinding {
         heap: &mut Heap,
         container: Value,
         references: Value,
-        read_limit: usize,
     ) -> Result<(), AdapterError> {
         let parent = self.id(heap, container)?;
         let mut children = Vec::new();
@@ -695,7 +687,7 @@ impl StageBinding {
         self.scene.validate_children(parent, &children)?;
         for &child in &children {
             if self.scene.node(child).unwrap().parent.is_none() {
-                self.sync_tree(heap, child, read_limit)?;
+                self.sync_tree(heap, child)?;
             }
         }
         let mut tooltip_added = false;
@@ -774,53 +766,38 @@ impl StageBinding {
         Ok(self.handles[&id].shape.prefix() as u32)
     }
 
-    pub fn dispatch(
+    pub(super) fn replace(
         &mut self,
         heap: &mut Heap,
         owner: RootOwner,
-        symbol: &str,
-        args: &[Value],
-        read_limit: usize,
-        origin: Option<Arc<str>>,
-    ) -> Result<Value, AdapterError> {
-        if symbol == "reel::stage::replace" {
-            let node = args[0];
-            let id = self.id(heap, node)?;
-            self.sync_tree(heap, id, read_limit)?;
-            let root = heap.add_root(owner, RootKind::Host, node)?;
-            let retired = match self.scene.replace(id) {
-                Ok(retired) => retired,
-                Err(error) => {
-                    heap.release_root(root)?;
-                    return Err(error.into());
-                }
-            };
-            if let Some(old) = self.root.replace(root) {
-                heap.release_root(old)?;
+        node: Value,
+    ) -> Result<(), AdapterError> {
+        let id = self.id(heap, node)?;
+        self.sync_tree(heap, id)?;
+        let root = heap.add_root(owner, RootKind::Host, node)?;
+        let retired = match self.scene.replace(id) {
+            Ok(retired) => retired,
+            Err(error) => {
+                heap.release_root(root)?;
+                return Err(error.into());
             }
-            self.retire(heap, retired)?;
-            return Ok(Value::NULL);
+        };
+        if let Some(old) = self.root.replace(root) {
+            heap.release_root(old)?;
         }
-
-        if symbol == "reel::scrollbar" {
-            return self.create_scrollbar(heap, owner, args, read_limit, origin);
-        }
-
-        let node = registry::node_constructor(symbol).expect("registered stage constructor");
-        self.create(heap, (node.shape, node.type_name), args, read_limit, origin)
+        self.retire(heap, retired)
     }
 
     pub(super) fn create(
         &mut self,
         heap: &mut Heap,
-        (shape, type_name): (shape::Shape, &str),
+        shape: shape::Shape,
         raw_args: &[Value],
-        read_limit: usize,
         appearance_origin: Option<Arc<str>>,
     ) -> Result<Value, AdapterError> {
         let field_count = shape.field_count();
         let NodeFields {
-            table: fields,
+            dict: fields,
             bindings,
         } = self.node_fields(heap, shape, raw_args)?;
         let shape::InitialProjection {
@@ -831,7 +808,6 @@ impl StageBinding {
             heap,
             fields,
             appearance_origin.as_ref(),
-            read_limit,
             &self.projection_pool,
         )?;
         let (mut props, properties) = read_props(
@@ -839,7 +815,6 @@ impl StageBinding {
             fields,
             shape.prefix(),
             Value::NULL,
-            read_limit,
             property_values::PropertyContext {
                 previous: None,
                 appearance_origin,
@@ -850,6 +825,9 @@ impl StageBinding {
         let source = NodeSource::initial(heap, shape, fields)?;
         super::pages::semantics(shape, &kind, &mut props);
         validate_text_props(&kind, &props)?;
+        if shape == shape::Shape::VirtualList {
+            validate_virtual_props(&props)?;
+        }
         let mut children = Vec::new();
         let references = heap.alloc_array(&[])?;
         let slider_art = if let NodeKind::Slider { art, .. } = &kind {
@@ -897,7 +875,7 @@ impl StageBinding {
         for &child in &children {
             heap.array_push(references, self.value(heap, child)?)?;
         }
-        let (id, value) = self.allocate_node_shell(heap, fields, references, shape, type_name)?;
+        let (id, value) = self.allocate_node_shell(heap, fields, references, shape)?;
         self.initialize_node_properties(
             heap,
             value,
@@ -957,7 +935,7 @@ impl StageBinding {
         let id = self.video_id(heap, value)?;
         let fields = heap.host_fields(value)?;
         let source = heap
-            .table_entry(fields, appearance::ImageField::Source.index() as u32)?
+            .dict_entry(fields, appearance::ImageField::Source.index() as u32)?
             .1;
         Ok((id, source))
     }
@@ -1040,7 +1018,7 @@ impl StageBinding {
         field: usize,
     ) -> Result<Option<(Value, Value)>, AdapterError> {
         let target = self.value(heap, id)?;
-        let callback = heap.table_entry(heap.host_fields(target)?, field as u32)?.1;
+        let callback = heap.dict_entry(heap.host_fields(target)?, field as u32)?.1;
         if callback.tag() == ValueTag::Null {
             return Ok(None);
         }
@@ -1097,12 +1075,12 @@ impl StageBinding {
         }
         let target = self.value(heap, link.node)?;
         let fields = heap.host_fields(target)?;
-        let table = heap.table_read(fields)?;
-        let current = heap.handle(table.value(appearance::TextField::Value.index() as u32)?)?;
+        let dict = heap.dict_read(fields)?;
+        let current = heap.handle(dict.value(appearance::TextField::Value.index() as u32)?)?;
         if !self.handles[&link.node].source.shows_text(current) {
             return Ok(None);
         }
-        let callback = table.value(appearance::TextField::OnLink.index() as u32)?;
+        let callback = dict.value(appearance::TextField::OnLink.index() as u32)?;
         if callback.tag() == ValueTag::Null {
             return Ok(None);
         }
@@ -1133,7 +1111,7 @@ impl StageBinding {
         })
     }
 
-    pub(super) fn mounted_in_scope(
+    fn mounted_in_scope(
         &self,
         heap: &Heap,
         id: NodeId,
@@ -1160,7 +1138,7 @@ impl StageBinding {
 
     /// Reverse paint order stops at the first visible modal; no strings or full
     /// node properties are copied on the activation path.
-    pub(super) fn modal_scope(&self, heap: &Heap) -> Result<Option<NodeId>, AdapterError> {
+    fn modal_scope(&self, heap: &Heap) -> Result<Option<NodeId>, AdapterError> {
         if self.scene.has_popups()
             && let Some(modal) = self.popup_modal_scope(heap)?
         {
@@ -1289,12 +1267,12 @@ pub(super) mod property_values;
 mod text_fades;
 pub(super) use property_values::{
     boolean, button_kind, color, mask_offset, nonnegative, number, positive, read_source,
-    read_source_rect, read_text, validate_background, validate_blend, validate_byte_index,
-    validate_callback, validate_color, validate_dimension, validate_effect_resolution_scale,
-    validate_font_weight, validate_invert, validate_layout_property, validate_mask,
-    validate_mask_offset, validate_mask_progress, validate_nonnegative, validate_number,
-    validate_opacity, validate_optional_number, validate_reveal, validate_stretch,
-    validate_text_align, validate_text_fit, validate_text_props, validate_text_spacing,
-    validate_writing_mode, validation, writing_mode,
+    read_source_rect, validate_background, validate_blend, validate_byte_index, validate_callback,
+    validate_color, validate_dimension, validate_effect_resolution_scale, validate_font_weight,
+    validate_invert, validate_layout_property, validate_mask, validate_mask_offset,
+    validate_mask_progress, validate_nonnegative, validate_number, validate_opacity,
+    validate_optional_number, validate_reveal, validate_stretch, validate_text_align,
+    validate_text_fit, validate_text_props, validate_text_spacing, validate_writing_mode,
+    validation, writing_mode,
 };
 use property_values::{read_props, validate_label, validate_positive};

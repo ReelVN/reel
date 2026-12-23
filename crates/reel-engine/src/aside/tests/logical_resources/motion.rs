@@ -7,7 +7,7 @@ fn restored_pose_keeps_model_and_state_bindings_before_their_sources() {
         use std::resume::{state, root};
         class Scene {
             let mut reflected: float = 0.0;
-            let pose: table = {obsolete: 0, mirror: 0.0, turn: 0.0};
+            let pose: dict = {obsolete: 0, mirror: 0.0, turn: 0.0};
             let mut sprite: ImageNode | null = null;
             let mut moving: Activity | null = null;
         }
@@ -103,11 +103,50 @@ fn restored_springs_wake_and_keep_their_launch_order_across_independent_handles(
 }
 
 #[test]
+fn single_channel_clip_restores_the_final_held_segment_of_256_keys() {
+    let source = r#"
+        use std::resume::{state, root};
+        class Scene {
+            let mut sprite: ImageNode | null = null;
+            let mut moving: Activity | null = null;
+        }
+        state(Scene, "clip");
+        root(main, "game");
+        fn main(s: Scene = model(Scene())) { s }
+        fn opening() {
+            let s = main();
+            let sprite = image("sprite.png");
+            s.sprite = sprite;
+            stage.replace(sprite);
+            let keys = [];
+            for i in 0..255 { keys.append((i, {x: i})); }
+            keys.append((255, {x: 512}, "step_end"));
+            s.moving = keyframes(sprite, keys).run(owner: sprite);
+            persistent.write("capture",s);
+        }
+    "#;
+    let (session, mut old, _, value) = pending_resource_write(source, true);
+    advance_clock(&mut old, &session, 254.25, 1);
+    let document = capture_document(&mut old, value);
+    let (session, mut current, _, _) = pending_resource_write(source, true);
+    let (root, loaded) = restore_document(&mut current, document);
+    let sprite = field(&current, loaded, "sprite");
+    let id = mount(&mut current, &session, sprite);
+    while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
+    for (elapsed, expected) in [(0.5, 254.), (0.75, 512.)] {
+        advance_clock(&mut current, &session, elapsed, 1);
+        current.sync_stage(&session).unwrap();
+        assert_eq!(current.stage.scene.node(id).unwrap().props.x, expected);
+    }
+    current.vm.heap_mut().release_root(root).unwrap();
+}
+
+#[test]
 fn restored_clip_preserves_mixed_pose_and_spring_momentum() {
     let source = r#"
         use std::resume::{state, root};
         class Scene {
-            let pose: table = {turn: 0.0, fringe: 0.0, mix: 0.5};
+            let pose: dict = {turn: 0.0, fringe: 0.0, mix: 0.5};
             let mut sprite: ImageNode | null = null;
             let mut moving: Activity | null = null;
         }
@@ -159,7 +198,7 @@ fn model_motion_restores_bound_fields_after_removing_an_earlier_slot() {
     let source = r#"
         use std::resume::{state, root};
         class Scene {
-            let pose: table = {temporary: 7, sway: 0, breath: 0};
+            let pose: dict = {temporary: 7, sway: 0, breath: 0};
             let mut sprite: ImageNode | null = null;
             let mut moving: Activity | null = null;
         }

@@ -13,7 +13,7 @@ use std::{collections::HashMap, sync::Arc};
 mod collect;
 mod lower;
 mod masks;
-use super::effect_products as products;
+use crate::aside::source::effect_products as products;
 pub use collect::collect_effects;
 pub(super) use collect::{bind_project, bind_single, collect_registered};
 use products::{EffectProductError, EffectProducts};

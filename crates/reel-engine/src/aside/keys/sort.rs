@@ -219,7 +219,6 @@ fn key_step(
     b: Value,
     offset: &mut u32,
     budget: u32,
-    chunk: usize,
 ) -> Result<KeyStep, AdapterError> {
     if budget == 0 {
         return Ok(KeyStep::Budget(1));
@@ -235,23 +234,17 @@ fn key_step(
     if remaining == 0 {
         return Ok(KeyStep::Ready(length_order, 1));
     }
-    // One comparison plus each copied byte from both strings is charged.
+    // Charge the comparison and the bytes inspected from both strings.
     if budget < 3 {
         return Ok(KeyStep::Budget(3));
     }
-    let count = ((budget - 1) as usize / 2)
-        .min(256)
-        .min(chunk.max(1))
-        .min(remaining as usize);
-    let (mut left, mut right) = ([0; 256], [0; 256]);
-    heap.read_bytes(a, *offset, &mut left[..count])?;
-    heap.read_bytes(b, *offset, &mut right[..count])?;
-    let work = 1 + 2 * count as u32;
-    let order = left[..count].cmp(&right[..count]);
+    let bound = remaining.min((budget - 1) / 2);
+    let (order, count) = compare_segment(heap, a, b, *offset, bound)?;
+    let work = 1 + 2 * count;
     if order != Ordering::Equal {
         return Ok(KeyStep::Ready(order, work));
     }
-    *offset += count as u32;
+    *offset += count;
     if *offset == common_len {
         Ok(KeyStep::Ready(length_order, work))
     } else {
@@ -267,7 +260,6 @@ pub(in crate::aside) fn advance(
     entries: Value,
     mut state: Value,
     policy: NativeBudget,
-    chunk: usize,
 ) -> Result<Step, AdapterError> {
     let mut limit = policy.with_minimum(1).min(MAX_WORK);
     if limit == 0 {
@@ -399,14 +391,8 @@ pub(in crate::aside) fn advance(
             };
             let left = source.key(left, true)?;
             let right = source.key(right, false)?;
-            let order = match key_step(
-                source.heap,
-                left,
-                right,
-                &mut cursor.offset,
-                limit - used,
-                chunk,
-            )? {
+            let order = match key_step(source.heap, left, right, &mut cursor.offset, limit - used)?
+            {
                 KeyStep::Budget(required) if used == 0 => {
                     let next = policy.with_minimum(required).min(MAX_WORK);
                     if next < required {

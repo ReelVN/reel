@@ -41,7 +41,7 @@ fn validate_zoom(_: &Heap, value: Value) -> Result<(), HeapError> {
 }
 pub(super) fn kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let get = |field: CameraField| -> Result<Value, HeapError> {
-        Ok(heap.table_entry(fields, field.index() as u32)?.1)
+        Ok(heap.dict_entry(fields, field.index() as u32)?.1)
     };
     Ok(NodeKind::Camera(CameraView {
         x: number(get(CameraField::X)?)?,
@@ -54,7 +54,7 @@ pub(super) fn kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError>
 }
 pub(super) fn plane_kind(heap: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
     let distance = number(
-        heap.table_entry(fields, PlaneField::Distance.index() as u32)?
+        heap.dict_entry(fields, PlaneField::Distance.index() as u32)?
             .1,
     )?;
     Ok(NodeKind::CameraPlane { distance })

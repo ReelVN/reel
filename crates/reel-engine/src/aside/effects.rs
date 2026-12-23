@@ -141,7 +141,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         named("reel::types::Effect"),
         &[
             ("function", TypeHint::Closure),
-            ("params", nullable(TypeHint::Table)),
+            ("params", nullable(TypeHint::Dict)),
         ],
     );
     api.refine(
@@ -185,27 +185,22 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
     ));
 }
 
-pub(super) fn create_texture(
-    heap: &mut Heap,
-    path: Value,
-    limit: usize,
-) -> Result<Value, AdapterError> {
+pub(super) fn create_texture(heap: &mut Heap, path: Value) -> Result<Value, AdapterError> {
     let info = heap.info(path)?;
-    if info.kind != ObjectKind::String || info.len == 0 || info.len as usize > limit {
+    if info.kind != ObjectKind::String || info.len == 0 {
         return Err(AdapterError::Input(
             "texture requires a nonempty image asset path",
         ));
     }
-    let mut suffix = [0; 11];
-    if info.len >= 11 {
-        heap.read_bytes(path, info.len - 11, &mut suffix)?;
-        if &suffix == b".reel-image" {
-            return Err(AdapterError::Input(
-                "texture requires a whole image or prepared texture",
-            ));
-        }
+    const REGION_SUFFIX: &[u8] = b".reel-image";
+    if let Some(start) = info.len.checked_sub(REGION_SUFFIX.len() as u32)
+        && text::matches_at(heap, path, start, REGION_SUFFIX)?
+    {
+        return Err(AdapterError::Input(
+            "texture requires a whole image or prepared texture",
+        ));
     }
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_immutable_host(fields, &[Value::int(TEXTURE_TAG), path])?)
 }
 fn validate_texture(heap: &Heap, input: Value) -> Result<(), HeapError> {
@@ -331,9 +326,9 @@ pub(super) fn create(
         .collect();
     let mut supplied = vec![None; names.len()];
     if params.tag() != ValueTag::Null {
-        for i in 0..heap.table_len(params)? {
-            let (key, input) = heap.table_entry(params, i)?;
-            let key = text::read_string(heap, key, 4096)?;
+        for i in 0..heap.dict_len(params)? {
+            let (key, input) = heap.dict_entry(params, i)?;
+            let key = text::read_string(heap, key)?;
             let index = names
                 .iter()
                 .position(|name| *name == key)
@@ -341,7 +336,7 @@ pub(super) fn create(
             supplied[index] = Some(input);
         }
     }
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let mut payload = Vec::with_capacity(names.len() + 2);
     payload.extend([Value::int(TAG), Value::int(function.0 as i64)]);
     for (index, name) in names.iter().enumerate() {
@@ -363,7 +358,7 @@ pub(super) fn create(
             5
         };
         let key = heap.alloc_string(name)?;
-        heap.table_store(fields, index as u32, key, input)?;
+        heap.dict_store(fields, index as u32, key, input)?;
         payload.push(Value::int(kind));
     }
     payload.push(Value::int(type_code(
@@ -445,8 +440,7 @@ impl ProjectionCache {
         }
         let definitions = products.definitions();
         let count = definitions.len();
-        let definition_bytes: usize = products.definitions().map(|d| d.storage_bytes()).sum();
-        let container_bytes = products.storage_bytes() - definition_bytes;
+        let container_bytes = products.table_storage_bytes();
         let mut charge = heap
             .budget_usage()
             .reserve((container_bytes + count * size_of::<Arc<AdmittedDefinition>>()) as u64)?;
@@ -553,7 +547,7 @@ impl ProjectionCache {
             values.push(value(
                 heap,
                 parameter.ty,
-                heap.table_entry(fields, index as u32)?.1,
+                heap.dict_entry(fields, index as u32)?.1,
             )?);
         }
         let mut textures = Vec::new();
@@ -564,12 +558,12 @@ impl ProjectionCache {
             .try_reserve_exact(definition.program.textures().len())
             .map_err(|_| AdapterError::Allocation)?;
         for slot in 0..definition.program.textures().len() {
-            let host = heap.table_entry(fields, (schema.len() + slot) as u32)?.1;
+            let host = heap.dict_entry(fields, (schema.len() + slot) as u32)?.1;
             validate_texture(heap, host)?;
             let path = heap.host_payload(host, 1)?;
             let path_len = heap.info(path)?.len as u64;
             charge.resize(charge.bytes() + 2 * path_len + (2 * size_of::<usize>()) as u64)?;
-            textures.push(Arc::from(text::read_string(heap, path, usize::MAX)?));
+            textures.push(Arc::from(text::read_string(heap, path)?));
             charge.resize(charge.bytes() - path_len)?;
         }
         let values = Arc::new(ParameterValues {

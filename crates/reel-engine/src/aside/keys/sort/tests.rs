@@ -26,7 +26,7 @@ fn run(heap: &mut Heap, input: Value, budget: u32) -> (Value, u64, u32) {
     loop {
         slices += 1;
         assert!(slices < 1_000_000);
-        match advance(heap, input, state, NativeBudget::RetryMinimum(budget), 256).unwrap() {
+        match advance(heap, input, state, NativeBudget::RetryMinimum(budget)).unwrap() {
             Step::More { state: next, work } => {
                 assert!((1..=budget.clamp(3, MAX_WORK)).contains(&work));
                 state = next;
@@ -66,7 +66,7 @@ fn budgets_cover_setup_and_match_shared_key_order_across_odd_sized_merges() {
                     .collect();
                 let input = entries(&mut heap, &keys);
                 let mut expected = keys.clone();
-                expected.sort_by(|&a, &b| compare(&heap, a, b, 256).unwrap());
+                expected.sort_by(|&a, &b| compare(&heap, a, b).unwrap());
                 let (actual, work, _) = run(&mut heap, input, budget);
                 assert_values(&values(&heap, actual), &expected);
                 assert_values(&values(&heap, input), &keys);
@@ -86,13 +86,13 @@ fn exact_zero_retains_storage_and_exact_minimum_reports_long_string_bytes() {
     let input = entries(&mut heap, &[a, b]);
     let before = heap.stats().charged_bytes;
     assert!(matches!(
-        advance(&mut heap, input, Value::NULL, NativeBudget::Exact(0), 256).unwrap(),
+        advance(&mut heap, input, Value::NULL, NativeBudget::Exact(0)).unwrap(),
         Step::Budget { required_work: 1 }
     ));
     assert_eq!(heap.stats().charged_bytes, before);
     let mut state = Value::NULL;
     for _ in 0..14 {
-        match advance(&mut heap, input, state, NativeBudget::Exact(1), 256).unwrap() {
+        match advance(&mut heap, input, state, NativeBudget::Exact(1)).unwrap() {
             Step::More {
                 state: next,
                 work: 1,
@@ -102,12 +102,12 @@ fn exact_zero_retains_storage_and_exact_minimum_reports_long_string_bytes() {
     }
     assert_eq!(heap.sequence_len(state).unwrap(), 13);
     assert!(matches!(
-        advance(&mut heap, input, state, NativeBudget::Exact(1), 256).unwrap(),
+        advance(&mut heap, input, state, NativeBudget::Exact(1)).unwrap(),
         Step::Budget { required_work: 3 }
     ));
     assert_eq!(Cursor::load(&heap, state).unwrap().offset, 0);
     let mut offset = 0;
-    let work = match key_step(&heap, a, b, &mut offset, 7, 256).unwrap() {
+    let work = match key_step(&heap, a, b, &mut offset, 7).unwrap() {
         KeyStep::More(work) => work,
         _ => panic!("shared prefix must suspend"),
     };
@@ -115,32 +115,43 @@ fn exact_zero_retains_storage_and_exact_minimum_reports_long_string_bytes() {
 }
 #[test]
 fn mixed_types_long_strings_and_nonadjacent_duplicates_keep_key_identity() {
-    let mut heap = heap();
-    let prefix = "共同前缀".repeat(32);
-    let a = heap.alloc_string(&(prefix.clone() + "a")).unwrap();
-    let b = heap.alloc_string(&(prefix + "b")).unwrap();
+    let mut heap = Heap::new(
+        SessionEpoch(1),
+        HeapLimits {
+            max_mutation_bytes: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prefix = "共同前缀".repeat(96);
+    let shorter = heap.alloc_string(&prefix).unwrap();
+    let a = heap.alloc_string(&format!("{prefix}a")).unwrap();
+    let b = heap.alloc_string(&format!("{prefix}b")).unwrap();
+    assert!(compare(&heap, shorter, a).unwrap().is_lt());
+    assert!(compare(&heap, a, b).unwrap().is_lt());
     let array = heap.alloc_array(&[]).unwrap();
-    let table = heap.alloc_table().unwrap();
+    let dict = heap.alloc_dict().unwrap();
     let keys = [
         b,
         Value::int(1),
         Value::float(1.),
         Value::NULL,
-        table,
+        dict,
         Value::bool(false),
+        shorter,
         a,
         array,
     ];
     let input = entries(&mut heap, &keys);
     let mut expected = keys.to_vec();
-    expected.sort_by(|&a, &b| compare(&heap, a, b, 256).unwrap());
+    expected.sort_by(|&a, &b| compare(&heap, a, b).unwrap());
     let (result, _, _) = run(&mut heap, input, 7);
     assert_values(&values(&heap, result), &expected);
-    let duplicate = heap.alloc_string(&("共同前缀".repeat(32) + "a")).unwrap();
+    let duplicate = heap.alloc_string(&format!("{prefix}a")).unwrap();
     let input = entries(&mut heap, &[a, Value::int(4), b, duplicate]);
     let mut state = Value::NULL;
     for _ in 0..10000 {
-        match advance(&mut heap, input, state, NativeBudget::Exact(7), 256) {
+        match advance(&mut heap, input, state, NativeBudget::Exact(7)) {
             Ok(Step::More { state: next, .. }) => state = next,
             Err(AdapterError::Input("list keys must be unique")) => return,
             _ => panic!("duplicate content escaped bounded merge"),

@@ -142,11 +142,14 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
     use reel_ui::widgets::TextInputIntent;
     for cancel in [false, true] {
         let (mut session, mut vm) = models::prepared(
-            r#"fn opening(){stage.replace(text_input(value:"committed"));narrator("wait");}"#,
+            r#"fn opening(){
+                stage.replace(column { text_input(value:"committed"); text("unchanged"); });
+                narrator("wait");
+            }"#,
             false,
         );
         drive(&mut vm, &mut session);
-        let node = vm.stage().root().unwrap();
+        let node = editor_id(&vm);
         let revision = input_options(&vm, node).selection_revision;
         for intent in [
             TextInputIntent::Preedit {
@@ -170,6 +173,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             );
         }
         let first = replay_id(&vm, node);
+        let visits = vm.stage.projection_visits;
         let before = vm.vm.heap().mutation_revision();
         assert!(
             vm.text_input(
@@ -186,6 +190,7 @@ fn replay_ack_and_composition_cancel_publish_without_heap_writes() {
             .unwrap()
         );
         assert_eq!(vm.vm.heap().mutation_revision(), before);
+        assert_eq!(vm.stage.projection_visits - visits, 1);
         let projected = input_options(&vm, node).clone();
         assert!(projected.pending_edit);
         let next = projected.replay.unwrap();
@@ -796,7 +801,7 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
                 .heap()
                 .host_property(aside_vm::PropertyId { host, field: 0 })
                 .unwrap();
-            if text::read_string(vm.vm.heap(), current, 4096).unwrap() == "é" {
+            if text::read_string(vm.vm.heap(), current).unwrap() == "é" {
                 found = true;
                 break;
             }
@@ -819,10 +824,10 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
         let host = vm.stage.value(vm.vm.heap(), node).unwrap();
         let fields = vm.vm.heap().host_fields(host).unwrap();
         for name in ["can_undo", "can_redo"] {
-            let field = (0..vm.vm.heap().table_len(fields).unwrap())
+            let field = (0..vm.vm.heap().dict_len(fields).unwrap())
                 .find(|&index| {
-                    let (key, _) = vm.vm.heap().table_entry(fields, index).unwrap();
-                    text::read_string(vm.vm.heap(), key, 4096).unwrap() == name
+                    let (key, _) = vm.vm.heap().dict_entry(fields, index).unwrap();
+                    text::read_string(vm.vm.heap(), key).unwrap() == name
                 })
                 .unwrap();
             assert_eq!(
@@ -871,26 +876,33 @@ fn script_value_write_discards_the_invalidated_journal_before_projection() {
 #[test]
 fn external_value_write_then_native_noop_resets_once_without_a_prior_journal() {
     for encoded in [false, true] {
-        let (mut session, mut vm) = models::prepared(
-            r#"fn opening() {
-            let editor=text_input(value:"before");
-            stage.replace(editor);
-            editor.value="after";
-            if editor.undo().redo() != editor {throw "identity";}
-            if editor.can_undo || editor.can_redo {throw "no history";}
-            narrator("wait");
-        }"#,
-            encoded,
-        );
-        drive(&mut vm, &mut session);
-        let node = editor_id(&vm);
-        assert_eq!(value(&vm, node), "after");
-        assert_eq!(vm.stage.text_history_entries(node), None);
-        let options = input_options(&vm, node);
-        assert_eq!(
-            options.selection_revision, 1,
-            "reset published exactly once"
-        );
+        for (roundtrip, expected, revision) in [(false, "after", 1), (true, "before", 2)] {
+            let code = format!(
+                r#"fn opening() {{
+                let editor=text_input(value:"before");
+                let original=editor.value;
+                stage.replace(editor);
+                editor.value="after";
+                if editor.undo().redo() != editor {{throw "identity";}}
+                if editor.can_undo || editor.can_redo {{throw "no history";}}
+                if {roundtrip} {{
+                    editor.value=original;
+                    editor.undo().redo();
+                }}
+                narrator("wait");
+            }}"#
+            );
+            let (mut session, mut vm) = models::prepared(&code, encoded);
+            drive(&mut vm, &mut session);
+            let node = editor_id(&vm);
+            assert_eq!(value(&vm, node), expected);
+            assert_eq!(vm.stage.text_history_entries(node), None);
+            assert_eq!(
+                input_options(&vm, node).selection_revision,
+                revision,
+                "each model replacement resets once, even when it returns to the displayed value"
+            );
+        }
     }
 }
 
@@ -1103,7 +1115,7 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
                 })
                 .unwrap();
             assert_eq!(
-                text::read_string(vm.vm.heap(), committed, 1024).unwrap(),
+                text::read_string(vm.vm.heap(), committed).unwrap(),
                 "old",
                 "filter has not published midway"
             );
@@ -1118,7 +1130,7 @@ fn edit_filter_pending_callback_keeps_queue_order_and_can_retire_without_committ
                     "retirement cancels before publication"
                 );
                 assert_eq!(vm.stage.text_history_entries(node), None);
-                assert!(vm.tasks.is_empty());
+                assert!(vm.scheduler.callbacks().is_empty());
             } else {
                 editor.settle(&mut vm, &mut session);
                 assert_eq!(value(&vm, node), format!("old{}!q", "B".repeat(256)));

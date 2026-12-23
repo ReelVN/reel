@@ -97,8 +97,8 @@ fn value(vm: &SessionVm, scroll: reel_ui::stage::NodeId) -> f64 {
 fn slots(vm: &SessionVm, bar: reel_ui::stage::NodeId) -> [aside_vm::Value; 2] {
     let host = vm.stage.value(vm.vm.heap(), bar).unwrap();
     let fields = vm.vm.heap().host_fields(host).unwrap();
-    let offset = vm.vm.heap().table_len(fields).unwrap() - 2;
-    [0, 1].map(|index| vm.vm.heap().table_entry(fields, offset + index).unwrap().1)
+    let offset = vm.vm.heap().dict_len(fields).unwrap() - 2;
+    [0, 1].map(|index| vm.vm.heap().dict_entry(fields, offset + index).unwrap().1)
 }
 #[test]
 fn native_scrollbar_borrows_viewport_and_preserves_slots_through_gc() {
@@ -155,7 +155,7 @@ fn native_scrollbar_numeric_input_uses_target_property_without_callback_tasks() 
     let NodeKind::ScrollBar(view) = vm.stage().node(bar).unwrap().kind else {
         panic!()
     };
-    let tasks = vm.tasks.len();
+    let tasks = vm.scheduler.callbacks().len();
     assert!(
         vm.change(
             &mut s,
@@ -167,7 +167,7 @@ fn native_scrollbar_numeric_input_uses_target_property_without_callback_tasks() 
         )
         .unwrap()
     );
-    assert_eq!(vm.tasks.len(), tasks);
+    assert_eq!(vm.scheduler.callbacks().len(), tasks);
     assert_eq!(value(&vm, scroll), 175.);
     metrics(&mut vm, &mut s, Size::new(100., 200.), 100.);
     assert!(
@@ -235,7 +235,7 @@ fn scroll_range_properties_follow_accepted_layout_and_enabled_axes() {
 fn native_scrollbar_source_exposes_readonly_slots_and_common_configuration() {
     for name in ["viewport", "track", "thumb"] {
         assert!(
-            source::api()
+            source::environment()
                 .member("reel::types::ScrollBarNode", name)
                 .unwrap()
                 .write_type
