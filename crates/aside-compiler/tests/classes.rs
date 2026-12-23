@@ -369,7 +369,18 @@ fn snapshots_resume_instruction_work_and_exception_cleanup_without_replaying_cod
     use aside_vm::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
     let source = r#"
         let mut writes = 0;
-        class Counter { let items = [1, 2, 3]; let mut reads:int=0; fn read(self) { self["reads"]+=1; self["items"][1] } }
+        class CounterBase {
+            let items = [1, 2, 3];
+            let mut reads: int = 0;
+            fn item(self, index) { self["reads"] += 1; self["items"][index] }
+        }
+        class Counter: CounterBase {
+            fn read(self) { self.read_at() }
+            fn read_at(self, index = self.reads + 1) {
+                let lookup = || super.item(index);
+                lookup()
+            }
+        }
         fn value() {
             let counter = Counter();
             let tuple = (counter, [counter]);
@@ -398,6 +409,24 @@ fn snapshots_resume_instruction_work_and_exception_cleanup_without_replaying_cod
     )
     .unwrap();
     let package = compiled.program.package().clone();
+    // Only read_at owns the captured super. Neither read nor the generated
+    // parameter default may allocate another slot or construct a super object.
+    for function in &package.functions {
+        let name = &package.symbols[function.name.index()];
+        let expected = usize::from(name == "read_at");
+        let bindings = function
+            .bindings
+            .iter()
+            .filter(|binding| package.symbols[binding.name.index()] == "super")
+            .count();
+        let references = function
+            .code
+            .iter()
+            .map(Result::unwrap)
+            .filter(|op| op.opcode == bc::Opcode::SuperRef as u16)
+            .count();
+        assert_eq!((bindings, references), (expected, expected), "{name}");
+    }
     let main = bc::FunctionId(
         package
             .functions

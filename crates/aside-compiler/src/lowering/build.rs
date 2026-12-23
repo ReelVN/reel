@@ -212,7 +212,11 @@ pub(super) fn lower_prepared<'a>(
             h::BindingOrigin::EntryLocal => Some(m.functions().len()),
             h::BindingOrigin::ModuleGlobal | h::BindingOrigin::External => None,
         };
-        if let Some(owner) = owner {
+        // The binder makes `super` available in every derived instance method.
+        // Only resolved uses below need a frame slot and a runtime object.
+        if let Some(owner) = owner
+            && symbol.kind != h::SymbolKind::Super
+        {
             lower
                 .b
                 .push(&mut lower.owned[owner], h::SymbolId(i as u32))?;
@@ -223,6 +227,19 @@ pub(super) fn lower_prepared<'a>(
     }
     lower.b.work(m.hir().nodes.len() as u64)?;
     for (i, node) in m.hir().nodes.iter().enumerate() {
+        if let Some(id) = m.facts()[i].symbol
+            && m.symbols()[id.0 as usize].kind == h::SymbolKind::Super
+        {
+            // Nested closures resolve to their defining method's one implicit
+            // symbol. It is the only binding added to that frame in this pass.
+            let symbol = &m.symbols()[id.0 as usize];
+            let owner = symbol.origin.function().expect("super belongs to a method");
+            let locals = &mut lower.owned[owner.0 as usize];
+            if locals.last() != Some(&id) {
+                lower.b.span = symbol.declaration;
+                lower.b.push(locals, id)?;
+            }
+        }
         if let Form::Binding {
             pattern,
             annotation: Some(_),
@@ -943,6 +960,7 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
                 l.b.push(&mut captures, (capture.symbol, bc::CaptureId(i as u32)))?;
             }
         }
+        let mut super_binding = None;
         l.b.work(l.owned[owned].len() as u64)?;
         for owned_index in 0..l.owned[owned].len() {
             let sym = l.owned[owned][owned_index];
@@ -953,6 +971,9 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
             l.b.span = symbol.declaration;
             let name = l.name(l.m.hir().name(symbol.name))?;
             let id = bc::BindingId(def.bindings.len() as u32);
+            if symbol.kind == h::SymbolKind::Super {
+                super_binding = Some(id);
+            }
             let reg = bc::Reg(id.0);
             l.b.push(
                 &mut def.bindings,
@@ -997,24 +1018,17 @@ impl<'b, 'a> FunctionBuilder<'b, 'a> {
         };
         let entry = out.block()?;
         out.start(entry)?;
-        if let Some(owner) = owner {
-            for index in 0..out.l.owned[owner.0 as usize].len() {
-                let sym = out.l.owned[owner.0 as usize][index];
-                if out.l.m.symbols()[sym.0 as usize].kind == h::SymbolKind::Super {
-                    let value = out.temp()?;
-                    out.op(bc::Opcode::SuperRef, value.0, 0, 0, node)?;
-                    if let Some(binding) = out.local(sym)? {
-                        if matches!(
-                            out.def.bindings[binding.index()].storage,
-                            bc::BindingStorage::Cell(_)
-                        ) {
-                            out.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?;
-                        }
-                        out.op(bc::Opcode::BindInit, binding.0, value.0, 0, node)?;
-                    }
-                    out.release(value)?;
-                }
+        if let Some(binding) = super_binding {
+            let value = out.temp()?;
+            out.op(bc::Opcode::SuperRef, value.0, 0, 0, node)?;
+            if matches!(
+                out.def.bindings[binding.index()].storage,
+                bc::BindingStorage::Cell(_)
+            ) {
+                out.op(bc::Opcode::CellNew, binding.0, 0, 0, node)?;
             }
+            out.op(bc::Opcode::BindInit, binding.0, value.0, 0, node)?;
+            out.release(value)?;
         }
         Ok(out)
     }
