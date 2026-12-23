@@ -74,7 +74,10 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
     let body = function.blocks.remove(0);
     function.blocks = vec![
         Block {
-            operations: vec![],
+            operations: vec![Operation {
+                instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                span,
+            }],
             terminator: Some((Terminator::Jump(BlockId(1)), span)),
         },
         body,
@@ -89,6 +92,24 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
     );
     assert_eq!(
         ops[1].instruction,
+        bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
+    );
+
+    // When the predecessor leaves the temporary empty, the successor skips Clear.
+    let (definition, mut function, mut budget) = setup();
+    let body = function.blocks.remove(0);
+    function.blocks = vec![
+        Block {
+            operations: vec![],
+            terminator: Some((Terminator::Jump(BlockId(1)), span)),
+        },
+        body,
+    ];
+    function.layout.push(BlockId(1));
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
+    assert_eq!(function.blocks[1].operations.len(), 1);
+    assert_eq!(
+        function.blocks[1].operations[0].instruction,
         bc::Instruction::new(bc::Opcode::MemberGet, 3, 0, 0)
     );
 }
@@ -412,12 +433,21 @@ fn prepared_cells_and_reentered_blocks_keep_their_initial_clear() {
                 definition.bindings[0].storage = bc::BindingStorage::Cell(bc::Reg(2));
                 definition.bindings[0].initialization = bc::BindingInitialization::Explicit;
             }
-            1 => function.blocks[0].terminator = Some((Terminator::Jump(BlockId(0)), span)),
+            1 => {
+                function.blocks[0].operations.push(Operation {
+                    instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                    span,
+                });
+                function.blocks[0].terminator = Some((Terminator::Jump(BlockId(0)), span));
+            }
             2 => {
                 let body = function.blocks.remove(0);
                 function.blocks = vec![
                     Block {
-                        operations: vec![],
+                        operations: vec![Operation {
+                            instruction: bc::Instruction::new(bc::Opcode::MemberGet, 2, 0, 0),
+                            span,
+                        }],
                         terminator: Some((Terminator::Jump(BlockId(1)), span)),
                     },
                     body,
@@ -428,10 +458,86 @@ fn prepared_cells_and_reentered_blocks_keep_their_initial_clear() {
         }
         eliminate(&mut function, &definition, &[], &mut budget).unwrap();
         assert_eq!(
-            function.blocks.last().unwrap().operations.len(),
-            1,
+            function.blocks.last().unwrap().operations[0].instruction,
+            bc::Instruction::new(bc::Opcode::Clear, 2, 0, 0),
             "case {case}"
         );
+    }
+
+    // Exceptional Leave targets cannot inherit empty slots from predecessors.
+    let (definition, mut function, mut budget) = setup();
+    let span = function.span;
+    function.blocks = vec![
+        Block {
+            operations: vec![],
+            terminator: Some((Terminator::Leave(BlockId(1)), span)),
+        },
+        Block {
+            operations: vec![Operation {
+                instruction: bc::Instruction::new(bc::Opcode::Clear, 2, 0, 0),
+                span,
+            }],
+            terminator: Some((Terminator::Return(bc::Reg(0)), span)),
+        },
+    ];
+    function.layout = vec![BlockId(0), BlockId(1)];
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
+    assert_eq!(function.blocks[1].operations.len(), 1);
+}
+
+#[test]
+fn iter_advance_clears_only_the_element_slot_across_branches() {
+    use bc::{Instruction, Opcode::*};
+
+    let (definition, mut function, mut budget) = setup();
+    let span = function.span;
+    function.blocks = vec![
+        Block {
+            operations: vec![Operation {
+                instruction: Instruction::new(IterAdvance, 3, 1, 4),
+                span,
+            }],
+            terminator: Some((
+                Terminator::BranchBool {
+                    value: bc::Reg(3),
+                    yes: BlockId(1),
+                    no: BlockId(2),
+                },
+                span,
+            )),
+        },
+        Block {
+            operations: vec![
+                Operation {
+                    instruction: Instruction::new(Clear, 3, 0, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Clear, 4, 0, 0),
+                    span,
+                },
+            ],
+            terminator: Some((Terminator::Return(bc::Reg(0)), span)),
+        },
+        Block {
+            operations: vec![
+                Operation {
+                    instruction: Instruction::new(Clear, 3, 0, 0),
+                    span,
+                },
+                Operation {
+                    instruction: Instruction::new(Clear, 4, 0, 0),
+                    span,
+                },
+            ],
+            terminator: Some((Terminator::Return(bc::Reg(0)), span)),
+        },
+    ];
+    function.layout = vec![BlockId(0), BlockId(1), BlockId(2)];
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
+    for block in &function.blocks[1..] {
+        let emitted: Vec<_> = block.operations.iter().map(|op| op.instruction).collect();
+        assert_eq!(emitted, [Instruction::new(Clear, 4, 0, 0)]);
     }
 }
 

@@ -1,27 +1,18 @@
-//! Must-initialization facts at block entries. Exceptional entry and cleanup
-//! continuations start with prepared parameters; normal edges intersect facts.
+//! Must-initialization and must-discardable facts at block entries.
+//! Exceptional entries and cleanup continuations start conservatively.
 use super::*;
 
-pub(super) fn entries(
+struct Cfg {
+    roots: Vec<bool>,
+    edges: Vec<(usize, usize)>,
+}
+
+fn build_cfg(
     function: &Function,
-    definition: &bc::FunctionDef,
-    bindings: &[Option<usize>],
     budget: &mut super::super::super::budget::Budget,
-) -> Result<Vec<bool>, Box<Error>> {
-    let width = definition.bindings.len();
-    let len = function
-        .blocks
-        .len()
-        .checked_mul(width)
-        .ok_or_else(|| budget.error(ErrorKind::Limit, "binding flow capacity overflow"))?;
-    let mut entries = budget.filled(len, true)?;
-    let mut generated = budget.filled(len, false)?;
-    let mut preserved = budget.filled(len, true)?;
+) -> Result<Cfg, Box<Error>> {
     let mut roots = budget.filled(function.blocks.len(), false)?;
     let mut edges = Vec::new();
-    if let Some(entry) = function.layout.first() {
-        roots[entry.0 as usize] = true;
-    }
     for region in &function.regions {
         budget.work(1)?;
         for entry in [
@@ -36,25 +27,6 @@ pub(super) fn entries(
     }
     for (id, block) in function.blocks.iter().enumerate() {
         budget.work(1)?;
-        let base = id * width;
-        for operation in &block.operations {
-            budget.span = operation.span;
-            writes(
-                definition,
-                &operation.instruction,
-                bindings,
-                budget,
-                |_, binding| {
-                    if let Some(binding) = binding {
-                        generated[base + binding] = false;
-                        preserved[base + binding] = false;
-                    }
-                },
-            )?;
-            if let Some(binding) = initialized_by(operation.instruction) {
-                generated[base + binding] = true;
-            }
-        }
         let mut edge = |target: BlockId| budget.push(&mut edges, (id, target.0 as usize));
         match block.terminator.as_ref().map(|(term, _)| term) {
             Some(Terminator::Jump(target)) => edge(*target)?,
@@ -76,8 +48,103 @@ pub(super) fn entries(
             _ => {}
         }
     }
-    for (id, root) in roots.iter().copied().enumerate() {
-        if root {
+    Ok(Cfg { roots, edges })
+}
+
+fn intersect_forward(
+    entries: &mut [bool],
+    generated: &[bool],
+    preserved: &[bool],
+    edges: &[(usize, usize)],
+    width: usize,
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<(), Box<Error>> {
+    // Start at the lattice top so facts remain known around loop backedges.
+    // Each update removes facts, and every edge visit is budgeted.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        budget.work(1)?;
+        for &(from, to) in edges {
+            budget.work(width as u64)?;
+            for slot in 0..width {
+                let source = from * width + slot;
+                let destination = to * width + slot;
+                let holds = generated[source] || (preserved[source] && entries[source]);
+                if entries[destination] && !holds {
+                    entries[destination] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Analysis {
+    pub(super) initialized: Vec<bool>,
+    pub(super) discardable: Vec<bool>,
+}
+
+pub(super) fn analyze(
+    function: &Function,
+    definition: &bc::FunctionDef,
+    constants: &[bc::Const],
+    bindings: &[Option<usize>],
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<Analysis, Box<Error>> {
+    let cfg = build_cfg(function, budget)?;
+    let initialized = initialized_entries(function, definition, bindings, &cfg, budget)?;
+    let discardable = discardable_entries(function, definition, constants, bindings, &cfg, budget)?;
+    budget.release(cfg.roots);
+    budget.release(cfg.edges);
+    Ok(Analysis {
+        initialized,
+        discardable,
+    })
+}
+
+fn initialized_entries(
+    function: &Function,
+    definition: &bc::FunctionDef,
+    bindings: &[Option<usize>],
+    cfg: &Cfg,
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<Vec<bool>, Box<Error>> {
+    let width = definition.bindings.len();
+    let len = function
+        .blocks
+        .len()
+        .checked_mul(width)
+        .ok_or_else(|| budget.error(ErrorKind::Limit, "binding flow capacity overflow"))?;
+    let mut entries = budget.filled(len, true)?;
+    let mut generated = budget.filled(len, false)?;
+    let mut preserved = budget.filled(len, true)?;
+    for (id, block) in function.blocks.iter().enumerate() {
+        budget.work(1)?;
+        let base = id * width;
+        for operation in &block.operations {
+            budget.span = operation.span;
+            writes(
+                definition,
+                &operation.instruction,
+                bindings,
+                budget,
+                |_, binding| {
+                    if let Some(binding) = binding {
+                        generated[base + binding] = false;
+                        preserved[base + binding] = false;
+                    }
+                },
+            )?;
+            if let Some(binding) = initialized_by(operation.instruction) {
+                generated[base + binding] = true;
+            }
+        }
+    }
+    let entry = function.layout.first().copied().map(|id| id.0 as usize);
+    for (id, root) in cfg.roots.iter().copied().enumerate() {
+        if root || entry == Some(id) {
             budget.work(width as u64)?;
             for (binding, definition) in definition.bindings.iter().enumerate() {
                 entries[id * width + binding] = matches!(
@@ -87,28 +154,94 @@ pub(super) fn entries(
             }
         }
     }
-    // Start at the lattice top so initialized locals remain known around loop
-    // backedges. Each update removes facts, and every edge visit is budgeted.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        budget.work(1)?;
-        for &(from, to) in &edges {
+    intersect_forward(
+        &mut entries,
+        &generated,
+        &preserved,
+        &cfg.edges,
+        width,
+        budget,
+    )?;
+    budget.release(generated);
+    budget.release(preserved);
+    Ok(entries)
+}
+
+fn discardable_entries(
+    function: &Function,
+    definition: &bc::FunctionDef,
+    constants: &[bc::Const],
+    bindings: &[Option<usize>],
+    cfg: &Cfg,
+    budget: &mut super::super::super::budget::Budget,
+) -> Result<Vec<bool>, Box<Error>> {
+    let width = definition.register_count as usize;
+    let len = function
+        .blocks
+        .len()
+        .checked_mul(width)
+        .ok_or_else(|| budget.error(ErrorKind::Limit, "register flow capacity overflow"))?;
+    let mut entries = budget.filled(len, true)?;
+    let mut generated = budget.filled(len, false)?;
+    let mut preserved = budget.filled(len, true)?;
+    let mut local_scalar = budget.filled(width, false)?;
+    for (id, block) in function.blocks.iter().enumerate() {
+        budget.work(width as u64)?;
+        local_scalar.fill(false);
+        let base = id * width;
+        for operation in &block.operations {
+            budget.span = operation.span;
+            let instruction = operation.instruction;
+            let is_clear = instruction.opcode == bc::Opcode::Clear as u16;
+            writes(
+                definition,
+                &instruction,
+                bindings,
+                budget,
+                |reg, binding| {
+                    let is_scalar = binding.is_none()
+                        && scalar_write(instruction, reg, constants, Some(&local_scalar));
+                    let discardable = is_clear || is_scalar;
+                    generated[base + reg.index()] = discardable;
+                    preserved[base + reg.index()] = false;
+                    local_scalar[reg.index()] = discardable;
+                },
+            )?;
+        }
+    }
+    for (id, root) in cfg.roots.iter().copied().enumerate() {
+        if root {
             budget.work(width as u64)?;
-            for binding in 0..width {
-                let source = from * width + binding;
-                let destination = to * width + binding;
-                let initialized = generated[source] || preserved[source] && entries[source];
-                if entries[destination] && !initialized {
-                    entries[destination] = false;
-                    changed = true;
+            entries[id * width..(id + 1) * width].fill(false);
+        }
+    }
+    if let Some(entry) = function.layout.first().copied().map(|id| id.0 as usize) {
+        budget.work(width as u64)?;
+        if definition.kind != bc::FunctionKind::Plain || cfg.roots[entry] {
+            entries[entry * width..(entry + 1) * width].fill(false);
+        } else {
+            entries[entry * width..(entry + 1) * width].fill(true);
+            for binding in &definition.bindings {
+                if matches!(
+                    binding.initialization,
+                    bc::BindingInitialization::Parameter(_)
+                ) || matches!(binding.storage, bc::BindingStorage::Cell(_))
+                {
+                    entries[entry * width + binding.storage.reg().index()] = false;
                 }
             }
         }
     }
+    intersect_forward(
+        &mut entries,
+        &generated,
+        &preserved,
+        &cfg.edges,
+        width,
+        budget,
+    )?;
     budget.release(generated);
     budget.release(preserved);
-    budget.release(roots);
-    budget.release(edges);
+    budget.release(local_scalar);
     Ok(entries)
 }

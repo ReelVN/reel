@@ -17,28 +17,14 @@ pub(super) fn eliminate(
         budget.work(1)?;
         bindings[binding.storage.reg().index()] = Some(index);
     }
-    let entries = initialization::entries(function, definition, &bindings, budget)?;
-    // A backedge to entry must not inherit fresh-frame initialization facts.
-    let entry = function.layout.first().copied();
-    let mut fresh = definition.kind == bc::FunctionKind::Plain;
-    for block in &function.blocks {
-        budget.work(1)?;
-        fresh &= !match block.terminator.as_ref().map(|(term, _)| term) {
-            Some(Terminator::Jump(target) | Terminator::Leave(target)) => Some(*target) == entry,
-            Some(Terminator::BranchBool { yes, no, .. }) => {
-                Some(*yes) == entry || Some(*no) == entry
-            }
-            Some(Terminator::BranchNull {
-                null, value_block, ..
-            }) => Some(*null) == entry || Some(*value_block) == entry,
-            _ => false,
-        };
-    }
+    let analysis = initialization::analyze(function, definition, constants, &bindings, budget)?;
+    let regs = definition.register_count as usize;
     for (id, block) in function.blocks.iter_mut().enumerate() {
         budget.work((discardable.len() + initialized.len()) as u64)?;
-        discardable.fill(fresh && entry == Some(BlockId(id as u32)));
+        discardable.copy_from_slice(&analysis.discardable[id * regs..(id + 1) * regs]);
         initialized.copy_from_slice(
-            &entries[id * definition.bindings.len()..(id + 1) * definition.bindings.len()],
+            &analysis.initialized
+                [id * definition.bindings.len()..(id + 1) * definition.bindings.len()],
         );
         for (index, binding) in definition.bindings.iter().enumerate() {
             if initialized[index] || matches!(binding.storage, bc::BindingStorage::Cell(_)) {
@@ -121,7 +107,8 @@ pub(super) fn eliminate(
     budget.release(discardable);
     budget.release(initialized);
     budget.release(bindings);
-    budget.release(entries);
+    budget.release(analysis.initialized);
+    budget.release(analysis.discardable);
     Ok(())
 }
 
@@ -211,15 +198,15 @@ fn state(
     initialized: &mut [bool],
     budget: &mut super::super::budget::Budget,
 ) -> Result<(), Box<Error>> {
-    let scalar = scalar_result(instruction, constants, discardable);
     writes(
         definition,
         &instruction,
         bindings,
         budget,
         |reg, binding| {
-            discardable[reg.index()] =
-                instruction.opcode == bc::Opcode::Clear as u16 || (binding.is_none() && scalar);
+            let is_scalar =
+                binding.is_none() && scalar_write(instruction, reg, constants, Some(discardable));
+            discardable[reg.index()] = instruction.opcode == bc::Opcode::Clear as u16 || is_scalar;
             if let Some(binding) = binding {
                 initialized[binding] = false;
             }
@@ -234,13 +221,14 @@ fn state(
 // These instructions have one scalar result on successful fallthrough.
 // An empty source would fault, so a successful read of a discardable slot
 // yields a scalar. All other writes, including conditional outputs, kill the fact.
-fn scalar_result(
+pub(super) fn scalar_write(
     instruction: bc::Instruction,
+    register: bc::Reg,
     constants: &[bc::Const],
-    discardable: &[bool],
+    discardable: Option<&[bool]>,
 ) -> bool {
     use bc::Opcode::*;
-    let [_, left, right] = instruction.operands;
+    let [first, left, right] = instruction.operands;
     match bc::instruction_spec(instruction.opcode)
         .expect("lowered opcode")
         .opcode
@@ -249,9 +237,11 @@ fn scalar_result(
             constants[left as usize],
             bc::Const::Null | bc::Const::Bool(_) | bc::Const::Int(_) | bc::Const::FloatBits(_)
         ),
-        Move => discardable[left as usize],
+        Move => discardable.is_some_and(|flags| flags[left as usize]),
         // Only two strings can take Add's heap-allocating concatenation path.
-        Add => discardable[left as usize] || discardable[right as usize],
+        Add => discardable.is_some_and(|flags| flags[left as usize] || flags[right as usize]),
+        // IterAdvance always writes a bool to operand 0; operand 2 may hold an object.
+        IterAdvance => register.0 == first,
         Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt
         | Ge | Neg | Pos | Not | BitNot | Is | EqNumber => true,
         _ => false,
