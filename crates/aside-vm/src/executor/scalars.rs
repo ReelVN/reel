@@ -255,12 +255,15 @@ impl Vm {
         let header = Header::capture(frame);
         let range = frame.regs;
         let environment_range = frame.env;
-        let (registers, environment, globals) = if synchronous {
+        let needs_globals =
+            !self.program.package().functions[cursor.function.index()].descriptors.is_empty();
+        let (registers, environment, globals) = if synchronous && (header.closure || needs_globals)
+        {
             let Ok((registers, environment, globals)) = self.slots.body_windows_vm(
                 &mut self.heap,
                 range,
                 header.closure.then_some(environment_range),
-                Some(self.globals),
+                needs_globals.then_some(self.globals),
             ) else {
                 return Ok(Exit::General(instruction.opcode));
             };
@@ -269,7 +272,11 @@ impl Vm {
             let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
                 return Ok(Exit::General(instruction.opcode));
             };
-            (registers, None, EnvironmentWindow::empty())
+            (
+                registers,
+                synchronous.then(EnvironmentWindow::empty),
+                EnvironmentWindow::empty(),
+            )
         };
         let mut block = Block {
             program: &self.program,
