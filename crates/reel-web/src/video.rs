@@ -1,6 +1,6 @@
 //! Browser video transport. Keep DOM handles in this adapter and hand immutable
 //! RGBA leases to the same stage image path used by the other video backends.
-use crate::audio::{Mixer, element_error, get_element, play_element};
+use crate::audio::{Mixer, element_error, get_element, play_element, set_element_rate};
 use js_sys::{Function, Object, Reflect};
 use reel_core::{
     budget::{BudgetCategory, BudgetPool, OwnedBytes, QueueLimits},
@@ -8,11 +8,11 @@ use reel_core::{
 };
 use reel_engine::{
     media::{MediaCommand, MediaCompletion, MediaId, MediaPlayback, MediaResult},
-    video::{VideoPlaybackState, VideoRequest},
+    video::VideoPlaybackState,
 };
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
-    resources::{ColorEncoding, ResourceLease, ResourceRegistry},
+    resources::{ColorEncoding, OwnedResource, ResourceLease},
 };
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue};
@@ -121,20 +121,16 @@ impl Reader {
         let mut version = ContentVersion([0; 32]);
         version.0[..8].copy_from_slice(&serial.to_le_bytes());
         let key = AssetKey(format!("{source}#video-frame"));
-        let mut registry = ResourceRegistry::new(1, 1024 + key.0.capacity() as u64)
-            .map_err(|error| format!("video descriptor: {error:?}"))?;
-        let handle = registry
-            .register_image(
-                ResourceVersion { key, version },
-                pixels,
-                [width, height],
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .map_err(|error| format!("video frame: {error:?}"))?;
-        registry
-            .acquire(handle)
+        let frame = OwnedResource::image(
+            &budget.frames,
+            pixels,
+            [width, height],
+            ImageFormat::Rgba8,
+            ImageAlphaType::Alpha,
+            ColorEncoding::Srgb,
+        )
+        .map_err(|error| format!("video frame: {error:?}"))?;
+        ResourceLease::from_owned(ResourceVersion { key, version }, frame)
             .map_err(|error| format!("video lease: {error:?}"))
     }
 }
@@ -306,43 +302,18 @@ impl Movie {
 }
 
 pub(super) struct Videos {
-    get_element: Function,
-    play_media: Function,
     budget: VideoBudget,
     reader: Option<Reader>,
     movies: BTreeMap<MediaId, Movie>,
-    suspended: bool,
 }
 
 impl Videos {
-    pub(super) fn new(get_element: Function, play_media: Function, budget: VideoBudget) -> Self {
+    pub(super) fn new(budget: VideoBudget) -> Self {
         Self {
-            get_element,
-            play_media,
             budget,
             reader: None,
             movies: BTreeMap::new(),
-            suspended: false,
         }
-    }
-
-    pub(super) fn play(
-        &mut self,
-        id: MediaId,
-        request: VideoRequest,
-        paused: bool,
-        mixer: &Mixer,
-    ) -> Result<(), String> {
-        self.restore(
-            id,
-            VideoPlaybackState {
-                position: request.start_position,
-                request,
-                paused,
-                result: None,
-            },
-            mixer,
-        )
     }
 
     pub(super) fn restore(
@@ -350,6 +321,8 @@ impl Videos {
         id: MediaId,
         state: VideoPlaybackState,
         mixer: &Mixer,
+        get: &Function,
+        play: &Function,
     ) -> Result<(), String> {
         if self.movies.len() >= MAX_VIDEOS {
             return Err("all four Web video players are in use".into());
@@ -361,23 +334,24 @@ impl Videos {
         if self.reader.is_none() {
             self.reader = Some(Reader::new()?);
         }
-        let element = get_element(&self.get_element, &request.source, true)?
+        let element = get_element(get, &request.source, true)?
             .dyn_into::<HtmlVideoElement>()
             .map_err(|media| {
-                let _ = play_element(&self.play_media, &media, None);
+                let _ = play_element(play, &media, None);
                 format!("{}: expected an HTML video element", request.source)
             })?;
+        set_element_rate(&element, request.rate.into());
         let (audio, gain) = mixer
             .connect_video(&element, request.volume)
             .map_err(|error| {
-                let _ = play_element(&self.play_media, &element, None);
+                let _ = play_element(play, &element, None);
                 format!("{}: {error}", request.source)
             })?;
         let decoder = Decoder {
             element,
             audio,
             gain,
-            control: self.play_media.clone(),
+            control: play.clone(),
             playing: false,
             seek_pending: true,
             last_frame: None,
@@ -455,7 +429,12 @@ impl Videos {
                 }
                 movie.state.request.volume = value;
             }
-            MediaCommand::Rate { .. } => return Err("audio.rate requires an audio activity".into()),
+            MediaCommand::Rate { value, duration } => {
+                movie.state.request.set_rate(value, duration)?;
+                if let Some(decoder) = &movie.decoder {
+                    set_element_rate(&decoder.element, value.into());
+                }
+            }
             MediaCommand::Pan { .. } | MediaCommand::FadeOut(_) => {
                 return Err("video pan and fade-out envelopes are not installed".into());
             }
@@ -467,10 +446,10 @@ impl Videos {
         self.movies.get_mut(&id)?.frame.take()
     }
 
-    pub(super) fn maintain(&mut self) {
+    pub(super) fn maintain(&mut self, suspended: bool) {
         let Some(reader) = &self.reader else { return };
         for movie in self.movies.values_mut() {
-            if let Err(error) = movie.maintain(self.suspended, reader, &self.budget) {
+            if let Err(error) = movie.maintain(suspended, reader, &self.budget) {
                 movie.fail(error);
             }
         }
@@ -482,33 +461,28 @@ impl Videos {
             return None;
         }
         let result = movie.state.result.take()?;
-        let position = movie.state.position;
-        self.cancel(id);
-        Some(MediaCompletion { result, position })
+        Some(self.remove(id)?.into_completion(result))
     }
 
-    pub(super) fn cancel(&mut self, id: MediaId) {
-        self.movies.remove(&id);
+    pub(super) fn remove(&mut self, id: MediaId) -> Option<VideoPlaybackState> {
+        let mut movie = self.movies.remove(&id)?;
+        movie.state.position = movie.position();
         if self.movies.is_empty() {
             self.reader = None;
         }
+        Some(movie.state)
     }
 
-    pub(super) fn poll_after(&self) -> Option<Duration> {
-        (!self.movies.is_empty()).then_some(Duration::from_millis(16))
+    pub(super) fn is_empty(&self) -> bool {
+        self.movies.is_empty()
     }
 
     pub(super) fn suspend(&mut self) {
-        self.suspended = true;
         for movie in self.movies.values_mut() {
             if let Err(error) = movie.pause() {
                 movie.fail(error);
             }
         }
-    }
-
-    pub(super) fn resume(&mut self) {
-        self.suspended = false;
     }
 
     pub(super) fn close(&mut self) {

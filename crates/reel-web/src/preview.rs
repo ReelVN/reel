@@ -8,6 +8,7 @@ use reel_player::{
     assets::Assets,
     hal::DisplayMetrics,
     player::{Player, PlayerOptions, PointerKind},
+    story_runtime::StoryRuntime,
 };
 use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, WgpuBackend};
 use reel_ui::{
@@ -267,7 +268,6 @@ impl WebPreview {
 impl WebPreview {
     fn options(&self) -> PlayerOptions {
         PlayerOptions {
-            resource_target: "web".into(),
             locale: self.locale.clone(),
             ..Default::default()
         }
@@ -284,8 +284,7 @@ impl WebPreview {
                 shader.bytes.into(),
             );
         }
-        let assets =
-            Assets::memory(options.assets.clone(), files).map_err(|error| error.message)?;
+        let assets = Assets::memory(Default::default(), files).map_err(|error| error.message)?;
         self.mount(compiled, assets, &options, Run::Preview)
     }
 
@@ -302,15 +301,23 @@ impl WebPreview {
         limits.slots.max_capacity = 65_536;
         limits.max_tasks = 256;
         let session = Session::new(SessionId(1), Epoch(1))?;
-        let mut driver = AsideSessionUi::from_compiled(session, compiled, &self.locale, limits)?
-            .with_asset_context(assets, options.catalogs.clone());
-        let save_key = match run {
+        let driver = AsideSessionUi::from_compiled(
+            session,
+            compiled,
+            &self.locale,
+            limits,
+            assets,
+            options.catalogs.clone(),
+        )?;
+        let story = match run {
             #[cfg(feature = "authoring")]
             Run::Preview => {
-                if self.assets.contains_key(DEFAULT_FONT) {
-                    driver = driver.with_default_fonts(vec![DEFAULT_FONT.into()]);
-                }
-                None
+                let driver = if self.assets.contains_key(DEFAULT_FONT) {
+                    driver.with_default_fonts(vec![DEFAULT_FONT.into()])
+                } else {
+                    driver
+                };
+                StoryRuntime::new(driver, None)
             }
             Run::Game {
                 save_key,
@@ -319,9 +326,9 @@ impl WebPreview {
                 play_media,
             } => {
                 let factory =
-                    crate::audio::factory(get_audio_context, get_media_element, play_media);
-                driver = driver.with_media_for_all_sessions(factory)?;
-                Some(save_key)
+                    crate::media::factory(get_audio_context, get_media_element, play_media);
+                let storage = crate::saves::service(save_key, options.save_bytes);
+                StoryRuntime::new(driver, Some(storage)).with_media_for_all_sessions(factory)?
             }
         };
         // Keep the device across edits, and release the current canvas surface
@@ -332,12 +339,7 @@ impl WebPreview {
             .instance
             .create_surface(wgpu::SurfaceTarget::Canvas(self.canvas.clone()))?;
         let backend = WgpuBackend::new(self.gpu.clone(), surface);
-        let mut player = Player::new(driver, backend, &mut self.host, options)?;
-        if let Some(save_key) = save_key {
-            let story = player.story_mut().ok_or("Missing game session")?;
-            story.set_saves(crate::saves::runtime(save_key, options.save_bytes));
-        }
-        self.player = Some(player);
+        self.player = Some(Player::new(story, backend, &mut self.host, options)?);
         Ok(())
     }
 

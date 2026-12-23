@@ -1,6 +1,9 @@
 //! Admit the linked ASB and its startup data. Resource payloads stay on the server.
-use crate::{preview::js_error, remote::Resources};
-use js_sys::{Function, Map};
+use crate::{
+    preview::js_error,
+    remote::{RangeLoader, Resources},
+};
+use js_sys::Map;
 use reel_engine::aside::source::{CompiledStory, types};
 use reel_package::{
     CodePackage,
@@ -75,12 +78,11 @@ impl WebGame {
         &mut self,
         text_rtp: Vec<u8>,
         manifest_json: &str,
-        load_range: Function,
+        loader: RangeLoader,
     ) -> Result<(), JsValue> {
         let distribution = self.package.distribution().unwrap();
-        let resources =
-            Resources::new(text_rtp, manifest_json, &distribution.resources, load_range)
-                .map_err(js_error)?;
+        let resources = Resources::new(text_rtp, manifest_json, &distribution.resources, loader)
+            .map_err(js_error)?;
         self.resources = Some(resources);
         Ok(())
     }
@@ -111,7 +113,7 @@ impl WebGame {
             &mut Cursor::new(&resources.text),
         )?;
         let compiled = story_from_package(package)?;
-        let assets = resources.mount(options.assets.clone())?;
+        let assets = resources.mount(Default::default())?;
         Ok((compiled, assets))
     }
 }

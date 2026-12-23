@@ -77,7 +77,9 @@ async function downloadGameFile(url, signal, limit, progress) {
     return readBytes(response, signal, limit, progress);
 }
 
-async function downloadRange(url, start, length, total, signal) {
+async function downloadRange(code, range, signal) {
+    const { file, fileOffset: start, fileSize: total, length } = range;
+    const url = gameFile(code, file);
     const end = start + length - 1;
     const response = await fetch(url, {
         headers: { Range: `bytes=${start}-${end}` },
@@ -111,11 +113,12 @@ function rangeLoader(code, lifetime) {
     }
     const storage = openCache().catch(() => null);
 
-    async function load(file, start, length, total, hash, request, offset) {
+    async function load(range, request) {
+        const { hash, assetOffset, length } = range;
         const signal = AbortSignal.any([lifetime, request]);
         const cache = await storage;
         signal.throwIfAborted();
-        const key = `${prefix}?reel=${hash}&start=${offset}&length=${length}`;
+        const key = `${prefix}?reel=${hash}&start=${assetOffset}&length=${length}`;
         if (cache) {
             try {
                 const hit = await cache.match(key);
@@ -128,7 +131,7 @@ function rangeLoader(code, lifetime) {
             }
         }
         signal.throwIfAborted();
-        const bytes = await downloadRange(gameFile(code, file), start, length, total, signal);
+        const bytes = await downloadRange(code, range, signal);
         if (cache && length <= (1 << 20)) {
             try {
                 // Cache Storage rejects 206 responses. Store each chunk as a
@@ -147,7 +150,7 @@ function rangeLoader(code, lifetime) {
         return bytes;
     }
 
-    load.invalidate = async (hash) => {
+    async function invalidate(hash) {
         const cache = await storage;
         if (!cache) return;
         try {
@@ -157,8 +160,8 @@ function rangeLoader(code, lifetime) {
         } catch {
             // Corrupt content is rejected by the engine even if deletion fails.
         }
-    };
-    return load;
+    }
+    return { load, invalidate };
 }
 
 function mediaSession(document, code, files, signal, options) {

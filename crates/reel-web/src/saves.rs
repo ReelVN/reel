@@ -1,27 +1,26 @@
 //! Per-game localStorage records, using the same bounded binary format as native saves.
 use reel_core::{budget::QueueLimits, wake::WakeSignal};
 use reel_engine::aside::{checkpoint::CheckpointRecord, data::DataDocument, saves::SaveSlot};
-use reel_player::saves::{RuntimeSaves, SaveCodec, SaveService, SaveStorage, StorageError};
+use reel_player::saves::{SaveCodec, SaveService, SaveStorage, StorageError};
 use std::{io::Cursor, sync::Arc};
 use wasm_bindgen::JsValue;
 use web_sys::{Storage, Window};
 
-pub(super) fn runtime(key: String, max_bytes: u64) -> RuntimeSaves {
+pub(super) fn service(key: String, max_bytes: u64) -> SaveService {
     // Length-prefix the game identity so separators in either a game key or slot
     // name cannot create a key belonging to another game on the same origin.
     let storage = BrowserSaves {
         prefix: format!("reel/v1/{}/{key}/", key.len()),
         codec: SaveCodec::new(max_bytes),
     };
-    let service = SaveService::new(
+    SaveService::new(
         Arc::new(storage),
         QueueLimits {
             max_requests: 1,
             max_bytes,
         },
         WakeSignal::new(|| {}),
-    );
-    RuntimeSaves::new(service, max_bytes)
+    )
 }
 
 // Keep only portable data on the worker. Acquire the browser storage handle

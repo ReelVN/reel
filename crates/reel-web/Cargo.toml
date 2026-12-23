@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["authoring"]
-authoring = ["dep:aside-compiler", "dep:aside-lsp", "dep:reel-editor", "dep:serde"]
+authoring = ["reel-engine/authoring", "dep:aside-compiler", "dep:aside-lsp", "dep:reel-editor", "dep:serde"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 aside-compiler = { path = "../aside-compiler", optional = true }

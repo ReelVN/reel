@@ -1,15 +1,15 @@
 //! AssetIO for downloaded text and range-addressable Web release payloads.
 //! The browser owns fetch and cache policy. Rust admits one terminal result per
 //! request and verifies complete assets before passing them to the decoder.
-use js_sys::{Function, Promise, Reflect, Uint8Array};
+use js_sys::{Object, Promise, Reflect, Uint8Array};
 use reel_core::{
-    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetTicket, OwnedBytes, QueueLimits},
     identity::{AssetSource, ContentVersion, IoId, Scope},
     io::{
         AssetInfo, AssetIo, DescribeRequest, IoCaps, IoError, IoErrorCode, IoEvent, IoPayload,
         ReadRequest, ReadResult, SaveWrite,
     },
-    queue::{Entry, Queue, charge, invalid},
+    queue::{Entry, Queue},
     request_ids::RequestIds,
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
@@ -20,19 +20,43 @@ use reel_package::{
 };
 use reel_player::assets::{AssetOptions, Assets};
 use std::{cell::Cell, collections::BTreeMap, io::Cursor, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::AbortController;
+use web_sys::{AbortController, AbortSignal};
 
 const MAX_IN_FLIGHT: usize = 4;
 const CHUNK: usize = 1 << 20;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
+#[wasm_bindgen(typescript_custom_section)]
+const RANGE_LOADER: &str = r#"
+export interface RangeLoader {
+    load(range: {
+        file: string, fileOffset: number, fileSize: number,
+        hash: string, assetOffset: number, length: number
+    }, signal: AbortSignal): Promise<Uint8Array>;
+    invalidate(hash: string): Promise<void>;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    /// Browser transport for validated byte ranges and best-effort cache eviction.
+    #[wasm_bindgen(typescript_type = "RangeLoader")]
+    pub type RangeLoader;
+
+    #[wasm_bindgen(method, catch)]
+    fn load(this: &RangeLoader, range: &Object, signal: &AbortSignal) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    fn invalidate(this: &RangeLoader, hash: &str) -> Result<(), JsValue>;
+}
+
 pub(super) struct Resources {
     pub text: Vec<u8>,
     pub index: ArchiveIndex,
     assets: Vec<RemoteAsset>,
-    load_range: Function,
+    loader: RangeLoader,
     metadata_bytes: u64,
 }
 
@@ -47,12 +71,43 @@ struct RemoteAsset {
     total: u64,
 }
 
+impl RemoteAsset {
+    fn download(
+        &self,
+        loader: &RangeLoader,
+        asset_offset: u64,
+        length: usize,
+    ) -> Result<(AbortController, Promise), JsValue> {
+        // HTTP addresses the containing file. Cache keys address the logical
+        // asset so they survive repacking. Manifest admission bounds both offsets.
+        let range = Object::new();
+        for (name, value) in [
+            ("file", self.file.as_str().into()),
+            (
+                "fileOffset",
+                JsValue::from_f64((self.offset + asset_offset) as f64),
+            ),
+            ("fileSize", JsValue::from_f64(self.total as f64)),
+            ("hash", self.hash.to_hex().as_str().into()),
+            ("assetOffset", JsValue::from_f64(asset_offset as f64)),
+            ("length", JsValue::from(length as u32)),
+        ] {
+            if !Reflect::set(&range, &name.into(), &value)? {
+                return Err("Could not create Web range request".into());
+            }
+        }
+        let controller = AbortController::new()?;
+        let promise = loader.load(&range, &controller.signal())?.dyn_into()?;
+        Ok((controller, promise))
+    }
+}
+
 impl Resources {
     pub fn new(
         text: Vec<u8>,
         json: &str,
         volumes: &[String],
-        load_range: Function,
+        loader: RangeLoader,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         if text.len() > WEB_BOOT_FILE_BYTES || json.len() > WEB_MANIFEST_BYTES {
             return Err("Web text archive or index exceeds its startup limit".into());
@@ -127,7 +182,7 @@ impl Resources {
             text,
             index,
             assets,
-            load_range,
+            loader,
             metadata_bytes,
         })
     }
@@ -140,7 +195,7 @@ impl Resources {
     }
 
     pub fn mount(self, options: AssetOptions) -> Result<Assets, String> {
-        Assets::with_image_executor(options, |limits, wake, temporary, metadata| {
+        Assets::with_io(options, |limits, wake, temporary, metadata| {
             let index = metadata
                 .reserve(self.metadata_bytes)
                 .map_err(|error| error.message)?;
@@ -161,20 +216,21 @@ impl Resources {
         })
     }
 
-    fn resolve(&self, source: &AssetSource) -> Result<Asset<'_>, IoError> {
+    fn resolve(&self, source: &AssetSource) -> Result<Asset, IoError> {
         let key = &source.key.0;
         let asset = if let Ok(index) = self.assets.binary_search_by(|asset| asset.key.cmp(key)) {
             let resource = &self.assets[index];
             Asset {
                 version: ContentVersion(*resource.hash.as_bytes()),
                 length: resource.length,
-                data: Payload::Remote(resource),
+                location: Location::Remote(index),
             }
-        } else if let Some(entry) = self.index.get(key) {
+        } else if let Some(index) = self.index.index_of(key) {
+            let entry = self.index.entry_at(index).expect("indexed text entry");
             Asset {
                 version: ContentVersion(entry.version),
                 length: entry.length,
-                data: Payload::Text(entry),
+                location: Location::Text(index),
             }
         } else {
             return Err(IoError {
@@ -193,28 +249,23 @@ impl Resources {
         }
         Ok(asset)
     }
-
-    fn invalidate(&self, hash: &str) {
-        // A cache failure must not mask the integrity error from the read.
-        if let Ok(invalidate) = Reflect::get(&self.load_range, &"invalidate".into())
-            && let Some(function) = invalidate.dyn_ref::<Function>()
-        {
-            let _ = function.call1(&self.load_range, &hash.into());
-        }
-    }
 }
 
-enum Payload<'a> {
-    Text(archive::Entry<'a>),
-    Remote(&'a RemoteAsset),
+// Both indexes are immutable for the lifetime of this mount. A read keeps its
+// ordinal across queue turns and HTTP replies, without retaining a JS object.
+#[derive(Clone, Copy)]
+enum Location {
+    Text(usize),
+    Remote(usize),
 }
-struct Asset<'a> {
+
+struct Asset {
     length: u64,
     version: ContentVersion,
-    data: Payload<'a>,
+    location: Location,
 }
 
-impl Asset<'_> {
+impl Asset {
     fn info(self) -> AssetInfo {
         AssetInfo {
             length: Some(self.length),
@@ -242,8 +293,17 @@ fn fetch_error(error: JsValue) -> IoError {
 
 struct Reading {
     request: ReadRequest,
+    plan: Option<ReadPlan>,
     data: Vec<u8>,
     hash: blake3::Hasher,
+}
+
+#[derive(Clone, Copy)]
+struct ReadPlan {
+    location: Location,
+    version: ContentVersion,
+    length: usize,
+    eof: bool,
 }
 
 enum Next {
@@ -253,7 +313,32 @@ enum Next {
 }
 
 impl Reading {
-    // One step either starts a fetch or consumes one bounded chunk. Requeue
+    // Resolve and reserve only when dispatched. Cancelling queued work before
+    // its first turn never allocates an output buffer.
+    fn prepare(&mut self, resources: &Resources) -> Result<ReadPlan, IoError> {
+        let asset = resources.resolve(&self.request.resource)?;
+        let available = asset
+            .length
+            .checked_sub(self.request.offset)
+            .ok_or_else(|| storage_error("Web asset read starts after EOF"))?;
+        let length = u64::from(self.request.len).min(available) as usize;
+        self.data
+            .try_reserve_exact(length)
+            .map_err(|error| IoError {
+                code: IoErrorCode::OutOfMemory,
+                message: error.to_string(),
+            })?;
+        let plan = ReadPlan {
+            location: asset.location,
+            version: asset.version,
+            length,
+            eof: length as u64 == available,
+        };
+        self.plan = Some(plan);
+        Ok(plan)
+    }
+
+    // A turn starts an HTTP request or consumes one bounded chunk. Yield
     // between chunks so foreground work can preempt a long background read.
     fn step(
         &mut self,
@@ -261,84 +346,62 @@ impl Reading {
         scratch: &mut ReadScratch,
         incoming: Option<Uint8Array>,
     ) -> Result<Next, IoError> {
-        let request = &self.request;
-        let asset = resources.resolve(&request.resource)?;
-        let available = asset
-            .length
-            .checked_sub(request.offset)
-            .ok_or_else(|| storage_error("Web asset read starts after EOF"))?;
-        let length = u64::from(request.len).min(available) as usize;
+        let plan = match self.plan {
+            Some(plan) => plan,
+            None => self.prepare(resources)?,
+        };
         let start = self.data.len();
-        let count = CHUNK.min(length - start);
-        let offset = request.offset + start as u64;
-        if start == 0 && incoming.is_none() {
-            self.data
-                .try_reserve_exact(length)
-                .map_err(|error| IoError {
-                    code: IoErrorCode::OutOfMemory,
-                    message: error.to_string(),
-                })?;
-        }
+        let count = CHUNK.min(plan.length - start);
+        let offset = self.request.offset + start as u64;
         if count != 0 {
-            if let Some(bytes) = incoming {
-                if bytes.length() as usize != count {
-                    return Err(storage_error("Web range response has the wrong length"));
+            match plan.location {
+                Location::Text(index) => {
+                    let entry = resources.index.entry_at(index).expect("indexed text entry");
+                    self.data.resize(start + count, 0);
+                    entry
+                        .read_range(
+                            &mut Cursor::new(&resources.text),
+                            offset,
+                            &mut self.data[start..],
+                            scratch,
+                            || false,
+                        )
+                        .map_err(storage_error)?;
                 }
-                self.data.resize(start + count, 0);
-                bytes.copy_to(&mut self.data[start..]);
-            } else {
-                match asset.data {
-                    Payload::Text(entry) => {
-                        self.data.resize(start + count, 0);
-                        entry
-                            .read_range(
-                                &mut Cursor::new(&resources.text),
-                                offset,
-                                &mut self.data[start..],
-                                scratch,
-                                || false,
-                            )
-                            .map_err(storage_error)?;
-                    }
-                    Payload::Remote(asset) => {
-                        let abort = AbortController::new().map_err(fetch_error)?;
-                        let promise = resources
-                            .load_range
-                            .call7(
-                                &JsValue::UNDEFINED,
-                                &asset.file.as_str().into(),
-                                &JsValue::from_f64((asset.offset + offset) as f64),
-                                &JsValue::from(count as u32),
-                                &JsValue::from_f64(asset.total as f64),
-                                &asset.hash.to_hex().as_str().into(),
-                                &JsValue::from(abort.signal()),
-                                &JsValue::from_f64(offset as f64),
-                            )
-                            .map_err(fetch_error)?
-                            .dyn_into::<Promise>()
+                Location::Remote(index) => {
+                    let Some(bytes) = incoming else {
+                        let (abort, promise) = resources.assets[index]
+                            .download(&resources.loader, offset, count)
                             .map_err(fetch_error)?;
                         return Ok(Next::Download(abort, promise));
+                    };
+                    if bytes.length() as usize != count {
+                        return Err(storage_error("Web range response has the wrong length"));
                     }
+                    self.data.resize(start + count, 0);
+                    bytes.copy_to(&mut self.data[start..]);
                 }
             }
         }
-        let eof = length as u64 == available;
-        if request.offset == 0 && eof {
+        let entire_asset = self.request.offset == 0 && plan.eof;
+        if entire_asset {
             self.hash.update(&self.data[start..]);
         }
-        if self.data.len() < length {
+        if self.data.len() < plan.length {
             return Ok(Next::More);
         }
-        if request.offset == 0 && eof && self.hash.finalize().as_bytes() != &asset.version.0 {
-            if let Payload::Remote(remote) = asset.data {
-                resources.invalidate(remote.hash.to_hex().as_str());
+        if entire_asset && self.hash.finalize().as_bytes() != &plan.version.0 {
+            if let Location::Remote(index) = plan.location {
+                // Cache eviction must not mask the integrity error.
+                let remote = &resources.assets[index];
+                let _ = resources.loader.invalidate(remote.hash.to_hex().as_str());
             }
             return Err(storage_error(format!(
                 "Web asset hash mismatch: {}",
-                request.resource.key.0
+                self.request.resource.key.0
             )));
         }
-        Ok(Next::Done(asset.version, eof))
+        Ok(Next::Done(plan.version, plan.eof))
     }
 }
 
@@ -349,11 +412,52 @@ enum Job {
 
 type Reply = Result<Uint8Array, IoError>;
 
+struct Mailbox {
+    reply: Cell<Option<Reply>>,
+    wake: WakeSignal,
+}
+
 struct Flight {
     entry: Entry<Job>,
     controller: AbortController,
-    reply: Rc<Cell<Option<Reply>>>,
-    promoted: bool,
+    mailbox: Rc<Mailbox>,
+}
+
+impl Flight {
+    fn start(
+        entry: Entry<Job>,
+        controller: AbortController,
+        promise: Promise,
+        wake: WakeSignal,
+    ) -> Self {
+        let mailbox = Rc::new(Mailbox {
+            reply: Cell::new(None),
+            wake,
+        });
+        // A late promise cannot retain the entry, its tickets or the host wake.
+        let weak = Rc::downgrade(&mailbox);
+        spawn_local(async move {
+            let response = JsFuture::from(promise).await;
+            if let Some(mailbox) = weak.upgrade() {
+                let reply = response
+                    .and_then(|value| value.dyn_into())
+                    .map_err(fetch_error);
+                mailbox.reply.set(Some(reply));
+                mailbox.wake.wake();
+            }
+        });
+        Self {
+            entry,
+            controller,
+            mailbox,
+        }
+    }
+
+    fn cancel(self) -> Entry<Job> {
+        drop(self.mailbox);
+        self.controller.abort();
+        self.entry
+    }
 }
 
 struct RemoteIo {
@@ -370,38 +474,13 @@ struct RemoteIo {
 
 impl Drop for RemoteIo {
     fn drop(&mut self) {
-        for flight in &self.active {
-            flight.controller.abort();
+        for flight in self.active.drain(..) {
+            flight.cancel();
         }
     }
 }
 
 impl RemoteIo {
-    fn start(&mut self, entry: Entry<Job>, controller: AbortController, promise: Promise) {
-        let reply = Rc::new(Cell::new(None));
-        let weak = Rc::downgrade(&reply);
-        let wake = self.wake.clone();
-        self.active.push(Flight {
-            entry,
-            controller,
-            reply,
-            promoted: false,
-        });
-        // The queue owns the request and both tickets. A cancelled fetch can
-        // still resolve later, but its promise cannot retain a scene or buffer.
-        spawn_local(async move {
-            let response = JsFuture::from(promise).await;
-            if let Some(reply) = weak.upgrade() {
-                reply.set(Some(
-                    response
-                        .and_then(|value| value.dyn_into())
-                        .map_err(fetch_error),
-                ));
-                wake.wake();
-            }
-        });
-    }
-
     fn finish(
         &mut self,
         slot: reel_core::queue::CompletionSlot,
@@ -411,7 +490,7 @@ impl RemoteIo {
     ) {
         self.queue.finish(
             IoEvent {
-                id: IoId(slot.id),
+                id: IoId(slot.id()),
                 scope,
                 process_request: None,
                 result,
@@ -430,72 +509,50 @@ impl RemoteIo {
         self.wake.wake();
     }
 
-    fn advance(&mut self, mut entry: Entry<Job>, response: Option<Reply>, promoted: bool) {
-        if let Job::Describe(request) = entry.request {
-            let result = match self.resources.resolve(&request.resource) {
-                Ok(asset) => Terminal::Completed(IoPayload::Described(asset.info())),
-                Err(error) => Terminal::Failed(error),
-            };
-            self.finish(entry.slot, request.scope, request.completion, result);
-            return;
-        }
-        let Job::Read(read) = &mut entry.request else {
-            unreachable!()
+    fn advance(&mut self, mut entry: Entry<Job>, response: Option<Reply>) {
+        let mut read = match entry.request {
+            Job::Describe(request) => {
+                let result = match self.resources.resolve(&request.resource) {
+                    Ok(asset) => Terminal::Completed(IoPayload::Described(asset.info())),
+                    Err(error) => Terminal::Failed(error),
+                };
+                self.finish(entry.slot, request.scope, request.completion, result);
+                return;
+            }
+            Job::Read(read) => read,
         };
         let next = response
             .transpose()
             .and_then(|incoming| read.step(&self.resources, &mut self.scratch, incoming));
         let result = match next {
             Ok(Next::Download(controller, promise)) => {
-                self.start(entry, controller, promise);
+                entry.request = Job::Read(read);
+                self.active
+                    .push(Flight::start(entry, controller, promise, self.wake.clone()));
                 return;
             }
             Ok(Next::More) => {
-                if promoted {
-                    self.queue.requeue_visible(entry);
-                } else {
-                    self.queue.requeue(entry);
-                }
+                entry.request = Job::Read(read);
+                self.queue.requeue(entry);
                 return;
             }
-            Ok(Next::Done(version, eof)) => Ok((version, eof)),
-            Err(error) => Err(error),
-        };
-        let Job::Read(read) = entry.request else {
-            unreachable!()
-        };
-        let Reading { request, data, .. } = *read;
-        let result = result.and_then(|(version, eof)| {
-            let bytes = OwnedBytes::new(data, request.output)
-                .map_err(|error| storage_error(error.reason.message))?;
-            Ok(IoPayload::Read(ReadResult {
-                bytes,
-                version,
-                eof,
-            }))
-        });
-        let terminal = match result {
-            Ok(data) => Terminal::Completed(data),
+            Ok(Next::Done(version, eof)) => match OwnedBytes::new(read.data, read.request.output) {
+                Ok(bytes) => Terminal::Completed(IoPayload::Read(ReadResult {
+                    bytes,
+                    version,
+                    eof,
+                })),
+                Err(error) => Terminal::Failed(storage_error(error.reason.message)),
+            },
             Err(error) => Terminal::Failed(error),
         };
-        self.finish(entry.slot, request.scope, request.completion, terminal);
+        self.finish(
+            entry.slot,
+            read.request.scope,
+            read.request.completion,
+            result,
+        );
     }
-}
-
-fn charge_job(
-    source: &AssetSource,
-    completion: &BudgetTicket,
-    output: u64,
-) -> Result<u64, RejectReason> {
-    if completion.category() != BudgetCategory::Completion || completion.bytes() < 512 {
-        return Err(invalid("completion ticket missing or too small"));
-    }
-    charge(&[
-        size_of::<Job>() as u64,
-        source.key.0.capacity() as u64,
-        completion.bytes(),
-        output,
-    ])
 }
 
 #[allow(
@@ -520,7 +577,7 @@ impl AssetIo for RemoteIo {
     }
 
     fn describe(&mut self, request: DescribeRequest) -> Result<IoId, Rejected<DescribeRequest>> {
-        let bytes = match charge_job(&request.resource, &request.completion, 0) {
+        let bytes = match request.queue_bytes(size_of::<Job>()) {
             Ok(bytes) => bytes,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -543,24 +600,7 @@ impl AssetIo for RemoteIo {
     }
 
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
-        if !matches!(
-            request.output.category(),
-            BudgetCategory::CpuInput | BudgetCategory::CpuOutput
-        ) || request.output.bytes() < u64::from(request.len)
-        {
-            return Err(Rejected {
-                request,
-                reason: invalid("read output ticket missing or too small"),
-            });
-        }
-        let bytes = match charge_job(
-            &request.resource,
-            &request.completion,
-            request
-                .output
-                .bytes()
-                .saturating_add(size_of::<Reading>() as u64),
-        ) {
+        let bytes = match request.queue_bytes(size_of::<Job>() + size_of::<Reading>()) {
             Ok(bytes) => bytes,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -568,6 +608,7 @@ impl AssetIo for RemoteIo {
         let id = self.ids.accept(request, |id, request| {
             let read = Reading {
                 request,
+                plan: None,
                 data: Vec::new(),
                 hash: blake3::Hasher::new(),
             };
@@ -594,28 +635,16 @@ impl AssetIo for RemoteIo {
         })
     }
 
-    fn promote_visible(&mut self, id: IoId) {
-        self.queue.promote_visible(id.0);
-        if let Some(flight) = self
-            .active
-            .iter_mut()
-            .find(|flight| flight.entry.slot.id == id.0)
-        {
-            flight.promoted = true;
-        }
-    }
-
     fn cancel(&mut self, id: IoId) {
         if let Some(entry) = self.queue.take(id.0) {
             self.cancel_entry(entry);
         } else if let Some(index) = self
             .active
             .iter()
-            .position(|flight| flight.entry.slot.id == id.0)
+            .position(|flight| flight.entry.slot.id() == id.0)
         {
             let flight = self.active.swap_remove(index);
-            flight.controller.abort();
-            self.cancel_entry(flight.entry);
+            self.cancel_entry(flight.cancel());
         }
     }
 
@@ -624,9 +653,9 @@ impl AssetIo for RemoteIo {
             return;
         }
         for index in (0..self.active.len()).rev() {
-            if let Some(reply) = self.active[index].reply.take() {
+            if let Some(reply) = self.active[index].mailbox.reply.take() {
                 let flight = self.active.swap_remove(index);
-                self.advance(flight.entry, Some(reply), flight.promoted);
+                self.advance(flight.entry, Some(reply));
             }
         }
         for _ in 0..MAX_IN_FLIGHT {
@@ -636,7 +665,7 @@ impl AssetIo for RemoteIo {
             let Some(entry) = self.queue.pop() else {
                 break;
             };
-            self.advance(entry, None, false);
+            self.advance(entry, None);
         }
         self.queue.drain(out, limit);
         let usage = self.queue.usage();
