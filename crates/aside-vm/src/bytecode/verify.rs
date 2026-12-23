@@ -72,6 +72,7 @@ struct VerifiedData {
     module_bindings: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
+    global_read_end_pc: Vec<u32>,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
@@ -101,6 +102,7 @@ struct InstructionUses {
     seen: [bool; 256],
     members: Vec<u32>,
     writes_linked_globals: bool,
+    global_read_end_pc: Vec<u32>,
 }
 struct DerivedLayouts {
     constant_slots: program::ConstantSlots,
@@ -110,6 +112,7 @@ struct DerivedLayouts {
     modules: ModuleBindings,
     opcode_uses: Vec<OpcodeUse>,
     writes_linked_globals: bool,
+    global_read_end_pc: Vec<u32>,
     member_symbols: Vec<SymbolId>,
     native_calls: native_calls::NativeCallPlans,
     compact_derived: Vec<u32>,
@@ -148,6 +151,16 @@ impl VerifiedProgram {
     /// Whether any instruction initializes or writes a linked declaration global.
     pub fn writes_linked_globals(&self) -> bool {
         self.0.writes_linked_globals
+    }
+    pub(crate) fn function_reads_globals_from(&self, function: FunctionId, pc: Pc) -> bool {
+        self.0
+            .global_read_end_pc
+            .get(function.index())
+            .is_some_and(|&end| pc.0 < end)
+    }
+    #[cfg(test)]
+    pub(crate) fn global_read_end_pc_capacity_bytes(&self) -> usize {
+        self.0.global_read_end_pc.capacity() * size_of::<u32>()
     }
     /// Iterate the program's registrations in NativeId order, including natives
     /// with no callable function entry or direct call site.
@@ -659,6 +672,7 @@ fn publish(
             module_bindings: layouts.modules,
             opcode_uses: layouts.opcode_uses,
             writes_linked_globals: layouts.writes_linked_globals,
+            global_read_end_pc: layouts.global_read_end_pc,
             member_symbols: layouts.member_symbols,
             native_calls: layouts.native_calls,
             compact_derived: layouts.compact_derived,

@@ -68,9 +68,11 @@ pub(super) fn validate_function(
     validate_source_map(p, f, false)?;
     validate_regions(f, b)?;
     let mut literal_checks = 0;
+    let mut global_read_end_pc = 0u32;
     for item in f.code.ranged_iter() {
         let (range, i) = item?;
         let pc = range.start;
+        let end = range.end as u32;
         validate_instruction(p, f, range, &i, b).map_err(|e| located(p, fi, pc, e))?;
         if f.regions.is_empty() && text_matches::is_case(&p.types, i) {
             literal_checks += 1;
@@ -79,6 +81,20 @@ pub(super) fn validate_function(
         {
             let symbol = i.operands[2] as usize;
             uses.members[symbol / 32] |= 1 << (symbol % 32);
+        }
+        if i.opcode == Opcode::GlobalRead as u16 {
+            global_read_end_pc = end;
+        } else if global_read_end_pc != 0 {
+            let jumps_into_globals = match i.opcode {
+                op if op == Opcode::Jump as u16 => i.operands[0] < global_read_end_pc,
+                op if op == Opcode::BranchBool as u16 || op == Opcode::BranchNull as u16 => {
+                    i.operands[1] < global_read_end_pc || i.operands[2] < global_read_end_pc
+                }
+                _ => false,
+            };
+            if jumps_into_globals {
+                global_read_end_pc = global_read_end_pc.max(end);
+            }
         }
         if matches!(i.opcode, op if op == Opcode::GlobalInit as u16 || op == Opcode::GlobalWrite as u16)
         {
@@ -100,6 +116,7 @@ pub(super) fn validate_function(
             });
         }
     }
+    uses.global_read_end_pc[fi] = global_read_end_pc;
     Ok(literal_checks)
 }
 pub(super) fn validate_source_map(

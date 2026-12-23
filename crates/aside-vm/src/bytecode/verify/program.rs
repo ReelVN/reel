@@ -421,8 +421,10 @@ pub(super) fn validate_program(
         seen: [false; 256],
         members: b.vec::<u32>(p.symbols.len().div_ceil(32))?,
         writes_linked_globals: false,
+        global_read_end_pc: b.vec::<u32>(p.functions.len())?,
     };
     uses.members.resize(p.symbols.len().div_ceil(32), 0);
+    uses.global_read_end_pc.resize(p.functions.len(), 0);
     let mut match_functions = text_matches::MatchFunctions::new();
     let mut native_functions = b.vec(p.natives.len())?;
     native_functions.resize(p.natives.len(), None);
@@ -446,6 +448,7 @@ pub(super) fn validate_program(
         opcodes: opcode_uses,
         members: member_bits,
         writes_linked_globals,
+        global_read_end_pc,
         ..
     } = uses;
     b.work(member_bits.len() as u64 * 2)?;
@@ -480,6 +483,7 @@ pub(super) fn validate_program(
         + module_bindings.offsets.capacity() * std::mem::size_of::<u32>()
         + module_bindings.values.capacity() * std::mem::size_of::<GlobalBinding>()
         + opcode_uses.capacity() * size_of::<OpcodeUse>()
+        + global_read_end_pc.capacity() * size_of::<u32>()
         + member_symbols.capacity() * size_of::<SymbolId>();
     Ok((
         PackageStats {
@@ -506,6 +510,7 @@ pub(super) fn validate_program(
             modules: module_bindings,
             opcode_uses,
             writes_linked_globals,
+            global_read_end_pc,
             member_symbols,
             native_calls,
             compact_derived,

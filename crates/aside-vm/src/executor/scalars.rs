@@ -255,9 +255,9 @@ impl Vm {
         let header = Header::capture(frame);
         let range = frame.regs;
         let environment_range = frame.env;
-        let needs_globals = !self.program.package().functions[cursor.function.index()]
-            .descriptors
-            .is_empty();
+        let needs_globals = self
+            .program
+            .function_reads_globals_from(cursor.function, cursor.pc);
         let (registers, environment, globals) = if synchronous && (header.closure || needs_globals)
         {
             let Ok((registers, environment, globals)) = self.slots.body_windows_vm(
