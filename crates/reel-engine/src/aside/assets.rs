@@ -3,7 +3,7 @@ use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
 use super::{AdapterError, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
-use aside_vm::{Heap, RootKind, RootToken, Value};
+use aside_vm::{Heap, RootKind, RootToken, Value, executor::Vm};
 use reel_core::identity::ContentVersion;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -52,12 +52,8 @@ pub(super) struct AssetReads {
     pending: ChargedQueue<Pending>,
 }
 
-impl AssetReads {
-    pub fn active(&self) -> bool {
-        !self.pending.is_empty()
-    }
-
-    pub fn close(&mut self) {
+impl Drop for AssetReads {
+    fn drop(&mut self) {
         if let Some(loader) = &mut self.loader {
             for pending in self.pending.items() {
                 if let ReadState::Waiting(load) = pending.state {
@@ -65,14 +61,6 @@ impl AssetReads {
                 }
             }
         }
-        self.pending = Default::default();
-        self.loader = None;
-    }
-}
-
-impl Drop for AssetReads {
-    fn drop(&mut self) {
-        self.close();
     }
 }
 
@@ -83,40 +71,16 @@ impl SessionVm {
         if !self.phase.active() {
             return Err(AdapterError::Input("owner revoked"));
         }
-        if self
-            .asset_reads
-            .pending
-            .iter()
-            .any(|pending| matches!(pending.state, ReadState::Waiting(_)))
-        {
-            return Err(AdapterError::Input("asset reads already submitted"));
-        }
-        for pending in self.asset_reads.pending.iter_mut() {
-            if matches!(pending.state, ReadState::Deferred(_)) {
-                pending.state = ReadState::New;
-            }
-        }
-        self.asset_reads.loader = Some(loader);
-        Ok(())
+        self.requests.assets.install(loader)
     }
 
     pub fn asset_reads_pending(&self) -> bool {
-        self.phase.active() && self.asset_reads.active()
+        self.phase.active() && self.requests.assets.active()
     }
     /// The VM owns submission and incremental copies. Once submitted, only the
     /// loader knows whether the request needs work before the next host wake.
     pub fn asset_reads_need_work(&self) -> bool {
-        let reads = &self.asset_reads;
-        if !self.asset_reads_pending() {
-            return false;
-        }
-        let loader = reads.loader.as_deref();
-        let revision = loader.map(AssetLoader::admission_revision);
-        reads.pending.iter().any(|pending| match pending.state {
-            ReadState::New | ReadState::Copying(_) => true,
-            ReadState::Waiting(_) => false,
-            ReadState::Deferred(previous) => Some(previous) != revision,
-        }) || loader.is_some_and(AssetLoader::needs_poll)
+        self.phase.active() && self.requests.assets.needs_work()
     }
 
     pub(super) fn dispatch_asset_read(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -126,13 +90,13 @@ impl SessionVm {
             return Err(AdapterError::Input("asset path requires string"));
         }
         let owner = self.activity_owner(ticket.task, args[1])?;
-        self.asset_reads.pending.reserve_one(self.vm.heap())?;
+        self.requests.assets.pending.reserve_one(self.vm.heap())?;
         let result = self.results.create_asset_read(&mut self.vm, owner, path)?;
         let root = self
             .vm
             .heap_mut()
             .add_root(self.root_owner, RootKind::Host, result)?;
-        self.asset_reads.pending.push_reserved(Pending {
+        self.requests.assets.pending.push_reserved(Pending {
             root,
             state: ReadState::New,
             offset: 0,
@@ -144,42 +108,77 @@ impl SessionVm {
     /// Poll bounded producer work and copy at most one configured VM mutation
     /// chunk per work unit. Return true after progress that may wake waiters.
     pub fn maintain_asset_reads(&mut self, work: u32) -> Result<bool, AdapterError> {
+        self.requests
+            .assets
+            .maintain(&mut self.vm, &mut self.results, work)
+    }
+}
+
+impl AssetReads {
+    pub fn active(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn install(&mut self, loader: Box<dyn AssetLoader>) -> Result<(), AdapterError> {
+        if self
+            .pending
+            .iter()
+            .any(|pending| matches!(pending.state, ReadState::Waiting(_)))
+        {
+            return Err(AdapterError::Input("asset reads already submitted"));
+        }
+        for pending in self.pending.iter_mut() {
+            if matches!(pending.state, ReadState::Deferred(_)) {
+                pending.state = ReadState::New;
+            }
+        }
+        self.loader = Some(loader);
+        Ok(())
+    }
+
+    fn needs_work(&self) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let loader = self.loader.as_deref();
+        let revision = loader.map(AssetLoader::admission_revision);
+        self.pending.iter().any(|pending| match pending.state {
+            ReadState::New | ReadState::Copying(_) => true,
+            ReadState::Waiting(_) => false,
+            ReadState::Deferred(previous) => Some(previous) != revision,
+        }) || loader.is_some_and(AssetLoader::needs_poll)
+    }
+
+    fn maintain(
+        &mut self,
+        vm: &mut Vm,
+        results: &mut results::Results,
+        work: u32,
+    ) -> Result<bool, AdapterError> {
         let mut changed = false;
         if work != 0
-            && !self.asset_reads.pending.is_empty()
-            && let Some(loader) = &mut self.asset_reads.loader
+            && !self.pending.is_empty()
+            && let Some(loader) = &mut self.loader
         {
             loader.maintain();
         }
-        let chunk = transfer_bytes(&self.vm);
-        for _ in 0..(work as usize).min(self.asset_reads.pending.len()) {
-            let pending = &mut self.asset_reads.pending[0];
-            let result = self.vm.heap().root_value(pending.root)?;
-            let mut keep = results::pending(self.vm.heap_mut(), result)?;
+        let chunk = transfer_bytes(vm);
+        let heap = vm.heap_mut();
+        for _ in 0..(work as usize).min(self.pending.len()) {
+            let pending = &mut self.pending[0];
+            let result = heap.root_value(pending.root)?;
+            let mut keep = results::pending(heap, result)?;
             if keep {
-                let step = pending.step(
-                    self.vm.heap_mut(),
-                    self.asset_reads.loader.as_deref_mut(),
-                    result,
-                    chunk,
-                );
+                let step = pending.step(heap, self.loader.as_deref_mut(), result, chunk);
                 match step {
                     Ok(done) => {
                         keep = !done;
                         changed |= done || matches!(pending.state, ReadState::Copying(_));
                     }
                     Err(error) => {
-                        let fallback = results::asset_error(self.vm.heap(), result)?;
-                        let message = self
-                            .vm
-                            .heap_mut()
-                            .alloc_string(&error.to_string())
-                            .unwrap_or(fallback);
-                        results::finish_task(
-                            self.vm.heap_mut(),
-                            result,
-                            results::TaskResult::Rejected(message),
-                        )?;
+                        let fallback = results::asset_error(heap, result)?;
+                        let message = heap.alloc_string(&error.to_string()).unwrap_or(fallback);
+                        results::finish_task(heap, result, results::TaskResult::Rejected(message))?;
                         keep = false;
                         changed = true;
                     }
@@ -188,20 +187,20 @@ impl SessionVm {
                 changed = true;
             }
             if keep {
-                self.asset_reads.pending.rotate_front();
+                self.pending.rotate_front();
             } else {
                 if let ReadState::Waiting(load) = pending.state
-                    && let Some(loader) = &mut self.asset_reads.loader
+                    && let Some(loader) = &mut self.loader
                 {
                     loader.cancel(load);
                 }
-                results::attach(self.vm.heap_mut(), result, Value::NULL)?;
-                self.vm.heap_mut().release_root(pending.root)?;
-                self.asset_reads.pending.pop_front();
-                self.results.changed();
+                results::attach(heap, result, Value::NULL)?;
+                heap.release_root(pending.root)?;
+                self.pending.pop_front();
+                results.changed();
             }
         }
-        self.asset_reads.pending.release_if_empty();
+        self.pending.release_if_empty();
         Ok(changed)
     }
 }

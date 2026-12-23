@@ -117,21 +117,16 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
 impl SessionVm {
     /// Publish only changed hint fields; ordinary input retains the same VM object.
     pub fn set_input_hints(&mut self, hints: InputHints) -> Result<bool, AdapterError> {
-        if self.input_hints.current == hints {
+        let state = &mut self.window.input_hints;
+        if state.current == hints {
             return Ok(false);
         }
-        if let Some(root) = self.input_hints.root {
+        if let Some(root) = state.root {
             let heap = self.vm.heap_mut();
             let value = heap.root_value(root)?;
             for (index, (before, after)) in [
-                (
-                    self.input_hints.current.source.as_str(),
-                    hints.source.as_str(),
-                ),
-                (
-                    self.input_hints.current.layout.as_str(),
-                    hints.layout.as_str(),
-                ),
+                (state.current.source.as_str(), hints.source.as_str()),
+                (state.current.layout.as_str(), hints.layout.as_str()),
             ]
             .into_iter()
             .enumerate()
@@ -141,23 +136,24 @@ impl SessionVm {
                     observable::publish(heap, value, index as u32, text)?;
                 }
             }
-            if self.input_hints.current.layout != hints.layout {
+            if state.current.layout != hints.layout {
                 let labels = buttons(heap, hints.layout)?;
                 set_host_type(heap, labels, LABELS)?;
                 observable::publish(heap, value, 2, labels)?;
             }
         }
-        self.input_hints.current = hints;
+        state.current = hints;
         Ok(true)
     }
     pub(super) fn dispatch_input_hints(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
         let heap = self.vm.heap_mut();
-        let value = if let Some(root) = self.input_hints.root {
+        let state = &mut self.window.input_hints;
+        let value = if let Some(root) = state.root {
             heap.root_value(root)?
         } else {
-            let source = heap.alloc_string(self.input_hints.current.source.as_str())?;
-            let layout = heap.alloc_string(self.input_hints.current.layout.as_str())?;
-            let labels = buttons(heap, self.input_hints.current.layout)?;
+            let source = heap.alloc_string(state.current.source.as_str())?;
+            let layout = heap.alloc_string(state.current.layout.as_str())?;
+            let labels = buttons(heap, state.current.layout)?;
             set_host_type(heap, labels, LABELS)?;
             let value = observable::record(
                 heap,
@@ -165,7 +161,7 @@ impl SessionVm {
                 &[],
             )?;
             set_host_type(heap, value, TYPE)?;
-            self.input_hints.root = Some(heap.add_root(self.root_owner, RootKind::Host, value)?);
+            state.root = Some(heap.add_root(self.root_owner, RootKind::Host, value)?);
             value
         };
         self.respond_ready(ticket, value)

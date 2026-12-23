@@ -47,6 +47,7 @@ struct Pending {
 }
 #[derive(Default)]
 pub(super) struct Window {
+    pub(super) input_hints: super::input_hints::State,
     info: Arc<WindowInfo>,
     pointer: Option<[f64; 2]>,
     pub(super) pointer_revision: Option<RootToken>,
@@ -387,7 +388,7 @@ impl SessionVm {
         id: WindowRequestId,
         result: Result<WindowReply, String>,
     ) -> Result<bool, AdapterError> {
-        if !self.phase.active() || id.session != self.owner.identity {
+        if !self.accepts(id.session) {
             return Ok(false);
         }
         let Some(pending) = self.window.pending.as_ref().filter(|p| p.request.id == id) else {

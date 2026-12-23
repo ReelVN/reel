@@ -361,9 +361,7 @@ impl SessionVm {
             || self.activities.has_active()
             || self.particles.has_active()
             || self.media.active()
-            || self.saves.active()
-            || self.captures.active()
-            || self.asset_reads.active()
+            || self.requests.active()
             || self.transitions.active()
             || self.stage.has_handlers()
     }

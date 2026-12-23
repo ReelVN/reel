@@ -517,7 +517,7 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             "await request",
             "{operation}"
         );
-        assert!(!candidate.captures.active(), "{operation}");
+        assert!(!candidate.requests.captures.active(), "{operation}");
         assert!(candidate.handoff.ticket().is_none(), "{operation}");
     }
 

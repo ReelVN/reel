@@ -648,9 +648,21 @@ impl Restore {
             Atom::Object(id) => heap.sequence_get(values, id)?,
         })
     }
-    pub fn step(&mut self, heap: &mut Heap, work: u32, chunk: usize) -> Result<bool, AdapterError> {
-        self.step_inner(heap, work, chunk, None)
-            .map_err(GraphError::into_plain)
+    // The graph roots its result until release. A host request can settle
+    // directly from this value within the same turn, without a second root.
+    pub fn step(
+        &mut self,
+        heap: &mut Heap,
+        work: u32,
+        chunk: usize,
+    ) -> Result<Option<Value>, AdapterError> {
+        if !self
+            .step_inner(heap, work, chunk, None)
+            .map_err(GraphError::into_plain)?
+        {
+            return Ok(None);
+        }
+        self.output(heap).map(Some)
     }
     fn step_inner(
         &mut self,
@@ -798,8 +810,11 @@ impl Restore {
         }
         Ok(false)
     }
+    fn output(&self, heap: &Heap) -> Result<Value, AdapterError> {
+        Self::value(heap, heap.root_value(self.root)?, self.document.root)
+    }
     pub fn value_root(&self, heap: &mut Heap, owner: RootOwner) -> Result<RootToken, AdapterError> {
-        let value = Self::value(heap, heap.root_value(self.root)?, self.document.root)?;
+        let value = self.output(heap)?;
         Ok(heap.add_root(owner, RootKind::Host, value)?)
     }
     pub fn release(self, heap: &mut Heap) -> Result<(), AdapterError> {

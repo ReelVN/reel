@@ -4,8 +4,11 @@ use super::budget::transfer_bytes;
 use super::queue::ChargedQueue;
 use super::{AdapterError, CallReader, HostTicket, SessionVm, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
-use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
+use aside_vm::{
+    Heap, HeapReservation, RootKind, RootOwner, RootToken, Value, ValueTag, executor::Vm,
+};
 pub use history::HistoryJump;
+pub(super) use history::HistoryWindow;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -152,36 +155,110 @@ pub enum SaveResult {
     Value(Value),
 }
 
-enum RequestState {
-    Queued(SaveOperation),
-    Claimed,
-    // The VM keeps the operation and fallback rooted until its FIFO entry settles.
-    Restoring,
-}
-
+// Claiming transfers the operation to the host. Accepting a data response
+// transfers its roots and reservation from the claim into the restore FIFO.
 struct Pending {
     serial: u64,
+    operation: Option<SaveOperation>,
+    reply: Reply,
+}
+
+struct Reply {
     root: RootToken,
     fallback: Option<RootToken>,
-    state: RequestState,
     _charge: Option<HeapReservation>,
 }
+
+struct Restoring {
+    reply: Reply,
+    graph: data::Restore,
+}
+
 #[derive(Default)]
 pub(super) struct Saves {
     serial: u64,
     pending: ChargedQueue<Pending>,
-    restores: ChargedQueue<(SaveRequestId, data::Restore)>,
-    history: Option<history::HistoryWindow>,
+    restores: ChargedQueue<Restoring>,
 }
+
 impl Saves {
-    pub fn active(&self) -> bool {
-        !self.pending.is_empty()
+    pub(super) fn active(&self) -> bool {
+        !self.pending.is_empty() || !self.restores.is_empty()
     }
-    pub fn clear(&mut self) {
-        // Session owner retirement releases producer roots. A completed jump
-        // takes the detached history window only after revocation succeeds.
-        self.pending = Default::default();
-        self.restores = Default::default();
+
+    fn claim(&mut self, session: crate::SessionIdentity) -> Option<SaveRequest> {
+        self.pending.iter_mut().find_map(|pending| {
+            Some(SaveRequest {
+                id: SaveRequestId {
+                    session,
+                    serial: pending.serial,
+                },
+                operation: pending.operation.take()?,
+            })
+        })
+    }
+
+    fn accept(
+        &mut self,
+        heap: &mut Heap,
+        owner: RootOwner,
+        results: &mut results::Results,
+        serial: u64,
+        result: SaveResult,
+    ) -> Result<bool, AdapterError> {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|p| p.serial == serial && p.operation.is_none())
+        else {
+            return Ok(false);
+        };
+        let result = if let SaveResult::Data(Some(data)) = result {
+            let prepared = self
+                .restores
+                .reserve_one(heap)
+                .and_then(|()| data::Restore::new(heap, owner, data));
+            match prepared {
+                Ok(graph) => {
+                    let reply = self.pending.remove(index).unwrap().reply;
+                    self.pending.release_if_empty();
+                    self.restores.push_reserved(Restoring { reply, graph });
+                    return Ok(true);
+                }
+                Err(error) => SaveResult::Failed(error.to_string()),
+            }
+        } else {
+            result
+        };
+        self.pending[index].reply.complete(heap, result)?;
+        self.pending.remove(index);
+        self.pending.release_if_empty();
+        results.changed();
+        Ok(true)
+    }
+
+    fn advance(
+        &mut self,
+        vm: &mut Vm,
+        results: &mut results::Results,
+        work: u32,
+    ) -> Result<(), AdapterError> {
+        let Some(current) = self.restores.iter_mut().next() else {
+            return Ok(());
+        };
+        let chunk = transfer_bytes(vm);
+        let heap = vm.heap_mut();
+        let result = match current.graph.step(heap, work, chunk) {
+            Ok(None) => return Ok(()),
+            Ok(Some(value)) => SaveResult::Value(value),
+            Err(error) => SaveResult::Failed(error.to_string()),
+        };
+        current.reply.complete(heap, result)?;
+        let finished = self.restores.pop_front().unwrap();
+        finished.graph.release(heap)?;
+        self.restores.release_if_empty();
+        results.changed();
+        Ok(())
     }
 }
 
@@ -210,83 +287,80 @@ fn capture_argument(
     Ok((Some(Captured { data, charge }), spent))
 }
 
-fn complete(
-    vm: &mut aside_vm::executor::Vm,
-    root: RootToken,
-    result: SaveResult,
-    fallback: Option<RootToken>,
-) -> Result<(), AdapterError> {
-    let heap = vm.heap_mut();
-    let object = heap.root_value(root)?;
-    let (status, error, result) = match result {
-        SaveResult::Done => (
-            "succeeded",
-            Value::NULL,
-            results::TaskResult::Returned(Value::NULL),
-        ),
-        SaveResult::Value(value) => (
-            "succeeded",
-            Value::NULL,
-            results::TaskResult::Returned(value),
-        ),
-        SaveResult::Data(None) => (
-            "succeeded",
-            Value::NULL,
-            results::TaskResult::Returned(
-                fallback
-                    .map(|root| heap.root_value(root))
-                    .transpose()?
-                    .unwrap_or(Value::NULL),
-            ),
-        ),
-        SaveResult::Data(Some(_)) => unreachable!("data graph is restored before settlement"),
-        SaveResult::Failed(error) => {
-            let error = heap.alloc_string(&error)?;
-            ("failed", error, results::TaskResult::Rejected(error))
-        }
-        SaveResult::Slots(slots) => {
-            let array = observable::array(heap)?;
-            for slot in slots {
-                let id = heap.alloc_string(&slot.id)?;
-                let title = heap.alloc_string(&slot.title)?;
-                let record = observable::record(
-                    heap,
-                    &[
-                        ("id", id),
-                        ("title", title),
-                        ("saved_at", Value::int(slot.saved_at as i64)),
-                        ("has_thumbnail", Value::bool(slot.has_thumbnail)),
-                    ],
-                    &[],
-                )?;
-                heap.array_push(array, record)?;
-            }
-            (
+impl Reply {
+    fn complete(&self, heap: &mut Heap, result: SaveResult) -> Result<(), AdapterError> {
+        let object = heap.root_value(self.root)?;
+        let (status, error, result) = match result {
+            SaveResult::Done => (
                 "succeeded",
                 Value::NULL,
-                results::TaskResult::Returned(array),
-            )
+                results::TaskResult::Returned(Value::NULL),
+            ),
+            SaveResult::Value(value) => (
+                "succeeded",
+                Value::NULL,
+                results::TaskResult::Returned(value),
+            ),
+            SaveResult::Data(None) => (
+                "succeeded",
+                Value::NULL,
+                results::TaskResult::Returned(
+                    self.fallback
+                        .map(|root| heap.root_value(root))
+                        .transpose()?
+                        .unwrap_or(Value::NULL),
+                ),
+            ),
+            SaveResult::Data(Some(_)) => unreachable!("data graph is restored before settlement"),
+            SaveResult::Failed(error) => {
+                let error = heap.alloc_string(&error)?;
+                ("failed", error, results::TaskResult::Rejected(error))
+            }
+            SaveResult::Slots(slots) => {
+                let array = observable::array(heap)?;
+                for slot in slots {
+                    let id = heap.alloc_string(&slot.id)?;
+                    let title = heap.alloc_string(&slot.title)?;
+                    let record = observable::record(
+                        heap,
+                        &[
+                            ("id", id),
+                            ("title", title),
+                            ("saved_at", Value::int(slot.saved_at as i64)),
+                            ("has_thumbnail", Value::bool(slot.has_thumbnail)),
+                        ],
+                        &[],
+                    )?;
+                    heap.array_push(array, record)?;
+                }
+                (
+                    "succeeded",
+                    Value::NULL,
+                    results::TaskResult::Returned(array),
+                )
+            }
+        };
+        let status = heap.alloc_string(status)?;
+        observable::publish(heap, object, 0, status)?;
+        observable::publish(heap, object, 1, error)?;
+        results::finish_task(heap, object, result)?;
+        heap.release_root(self.root)?;
+        if let Some(root) = self.fallback {
+            heap.release_root(root)?;
         }
-    };
-    let status = heap.alloc_string(status)?;
-    observable::publish(heap, object, 0, status)?;
-    observable::publish(heap, object, 1, error)?;
-    results::finish_task(heap, object, result)?;
-    heap.release_root(root)?;
-    if let Some(root) = fallback {
-        heap.release_root(root)?;
+        Ok(())
     }
-    Ok(())
 }
 
 impl SessionVm {
     pub fn has_save_requests(&self) -> bool {
         self.phase.active()
             && self
+                .requests
                 .saves
                 .pending
                 .iter()
-                .any(|p| matches!(p.state, RequestState::Queued(_)))
+                .any(|p| p.operation.is_some())
     }
 
     pub(super) fn dispatch_history_save(
@@ -301,9 +375,9 @@ impl SessionVm {
                 .as_bool()
                 .ok_or(AdapterError::Input("history tracking requires a bool"))?;
             if enabled {
-                self.saves.history.get_or_insert_default();
+                self.history.get_or_insert_default();
             } else {
-                self.saves.history = None;
+                self.history = None;
             }
             Value::NULL
         } else {
@@ -316,8 +390,7 @@ impl SessionVm {
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
             Value::bool(
-                self.saves
-                    .history
+                self.history
                     .as_ref()
                     .and_then(|window| window.record(group))
                     .is_some()
@@ -464,12 +537,12 @@ impl SessionVm {
         fallback: Option<Value>,
         charge: Option<HeapReservation>,
     ) -> Result<(), AdapterError> {
-        let serial = self
-            .saves
+        let saves = &mut self.requests.saves;
+        let serial = saves
             .serial
             .checked_add(1)
             .ok_or(AdapterError::Input("save request identity exhausted"))?;
-        self.saves.pending.reserve_one(self.vm.heap())?;
+        saves.pending.reserve_one(self.vm.heap())?;
         let object = self.results.create_operation(&mut self.vm)?;
         let heap = self.vm.heap_mut();
         let fields = heap.host_fields(object)?;
@@ -483,16 +556,25 @@ impl SessionVm {
         }
         heap.observe_host_properties(object, 0, 2)?;
         let root = heap.add_root(self.root_owner, RootKind::Host, object)?;
-        let fallback = fallback
-            .map(|value| heap.add_root(self.root_owner, RootKind::Host, value))
-            .transpose()?;
-        self.saves.serial = serial;
-        self.saves.pending.push_reserved(Pending {
+        let fallback = match fallback {
+            Some(value) => match heap.add_root(self.root_owner, RootKind::Host, value) {
+                Ok(fallback) => Some(fallback),
+                Err(error) => {
+                    heap.release_root(root)?;
+                    return Err(error.into());
+                }
+            },
+            None => None,
+        };
+        saves.serial = serial;
+        saves.pending.push_reserved(Pending {
             serial,
-            root,
-            fallback,
-            state: RequestState::Queued(operation),
-            _charge: charge,
+            operation: Some(operation),
+            reply: Reply {
+                root,
+                fallback,
+                _charge: charge,
+            },
         });
         self.respond_ready(ticket, object)
     }
@@ -502,23 +584,7 @@ impl SessionVm {
         if !self.phase.active() {
             return None;
         }
-        let pending = self
-            .saves
-            .pending
-            .iter_mut()
-            .find(|p| matches!(p.state, RequestState::Queued(_)))?;
-        let RequestState::Queued(operation) =
-            std::mem::replace(&mut pending.state, RequestState::Claimed)
-        else {
-            unreachable!()
-        };
-        Some(SaveRequest {
-            id: SaveRequestId {
-                session: self.owner.identity,
-                serial: pending.serial,
-            },
-            operation,
-        })
+        self.requests.saves.claim(self.owner.identity)
     }
 
     /// Accept one response to a claimed request. Further deliveries return false
@@ -528,79 +594,28 @@ impl SessionVm {
         id: SaveRequestId,
         result: SaveResult,
     ) -> Result<bool, AdapterError> {
-        if !self.phase.active() || id.session != self.owner.identity {
+        if !self.accepts(id.session) {
             return Ok(false);
         }
-        let Some(index) = self
-            .saves
-            .pending
-            .iter()
-            .position(|p| p.serial == id.serial && matches!(p.state, RequestState::Claimed))
-        else {
-            return Ok(false);
-        };
-        let result = if let SaveResult::Data(Some(data)) = result {
-            let prepared = self
-                .saves
-                .restores
-                .reserve_one(self.vm.heap())
-                .and_then(|()| data::Restore::new(self.vm.heap_mut(), self.root_owner, data));
-            match prepared {
-                Ok(restore) => {
-                    self.saves.pending[index].state = RequestState::Restoring;
-                    self.saves.restores.push_reserved((id, restore));
-                    return Ok(true);
-                }
-                Err(error) => SaveResult::Failed(error.to_string()),
-            }
-        } else {
-            result
-        };
-        self.settle_save(index, result)?;
-        Ok(true)
+        self.requests.saves.accept(
+            self.vm.heap_mut(),
+            self.root_owner,
+            &mut self.results,
+            id.serial,
+            result,
+        )
     }
 
-    fn settle_save(&mut self, index: usize, result: SaveResult) -> Result<(), AdapterError> {
-        let pending = &self.saves.pending[index];
-        complete(&mut self.vm, pending.root, result, pending.fallback)?;
-        self.saves.pending.remove(index);
-        self.results.changed();
-        self.saves.pending.release_if_empty();
-        Ok(())
-    }
-
+    /// Whether accepted read responses still need incremental reconstruction.
     pub fn save_results_pending(&self) -> bool {
-        !self.saves.restores.is_empty()
+        !self.requests.saves.restores.is_empty()
     }
 
     /// Rebuild a read result under the same work budget as other VM adapters.
     pub fn maintain_save_results(&mut self, work: u32) -> Result<(), AdapterError> {
-        let Some((_, restore)) = self.saves.restores.iter_mut().next() else {
-            return Ok(());
-        };
-        let chunk = transfer_bytes(&self.vm);
-        let value = match restore.step(self.vm.heap_mut(), work, chunk) {
-            Ok(false) => return Ok(()),
-            Ok(true) => restore.value_root(self.vm.heap_mut(), self.root_owner),
-            Err(error) => Err(error),
-        };
-        let (id, restore) = self.saves.restores.pop_front().unwrap();
-        restore.release(self.vm.heap_mut())?;
-        let index = self
+        self.requests
             .saves
-            .pending
-            .iter()
-            .position(|p| p.serial == id.serial && matches!(p.state, RequestState::Restoring))
-            .expect("a queued restore retains its pending operation");
-        match value {
-            Ok(root) => {
-                let value = self.vm.heap().root_value(root)?;
-                let result = self.settle_save(index, SaveResult::Value(value));
-                self.vm.heap_mut().release_root(root)?;
-                result
-            }
-            Err(error) => self.settle_save(index, SaveResult::Failed(error.to_string())),
-        }
+            .advance(&mut self.vm, &mut self.results, work)
     }
 }
 

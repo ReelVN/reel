@@ -20,7 +20,7 @@ pub struct HistoryJump {
 }
 
 #[derive(Default)]
-pub(super) struct HistoryWindow {
+pub(in crate::aside) struct HistoryWindow {
     attempted: Option<u64>,
     records: ChargedQueue<Point>,
     bytes: u64,
@@ -116,7 +116,7 @@ impl HistoryWindow {
 impl SessionVm {
     /// Whether the live story has enabled history jumps.
     pub fn tracks_history(&self) -> bool {
-        self.phase.active() && self.saves.history.is_some()
+        self.phase.active() && self.history.is_some()
     }
 
     /// Report the complete dialogue in the accepted frame. The host keeps the
@@ -128,10 +128,10 @@ impl SessionVm {
         interaction: InteractionId,
         before_deadline: impl FnMut() -> bool,
     ) {
-        if !self.phase.active() || session.identity() != self.owner.identity {
+        if !self.accepts(session.identity()) {
             return;
         }
-        let Some(window) = &mut self.saves.history else {
+        let Some(window) = &mut self.history else {
             return;
         };
         let view = session.view();
@@ -153,7 +153,6 @@ impl SessionVm {
         }
         if let Some(checkpoint) = self.capture_dialogue(session, before_deadline) {
             let window = self
-                .saves
                 .history
                 .as_mut()
                 .expect("capture keeps tracking enabled");
@@ -208,7 +207,7 @@ impl SessionVm {
         group: u64,
     ) -> Option<(CheckpointRecord, HistoryJump)> {
         self.live(session).ok()?;
-        let checkpoint = self.saves.history.as_ref()?.record(group)?;
+        let checkpoint = self.history.as_ref()?.record(group)?;
         let record = checkpoint.history_jump(session, group)?;
         Some((
             record,
@@ -227,7 +226,7 @@ impl SessionVm {
         previous: &mut SessionVm,
         jump: HistoryJump,
     ) {
-        if self.saves.history.is_none()
+        if self.history.is_none()
             || self.live(session).is_err()
             || !previous.phase.revoked()
             || previous.owner.identity != jump.source
@@ -242,8 +241,8 @@ impl SessionVm {
         if dialogue.id().generation() != jump.group {
             return;
         }
-        if let Some(window) = previous.saves.history.take() {
-            self.saves.history = Some(window.transfer(self.vm.heap(), session, jump.group));
+        if let Some(window) = previous.history.take() {
+            self.history = Some(window.transfer(self.vm.heap(), session, jump.group));
         }
     }
 }

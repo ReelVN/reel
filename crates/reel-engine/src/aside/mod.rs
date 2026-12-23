@@ -259,11 +259,10 @@ pub struct SessionVm {
     stage: stage::StageBinding,
     activities: activity::Activities,
     results: results::Results,
-    saves: saves::Saves,
-    captures: capture::Captures,
-    asset_reads: assets::AssetReads,
+    requests: Requests,
+    // A replacement can adopt history only after the old requests are closed.
+    history: Option<saves::HistoryWindow>,
     window: window::Window,
-    input_hints: input_hints::State,
     particles: particles::Particles,
     media: media::Media,
     translations: localization::Translations,
@@ -271,6 +270,22 @@ pub struct SessionVm {
     narratives: narrative::Contexts,
     exit_requested: bool,
     start_requested: Option<source::StoryFunction>,
+}
+
+// Every pending producer keeps the session alive after main returns, and
+// drops its local queue when publication closes. Host-claimed writes outlive
+// these response slots. The root scan releases their VM handles separately.
+#[derive(Default)]
+struct Requests {
+    saves: saves::Saves,
+    captures: capture::Captures,
+    assets: assets::AssetReads,
+}
+
+impl Requests {
+    fn active(&self) -> bool {
+        self.saves.active() || self.captures.active() || self.assets.active()
+    }
 }
 
 mod dispatch;
@@ -377,11 +392,9 @@ impl SessionVm {
             stage,
             activities: activity::Activities::default(),
             results: results::Results::default(),
-            saves: saves::Saves::default(),
-            captures: capture::Captures::default(),
-            asset_reads: assets::AssetReads::default(),
+            requests: Requests::default(),
+            history: None,
             window: window::Window::default(),
-            input_hints: input_hints::State::default(),
             particles: particles::Particles::default(),
             media: media::Media::default(),
             translations: localization::Translations::new(catalogs),

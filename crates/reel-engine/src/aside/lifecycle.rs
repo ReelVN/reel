@@ -32,6 +32,11 @@ impl SessionVm {
         Ok(())
     }
 
+    // Host replies carry the session identity rather than a Session borrow.
+    pub(super) fn accepts(&self, identity: crate::SessionIdentity) -> bool {
+        self.phase.active() && self.owner.identity == identity
+    }
+
     pub(super) fn live(&self, session: &Session) -> Result<(), AdapterError> {
         self.same_session(session)?;
         if !self.phase.active() || !session.is_owner_live(self.owner) {
@@ -82,12 +87,9 @@ impl SessionVm {
         let external_resources_pending = self.media.close();
         self.translations.close();
         self.results.clear();
-        self.saves.clear();
-        self.captures = Default::default();
-        self.asset_reads.close();
+        self.requests = Default::default();
         self.transitions = Default::default();
         self.window = Default::default();
-        self.input_hints = Default::default();
         self.particles.clear();
         self.activities.revoke(self.vm.heap_mut())?;
         self.stage.revoke(self.vm.heap_mut())?;

@@ -281,7 +281,7 @@ impl SessionVm {
     }
 
     fn transition_index(&self, id: TransitionId) -> Option<usize> {
-        if !self.phase.active() || id.session != self.owner.identity {
+        if !self.accepts(id.session) {
             return None;
         }
         // New serials append to the queue. Retirement preserves the surviving order.
