@@ -34,7 +34,7 @@ reel dev
 
 ## Web 和 Android
 
-在项目目录运行 `reel export --release -t web`，再用 `reel serve` 本地试玩。发布时把整个 `dist/web/release/` 目录上传到支持 HTTP 字节范围请求的 HTTPS 站点，并关闭 RPK 文件的传输压缩。[Web 播放器](crates/reel-web/README.md) 按需加载并缓存资源，自动预取即将用到的图片。音视频可以边下边播，支持的格式取决于浏览器。
+在项目目录运行 `reel export --release -t web`，再用 `reel serve` 本地试玩。发布时把整个 `dist/web/release/` 目录上传到支持 HTTP 字节范围请求的 HTTPS 站点，并关闭 RPK 文件的传输压缩。[Web 播放器](crates/reel-web/README.md) 按需加载并缓存资源。音视频可以边下边播，支持的格式取决于浏览器。
 
 Android 导出需要 JDK 和 Android SDK。在 `distribution.toml` 中设置应用 ID 和标题。下面的 Web 配置可选，用于在同一站点区分不同游戏的存档。
 
@@ -59,9 +59,10 @@ delivery = "auto"
 
 ```sh
 cargo build --locked --release -p reel-cli --features window
+cargo build --locked --release -p reel-player --bin reel-game --features desktop-release
 ```
 
-这会构建 `reel`、语言服务器 `reel-lsp` 和桌面播放器 `reel-game`。
+第一条命令构建 `reel` 和语言服务器 `reel-lsp`。第二条单独构建桌面播放器 `reel-game`，无需启用 Aside 编译前端。导出桌面游戏时，请将三个可执行文件放在同一目录。
 
 ## 开发引擎
 
@@ -84,5 +85,7 @@ cargo test --locked --workspace --doc
 | 图形、桌面窗口和音频 | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests -- --test-threads=1` | WGPU 适配器、交互式桌面与默认音频输出 |
 | 音视频转换 | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | `PATH` 中的 `ffmpeg` 和 `ffprobe` |
 | Vita 着色器编译 | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | 通过 `REEL_PSP2CGC`、`SCE_PSP2_SDK_DIR` 或 `PATH` 查找 Sony SDK 着色器编译器 |
+
+工作区图形测试会构建导出测试需要的播放器。若单独运行 `cargo test --locked --release -p reel-cli --features native-tests`，请先用上面的命令构建 `reel-game`，两次使用相同的 Cargo 构建配置和目标目录。
 
 Reel 自有代码可在 MIT 与 Apache-2.0 中任选一种授权，详见 [LICENSE](LICENSE)。[Reel UI](crates/reel-ui/LICENSE) 采用 Apache-2.0。

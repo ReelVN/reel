@@ -34,7 +34,7 @@ Inside the project, `reel build --release` compiles the scripts into `build/rele
 
 ## Web and Android
 
-Run `reel export --release -t web` in the project directory, then `reel serve` to play locally. Upload the entire `dist/web/release/` directory to an HTTPS host that supports HTTP byte ranges. Serve RPK files without compression. The [Web player](crates/reel-web/README.md) loads and caches resources on demand, prefetches upcoming images and streams audio and video in formats the browser can decode.
+Run `reel export --release -t web` in the project directory, then `reel serve` to play locally. Upload the entire `dist/web/release/` directory to an HTTPS host that supports HTTP byte ranges. Serve RPK files without compression. The [Web player](crates/reel-web/README.md) loads and caches resources on demand and streams audio and video in formats the browser can decode.
 
 Android exports require a JDK and the Android SDK. Set the application ID and title in `distribution.toml`. The optional Web settings below separate saves for games on the same site.
 
@@ -59,9 +59,10 @@ Run the build from the repository root with the Rust toolchain pinned in [rust-t
 
 ```sh
 cargo build --locked --release -p reel-cli --features window
+cargo build --locked --release -p reel-player --bin reel-game --features desktop-release
 ```
 
-This builds `reel`, `reel-lsp`, and the desktop player `reel-game`.
+The first command builds `reel` and `reel-lsp`. The second builds the standalone desktop player `reel-game` without enabling the Aside compiler frontend. Keep all three executables together for desktop exports.
 
 ## Work on the engine
 
@@ -84,5 +85,7 @@ The following suites also need local hardware or tools.
 | Graphics, desktop window and audio | `cargo test --locked --release --workspace --all-targets --features reel-cli/native-tests -- --test-threads=1` | WGPU adapter, interactive desktop, default audio output |
 | Audio and video conversion | `cargo test --locked --release -p reel-cli --features ffmpeg-tests` | `ffmpeg` and `ffprobe` on `PATH` |
 | Vita shader compilation | `cargo test --locked --release -p reel-cli -p reel-render --features reel-cli/vita-shader-tests` | Sony SDK shader compiler via `REEL_PSP2CGC`, `SCE_PSP2_SDK_DIR`, or `PATH` |
+
+The workspace graphics suite builds the player used by the export test. When running `cargo test --locked --release -p reel-cli --features native-tests` separately, build `reel-game` first with the command above. Use the same Cargo profile and target directory for both.
 
 Original Reel code is licensed under MIT or Apache-2.0; see [LICENSE](LICENSE). [Reel UI](crates/reel-ui/LICENSE) uses Apache-2.0.

@@ -4,6 +4,119 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+### Before upgrading
+
+- **Re-export every 0.4.20 ASB package when upgrading the player.** These packages include all native declarations, even in games without video. The `reel::video::play` ABI is now version 2. Released games can continue using their bundled player.
+- **Update scripts before exporting.** Replace the Aside type `table` with `dict` in annotations and host signatures. The old name has no alias. Remove `assets.prefetch(...)` and `scope.prefetch(...)`. Builds no longer predict image paths or embed a prediction plan.
+- **Older story saves cannot be loaded.** `REELCHK2` stores voices, portraits and notes with each history line. Settings and unlocks in `persistent` are unaffected. The save format is independent of ASB packages and the native ABI.
+
+### Aside scripts and stage
+
+- `dict` keeps insertion order, mutation and key rules, dot access, structural records, spread syntax and memory budgets. A dictionary's own keys still take precedence over methods.
+- To position a wait indicator in a partially revealed paragraph, read `reveal_caret` after `await stage.geometry(text_node)`. The caret follows the visible text in the accepted frame and is `null` before any text appears. `text_caret` still marks the end of the full text.
+- Play video at 0.25× to 4× speed. Start at double speed with `movie.play(rate: 2)` or change speed immediately with `playback.rate(value)`. Audio pitch changes with speed.
+- `keyframes` supports 256 keys for one animated field or 128 for two. Each clip can still contain up to 256 field values. Effect texture paths passed to `texture()` can span multiple VM read and write chunks.
+- `Dialogue.clear`, `Choice.select`, page stack methods and result methods such as `Completion.resolve` are shared, read-only host methods. Dynamic writes raise `ReadOnly`. Keep the value from the first lookup if a callback needs the same function object later.
+- Loading a save during a choice or after dialogue ends preserves the last displayed group's `read` flag. A cleared page stays blank while its active speech can still receive advance input.
+- Disabling `saves.track_history` immediately releases retained jump points.
+
+### Editor and build tools
+
+- Module aliases apply once per candidate. Grouped imports preserve the requested export name.
+- Completion and signature help follow named and variadic arguments in incomplete nested calls. Spreading a tuple advances by its length. When a spread has unknown length, explicitly named arguments still get suggestions without guessing later positions.
+- The editor suggests `alpha_layout` values for `image` and `video` and `content_align` values for `scroll`. Hover shows the correct overload's defaults and documentation through imported type aliases.
+- Type inference tracks the objects a bound method may change when passed as an argument, captured by a closure or selected in a branch. Dot access and equivalent literal subscripts now refer to the same field, including escaped string keys. Writes through dynamic keys clear stale field types.
+- When a compiled script requires a missing native function or a different ABI, the loader reports the symbol and requested version. If the host supplies another version, the error includes it.
+- The desktop player locates data relative to the exported game, even inside an author project. Build `reel-game` separately with `cargo build --locked --release -p reel-player --bin reel-game --features desktop-release`.
+
+### Playback and resource use
+
+- The player loads modal images when the page opens, control skins when selected and transition masks after retaining the old frame. A first switch may wait for an uncached image. The player still reuses recent images and loads the current virtual list and tile windows.
+- Small transitions can start with less than 8 MiB free in the resident pool. The player reserves space as it copies the previous drawing and releases a partial copy on failure or cancellation.
+- Desktop and Android players start image workers on demand. The concurrency limit is half the available CPU parallelism, rounded down and clamped to 1–32. Desktop PNG decompression helpers share this limit and the scratch memory budget.
+- Desktop and Android adjust image and texture upload batches using measured CPU preparation time. The target is one quarter of a display refresh period, assuming 60 Hz if unknown. Batches start at 4 MiB and can grow to 64 MiB on desktop. Android keeps a 4 MiB ceiling. Each batch can process at least one complete row if memory permits.
+- Native WGPU players reclaim idle CPU and GPU caches and pause optional image preparation on low-memory notifications. Platforms without these notifications continue to reclaim by budget.
+- Native video finishes or loops at the actual end of the media even if the requested segment runs longer. Without duration metadata, playback uses the later of the final picture and the final audio sample.
+- Native audio fade-out cancels pending decodes and lets submitted clips play through the fade. Late results no longer turn a normal stop into a failure.
+- Web audio keeps fades running when a script changes the track volume. During fade-out it rejects new segments and reports `Stopped` if the sound ends first or a script pauses it. System suspension preserves the remaining fade.
+- Web screenshots finish PNG encoding after GPU readback, allowing scripts waiting on `stage.capture(...)` to resume.
+- Screenshots and window draws can prepare concurrently and share an image upload. Cancelling one preserves the other’s progress. A screenshot fails if the device still lacks space after reclaiming idle resources and no pending work can free capacity.
+
+### Rust integration and migration
+
+#### Export and launch
+
+- Use `reel_cli::distribution::export` for every platform. Supplying a Vita runtime builds a VPK. Pass `runtime: None` for game data only. Set `ExportOptions.output` to `Some(path)` or use `None` for the platform default. `Runtime::resolve(target, None)` locates the installed runtime. The separate `export_vita` and `Runtime::default_for_target` entry points were removed.
+- Replace `reel_cli::playback::standalone` with `reel_player::platform::desktop::run_release` using the same arguments. Enable `reel-player`'s `diagnostics` feature for `reel-diagnostic`, `reel-session-host` and their Rust launch functions. Native GPU tests enable it automatically. The synchronous `reel_player::fonts::load` helper is private to diagnostics. Games continue to load fonts asynchronously.
+- Pass `reel_player::distribution::FileStory` to desktop and Vita `run_story` and to `reel_cli::playback::launch`. Load ASBs with `LoadedDistribution::into_file_story(target, prepared)` or `reel_cli::playback::load`. The ASB's directory still determines the default save location even with a loose file overlay.
+- File selection and asset limits moved from `PlayerOptions` to `FileStory.files`. For source previews, `prepare_story_assets` returns `FileAssets`. Calling `FileAssets::open` consumes the selection.
+- `AssetOptions` now contains only budgets. Pass `root` to `target.directory(root)` and use the resulting directory with `Assets::directory(options, directory)` or `DirectoryIo::new(directory, prepared, limits, wake)`. Use an empty map when no files are prepared.
+- `Assets::packaged` and `PackIo::open` take a `reel_player::assets::ArchiveOverlay`. Choose `None`, `Loose(directory)` or `Prepared(files)`. The last replaces `PackIo::selected` and the archive form of `Assets::selected`. Use `Assets::selected(options, files)` for an exact file map without archives.
+
+#### Sessions and storage
+
+- Pass mounted `Assets` directly to `SessionUi::new(session, assets)` or `AsideSessionUi::from_compiled(session, story, locale, limits, assets, catalogs)`. The language index may be empty. This replaces asset setters and builders. To run source, enable `reel-engine/authoring` and call `source::compile_story` before `from_compiled`. `AsideSessionUi::from_source` was removed.
+- `SessionVm::story_for_entry(initializer, entry)` shares the current compiled program, continuation table, effects and source catalogs. This replaces `effect_products()`, `SourceCatalogs` and its getter and setter. Supply external catalogs with `set_catalog_loader`.
+- Install a `SaveService` with `StoryRuntime::new(driver, Some(service))` or pass `None` to omit storage. Pass the configured runtime to `Player::new`. The `with_saves` and `set_saves` methods and the `RuntimeSaves` type were removed.
+- Before mounting, call `StoryRuntime::with_media_for_all_sessions(factory)` for the initial and replacement backends. It replaces `AsideSessionUi::with_media_for_all_sessions`, `StoryRuntime::set_media_factory` and `StoryRuntime::with_media_factory`. Use `AsideSessionUi::with_media` for a single session.
+- `QueueLimits.max_bytes` limits checkpoint capture and reserves space for storage reads. Move the `CapturedCheckpoint` from `CheckpointCapture::finish` into `StorageJob::Save` and call `SaveService::submit(id, job)` without a byte estimate. `CapturedCheckpoint::shared_record` was removed.
+- Drive `CheckpointLoad` on one candidate session. If loading fails or is abandoned, discard the cursor and candidate together. `CheckpointDataRestore`, `RestoredCheckpoint`, `CheckpointResumeCursor` and the individual data, resource and frame restoration methods on `SessionVm` are internal.
+- When rebuilding saved frames, `CheckpointLoad` retries with the VM's minimum work and allocation so small VM slices can still make progress. `NativeBudget::Exact` still caps native work. `required_work()` reports the next minimum.
+- Replace `SessionVm::set_history_points` and `SessionVm::capture_history_begin` with `SessionVm::remember_dialogue`. Replace `CheckpointRecord::history_jump` with `SessionVm::history_jump`. Pass its `HistoryJump` to `SessionVm::adopt_history_jump` only when committing the restored session.
+
+#### Aside compiler, editor and VM
+
+- Script mapping APIs use `Dict`, including `ObjectKind::Dict`. Type diagnostics use `dict`. The existing `MissingKey` and `UnhashableKey` faults report `missing dict key` and `unhashable dict key`. `Heap::host_fields` no longer includes shared host methods.
+- Implement `ModuleResolver::resolve_canonical` with a `CanonicalImport`. For text imports call `canonical_request` first. Use `canonical_import` and `module_candidates()` for discovery. These replace `ModuleResolver::resolve`, `MemoryResolver::resolve_import` and `canonical_module_path`.
+- Share `Arc<[ExternalSymbol]>` through `Api.globals`, `aside_std::prelude()` and `AnalysisOptions.hosts`. Convert a completed vector with `.into()`. Call `Api::environment()` once to query `member` and `is_subtype` or create a project resolver.
+- Use `aside_lsp::HostContext.environment` for globals, modules and named types. Replace `aside_lsp::NamedType` and `aside_lsp::HostMember` with `ExternalType` and `ExternalMember` from `aside_compiler::semantic`.
+- `aside_compiler::editor::analyze_project` takes `SourceModule<&Parse>` in place of `EditorSource`. Put the borrowed lossless parse in `source` alongside the module paths and version. Strict compilation still takes `SourceModule<Arc<str>>`.
+- In the compiler HIR, match `Form::Arguments(ArgumentLayout)` for argument lists and use `ArgumentSlots` to track positional and named arguments. A dictionary spread that conflicts with a native signature now reaches runtime binding, so a script can catch the error after evaluating its arguments.
+- Use `hir::ExternalTarget` and `ExternalBinding.target` in place of `lowering::ExternalTarget` and the separate `node` and `symbol` fields. When supplying native links directly, follow `AnalyzedModule::external_bindings()` order and provide each target at most once. The high-level `aside_host` compiler helpers do this automatically.
+- When constructing `RuntimeSupport`, supply exactly one `natives` entry per program registration in `NativeId` order. `aside_host::runtime_support` accepts complete host declarations in any order and builds this table. Use `contract.reference()` in place of `aside_host::reference(&contract)`.
+- Match `DeclarationError::Unavailable` for missing natives or ABI versions and `DeclarationError::Signature` for parameter or default mismatches. Custom dispatch tables can use `aside_std::StandardNative::resolve(symbol, abi_version)` at load time. Call `dispatch` only for a matching ticket from that program.
+- `CompiledStory::validate` returns `source::InvalidStoryEntry` for invalid initializer or entry metadata. Match `AdapterError::StoryEntry(_)` in place of `AdapterError::Source(_)` when loading a story. Handle `source::SourceError` at compilation time.
+- Each VM task gets one retry after garbage collection per step blocked by a hard capacity limit. A missed deadline or another task running cannot restart the retry loop. Use `ResourceBlocked::progressed` and `SessionVm::begin_collection_for_block` for the same policy. `SessionVm::step_reactive` returns `Some(SessionStep::Idle)` while an ordinary host call awaits a response.
+- To use `aside_vm::bytecode::fixtures` in tests, enable the `test-support` feature on `aside-vm` under `[dev-dependencies]`.
+- Recapture exact execution snapshots (`VmSnapshot`) in v3. Restore with the same `max_continuation_values` and `max_arguments` used during capture. The VM rejects v1 and v2 snapshots. ASB, `REELCHK2` story saves and the version-1 `ResumeTable` for logical resumption are unchanged.
+- Read saved flow keys from `ResumeCaptureCursor::descriptor` or keep the descriptor passed to `verify_plan`. `VerifiedResumePlan::descriptor` was removed. The plan's `allocated_bytes()` reports only its own frame storage.
+
+#### Assets and work queues
+
+- Image, font, shader and atlas descriptors count toward the mounted asset metadata budget. Video frame descriptors and native picture queue slots count toward the video memory budget. Create standalone immutable resources with `ResourceLease::from_owned` and use `ResourceRegistry` for versioned slots.
+- Handle `Result<LoadId, RejectReason>` from `Assets::{request, request_version, request_encoded}`. Retry `Busy` when capacity returns. Closing the mount rejects new requests with `Unavailable`. `Assets::needs_poll` reports work that can advance now. Keep each ID until you take its result or cancel it, even when the service is idle. Implement `AssetLoader::read` with `Result<Option<u64>, String>` and return `Ok(None)` to defer admission without accepting a request. Change `AssetLoader::admission_revision` when capacity returns or the loader closes. Loaders that always accept or fail can return zero.
+- When driving `Assets` directly, call `maintain()` once per batch. Replace `poll(id)` with `take_ready(id)` for resource leases and `poll_bytes(id)` with `take_bytes(id)` for raw data. Each consumes one completed result without advancing other requests.
+- When driving a `CatalogLoader` directly, call `maintain()` before polling each batch of locale candidates. Custom loaders can advance shared work here. The VM calls it automatically.
+- Remove `visual_plan` from `CompiledStory` and `reel_package::Products`. The `visual_plan` module, `MAX_VISUAL_PLAN_BYTES`, `CodePackage::{visual_plan, take_visual_plan}`, `reel_cli::playback::select_story_image_hints`, `ImageSource::skin_paths`, `SessionVm::{visual_plan, predicted_images}` and `Vm::{wait_call_sites, plain_closure_function}` were removed.
+- Mount a custom `AssetIo` reader with `Assets::with_io`, formerly `Assets::with_image_executor`. All platforms share the image decoder. `Assets::with_adapters`, the public `ImageExecutor` and `WorkExecutor` were removed. The cooperative test executor now exposes its own methods and uses `reel_core::test_support::work` with the `test-support` feature.
+- Choose `Normal`, `Visible` or `Realtime` when submitting I/O requests. Use `Queue::requeue` for continuations. `Priority::Prefetch`, `Queue::requeue_visible` and the `promote_visible` methods on `AssetIo` and `Queue` were removed.
+- Pass the request priority to `Queue::check_capacity(bytes, priority)`. Match `error.reason.code` in place of `error.reason.retryable()`. Retry `Busy` after capacity returns and `Unavailable` after service recovery. Disabled queues report `Unsupported` and oversized requests report `InvalidRequest`.
+- Use `reel_core::budget::checked_bytes` to sum reservation sizes and `RejectReason::invalid` for invalid requests. These replace `queue::charge` and `queue::invalid`.
+- `CompletionSlot` keeps `id` and `bytes` private. Read the request number with `id()`. Reserve I/O and image work completion space with `reel_core::budget::COMPLETION_BYTES`, replacing `IO_COMPLETION_BYTES` and `WORK_COMPLETION_BYTES` from `test_support`.
+
+#### Presentation, layout and effects
+
+- For `Presentation<R>::render`, return `Some((frame, receipt))` from the frame builder. `PresentationResult<R>::accepted` returns `Some(receipt)` once per newly accepted frame. Use `()` if you only need confirmation.
+- Implement `CaptureBackend::cancel_capture_preparation(&mut self, frame: &RenderFrame)`. Call it when abandoning a screenshot before submission. Release only that frame’s capture preparation and keep submitted work alive through device completion.
+- `RenderBackend` now prepares resources from `RenderFrame` leases. Remove `upload`, `retire`, `RenderCaps.upload_limits`, the `UploadBatch` types and the `UploadFinished` and `ResourcesRetired` events. Retire the source with `ResourceRegistry::retire` or `ResourceLease::prohibit_new_leases`. Keep submitted frames alive through completion. Use `ResourcesAvailable` to resume preparation and `RenderFinished` for completed frame submissions.
+- With `test-support`, configure `RecordingBackend` through `ConsumerLimits` with `max_frames`, `max_events` and `max_fixed_bytes`. Use `complete_render` to release each submitted frame. `NullBackend` is a unit struct that skips presentation.
+- `TransitionView` borrows its scene and mask. Record `TransitionView::receipt(presentation_request)` with each candidate and call `SessionVm::accept_transition(receipt, accepted_time)` on acceptance. `TransitionAcceptance::Retain(id)` replaces `take_transition_request` and `TransitionRequest`. Pass the ID to `complete_transition_request`. Use `view.phase()` for diagnostics, `view.progress()` for eased coverage and `view.mask` for the optional `TransitionMask` program and parameters.
+- Use `RenderFrame::accounted_bytes()` in place of `reserved_bytes()`. Other native WGPU hosts can opt into adaptive uploads with `Renderer::set_image_upload_target(Some(duration))`.
+- If a custom asset input limit also governed screenshots, set `PlayerOptions.capture_bytes` explicitly. Capture storage defaults to 64 MiB. The built-in Vita release profile keeps 24 MiB. `capture_readback_bytes_per_poll` still controls work per poll.
+- For `reel_ui::layout::flow`, pass `MeasureCtx` to `measure_flow` and `LayoutCtx` to `layout_flow`. In `FlowChildren`, replace `measure` and `place` with the associated `Widget` type, `pod` and `layout_overlay`. When supplying `NodeGeometry`, set `reveal_caret` to `None` when there is no visible text prefix.
+- Pass definition bytes in their original order and `EncodedEffectBinding` records to `EffectProducts::decode`. `EffectProducts::bindings()` returns references to `EffectBinding` records for both functions and mask templates. Filter on `mask.is_none()` for ordinary functions and read the content ID from `definition.id`. `binding_records()` was removed. The ASB container format is unchanged.
+- When using `NativeBudget::Exact` for `keyframes`, allow `keys × (fields + 2)` work units for field values, times and easing.
+
+#### Audio and video
+
+- Set `MediaOptions::max_items` for the entire native media session, `MixerLimits::max_queued_segments` per playback and `MixerLimits::max_sounds` for concurrent voices. To retain a custom limit of `n`, set all three to `n`. Desktop, Android and Vita retain their previous capacities.
+- `KiraMixer::start` returns `false` for a stopped playback or a handle from another mixer. Starting playback or queuing a segment with an old handle can no longer affect a new sound in the same slot.
+- Initialize `VideoRequest::rate` and `VideoOptions::rate` with `Default::default()` for normal speed. Pass a checked `ContentRate` to `MediaCommand::Rate`. Use `ContentRate::try_from(speed)` to validate a number. `MIN` and `MAX` moved from `AudioRate` to `ContentRate`.
+- The native player admits video soundtracks through `MediaBackend::play_video`. The separate `MediaPlayer::play_video_audio` entry point was removed. Hosts managing their own audio service can use `AudioActivityService::play_video_audio`.
+- Native `VideoPlayback::start` and `start_with_decoder` accept a `FnOnce` source cancellation callback. The first stop, cancellation or drop consumes it. Late decoder output cannot restart playback.
+- Implement `retire(id, reason)` in place of `cancel(id)`. Return the final position and the outcome specified by `MediaRetirement`. Both `retire` and `take_result` transfer the final video request in `MediaCompletion::video` and leave it empty for audio.
+- Call `AudioOutput::poll_close` after `stop` and `MediaBackend::poll_cleanup` after `close`, replacing `close_complete` and `cleanup_pending` on those traits. Each poll advances cleanup and returns `Ok(true)` when complete, `Ok(false)` while pending or `Err` on failure. Vita retries a failed audio port release once and reports a persistent failure to the host.
+
 ## 0.4.20 — 2026-12-23
 
 ### Player and Aside scripts

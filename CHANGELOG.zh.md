@@ -4,6 +4,119 @@
 
 ## 未发布
 
+### 升级前须知
+
+- **换用新版播放器时，所有 0.4.20 的 ASB 包都需要重新导出。** 这些包包含全部原生声明，即使游戏没有视频也会受到 `reel::video::play` ABI 升至 2 的影响。已发行的游戏可继续使用自带的播放器。
+- **导出前先更新脚本。** 将类型注解和宿主签名中的 Aside 类型 `table` 改成 `dict`。旧名不保留别名。删除 `assets.prefetch(...)` 和 `scope.prefetch(...)` 调用。构建时不再预测图片路径或写入预测计划。
+- **新版播放器无法读取旧版剧情存档。** `REELCHK2` 将语音、立绘和备注保存在对应的历史行中。`persistent` 中的设置与解锁记录不受影响。剧情存档格式独立于 ASB 包和原生 ABI。
+
+### Aside 脚本与舞台
+
+- `dict` 的插入顺序、修改方式、键规则、点访问、结构记录、展开语法和内存预算均保持不变。自有键仍优先于同名方法。
+- 整段文字逐步显现时，用 `await stage.geometry(text_node)` 取得已接纳画面的布局，读取其中的 `reveal_caret`，就能把等待标记放在已显现文字的末尾。尚未显示文字时该字段为 `null`。`text_caret` 仍指向全文末尾。
+- 视频支持 0.25 至 4 倍速。用 `movie.play(rate: 2)` 以双倍速开始播放，或调用 `playback.rate(value)` 立即调速。音高随速度变化。
+- `keyframes` 对单个字段最多支持 256 个关键帧，对两个字段最多支持 128 个。每段动画仍以 256 个字段值为限。传给 `texture()` 的特效纹理路径可以跨越多个虚拟机读写块。
+- `Dialogue.clear`、`Choice.select`、页面栈方法和 `Completion.resolve` 等结果对象方法改为由类型共享的只读方法。动态改写会触发 `ReadOnly`。回调需要再次使用同一函数对象时，请保留第一次读取的值。
+- 在选项处或对白结束后读档，最近显示的整组对白会保留 `read` 状态。已清空的页面保持空白，仍在等待的对白可以继续接收推进输入。
+- 关闭 `saves.track_history` 会立即释放保留的历史跳转点。
+
+### 编辑器与构建工具
+
+- 每个候选模块只应用一次别名映射。分组导入会保留请求的导出名称。
+- 尚未写完嵌套调用时，补全和签名提示会识别命名参数和可变参数。展开元组后，后续参数的位置按元组长度计算。展开长度未知时，编辑器仍提示明确指定名称的参数，避免猜测后续位置。
+- 编辑器可补全 `image`、`video` 的 `alpha_layout` 和 `scroll` 的 `content_align`。通过别名导入参数类型时，悬停提示也能显示对应重载的默认值和说明。
+- 绑定方法作为参数传递、被闭包捕获或由分支选出时，类型推断会跟踪它可能修改的对象。点访问和等价的字面量下标现在指向同一字段，包括含转义字符的字符串键。通过动态键写入后，编辑器会清除过时的字段类型提示。
+- 加载已编译的脚本时，如果原生函数缺失或 ABI 不匹配，错误会指出符号和脚本要求的版本。宿主提供了其他版本时，错误也会列出该版本。
+- 桌面播放器即使位于作者工程内，也从导出的游戏目录读取数据。请用 `cargo build --locked --release -p reel-player --bin reel-game --features desktop-release` 单独构建 `reel-game`。
+
+### 播放与资源使用
+
+- 播放器在模态页打开时加载页面图片，在控件选用皮肤时加载对应图片，在保留旧画面后加载转场遮罩。首次切换可能需要等待尚未缓存的图片。播放器仍会复用最近显示的图片，并加载当前虚拟列表和瓦片窗口内的资源。
+- 驻留池剩余额度不足 8 MiB 时，小型转场也可以启动。复制旧画面时按需申请空间，失败或取消时释放尚未完成的副本。
+- 桌面与 Android 播放器按需启动图片解码线程。并发上限取可用 CPU 并行度的一半，向下取整，最少为 1，最多为 32。桌面 PNG 解压辅助线程也计入这一上限，并共用临时内存预算。
+- 桌面与 Android 播放器按实测 CPU 准备耗时调整图片和纹理的上传批次。目标耗时为屏幕刷新周期的四分之一，刷新率未知时按 60 Hz 估算。批次初始大小为 4 MiB，桌面端最多增至 64 MiB，Android 端上限为 4 MiB。只要内存允许，一批至少能处理一整行。
+- 原生 WGPU 播放器收到内存不足通知时，会回收空闲的 CPU 和 GPU 缓存，并暂停可选的图片准备工作。未提供这类通知的平台继续按预算回收。
+- 视频片段的结束时间超出片长时，原生播放器会在片源结束时完成播放或重新循环。解码器未提供片长时，以最后一帧画面和最后一个音频采样中较晚结束的一项为准。
+- 原生音轨淡出时会取消待交付的解码任务，已提交的音段仍可在淡出期间播放。迟到的结果不再把正常停止误报为失败。
+- Web 端调整音轨音量时，正在进行的淡入或淡出会继续。音轨淡出时会拒绝追加音段，声音先播完或脚本暂停时均返回 `Stopped`。系统挂起会保留剩余的淡出时间。
+- Web 端截图在 GPU 回读后可以完成 PNG 编码，等待 `stage.capture(...)` 的脚本能继续执行。
+- 截图与窗口绘制可以同时准备。两者共用图片时只上传一次，各自取消不会丢掉另一方的进度。设备回收空闲资源后，若仍超预算且没有在途工作可释放容量，截图会返回失败。
+
+### Rust 接入与迁移
+
+#### 导出与启动
+
+- 各平台统一用 `reel_cli::distribution::export` 导出。指定 Vita 运行时会生成 VPK，只导出游戏数据时传入 `runtime: None`。`ExportOptions.output` 用 `Some(path)` 指定目录，传入 `None` 则采用平台默认目录。`Runtime::resolve(target, None)` 可查找已安装的运行时。已移除 `export_vita` 和 `Runtime::default_for_target`。
+- 将 `reel_cli::playback::standalone` 改成 `reel_player::platform::desktop::run_release`，参数不变。运行 `reel-diagnostic`、`reel-session-host` 或调用它们的 Rust 启动函数时，需启用 `reel-player` 的 `diagnostics` 特性。原生 GPU 测试会自动启用该特性。同步字体加载函数 `reel_player::fonts::load` 仅供诊断程序内部使用，游戏继续异步加载字体。
+- 向桌面和 Vita 的 `run_story` 及 `reel_cli::playback::launch` 传入 `reel_player::distribution::FileStory`。用 `LoadedDistribution::into_file_story(target, prepared)` 或 `reel_cli::playback::load` 加载 ASB。即使指定了散文件覆盖目录，默认存档位置仍由 ASB 所在目录决定。
+- 文件来源和资源额度从 `PlayerOptions` 移至 `FileStory.files`。源码预览的 `prepare_story_assets` 返回 `FileAssets`。调用 `FileAssets::open` 时一次性移交文件选择。
+- `AssetOptions` 现在只包含预算。将原有的 `root` 传给 `target.directory(root)`，再把得到的目录交给 `Assets::directory(options, directory)` 或 `DirectoryIo::new(directory, prepared, limits, wake)`。没有预处理文件时传入空映射。
+- `Assets::packaged` 和 `PackIo::open` 接收 `reel_player::assets::ArchiveOverlay`，可选 `None`、`Loose(directory)` 或 `Prepared(files)`。最后一种取代 `PackIo::selected` 和带归档参数的 `Assets::selected`。只有精确文件映射时用 `Assets::selected(options, files)`。
+
+#### 会话与存储
+
+- 直接向 `SessionUi::new(session, assets)` 或 `AsideSessionUi::from_compiled(session, story, locale, limits, assets, catalogs)` 传入挂载好的 `Assets`。语言索引可为空。已移除事后设置资源的方法。运行源码时，启用 `reel-engine/authoring`，先调用 `source::compile_story`，再调用 `from_compiled`。已移除 `AsideSessionUi::from_source`。
+- 使用 `SessionVm::story_for_entry(initializer, entry)` 共享当前已编译的程序、续接表、效果和源码语言目录。该入口取代 `effect_products()`、`SourceCatalogs` 及其读写接口。外部语言目录通过 `set_catalog_loader` 接入。
+- 使用 `StoryRuntime::new(driver, Some(service))` 安装 `SaveService`，无需存储时传入 `None`。将配置好的运行时传给 `Player::new`。已移除 `with_saves`、`set_saves` 方法和 `RuntimeSaves` 类型。
+- 挂载前调用 `StoryRuntime::with_media_for_all_sessions(factory)`，为首个及后续会话创建独立的媒体后端。该方法替代 `AsideSessionUi::with_media_for_all_sessions`、`StoryRuntime::set_media_factory` 和 `StoryRuntime::with_media_factory`。只为单个会话安装后端时使用 `AsideSessionUi::with_media`。
+- `QueueLimits.max_bytes` 同时用作检查点捕获上限和存储读取预留量。将 `CheckpointCapture::finish` 返回的 `CapturedCheckpoint` 移入 `StorageJob::Save`，调用 `SaveService::submit(id, job)` 时无需再估算字节数。已移除 `CapturedCheckpoint::shared_record`。
+- 在同一个候选会话中推进 `CheckpointLoad`。读档失败或中止时，一并丢弃游标和候选会话。`CheckpointDataRestore`、`RestoredCheckpoint`、`CheckpointResumeCursor` 和 `SessionVm` 上单独恢复数据、资源及调用帧的方法已转为内部接口。
+- 重建存档调用帧时，`CheckpointLoad` 会按虚拟机报告的最低工作量和分配额度重试，避免小预算下读档停滞。`NativeBudget::Exact` 仍严格限制原生工作量，下一步最低需要量由 `required_work()` 返回。
+- 用 `SessionVm::remember_dialogue` 替代 `SessionVm::set_history_points` 和 `SessionVm::capture_history_begin`，用 `SessionVm::history_jump` 替代 `CheckpointRecord::history_jump`。仅在确认切换到恢复后的会话时，将返回的 `HistoryJump` 交给 `SessionVm::adopt_history_jump`。
+
+#### Aside 编译器、编辑器与虚拟机
+
+- 脚本映射类型的接口统一使用 `Dict`，例如 `ObjectKind::Dict`。类型诊断使用 `dict`。原有的 `MissingKey` 和 `UnhashableKey` 故障分别显示 `missing dict key` 和 `unhashable dict key`。`Heap::host_fields` 不再列出共享的宿主方法。
+- 解析器改为实现接收 `CanonicalImport` 的 `ModuleResolver::resolve_canonical`。处理源码导入前先调用 `canonical_request`。发现模块时使用 `canonical_import` 和 `module_candidates()`。已移除 `ModuleResolver::resolve`、`MemoryResolver::resolve_import` 和 `canonical_module_path`。
+- `Api.globals`、`aside_std::prelude()` 和 `AnalysisOptions.hosts` 共享 `Arc<[ExternalSymbol]>`。组装好向量后用 `.into()` 转换。调用一次 `Api::environment()` 后，可在返回的环境上查询 `member`、`is_subtype` 或创建项目解析器。
+- 通过 `aside_lsp::HostContext.environment` 统一传入全局名称、模块和具名类型。用 `aside_compiler::semantic` 的 `ExternalType` 和 `ExternalMember` 分别替代 `aside_lsp::NamedType` 和 `aside_lsp::HostMember`。
+- `aside_compiler::editor::analyze_project` 改用 `SourceModule<&Parse>`，已移除 `EditorSource`。保留模块路径和版本，将借用的无损语法树填入 `source`。严格编译仍使用 `SourceModule<Arc<str>>`。
+- 在编译器的 HIR 中，用 `Form::Arguments(ArgumentLayout)` 匹配实参列表，用 `ArgumentSlots` 追踪位置参数和命名参数。字典展开与原生函数签名冲突时，会在实参求值后由运行时绑定处理，脚本可以捕获该错误。
+- 用 `hir::ExternalTarget` 和 `ExternalBinding.target` 替代 `lowering::ExternalTarget` 及分开的 `node`、`symbol` 字段。直接提供原生链接时，请保持 `AnalyzedModule::external_bindings()` 的顺序，每个目标至多提供一次。`aside_host` 高层编译接口会自动完成这些步骤。
+- 直接构造 `RuntimeSupport` 时，按 `NativeId` 顺序填写 `natives`，与程序注册项一一对应。`aside_host::runtime_support` 可按任意顺序接收宿主的完整声明，并生成该表。将 `aside_host::reference(&contract)` 改成 `contract.reference()`。
+- 原生函数缺失或 ABI 版本不匹配时请匹配 `DeclarationError::Unavailable`，参数或默认值不匹配时请匹配 `DeclarationError::Signature`。自行维护分派表时，可在加载阶段调用 `aside_std::StandardNative::resolve(symbol, abi_version)`。调用 `dispatch` 时只传入同一程序中对应的调用票据。
+- 初始化函数或剧情入口的元数据无效时，`CompiledStory::validate` 返回 `source::InvalidStoryEntry`。加载剧情时，将 `AdapterError::Source(_)` 改为 `AdapterError::StoryEntry(_)`，在编译源码时处理 `source::SourceError`。
+- VM 任务因硬容量限制受阻时，每个受阻步骤在垃圾回收后重试一次。错过分片时限或切换到其他任务不会再导致反复重试。可用 `ResourceBlocked::progressed` 和 `SessionVm::begin_collection_for_block` 采用相同策略。普通宿主调用等待响应时，`SessionVm::step_reactive` 返回 `Some(SessionStep::Idle)`。
+- 测试若使用 `aside_vm::bytecode::fixtures`，请在 `[dev-dependencies]` 中为 `aside-vm` 启用 `test-support` 特性。
+- 请用 v3 格式重新捕获精确执行快照（`VmSnapshot`）。恢复时的 `max_continuation_values` 和 `max_arguments` 须与捕获时一致。虚拟机将拒绝 v1 和 v2 快照。ASB、`REELCHK2` 剧情存档和逻辑恢复使用的版本 1 `ResumeTable` 均不受影响。
+- 通过 `ResumeCaptureCursor::descriptor` 读取存档中的流程键，也可保留传给 `verify_plan` 的描述符。已移除 `VerifiedResumePlan::descriptor`。恢复计划上的 `allocated_bytes()` 仅统计该计划独占的调用帧索引空间。
+
+#### 资源与工作队列
+
+- 图片、字体、着色器和图集的描述符计入挂载时的资源元数据预算。视频帧描述符和原生视频的画面队列槽计入视频内存预算。用 `ResourceLease::from_owned` 创建独立的不可变资源，需要按版本管理槽位时用 `ResourceRegistry`。
+- 调用 `Assets::{request, request_version, request_encoded}` 时处理返回的 `Result<LoadId, RejectReason>`。遇到 `Busy` 时等容量释放后重试。挂载关闭后，新请求返回 `Unavailable`。`Assets::needs_poll` 表示当前能否推进服务。即使服务空闲，也应保留请求编号，直至取走结果或取消请求。实现 `AssetLoader::read` 时返回 `Result<Option<u64>, String>`，以 `Ok(None)` 表示暂缓准入、尚未接收请求。容量恢复或加载器关闭时要改变 `AssetLoader::admission_revision` 的返回值。立即接收或报错的实现可固定返回零。
+- 直接使用 `Assets` 时，每批请求调用一次 `maintain()`。领取资源租约时将 `poll(id)` 改为 `take_ready(id)`，领取原始数据时将 `poll_bytes(id)` 改为 `take_bytes(id)`。这两个方法各取走一份已完成的结果，不会推进其他请求。
+- 直接驱动 `CatalogLoader` 时，在每批候选语言轮询前调用一次 `maintain()`。自定义加载器可在这里推进共享任务。VM 会自动调用该方法。
+- 删除 `CompiledStory` 和 `reel_package::Products` 上的 `visual_plan` 字段。已移除 `visual_plan` 模块、`MAX_VISUAL_PLAN_BYTES`、`CodePackage::{visual_plan, take_visual_plan}`、`reel_cli::playback::select_story_image_hints`、`ImageSource::skin_paths`、`SessionVm::{visual_plan, predicted_images}` 和 `Vm::{wait_call_sites, plain_closure_function}`。
+- 自定义 `AssetIo` 读取器通过 `Assets::with_io` 挂载，原方法名为 `Assets::with_image_executor`。所有平台共用图片解码器。已移除 `Assets::with_adapters`、公开的 `ImageExecutor` 和 `WorkExecutor`。协作式测试执行器改用自身的方法，启用 `test-support` 特性后从 `reel_core::test_support::work` 引入相关类型。
+- 提交 I/O 请求时选择 `Normal`、`Visible` 或 `Realtime`。分段任务用 `Queue::requeue` 重新排队。已移除 `Priority::Prefetch`、`Queue::requeue_visible`，以及 `AssetIo` 和 `Queue` 的 `promote_visible` 方法。
+- 调用 `Queue::check_capacity(bytes, priority)` 时传入请求优先级。将 `error.reason.retryable()` 改为匹配 `error.reason.code`。遇到 `Busy` 时等容量释放后重试，遇到 `Unavailable` 时等服务恢复后重试。队列禁用时返回 `Unsupported`，单个请求超限时返回 `InvalidRequest`。
+- 用 `reel_core::budget::checked_bytes` 计算预留字节总数，用 `RejectReason::invalid` 构造无效请求的拒绝原因，分别替代 `queue::charge` 和 `queue::invalid`。
+- `CompletionSlot` 的 `id` 和 `bytes` 字段已改为私有，用 `id()` 读取请求编号。为资源读取和图像处理预留完成记录空间时，用 `reel_core::budget::COMPLETION_BYTES` 代替 `test_support` 下的 `IO_COMPLETION_BYTES` 和 `WORK_COMPLETION_BYTES`。
+
+#### 画面提交、布局与特效
+
+- 调用 `Presentation<R>::render` 时，让帧构建函数返回 `Some((frame, receipt))`。每接纳一个新帧，`PresentationResult<R>::accepted` 只交还一次 `Some(receipt)`。只需确认是否接纳时，回执可用 `()`。
+- `CaptureBackend` 实现方需提供 `cancel_capture_preparation(&mut self, frame: &RenderFrame)`。放弃尚未提交的截图时调用它。只撤销该帧的截图准备，已提交的工作保留到设备完成。
+- `RenderBackend` 现在通过 `RenderFrame` 的租约准备资源。请移除 `upload`、`retire`、`RenderCaps.upload_limits`、`UploadBatch` 相关类型及 `UploadFinished` 和 `ResourcesRetired` 事件。由资源生产方调用 `ResourceRegistry::retire` 或 `ResourceLease::prohibit_new_leases` 关闭新租约。在途帧保留到设备完成。收到 `ResourcesAvailable` 时可继续准备，`RenderFinished` 表示帧提交已完成。
+- 使用 `test-support` 时，通过 `ConsumerLimits` 的 `max_frames`、`max_events` 和 `max_fixed_bytes` 配置 `RecordingBackend`，用 `complete_render` 释放相应的在途帧。`NullBackend` 现为跳过呈现的单元结构体。
+- `TransitionView` 现在借用画面与遮罩。为每个候选帧记录 `TransitionView::receipt(presentation_request)`，接纳时调用 `SessionVm::accept_transition(receipt, accepted_time)`。用 `TransitionAcceptance::Retain(id)` 替代 `take_transition_request` 和 `TransitionRequest`，将该编号传给 `complete_transition_request`。通过 `view.phase()` 读取阶段，`view.progress()` 读取缓动后的进度。`view.mask` 中可选的 `TransitionMask` 同时提供遮罩程序与参数。
+- 用 `RenderFrame::accounted_bytes()` 代替 `reserved_bytes()`。其他原生 WGPU 宿主可以通过 `Renderer::set_image_upload_target(Some(duration))` 启用自适应上传。
+- 曾用自定义资源输入上限同时限制截图的宿主，需要显式设置 `PlayerOptions.capture_bytes`。截图存储默认上限为 64 MiB，内置 Vita 发行配置保持 24 MiB。`capture_readback_bytes_per_poll` 仍控制每次轮询的回读工作量。
+- 使用 `reel_ui::layout::flow` 时，将 `MeasureCtx` 传给 `measure_flow`，将 `LayoutCtx` 传给 `layout_flow`。实现 `FlowChildren` 时，用关联类型 `Widget` 和 `pod`、`layout_overlay` 方法替代 `measure` 与 `place`。填写 `NodeGeometry` 时，若尚未显示任何文字，请将 `reveal_caret` 设为 `None`。
+- 向 `EffectProducts::decode` 传入按原顺序排列的定义字节和 `EncodedEffectBinding` 记录。`EffectProducts::bindings()` 返回函数和遮罩模板对应的 `EffectBinding` 引用。用 `mask.is_none()` 筛选普通函数，从 `definition.id` 读取内容标识。已移除 `binding_records()`。ASB 容器格式不变。
+- 使用 `NativeBudget::Exact` 驱动 `keyframes` 时，按 `关键帧数 ×（字段数 + 2）` 预留工作量，计入每帧的字段值、时间和缓动。
+
+#### 音频与视频
+
+- 分别设置原生媒体会话的条目总数 `MediaOptions::max_items`、每条声音的待播音段数 `MixerLimits::max_queued_segments` 和并发声部数 `MixerLimits::max_sounds`。要保留原有的自定义上限 `n`，请将三项都设为 `n`。桌面端、Android 和 Vita 的原有容量不变。
+- 向 `KiraMixer::start` 传入已停止的播放句柄或其他混音器的句柄时，返回 `false`。使用旧句柄启动播放或追加片段时，不再影响复用同一槽位的新声音。
+- 将 `VideoRequest::rate` 和 `VideoOptions::rate` 设为 `Default::default()` 即为原速。向 `MediaCommand::Rate` 传入经过校验的 `ContentRate`。可用 `ContentRate::try_from(speed)` 校验并转换数值。倍速上下限常量 `MIN` 和 `MAX` 已从 `AudioRate` 移至 `ContentRate`。
+- 原生播放器通过 `MediaBackend::play_video` 统一接收影片及其音轨，已移除单独提交音轨的 `MediaPlayer::play_video_audio`。自行管理音频服务的宿主仍可调用 `AudioActivityService::play_video_audio`。
+- 原生 `VideoPlayback::start` 和 `start_with_decoder` 接受 `FnOnce` 源取消回调。首次停止、取消或销毁播放实例时调用一次。迟到的解码结果无法重启播放。
+- 媒体后端用 `retire(id, reason)` 替代 `cancel(id)`，返回最终位置和 `MediaRetirement` 指定的结果。视频的 `retire` 与 `take_result` 都通过 `MediaCompletion::video` 移交最后的视频请求，音频将该字段留空。
+- 在 `stop` 后调用 `AudioOutput::poll_close`，在 `close` 后调用 `MediaBackend::poll_cleanup`，分别替代原先的 `close_complete` 和 `cleanup_pending`。每次调用推进一轮清理，完成时返回 `Ok(true)`，仍需等待时返回 `Ok(false)`，失败时返回 `Err`。Vita 音频端口释放失败时会重试一次，再次失败会向宿主报告错误。
+
 ## 0.4.20 — 2026-12-23
 
 ### 播放器与 Aside 脚本
