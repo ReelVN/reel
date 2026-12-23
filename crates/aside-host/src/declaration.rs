@@ -2,11 +2,11 @@ use aside_compiler::semantic::{
     CallEffect, ExternalParameter, ExternalSignature, ExternalSymbol, SymbolReference, TypeHint,
 };
 use aside_vm::bytecode::{
-    self as bc, BuiltinType, Effects, NativeSupport, Parameter, RuntimeSupport, Signature,
-    SymbolId, TypeDef, TypeId,
+    self as bc, BuiltinType, Effects, NativeSupport, Parameter, RuntimeSupport, Signature, TypeDef,
+    TypeId,
 };
 pub use aside_vm::{HostMethodSupport, HostTypeSupport};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[cfg(feature = "compiler")]
 mod compile;
@@ -16,18 +16,45 @@ pub use compile::*;
 /// A trusted native declaration could not be resolved against the compiled package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeclarationError {
-    Invalid(&'static str),
-    MissingParameter { native: String, parameter: String },
+    /// The program's external text constants have not been bound.
+    UnboundTextPool,
+    /// A host supplied two contracts for the same symbol.
+    DuplicateNative(String),
+    /// The host lacks the program's requested symbol or ABI version.
+    Unavailable {
+        symbol: String,
+        required: u32,
+        available: Option<u32>,
+    },
+    /// An independently declared name, type or literal could not be resolved.
+    Signature {
+        symbol: String,
+        abi_version: u32,
+        detail: String,
+    },
 }
 impl std::fmt::Display for DeclarationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(message) => f.write_str(message),
-            Self::MissingParameter { native, parameter } => {
-                write!(
-                    f,
-                    "compiled package lacks parameter `{parameter}` required by `{native}`"
-                )
+            Self::UnboundTextPool => f.write_str("native defaults require a bound text pool"),
+            Self::DuplicateNative(symbol) => write!(f, "duplicate host native {symbol}"),
+            Self::Unavailable {
+                symbol,
+                required,
+                available,
+            } => {
+                write!(f, "program requires native {symbol}@{required}, ")?;
+                match available {
+                    Some(version) => write!(f, "host provides {symbol}@{version}"),
+                    None => f.write_str("host has no such registration"),
+                }
+            }
+            Self::Signature {
+                symbol,
+                abi_version,
+                detail,
+            } => {
+                write!(f, "native {symbol}@{abi_version} {detail}")
             }
         }
     }
@@ -66,7 +93,7 @@ pub struct NativeContract {
 impl NativeContract {
     /// Identify this function by module, exported name, and ABI version.
     pub fn reference(&self) -> SymbolReference {
-        reference(self)
+        reference(&self.symbol, self.abi_version)
     }
     /// Project the runtime contract into a signature for source analysis.
     pub fn external(&self) -> ExternalSymbol {
@@ -109,9 +136,9 @@ impl NativeContract {
     }
 }
 
-/// Resolve independently declared names/types into this package's indices.
-/// The VM subsequently checks exact metadata, including mutability/defaults,
-/// effects and required capabilities, against every NativeDef.
+/// Resolve trusted declarations into the program's NativeId order. The host may
+/// register a superset in any order. The VM independently checks the resulting
+/// signatures, effects and capabilities before execution.
 pub fn runtime_support(
     program: &bc::VerifiedProgram,
     contracts: &[NativeContract],
@@ -120,88 +147,38 @@ pub fn runtime_support(
 ) -> Result<RuntimeSupport, DeclarationError> {
     program
         .require_text_pool()
-        .map_err(|_| DeclarationError::Invalid("native defaults require a bound text pool"))?;
-    let package = program.package();
-    let mut package_natives = HashMap::with_capacity(package.natives.len());
-    for native in &package.natives {
-        let name = package.symbols[native.symbol.index()].as_str();
-        package_natives.entry(name).or_insert(native);
-    }
-    let mut trusted_names = HashSet::with_capacity(contracts.len());
-    let mut natives = Vec::new();
+        .map_err(|_| DeclarationError::UnboundTextPool)?;
+    let mut trusted = HashMap::with_capacity(contracts.len());
     for contract in contracts {
-        if !trusted_names.insert(contract.symbol.as_str()) {
-            return Err(DeclarationError::Invalid("duplicate trusted native"));
+        if trusted.insert(contract.symbol.as_str(), contract).is_some() {
+            return Err(DeclarationError::DuplicateNative(contract.symbol.clone()));
         }
-        // Unused host natives need not have names/types in a smaller package.
-        let Some(native) = package_natives.get(contract.symbol.as_str()) else {
-            continue;
+    }
+    let package = program.package();
+    // Preserve the canonical first ID even if the package repeats a builtin.
+    let mut builtins = HashMap::new();
+    for (index, ty) in package.types.iter().enumerate() {
+        if let TypeDef::Builtin(builtin) = ty {
+            builtins.entry(*builtin).or_insert(TypeId(index as u32));
+        }
+    }
+    let mut natives = Vec::with_capacity(package.natives.len());
+    for (_, symbol, native) in program.natives() {
+        let registered = trusted.get(symbol).copied();
+        let Some(contract) = registered.filter(|c| c.abi_version == native.abi_version) else {
+            return Err(DeclarationError::Unavailable {
+                symbol: symbol.to_owned(),
+                required: native.abi_version,
+                available: registered.map(|c| c.abi_version),
+            });
         };
         let declared = &package.signatures[native.signature.index()];
-        let symbol = |name: &str, declared: Option<&Parameter>| {
-            if let Some(parameter) = declared
-                && package.symbols[parameter.name.index()] == name
-            {
-                return Ok(parameter.name);
-            }
-            package
-                .symbols
-                .iter()
-                .position(|s| s == name)
-                .map(|i| SymbolId(i as u32))
-                .ok_or_else(|| DeclarationError::MissingParameter {
-                    native: contract.symbol.clone(),
-                    parameter: name.to_owned(),
-                })
-        };
-        let ty = |builtin: &BuiltinType| {
-            package
-                .types
-                .iter()
-                .position(|t| t == &TypeDef::Builtin(*builtin))
-                .map(|i| TypeId(i as u32))
-                .ok_or(DeclarationError::Invalid("native builtin type missing"))
-        };
-        let parameters = contract
-            .parameters
-            .iter()
-            .enumerate()
-            .map(|(index, parameter)| {
-                Ok(Parameter {
-                    name: symbol(&parameter.name, declared.parameters.get(index))?,
-                    ty: ty(&parameter.ty)?,
-                    mutable: false,
-                    default: parameter
-                        .default
-                        .as_ref()
-                        .map(|value| default_value(program, declared, index, value))
-                        .transpose()?,
-                })
-            })
-            .collect::<Result<Vec<_>, DeclarationError>>()?;
         natives.push(NativeSupport {
             symbol: contract.symbol.clone(),
             abi_version: contract.abi_version,
             standard_derived_commit: contract.standard_derived_commit,
             read_only_leaf: contract.read_only_leaf,
-            signature: Signature {
-                parameters,
-                rest: contract
-                    .rest
-                    .as_ref()
-                    .map(|name| {
-                        Ok(Parameter {
-                            name: symbol(name, declared.rest.as_ref())?,
-                            ty: ty(&BuiltinType::Array)?,
-                            mutable: false,
-                            default: None,
-                        })
-                    })
-                    .transpose()?,
-                return_type: ty(&contract.result)?,
-                effects: contract.effects,
-                property_bag_tail: None,
-            },
+            signature: contract.resolve_signature(program, declared, &builtins)?,
             required_capabilities: contract.required_capabilities.clone(),
         });
     }
@@ -213,33 +190,85 @@ pub fn runtime_support(
     })
 }
 
+impl NativeContract {
+    fn resolve_signature(
+        &self,
+        program: &bc::VerifiedProgram,
+        declared: &Signature,
+        builtins: &HashMap<BuiltinType, TypeId>,
+    ) -> Result<Signature, DeclarationError> {
+        let mismatch = |detail| DeclarationError::Signature {
+            symbol: self.symbol.clone(),
+            abi_version: self.abi_version,
+            detail,
+        };
+        let ty = |builtin| {
+            builtins
+                .get(&builtin)
+                .copied()
+                .ok_or_else(|| mismatch(format!("requires missing builtin type {builtin:?}")))
+        };
+        let parameter =
+            |name: &str, builtin, default: Option<&bc::Const>, slot: Option<&Parameter>| {
+                let slot =
+                    slot.ok_or_else(|| mismatch(format!("is missing parameter `{name}`")))?;
+                let actual = &program.package().symbols[slot.name.index()];
+                if actual != name {
+                    return Err(mismatch(format!(
+                        "has parameter `{actual}` where the host expects `{name}`"
+                    )));
+                }
+                Ok(Parameter {
+                    name: slot.name,
+                    ty: ty(builtin)?,
+                    mutable: false,
+                    default: default
+                        .map(|value| default_value(program, slot.default, value))
+                        .transpose()
+                        .map_err(|reason| mismatch(format!("parameter `{name}` {reason}")))?,
+                })
+            };
+        let mut parameters = Vec::with_capacity(self.parameters.len());
+        for (index, expected) in self.parameters.iter().enumerate() {
+            parameters.push(parameter(
+                &expected.name,
+                expected.ty,
+                expected.default.as_ref(),
+                declared.parameters.get(index),
+            )?);
+        }
+        let rest = self
+            .rest
+            .as_ref()
+            .map(|name| parameter(name, BuiltinType::Array, None, declared.rest.as_ref()))
+            .transpose()?;
+        Ok(Signature {
+            parameters,
+            rest,
+            return_type: ty(self.result)?,
+            effects: self.effects,
+            property_bag_tail: None,
+        })
+    }
+}
+
 fn default_value(
     program: &bc::VerifiedProgram,
-    signature: &bc::Signature,
-    index: usize,
+    default: Option<bc::ParameterDefault>,
     value: &bc::Const,
-) -> Result<bc::ParameterDefault, DeclarationError> {
-    let package = program.package();
-    let default = signature
-        .parameters
-        .get(index)
-        .and_then(|p| p.default)
-        .ok_or(DeclarationError::Invalid("native default missing"))?;
+) -> Result<bc::ParameterDefault, &'static str> {
+    let default = default.ok_or("is missing its default")?;
     let bc::ParameterDefault::Constant(id) = default else {
-        return Err(DeclarationError::Invalid(
-            "native literal default must reference a constant",
-        ));
+        return Err("requires a literal default");
     };
-    let valid = match (package.constants.get(id.index()), value) {
+    let valid = match (program.package().constants.get(id.index()), value) {
         (Some(bc::Const::Utf8(_) | bc::Const::Text { .. }), bc::Const::Utf8(expected)) => {
             program.constant_bytes(id) == Some(expected.as_bytes())
         }
         (actual, _) => actual == Some(value),
     };
     if !valid {
-        return Err(DeclarationError::Invalid(
-            "native default differs from registry",
-        ));
+        return Err("has a different default in the host");
     }
     Ok(default)
 }
@@ -255,7 +284,7 @@ pub fn hint(ty: &bc::BuiltinType) -> TypeHint {
         bc::BuiltinType::Array => TypeHint::Array,
         bc::BuiltinType::Int => TypeHint::Int,
         bc::BuiltinType::Float => TypeHint::Float,
-        bc::BuiltinType::Table => TypeHint::Table,
+        bc::BuiltinType::Dict => TypeHint::Dict,
         bc::BuiltinType::Closure => TypeHint::Closure,
         bc::BuiltinType::Future => TypeHint::Future,
         bc::BuiltinType::Generator => TypeHint::Generator,
@@ -268,12 +297,11 @@ pub fn hint(ty: &bc::BuiltinType) -> TypeHint {
     }
 }
 
-/// Split a fully qualified native symbol into its module and export.
-pub fn reference(contract: &NativeContract) -> SymbolReference {
-    let (module, export) = contract.symbol.rsplit_once("::").unwrap();
+fn reference(symbol: &str, abi_version: u32) -> SymbolReference {
+    let (module, export) = symbol.rsplit_once("::").expect("qualified native symbol");
     SymbolReference {
         module: module.into(),
-        version: contract.abi_version.to_string(),
+        version: abi_version.to_string(),
         export: Some(export.into()),
     }
 }
@@ -286,7 +314,6 @@ pub fn seed(
     capabilities: &[String],
     content_version: u64,
 ) -> Result<bc::VerifiedProgram, bc::Error> {
-    use std::collections::HashMap;
     let mut package = bc::BytecodePackage {
         content_version,
         ..Default::default()
@@ -304,14 +331,14 @@ pub fn seed(
             id
         })
     }
-    fn ty(p: &mut bc::BytecodePackage, builtin: &bc::BuiltinType) -> bc::TypeId {
-        let ty = bc::TypeDef::Builtin(*builtin);
-        let index = p.types.iter().position(|t| t == &ty).unwrap_or_else(|| {
-            p.types.push(ty);
-            p.types.len() - 1
-        });
-        bc::TypeId(index as u32)
-    }
+    let mut builtins = HashMap::new();
+    let mut ty = |package: &mut bc::BytecodePackage, builtin| {
+        *builtins.entry(builtin).or_insert_with(|| {
+            let id = TypeId(package.types.len() as u32);
+            package.types.push(TypeDef::Builtin(builtin));
+            id
+        })
+    };
     let defaults_path = symbol(&mut package, &mut symbols, "aside::host_defaults");
     package.modules.push(bc::ModuleDef {
         path: defaults_path,
@@ -320,6 +347,7 @@ pub fn seed(
         globals: vec![],
         initializer: None,
     });
+    let mut modules = HashMap::from([(defaults_path, bc::ModuleId(0))]);
     for declaration in types {
         for method in &declaration.methods {
             symbol(&mut package, &mut symbols, &method.name);
@@ -331,31 +359,41 @@ pub fn seed(
             )
         })?;
         let path_symbol = symbol(&mut package, &mut symbols, path);
-        let module = package
-            .modules
-            .iter()
-            .position(|module| module.path == path_symbol)
-            .unwrap_or_else(|| {
-                package.modules.push(bc::ModuleDef {
-                    path: path_symbol,
-                    imports: vec![],
-                    exports: vec![],
-                    globals: vec![],
-                    initializer: None,
-                });
-                package.modules.len() - 1
+        let module = *modules.entry(path_symbol).or_insert_with(|| {
+            let id = bc::ModuleId(package.modules.len() as u32);
+            package.modules.push(bc::ModuleDef {
+                path: path_symbol,
+                imports: vec![],
+                exports: vec![],
+                globals: vec![],
+                initializer: None,
             });
+            id
+        });
         let name = symbol(&mut package, &mut symbols, name);
         package.types.push(TypeDef::Named {
-            module: bc::ModuleId(module as u32),
+            module,
             name,
             version: content_version,
         });
     }
     for contract in contracts {
-        let mut parameters: Vec<bc::Parameter> = Vec::new();
+        if contract
+            .symbol
+            .rsplit_once("::")
+            .is_none_or(|(module, export)| module.is_empty() || export.is_empty())
+        {
+            return Err(bc::Error::new(
+                bc::ErrorKind::Signature,
+                format!(
+                    "native {} requires a qualified module and export name",
+                    contract.symbol
+                ),
+            ));
+        }
+        let mut parameters = Vec::with_capacity(contract.parameters.len());
         for parameter in &contract.parameters {
-            let parameter_type = ty(&mut package, &parameter.ty);
+            let parameter_type = ty(&mut package, parameter.ty);
             let default = parameter.default.as_ref().map(|value| {
                 bc::ParameterDefault::Constant(crate::literal_defaults::intern(
                     &mut package,
@@ -370,10 +408,10 @@ pub fn seed(
                 default,
             });
         }
-        let result = ty(&mut package, &contract.result);
+        let result = ty(&mut package, contract.result);
         let rest = contract.rest.as_ref().map(|name| bc::Parameter {
             name: symbol(&mut package, &mut symbols, name),
-            ty: ty(&mut package, &BuiltinType::Array),
+            ty: ty(&mut package, BuiltinType::Array),
             mutable: false,
             default: None,
         });

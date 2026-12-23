@@ -13,10 +13,10 @@ fn make(
     #[aside(context)] context: &mut CallContext<'_, ()>,
 ) -> Result<Value, Error> {
     let heap = context.vm.heap_mut();
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     if shadow {
         let key = heap.alloc_string("read")?;
-        heap.table_store(fields, 0, key, Value::int(17))?;
+        heap.dict_store(fields, 0, key, Value::int(17))?;
     }
     let host = if immutable {
         heap.alloc_immutable_host(fields, &[Value::int(40)])?
@@ -30,7 +30,7 @@ fn make(
     })?;
     heap.set_host_type(host, ty)?;
     assert_eq!(
-        heap.table_len(fields)?,
+        heap.dict_len(fields)?,
         u32::from(shadow),
         "constructors store only their own fields"
     );
@@ -76,25 +76,6 @@ fn retire(
     Ok(())
 }
 
-struct Resolver(Api);
-impl ModuleResolver for Resolver {
-    fn resolve_type_member(&mut self, ty: &str, member: &str) -> Option<ExternalMember> {
-        self.0.member(ty, member)
-    }
-    fn is_named_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        self.0.is_subtype(actual, expected)
-    }
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        let mut modules = MemoryResolver::default();
-        modules.insert(ModuleInterface {
-            canonical_path: "sample::types".into(),
-            version: "1".into(),
-            exports: self.0.types.iter().map(NamedType::symbol).collect(),
-        });
-        modules.resolve(request)
-    }
-}
-
 struct Fixture {
     program: bc::VerifiedProgram,
     init: bc::FunctionId,
@@ -138,23 +119,30 @@ fn fixture(source: &str) -> Fixture {
         vec![Member::method(functions[2].clone().bound("read"))],
     )
     .extends(&base);
+    let types = vec![base, inherited, child];
     let api = Api {
-        types: vec![base, inherited, child],
+        modules: vec![ModuleInterface {
+            canonical_path: "sample::types".into(),
+            version: "1".into(),
+            exports: types.iter().map(NamedType::symbol).collect(),
+        }],
+        globals: functions
+            .iter()
+            .map(|declaration| declaration.symbol.clone())
+            .collect(),
+        types,
         functions,
         ..Default::default()
     };
     let registrations = api.registrations();
+    let environment = api.environment();
     let module = analyze_module(
         source,
         &AnalysisOptions {
-            hosts: api
-                .functions
-                .iter()
-                .map(|declaration| declaration.symbol.clone())
-                .collect(),
+            hosts: environment.globals(),
             ..Default::default()
         },
-        &mut Resolver(api.clone()),
+        &mut environment.resolver(&Default::default()),
     )
     .unwrap()
     .into_module()
@@ -534,7 +522,7 @@ fn weak_method_bindings_reuse_live_values_without_resurrecting_gc_or_retired_rec
     )
     .unwrap();
     let heap = vm.heap_mut();
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     let host = heap.alloc_host(fields, &[Value::int(40)], None).unwrap();
     let ty = heap.host_type("sample::types::Base").unwrap();
     heap.set_host_type(host, ty).unwrap();
@@ -584,7 +572,7 @@ fn weak_method_bindings_reuse_live_values_without_resurrecting_gc_or_retired_rec
     collect(&mut vm);
     assert!(vm.heap().info(host).is_err());
     for _ in 0..1024 {
-        vm.heap_mut().alloc_table().unwrap();
+        vm.heap_mut().alloc_dict().unwrap();
     }
     assert!(
         vm.heap().info(host).is_err(),
@@ -603,7 +591,7 @@ fn restored_method_bindings_keep_their_receiver_and_rebuild_weak_cache_cold() {
         SessionEpoch(1),
     )
     .unwrap();
-    let fields = vm.heap_mut().alloc_table().unwrap();
+    let fields = vm.heap_mut().alloc_dict().unwrap();
     let host = vm
         .heap_mut()
         .alloc_host(fields, &[Value::int(40)], None)
@@ -660,7 +648,7 @@ fn shared_method_tables_are_charged_once_and_add_no_per_object_graph() {
         let initial = vm.heap().stats();
         for _ in 0..1000 {
             let heap = vm.heap_mut();
-            let fields = heap.alloc_table().unwrap();
+            let fields = heap.alloc_dict().unwrap();
             let object = heap.alloc_host(fields, &[], None).unwrap();
             heap.set_host_type(object, ty).unwrap();
             heap.add_root(RootOwner(1), aside_vm::RootKind::Host, object)
@@ -670,7 +658,7 @@ fn shared_method_tables_are_charged_once_and_add_no_per_object_graph() {
         assert_eq!(
             final_stats.live_objects - initial.live_objects,
             2000,
-            "one fields table and one host per object"
+            "one fields dictionary and one host per object"
         );
         (
             initial.charged_bytes,

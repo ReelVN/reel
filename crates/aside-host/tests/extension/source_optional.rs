@@ -60,7 +60,7 @@ fn supplied_only_declarations_preserve_optional_presence_and_explicit_value_type
             .contains("width?: int, height: int = 41, label: string = \"stable\"")
     }));
     let options = aside_compiler::AnalysisOptions {
-        hosts: vec![declaration.symbol],
+        hosts: [declaration.symbol].into(),
         ..Default::default()
     };
     let valid = aside_compiler::analyze_module(

@@ -3,8 +3,8 @@ use crate::{NativeContract, PropertyDocumentation};
 use aside_compiler::{
     TextRange, TextSize,
     semantic::{
-        ExternalMember, ExternalResultParameter, ExternalSymbol, ModuleInterface, NamespaceRef,
-        SymbolReference, TypeHint,
+        ExternalMember, ExternalResultParameter, ExternalSymbol, ExternalType, HostEnvironment,
+        ModuleInterface, NamespaceRef, SymbolReference, TypeHint,
     },
 };
 use std::collections::BTreeMap;
@@ -69,15 +69,14 @@ impl Declaration {
             });
         declaration
     }
-    /// Describe a registered module using the compiler's namespace table semantics.
+    /// Describe a registered module as a namespace with dictionary member access.
     pub fn namespace(module: &str, version: &str, documentation: &str) -> Self {
-        let mut symbol =
-            ExternalSymbol::value(module.rsplit("::").next().unwrap(), TypeHint::Table)
-                .with_reference(SymbolReference {
-                    module: module.into(),
-                    version: version.into(),
-                    export: None,
-                });
+        let mut symbol = ExternalSymbol::value(module.rsplit("::").next().unwrap(), TypeHint::Dict)
+            .with_reference(SymbolReference {
+                module: module.into(),
+                version: version.into(),
+                export: None,
+            });
         symbol.namespace = Some(NamespaceRef {
             module: module.into(),
             version: version.into(),
@@ -419,7 +418,8 @@ impl NamedType {
 /// Source semantics and generated declarations supplied by an embedding host.
 #[derive(Default, Clone, Debug)]
 pub struct Api {
-    pub globals: Vec<ExternalSymbol>,
+    /// Ambient bindings shared by the compiler and editor in declaration order.
+    pub globals: Arc<[ExternalSymbol]>,
     pub modules: Vec<ModuleInterface>,
     pub types: Vec<NamedType>,
     pub functions: Vec<Declaration>,
@@ -466,43 +466,30 @@ enum ReferenceTarget {
 type PendingReferences = Vec<(TextRange, ReferenceTarget)>;
 
 impl Api {
-    /// Resolve a member from the same complete schema used by editor clients.
-    pub fn member(&self, type_name: &str, member: &str) -> Option<ExternalMember> {
-        self.types
+    /// Project completed declarations into a read-only compiler and editor index.
+    /// Build a new environment after editing registrations.
+    pub fn environment(&self) -> HostEnvironment {
+        let types = self
+            .types
             .iter()
-            .find(|ty| ty.name == type_name)?
-            .members
-            .iter()
-            .find(|candidate| candidate.declaration.symbol.name == member)
-            .map(Member::external)
+            .map(|ty| ExternalType {
+                name: ty.name.clone(),
+                bases: ty.bases.clone(),
+                call: ty
+                    .call
+                    .as_ref()
+                    .map(|declaration| declaration.symbol.clone()),
+                await_result: ty.await_result.clone(),
+                members: ty.members.iter().map(Member::external).collect(),
+            })
+            .collect();
+        HostEnvironment::new(
+            Arc::clone(&self.globals),
+            self.modules.iter().cloned(),
+            types,
+        )
     }
-    /// Query registered nominal ancestry, leaving unknown types to the caller.
-    pub fn is_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        if !self.types.iter().any(|ty| ty.name == actual)
-            || !self.types.iter().any(|ty| ty.name == expected)
-        {
-            return None;
-        }
-        let mut pending = vec![actual];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(name) = pending.pop() {
-            if name == expected {
-                return Some(true);
-            }
-            if seen.insert(name) {
-                pending.extend(
-                    self.types
-                        .iter()
-                        .find(|ty| ty.name == name)
-                        .expect("registered base type")
-                        .bases
-                        .iter()
-                        .map(String::as_str),
-                );
-            }
-        }
-        Some(false)
-    }
+
     /// Access one actual registered native by its canonical identity.
     pub fn native(&self, symbol: &str) -> &Declaration {
         self.functions

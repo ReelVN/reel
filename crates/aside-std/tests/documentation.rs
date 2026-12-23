@@ -58,7 +58,7 @@ fn source_documentation_examples_execute_against_registered_signatures() {
 }
 
 #[test]
-fn generated_declarations_keep_validated_numbers_and_known_table_results_precise() {
+fn generated_declarations_keep_validated_numbers_and_known_dict_results_precise() {
     use aside_compiler::semantic::TypeHint;
     let api = aside_std::api();
     let contracts = aside_std::contracts();
@@ -108,7 +108,7 @@ fn generated_declarations_keep_validated_numbers_and_known_table_results_precise
             .as_ref()
             .unwrap()
             .result,
-        TypeHint::Table
+        TypeHint::Dict
     );
     assert_eq!(
         api.native("std::random::pick")
@@ -132,7 +132,7 @@ fn generated_declarations_keep_validated_numbers_and_known_table_results_precise
         "fn atan2(y: int | float, x: int | float) -> float",
         "fn hypot(x: int | float, y: int | float) -> float",
         "fn pow(base: int | float, exponent: int | float) -> float",
-        "fn parts(timestamp: int, timezone: string | null = null) -> table",
+        "fn parts(timestamp: int, timezone: string | null = null) -> dict",
     ] {
         assert!(
             generated.contains(signature),

@@ -59,7 +59,7 @@ fn gauge(#[aside(context)] context: &mut CallContext<'_, Host>) -> Result<Value,
     static VALIDATOR: aside_vm::HostPropertyValidator =
         aside_vm::HostPropertyValidator::new("test.gauge", 1, Field::validate_host);
     let heap = context.vm.heap_mut();
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     for (index, property) in Field::PROPERTIES.iter().enumerate() {
         let key = heap.alloc_string(property.name)?;
         let value = match (property.default)() {
@@ -68,7 +68,7 @@ fn gauge(#[aside(context)] context: &mut CallContext<'_, Host>) -> Result<Value,
             bc::Const::Utf8(value) => heap.alloc_string(&value)?,
             _ => unreachable!(),
         };
-        heap.table_store(fields, index as u32, key, value)?;
+        heap.dict_store(fields, index as u32, key, value)?;
     }
     Ok(heap.alloc_host(fields, &[], Some(&VALIDATOR))?)
 }
@@ -180,7 +180,7 @@ fn native_bytes_signatures_survive_source_analysis_and_linking() {
             .contains("fn echo(input: Bytes) -> Bytes;")
     );
     let options = AnalysisOptions {
-        hosts: vec![contract.external()],
+        hosts: [contract.external()].into(),
         ..Default::default()
     };
     let module = analyze_module(
@@ -314,16 +314,26 @@ fn declaration_documents_preserve_bound_and_inherited_identities() {
             .iter()
             .any(|document| document.uri.ends_with("other/types/Node.aside"))
     );
+    let environment = api.environment();
     assert_eq!(
-        api.is_subtype("sample::types::Speech", "sample::types::Node"),
+        environment.is_subtype("sample::types::Speech", "sample::types::Node"),
         Some(true)
     );
     assert_eq!(
-        api.is_subtype("sample::types::Speech", "other::types::Node"),
+        environment.is_subtype("sample::types::Speech", "other::types::Node"),
         Some(false)
     );
+    assert_eq!(environment.is_subtype("unknown", "unknown"), None);
     assert_eq!(
-        api.member("sample::types::Speech", "x").unwrap().symbol.ty,
+        environment.is_subtype("sample::types::Speech", "unknown"),
+        None
+    );
+    assert_eq!(
+        environment
+            .member("sample::types::Speech", "x")
+            .unwrap()
+            .symbol
+            .ty,
         TypeHint::Float
     );
     assert_eq!(named("sample::types::Speech"), api.types[1].symbol().ty);
@@ -375,6 +385,14 @@ fn standalone_macro_host_compiles_encodes_admits_and_calls_rust() {
         let f = add;
         if f(right: 8, left: 4) != 12 || add(3) != 5 { throw "binding"; }
         if f(...{right: 8, left: 4}) != 12 || add(...{left: 3}) != 5 { throw "named forwarding"; }
+        let mut order = 0;
+        fn mark(n) { order = order * 10 + n; n }
+        let mut caught = 0;
+        try { add(...{left: mark(1), extra: mark(2)}); } catch error { caught += 1; }
+        try { add(mark(3), ...{left: mark(4)}); } catch error { caught += 1; }
+        try { add(...{right: mark(5)}); } catch error { caught += 1; }
+        try { dynamic(add)(...{left: mark(6), extra: mark(7)}); } catch error { caught += 1; }
+        if caught != 4 || order != 1234567 { throw "spread evaluation before binding"; }
         if decorate("你好") != "你好!" || decorate(suffix: "?", value: "为什么") != "为什么?" { throw "text"; }
         let node = gauge();
         node.x = 2.5;

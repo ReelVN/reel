@@ -57,7 +57,7 @@ pub(super) fn describe(api: &mut Api) {
             "state",
             Intrinsic::ResumeState,
             Some("fields"),
-            "Declare a module-level persistent class with an explicit stable key. Field keys default to their names; the literal fields map preserves identity after source renames. Explicit field initializers must be pure data recipes; effectful initialization belongs in ordinary init. Required fields without initializers are allowed. Any, array and table contents are checked when their data graph is captured. The compiler removes this declaration.",
+            "Declare a module-level persistent class with an explicit stable key. Field keys default to their names; the literal fields map preserves identity after source renames. Explicit field initializers must be pure data recipes; effectful initialization belongs in ordinary init. Required fields without initializers are allowed. Any, array and dictionary contents are checked when their data graph is captured. The compiler removes this declaration.",
         ),
         (
             "root",
@@ -93,7 +93,7 @@ pub(super) fn describe(api: &mut Api) {
         if let Some(third) = third {
             parameters.push(ExternalParameter {
                 name: third.into(),
-                ty: TypeHint::Table,
+                ty: TypeHint::Dict,
                 mutable: false,
                 default: true,
                 rest: false,

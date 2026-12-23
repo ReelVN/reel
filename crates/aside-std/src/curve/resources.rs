@@ -12,7 +12,7 @@ pub fn curve_resource_fields(heap: &Heap, curve: Value) -> Result<[Value; 3], He
 }
 /// Allocate a current immutable curve identity before connecting its data edges.
 pub fn allocate_curve_resource(heap: &mut Heap) -> Result<Value, HeapError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let curve = heap.alloc_immutable_host(
         fields,
         &[Value::int(TAG), Value::NULL, Value::NULL, Value::int(0)],

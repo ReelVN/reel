@@ -200,7 +200,7 @@ fn default_slots_remain_measured_separately_from_borrowed_provided_arguments() {
         let module = aside_compiler::analyze_module(
             source,
             &aside_compiler::AnalysisOptions {
-                hosts: vec![contract.external()],
+                hosts: [contract.external()].into(),
                 ..Default::default()
             },
             &mut aside_compiler::semantic::NoModules,

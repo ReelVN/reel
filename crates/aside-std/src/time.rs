@@ -28,17 +28,17 @@ pub(super) fn now(
 /// Split a Unix timestamp into civil time fields. `timezone` is an IANA name
 /// such as `Asia/Shanghai` when the host has a time zone database. `"UTC"`
 /// works on all platforms and `null` selects the system timezone. Return an ordinary
-/// mutable table with integer fields `year`, `month`, `day`, `hour`, `minute`,
+/// mutable dictionary with integer fields `year`, `month`, `day`, `hour`, `minute`,
 /// `second`, `weekday` (Monday = 1), and `offset_seconds` east of UTC.
 ///
 /// ```aside
 /// use std::time::parts;
 /// fn main() {
-///     let epoch: table = parts(0, timezone: "UTC");
+///     let epoch: dict = parts(0, timezone: "UTC");
 ///     if epoch.year != 1970 || epoch.month != 1 { throw "civil time"; }
 /// }
 /// ```
-#[native(symbol = "std::time::parts", effects = Effects(Effects::HOST | Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::Table)]
+#[native(symbol = "std::time::parts", effects = Effects(Effects::HOST | Effects::ALLOCATE), doc_result = aside_host::aside_compiler::semantic::TypeHint::Dict)]
 pub(super) fn parts(
     #[aside(context)] context: &mut CallContext<'_, NativeWork>,
     timestamp: i64,
@@ -46,7 +46,7 @@ pub(super) fn parts(
 ) -> Result<Value, NativeError> {
     let date = datetime(timestamp, timezone)?;
     let heap = context.vm.heap_mut();
-    let result = heap.alloc_table()?;
+    let result = heap.alloc_dict()?;
     for (index, (name, value)) in [
         ("year", i64::from(date.year())),
         ("month", i64::from(date.month())),
@@ -61,7 +61,7 @@ pub(super) fn parts(
     .enumerate()
     {
         let key = heap.alloc_string(name)?;
-        heap.table_store(result, index as u32, key, Value::int(value))?;
+        heap.dict_store(result, index as u32, key, Value::int(value))?;
     }
     Ok(result)
 }

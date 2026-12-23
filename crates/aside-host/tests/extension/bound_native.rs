@@ -45,7 +45,7 @@ fn make_callable(
     host: bool,
 ) -> Result<Value, Error> {
     if host {
-        let fields = vm.heap_mut().alloc_table()?;
+        let fields = vm.heap_mut().alloc_dict()?;
         let value = vm.heap_mut().alloc_host(fields, &[value], None)?;
         vm.bind_callable(value, function)?;
         Ok(value)

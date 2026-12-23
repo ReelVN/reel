@@ -43,7 +43,7 @@ pub(super) fn random(
 
 fn allocate(heap: &mut Heap, state: i64) -> Result<Value, HeapError> {
     let ty = heap.host_type(crate::source::RANDOM)?;
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let object = heap.alloc_host(
         fields,
         &[Value::int(TAG), Value::int(state)],

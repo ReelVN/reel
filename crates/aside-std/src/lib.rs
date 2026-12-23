@@ -1,7 +1,8 @@
 //! Aside's reusable native library. Embedders use [`api`] for source declarations,
 //! register [`contracts`] and [`types`] for linking and admission, and install
-//! [`modules`] in their resolver. Calls dispatch through one [`StandardLibrary`]
-//! per loaded program. [`prelude`] may be imported by default.
+//! [`modules`] in their resolver. Use [`StandardLibrary`] for standalone dispatch
+//! or link [`StandardNative`] into a host's own per-program table. [`prelude`]
+//! may be imported by default.
 //! Script values and mutable random state belong to the VM heap, not this adapter.
 #![forbid(unsafe_code)]
 
@@ -26,6 +27,10 @@ use aside_host::aside_vm::{
     executor::{FaultKind, HostResponse, HostTicket, Vm, VmError},
 };
 use aside_host::{Error, NativeBinding, NativeContract, NativeHandler};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 // One dispatch slice. Ordinary calls cost one unit. Resumable handlers report
 // the work done in this slice and keep their continuation in the VM.
@@ -95,8 +100,7 @@ pub fn describe(target: &mut aside_host::source::Api) {
 
 /// Runtime registrations derived from the same standard nominal declarations.
 pub fn types() -> &'static [aside_host::HostTypeSupport] {
-    static TYPES: std::sync::OnceLock<Vec<aside_host::HostTypeSupport>> =
-        std::sync::OnceLock::new();
+    static TYPES: OnceLock<Vec<aside_host::HostTypeSupport>> = OnceLock::new();
     TYPES.get_or_init(|| api().registrations())
 }
 
@@ -108,8 +112,8 @@ pub fn register_snapshots(
 }
 
 /// Public names only; bound method implementations are not free functions.
-pub fn prelude() -> Vec<ExternalSymbol> {
-    api().globals.clone()
+pub fn prelude() -> Arc<[ExternalSymbol]> {
+    Arc::clone(&api().globals)
 }
 
 /// Public standard module exports, retaining the same precise native and type identities.
@@ -117,35 +121,23 @@ pub fn modules() -> Vec<ModuleInterface> {
     api().modules.clone()
 }
 
-/// A program's resolved native handlers. This holds code identities only; it
-/// does not retain random objects or require GC roots. Rebuild when loading a
-/// different program, just as with the host's other linked native functions.
+/// A standalone program's handler table. Each VM owns its state and GC roots.
 pub struct StandardLibrary {
-    handlers: Vec<Option<NativeHandler<NativeWork, NativeError>>>,
+    handlers: Box<[Option<StandardNative>]>,
 }
 
 impl StandardLibrary {
+    /// Link the library once for a specific admitted program.
     pub fn new(program: &VerifiedProgram) -> Self {
-        let package = program.package();
-        let bindings = bindings();
-        let handlers = package
-            .natives
-            .iter()
-            .map(|native| {
-                bindings
-                    .iter()
-                    .find(|binding| {
-                        binding.contract.symbol == package.symbols[native.symbol.index()]
-                    })
-                    .map(|binding| binding.invoke)
-            })
+        let handlers = program
+            .natives()
+            .map(|(_, symbol, native)| StandardNative::resolve(symbol, native.abi_version))
             .collect();
         Self { handlers }
     }
 
-    /// VMs running the same program can share this handler table. Each VM owns its state.
-    /// Returns the consumed work, or None for another host's native.
-    /// Invalid script input becomes a catchable fault at the native call site.
+    /// Dispatch a ticket from this program. Return the consumed work or
+    /// `None` for a native that belongs to another host.
     pub fn dispatch(
         &self,
         vm: &mut Vm,
@@ -155,12 +147,44 @@ impl StandardLibrary {
         let Some(handler) = self.handlers.get(ticket.native.index()).copied().flatten() else {
             return Ok(None);
         };
+        handler.dispatch(vm, ticket, work).map(Some)
+    }
+}
+
+/// A standard handler that an embedder can store in its own NativeId table.
+#[derive(Clone, Copy)]
+pub struct StandardNative(NativeHandler<NativeWork, NativeError>);
+
+impl StandardNative {
+    /// Resolve one admitted symbol and ABI version. VM admission must still
+    /// verify the independent signature and required capabilities.
+    pub fn resolve(symbol: &str, abi_version: u32) -> Option<Self> {
+        static HANDLERS: OnceLock<HashMap<String, (u32, StandardNative)>> = OnceLock::new();
+        let handlers = HANDLERS.get_or_init(|| {
+            bindings()
+                .into_iter()
+                .map(|binding| {
+                    (
+                        binding.contract.symbol,
+                        (binding.contract.abi_version, Self(binding.invoke)),
+                    )
+                })
+                .collect()
+        });
+        let &(version, handler) = handlers.get(symbol)?;
+        (abi_version == version).then_some(handler)
+    }
+
+    /// Invoke only for the matching ticket in the program that supplied this
+    /// registration. Invalid script input becomes a catchable fault at the
+    /// native call site. Return the work consumed by this dispatch.
+    pub fn dispatch(self, vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, Error> {
         let mut budget = NativeWork {
             available: work,
             used: 1,
         };
-        let Err(error) = handler(&mut budget, vm, ticket) else {
-            return Ok(Some(budget.used));
+        let Err(error) = (self.0)(&mut budget, vm, ticket) else {
+            return Ok(budget.used);
         };
         let (kind, message) = match error {
             NativeError::ConcurrentModification(message) => {
@@ -182,7 +206,7 @@ impl StandardLibrary {
                 cause: None,
             }),
         )?;
-        Ok(Some(1))
+        Ok(1)
     }
 }
 

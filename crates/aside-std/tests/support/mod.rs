@@ -5,34 +5,14 @@ use aside_host::{
         SessionEpoch, bytecode as bc,
         executor::{Vm, VmLimits},
     },
-    source::Api,
 };
 use aside_std::StandardLibrary;
 
-pub struct Resolver {
-    modules: MemoryResolver,
-    api: &'static Api,
-}
-
-pub fn resolver() -> Resolver {
-    let api = aside_std::api();
-    let mut modules = MemoryResolver::default();
-    for module in &api.modules {
-        modules.insert(module.clone());
-    }
-    Resolver { modules, api }
-}
-
-impl ModuleResolver for Resolver {
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        self.modules.resolve(request)
-    }
-    fn resolve_type_member(&mut self, ty: &str, member: &str) -> Option<ExternalMember> {
-        self.api.member(ty, member)
-    }
-    fn is_named_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        self.api.is_subtype(actual, expected)
-    }
+pub fn resolver() -> HostResolver<'static> {
+    static ENVIRONMENT: std::sync::LazyLock<HostEnvironment> =
+        std::sync::LazyLock::new(|| aside_std::api().environment());
+    static ALIASES: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    ENVIRONMENT.resolver(&ALIASES)
 }
 
 #[derive(Clone, Copy, Debug)]

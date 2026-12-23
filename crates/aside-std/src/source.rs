@@ -66,9 +66,9 @@ pub(super) fn api() -> &'static Api {
                 })
                 .collect::<Vec<_>>()
         };
-        api.globals = exports(&["std::random"]);
-        let mut root_exports = api.globals.clone();
-        api.globals.extend(exports(&["std::math::min", "std::math::max", "std::math::clamp"]));
+        let mut globals = exports(&["std::random"]);
+        let mut root_exports = globals.clone();
+        globals.extend(exports(&["std::math::min", "std::math::max", "std::math::clamp"]));
         root_exports.push(api.types[0].symbol());
         api.modules.push(ModuleInterface {
             canonical_path: "std".into(),
@@ -104,7 +104,8 @@ pub(super) fn api() -> &'static Api {
             "The ratio of a circle's circumference to its diameter.",
         );
         math.push(pi.symbol.clone());
-        api.globals.push(pi.symbol.clone());
+        globals.push(pi.symbol.clone());
+        api.globals = globals.into();
         api.constants.push(pi);
         api.modules.push(ModuleInterface {
             canonical_path: "std::math".into(),

@@ -1,13 +1,14 @@
 //! Lower analyzed source against the host's trusted declarations.
 use super::{HostTypeSupport, NativeContract, seed};
-use aside_compiler::semantic::{ExternalSignature, SymbolReference};
+use aside_compiler::semantic::SymbolReference;
 use aside_compiler::{
     hir::{AnalyzedModule, ExternalBindingKind},
-    lowering::{ExternalTarget, NativeLink},
+    lowering::NativeLink,
 };
 use aside_vm::bytecode as bc;
 use std::collections::HashMap;
 
+/// Failure to build the trusted seed or link the analyzed module.
 #[derive(Debug)]
 pub enum BuildError {
     Format(bc::Error),
@@ -15,7 +16,10 @@ pub enum BuildError {
 }
 impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Format(error) => write!(f, "{error}"),
+            Self::Lowering(error) => write!(f, "{error}"),
+        }
     }
 }
 impl std::error::Error for BuildError {}
@@ -38,27 +42,22 @@ impl From<aside_compiler::lowering::Options> for CompileOptions<'_> {
 }
 
 type NativeDeclarations<'a> =
-    HashMap<SymbolReference, (bc::NativeId, Option<&'a ExternalSignature>)>;
+    HashMap<SymbolReference, (bc::NativeId, Option<&'a crate::source::Declaration>)>;
 
 fn native_declarations<'a>(
-    contracts: &[NativeContract],
+    seed: &bc::VerifiedProgram,
     source_declarations: &'a [crate::source::Declaration],
 ) -> NativeDeclarations<'a> {
-    let mut signatures = HashMap::with_capacity(source_declarations.len());
+    let mut natives: NativeDeclarations<'_> = seed
+        .natives()
+        .map(|(id, symbol, native)| (super::reference(symbol, native.abi_version), (id, None)))
+        .collect();
     for declaration in source_declarations {
-        if let Some(reference) = declaration.symbol.reference.as_deref() {
-            signatures
-                .entry(reference)
-                .or_insert(declaration.symbol.signature.as_ref());
+        if let Some(reference) = declaration.symbol.reference.as_deref()
+            && let Some((_, source)) = natives.get_mut(reference)
+        {
+            source.get_or_insert(declaration);
         }
-    }
-    let mut natives = HashMap::with_capacity(contracts.len());
-    for (index, contract) in contracts.iter().enumerate() {
-        let reference = contract.reference();
-        let signature = signatures.get(&reference).copied().flatten();
-        natives
-            .entry(reference)
-            .or_insert((bc::NativeId(index as u32), signature));
     }
     natives
 }
@@ -73,16 +72,13 @@ fn native_links<'a>(
         .filter(|binding| binding.kind == ExternalBindingKind::Reference)
         .filter_map(|binding| {
             let reference = binding.descriptor.reference.as_deref()?;
-            let (reference, &(native, source_signature)) = declarations.get_key_value(reference)?;
-            let target = binding
-                .symbol
-                .map(ExternalTarget::Symbol)
-                .or_else(|| binding.node.map(ExternalTarget::Node))?;
+            let (reference, &(native, source)) = declarations.get_key_value(reference)?;
             Some(NativeLink {
-                target,
+                target: binding.target,
                 native,
                 reference,
-                source_signature,
+                source_signature: source
+                    .and_then(|declaration| declaration.symbol.signature.as_ref()),
             })
         })
         .collect()
@@ -111,7 +107,7 @@ pub fn lower(
     let options = options.lowering;
     let seed = seed(contracts, types, capabilities, options.content_version)
         .map_err(BuildError::Format)?;
-    let declarations = native_declarations(contracts, source_declarations);
+    let declarations = native_declarations(&seed, source_declarations);
     let links = native_links(module, &declarations);
     lowering::compile(
         module,
@@ -175,7 +171,7 @@ pub fn lower_project_with_progress(
             }),
         }
     })?;
-    let declarations = native_declarations(contracts, source_declarations);
+    let declarations = native_declarations(&seed, source_declarations);
     let links: Vec<_> = modules
         .iter()
         .map(|module| native_links(module, &declarations))

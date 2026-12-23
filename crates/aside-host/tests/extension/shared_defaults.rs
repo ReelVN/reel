@@ -40,7 +40,31 @@ fn missing_parameter_identifies_the_native_and_its_expected_name() {
     let error = aside_host::runtime_support(&old, &contracts, &[], &[]).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "compiled package lacks parameter `snap_y` required by `sample::scroll`"
+        "native sample::scroll@1 is missing parameter `snap_y`"
+    );
+    contracts[0].abi_version = 2;
+    let error = aside_host::runtime_support(&old, &contracts, &[], &[]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "program requires native sample::scroll@1, host provides sample::scroll@2"
+    );
+}
+
+#[test]
+fn support_resolves_a_host_superset_in_program_order_even_without_call_sites() {
+    let mut host = vec![contract("first", vec![]), contract("second", vec![])];
+    let program = aside_host::seed(&host, &[], &[], 1).unwrap();
+    host.reverse();
+    host.push(contract("unused", vec![]));
+    let mut support = aside_host::runtime_support(&program, &host, &[], &[]).unwrap();
+    program.require_runtime(&support).unwrap();
+    support.natives.reverse();
+    assert!(program.require_runtime(&support).is_err());
+    host.remove(0);
+    let error = aside_host::runtime_support(&program, &host, &[], &[]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "program requires native sample::second@1, host has no such registration"
     );
 }
 

@@ -98,7 +98,7 @@ struct Key {
 fn read_key(heap: &mut Heap, record: Value) -> Result<Key, NativeError> {
     const FIELDS: NativeError =
         NativeError::Input("curve key fields are time, value, mode, in_tangent and out_tangent");
-    let count = heap.table_len(record)?;
+    let count = heap.dict_len(record)?;
     if count > 5 {
         return Err(FIELDS);
     }
@@ -109,7 +109,7 @@ fn read_key(heap: &mut Heap, record: Value) -> Result<Key, NativeError> {
     let mut incoming = 0.;
     let mut outgoing = 0.;
     for index in 0..count {
-        let (name, field) = heap.table_entry(record, index)?;
+        let (name, field) = heap.dict_entry(record, index)?;
         match short_text(heap, name) {
             Some(b"time") => time = Some(finite(field)?),
             Some(b"value") => value = Some(finite(field)?),
@@ -251,7 +251,7 @@ fn construct(vm: &mut Vm, ticket: HostTicket, work: u32) -> Result<u32, NativeEr
     if !pending.same_bits(Value::NULL) && vm.heap().sequence_len(pending)? == 0 {
         let root = vm.heap().sequence_get(keys, info.len / 2)?;
         let first = vm.heap().sequence_get(keys, 0)?;
-        let fields = vm.heap_mut().alloc_table()?;
+        let fields = vm.heap_mut().alloc_dict()?;
         let curve = vm.heap_mut().alloc_immutable_host(
             fields,
             &[

@@ -111,7 +111,7 @@ fn standard_nominal_methods_and_generic_tuple_survive_asb_gc_and_every_slice_res
                                 let object = vm.heap().sequence_get(result, index).unwrap();
                                 assert_eq!(
                                     vm.heap()
-                                        .table_len(vm.heap().host_fields(object).unwrap())
+                                        .dict_len(vm.heap().host_fields(object).unwrap())
                                         .unwrap(),
                                     0,
                                     "methods live on their type, without per-instance fields"

@@ -1,6 +1,6 @@
 use aside_compiler::{
     AnalysisOptions, analyze_module,
-    semantic::{ExternalResultParameter, MemoryResolver, ModuleInterface, TypeHint},
+    semantic::{ExternalResultParameter, ModuleInterface, TypeHint},
 };
 use aside_host::{
     CallContext, Error, NativeContract, native,
@@ -19,7 +19,7 @@ fn make(
     #[aside(default = true)] text: bool,
 ) -> Result<Value, Error> {
     let heap = context.vm.heap_mut();
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let value = heap.alloc_host(fields, &[], None)?;
     heap.set_host_type(
         value,
@@ -41,21 +41,17 @@ fn api(contract: &NativeContract) -> Api {
         &[],
     );
     make.result_cases(&[("text", bc::Const::Bool(true), named(&text.name))]);
+    let types = vec![node, text, image];
     Api {
-        types: vec![node, text, image],
+        modules: vec![ModuleInterface {
+            canonical_path: "sample::types".into(),
+            version: "1".into(),
+            exports: types.iter().map(NamedType::symbol).collect(),
+        }],
+        types,
         functions: vec![make],
         ..Default::default()
     }
-}
-
-fn resolver(api: &Api) -> MemoryResolver {
-    let mut resolver = MemoryResolver::default();
-    resolver.insert(ModuleInterface {
-        canonical_path: "sample::types".into(),
-        version: "1".into(),
-        exports: api.types.iter().map(NamedType::symbol).collect(),
-    });
-    resolver
 }
 
 fn analyzed(source: &str, api: &Api) -> aside_compiler::hir::AnalyzedModule {
@@ -69,7 +65,7 @@ fn analyzed(source: &str, api: &Api) -> aside_compiler::hir::AnalyzedModule {
                 .collect(),
             ..Default::default()
         },
-        &mut resolver(api),
+        &mut api.environment().resolver(&Default::default()),
     )
     .unwrap();
     assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
@@ -167,10 +163,15 @@ fn nominal_host_annotations_execute_in_source_and_asb_without_erasing_native_con
 #[test]
 fn host_type_declarations_are_rejected_at_their_runtime_value_use() {
     let api = api(&make::binding().contract);
+    let environment = api.environment();
     for expression in ["Node", "Node()", "{let factory = Node; factory()}"] {
         let source = format!("use sample::types::Node; fn main() {{ {expression} }}");
-        let analysis =
-            analyze_module(&source, &AnalysisOptions::default(), &mut resolver(&api)).unwrap();
+        let analysis = analyze_module(
+            &source,
+            &AnalysisOptions::default(),
+            &mut environment.resolver(&Default::default()),
+        )
+        .unwrap();
         assert!(!analysis.is_ok(), "{source}");
         assert!(
             analysis.diagnostics.iter().any(|diagnostic| diagnostic.code
@@ -271,9 +272,9 @@ fn reference(
     #[aside(default = true)] writable: bool,
 ) -> Result<Value, Error> {
     let heap = context.vm.heap_mut();
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let key = heap.alloc_string("value")?;
-    heap.table_store(fields, 0, key, Value::int(1))?;
+    heap.dict_store(fields, 0, key, Value::int(1))?;
     let host = heap.alloc_host(fields, &[], None)?;
     heap.observe_host_properties(host, 1, 0)?;
     Ok(heap.alloc_property_ref(aside_vm::PropertyId { host, field: 0 }, writable)?)
