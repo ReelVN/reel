@@ -4,6 +4,48 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 /// Conventional code-package filename placed beside an exported platform player.
 pub const MAIN_PACKAGE: &str = "game.asb";
+/// Optional desktop identity next to [`MAIN_PACKAGE`].
+pub const DESKTOP_IDENTITY_FILE: &str = "game.release.toml";
+/// Location of the standalone executable inside a macOS application bundle.
+pub const MACOS_EXECUTABLES: &str = "Contents/MacOS";
+/// Location of the game data and identity inside a macOS application bundle.
+pub const MACOS_RESOURCES: &str = "Contents/Resources";
+
+/// Desktop release metadata shared by the exporter and standalone player.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopIdentity {
+    /// Reverse-domain application identifier used to select the save directory.
+    pub id: String,
+    /// Display name used for the application and the game window.
+    pub title: String,
+}
+
+impl DesktopIdentity {
+    /// Validate both fields before writing the release or using the ID as a path component.
+    pub fn validate(&self) -> std::io::Result<()> {
+        let valid_id = self.id.contains('.')
+            && self.id.split('.').all(|part| {
+                part.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && part.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+                    && !part.ends_with('-')
+            });
+        if !valid_id {
+            return Err(std::io::Error::other(
+                "[desktop].id needs a lowercase reverse-domain name, such as com.example.mygame",
+            ));
+        }
+        if self.title.trim().is_empty() || self.title.chars().any(char::is_control) {
+            return Err(std::io::Error::other(
+                "[desktop].title needs a display name",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Maximum encoded size of each startup file (code or text) on the Web.
 pub const WEB_BOOT_FILE_BYTES: usize = 256 << 20;
 /// Maximum encoded size of the browser's resource directory.

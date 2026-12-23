@@ -6,7 +6,9 @@ pub const BLOCK_BYTES: usize = 64 << 10;
 /// Heap payload capacity of one range-read workspace. Reserve this amount before
 /// constructing [`ReadScratch`] and release that reservation after dropping it.
 pub const SCRATCH_BYTES: usize = BLOCK_BYTES * 2;
-const RECORD_BYTES: u64 = 16;
+const RECORD_BYTES: usize = 16;
+const DIRECTORY_BYTES: usize = 4096;
+const MAX_RECORDS: usize = DIRECTORY_BYTES / RECORD_BYTES;
 
 /// Reusable workspace for archive range reads. Decoding allocates no additional
 /// block buffers; raw entries and complete compressed blocks write directly into
@@ -17,33 +19,38 @@ pub struct ReadScratch {
     bytes: Box<[u8]>,
     cached: Option<DecodedBlock>,
     encoded: Option<EncodedWindow>,
-    prefetch_records: u64,
+    prefetch_records: usize,
+}
+
+// A directory and its encoded bytes belong to the same physical representation.
+// A decoded block can be reused by logical content across paths and archives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Storage {
+    version: [u8; 32],
+    offset: u64,
+    length: u64,
+    stored_length: u64,
+    kind: EntryStorage,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct EncodedWindow {
-    version: [u8; 32],
-    entry_offset: u64,
-    relative: u64,
+    entry: Storage,
+    position: u64,
     length: usize,
     first: u64,
     records: usize,
 }
 impl EncodedWindow {
-    fn contains(
-        &self,
-        version: [u8; 32],
-        entry_offset: u64,
-        relative: u64,
-        length: usize,
-    ) -> Option<usize> {
-        if self.version != version || self.entry_offset != entry_offset {
+    fn contains(&self, entry: &Storage, record: Record) -> Option<usize> {
+        if self.entry != *entry {
             return None;
         }
-        let start = usize::try_from(relative.checked_sub(self.relative)?).ok()?;
-        (start.checked_add(length)? <= self.length).then_some(start)
+        let start = usize::try_from(record.position.checked_sub(self.position)?).ok()?;
+        (start.checked_add(record.stored)? <= self.length).then_some(start)
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DecodedBlock {
     version: [u8; 32],
@@ -51,22 +58,57 @@ struct DecodedBlock {
     block: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Record {
+    position: u64,
+    stored: usize,
+    logical: usize,
+}
+impl Record {
+    // Apply the same format rules to a requested block and a possible neighbor.
+    // A bad neighbor ends an optional read; only a requested error is reported.
+    fn parse(entry: &Storage, block: u64, bytes: &[u8]) -> Option<Self> {
+        let relative = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let stored = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let codec = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+        let remaining = entry.length - block * BLOCK_BYTES as u64;
+        let logical = remaining.min(BLOCK_BYTES as u64) as usize;
+        match codec {
+            0 if stored == logical => {}
+            1 if stored > 0 && stored < logical => {}
+            _ => return None,
+        }
+        let end = relative.checked_add(stored as u64)?;
+        if end > entry.stored_length
+            || (block == 0 && relative != 0)
+            || (remaining <= BLOCK_BYTES as u64 && end != entry.stored_length)
+        {
+            return None;
+        }
+        let position = entry.offset.checked_add(relative)?;
+        position.checked_add(stored as u64)?;
+        Some(Self {
+            position,
+            stored,
+            logical,
+        })
+    }
+
+    fn compressed(self) -> bool {
+        self.stored < self.logical
+    }
+}
+
 /// Directory state for one bounded, resumable logical read. Charge
 /// `size_of::<ReadCursor>()` when retaining it between worker quanta. The cursor
 /// owns no payload bytes and may be interleaved with other readers of the file.
 pub struct ReadCursor {
-    records: [u8; 4096],
-    read_ahead: bool,
+    records: [u8; DIRECTORY_BYTES],
     first: u64,
-    count: u64,
-    start: u64,
-    end: u64,
-    last_block: u64,
-    version: [u8; 32],
-    entry_offset: u64,
-    entry_length: u64,
-    stored_length: u64,
-    storage: EntryStorage,
+    count: usize,
+    entry: Storage,
+    range: std::ops::Range<u64>,
+    read_ahead: bool,
 }
 impl ReadCursor {
     /// Permit bounded adjacent compressed payloads to share the existing encoded
@@ -74,13 +116,86 @@ impl ReadCursor {
     pub fn set_read_ahead(&mut self, enabled: bool) {
         self.read_ahead = enabled;
     }
+
+    fn load_directory(
+        &mut self,
+        reader: &mut Reader<'_, impl Read + Seek, impl FnMut() -> bool>,
+        directory: u64,
+        block: u64,
+        scratch: &ReadScratch,
+    ) -> io::Result<()> {
+        if (self.first..self.first + self.count as u64).contains(&block) {
+            return Ok(());
+        }
+        if let Some(window) = &scratch.encoded
+            && window.entry == self.entry
+            && (window.first..window.first + window.records as u64).contains(&block)
+        {
+            // A new cursor can reuse the directory tail stored after the payload.
+            let bytes = window.records * RECORD_BYTES;
+            self.records[..bytes].copy_from_slice(&scratch.bytes[BLOCK_BYTES - bytes..BLOCK_BYTES]);
+            self.first = window.first;
+            self.count = window.records;
+            return Ok(());
+        }
+        let position = block
+            .checked_mul(RECORD_BYTES as u64)
+            .and_then(|offset| directory.checked_add(offset))
+            .ok_or_else(|| invalid("archive block record offset overflow"))?;
+        let (end, limit) = if self.read_ahead {
+            (self.entry.length, scratch.prefetch_records)
+        } else {
+            (self.range.end, MAX_RECORDS)
+        };
+        let count = (end.div_ceil(BLOCK_BYTES as u64) - block).min(limit as u64) as usize;
+        // An interrupted read may already have overwritten the old directory.
+        self.count = 0;
+        reader.read_at(position, &mut self.records[..count * RECORD_BYTES])?;
+        self.first = block;
+        self.count = count;
+        Ok(())
+    }
+
+    fn records_from(&self, block: u64) -> &[u8] {
+        let index = (block - self.first) as usize;
+        &self.records[index * RECORD_BYTES..self.count * RECORD_BYTES]
+    }
+
+    fn encoded_window(&self, block: u64, record: Record) -> EncodedWindow {
+        let mut window = EncodedWindow {
+            entry: self.entry,
+            position: record.position,
+            length: record.stored,
+            first: block,
+            records: usize::from(record.stored + RECORD_BYTES <= BLOCK_BYTES),
+        };
+        if self.read_ahead {
+            let (records, _) = self.records_from(block).as_chunks::<RECORD_BYTES>();
+            for (index, bytes) in records.iter().enumerate().skip(1) {
+                let Some(next) = Record::parse(&self.entry, block + index as u64, bytes) else {
+                    break;
+                };
+                if !next.compressed()
+                    || next.position != window.position + window.length as u64
+                    || next.stored + (window.records + 1) * RECORD_BYTES
+                        > BLOCK_BYTES - window.length
+                {
+                    break;
+                }
+                window.length += next.stored;
+                window.records += 1;
+            }
+        }
+        window
+    }
 }
+
 impl ReadScratch {
     /// Retire encoded bytes before changing the underlying archive file. Decoded
     /// content remains reusable by its content digest across archives.
     pub fn clear_encoded(&mut self) {
         self.encoded = None;
-        self.prefetch_records = 256;
+        self.prefetch_records = MAX_RECORDS;
     }
     /// Allocates exactly [`SCRATCH_BYTES`] bytes of reusable payload storage.
     pub fn new() -> Self {
@@ -88,10 +203,88 @@ impl ReadScratch {
             bytes: vec![0; SCRATCH_BYTES].into_boxed_slice(),
             cached: None,
             encoded: None,
-            prefetch_records: 256,
+            prefetch_records: MAX_RECORDS,
         }
     }
+
+    fn encoded_start(
+        &mut self,
+        reader: &mut Reader<'_, impl Read + Seek, impl FnMut() -> bool>,
+        cursor: &ReadCursor,
+        block: u64,
+        record: Record,
+    ) -> io::Result<usize> {
+        if let Some(start) = self
+            .encoded
+            .as_ref()
+            .and_then(|window| window.contains(&cursor.entry, record))
+        {
+            return Ok(start);
+        }
+        let window = cursor.encoded_window(block, record);
+        self.encoded = None;
+        reader.read_at(window.position, &mut self.bytes[..window.length])?;
+        let bytes = window.records * RECORD_BYTES;
+        self.bytes[BLOCK_BYTES - bytes..BLOCK_BYTES]
+            .copy_from_slice(&cursor.records_from(block)[..bytes]);
+        self.encoded = Some(window);
+        Ok(0)
+    }
+
+    fn read_block(
+        &mut self,
+        reader: &mut Reader<'_, impl Read + Seek, impl FnMut() -> bool>,
+        cursor: &mut ReadCursor,
+        directory: u64,
+        offset: u64,
+        output: &mut [u8],
+    ) -> io::Result<()> {
+        let block = offset / BLOCK_BYTES as u64;
+        let within = (offset % BLOCK_BYTES as u64) as usize;
+        let part = within..within + output.len();
+        let key = DecodedBlock {
+            version: cursor.entry.version,
+            length: cursor.entry.length,
+            block,
+        };
+        if self.cached == Some(key) {
+            output.copy_from_slice(&self.bytes[BLOCK_BYTES..][part]);
+            return Ok(());
+        }
+
+        cursor.load_directory(reader, directory, block, self)?;
+        let record = Record::parse(&cursor.entry, block, cursor.records_from(block))
+            .ok_or_else(|| invalid("invalid archive block record"))?;
+        self.prefetch_records =
+            (BLOCK_BYTES / (record.stored + RECORD_BYTES)).clamp(1, MAX_RECORDS);
+        if !record.compressed() {
+            return reader.read_at(record.position + within as u64, output);
+        }
+        let start = self.encoded_start(reader, cursor, block, record)?;
+        reader.check_cancelled()?;
+        let (encoded, decoded) = self.bytes.split_at_mut(BLOCK_BYTES);
+        let direct = output.len() == record.logical;
+        let destination = if direct {
+            &mut *output
+        } else {
+            // A failed decode may mutate scratch; retire its old identity first.
+            self.cached = None;
+            &mut decoded[..record.logical]
+        };
+        let written =
+            lz4_flex::block::decompress_into(&encoded[start..start + record.stored], destination)
+                .map_err(|error| invalid(format!("invalid archive LZ4 block: {error}")))?;
+        if written != record.logical {
+            return Err(invalid("archive block decoded length mismatch"));
+        }
+        if !direct {
+            self.cached = Some(key);
+            output.copy_from_slice(&decoded[part]);
+        }
+        Ok(())
+    }
 }
+
 impl Default for ReadScratch {
     fn default() -> Self {
         Self::new()
@@ -101,10 +294,20 @@ impl Default for ReadScratch {
 pub(super) fn directory_bytes(length: u64) -> Option<u64> {
     length
         .div_ceil(BLOCK_BYTES as u64)
-        .checked_mul(RECORD_BYTES)
+        .checked_mul(RECORD_BYTES as u64)
 }
 
 impl Entry<'_> {
+    fn storage_identity(&self) -> Storage {
+        Storage {
+            version: self.version,
+            offset: self.offset,
+            length: self.length,
+            stored_length: self.stored_length,
+            kind: self.storage,
+        }
+    }
+
     /// Prepare one logical range without reading payload or directory bytes.
     /// Retaining this cursor avoids rereading directory windows across quanta.
     pub fn read_cursor(&self, offset: u64, length: usize) -> io::Result<ReadCursor> {
@@ -118,20 +321,15 @@ impl Entry<'_> {
                 )
             })?;
         Ok(ReadCursor {
-            records: [0; 4096],
-            read_ahead: true,
+            records: [0; DIRECTORY_BYTES],
             first: 0,
             count: 0,
-            start: offset,
-            end,
-            last_block: self.length.saturating_sub(1) / BLOCK_BYTES as u64,
-            version: self.version,
-            entry_offset: self.offset,
-            entry_length: self.length,
-            stored_length: self.stored_length,
-            storage: self.storage,
+            entry: self.storage_identity(),
+            range: offset..end,
+            read_ahead: true,
         })
     }
+
     /// Reads exactly `output.len()` logical bytes beginning at `offset`.
     /// Directory records use 4 KiB of stack storage. Adjacent compressed payloads
     /// may prefetch into the existing 64 KiB encoded workspace, reusable by later
@@ -158,253 +356,104 @@ impl Entry<'_> {
     pub fn read_range_with_cursor(
         &self,
         input: &mut (impl Read + Seek),
-        offset: u64,
+        mut offset: u64,
         mut output: &mut [u8],
         scratch: &mut ReadScratch,
         cursor: &mut ReadCursor,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> io::Result<()> {
-        if offset < cursor.start
+        if self.storage_identity() != cursor.entry
+            || offset < cursor.range.start
             || offset
                 .checked_add(output.len() as u64)
-                .is_none_or(|end| end > cursor.end || end > self.length)
-            || cursor.version != self.version
-            || cursor.entry_offset != self.offset
-            || cursor.entry_length != self.length
-            || cursor.stored_length != self.stored_length
-            || cursor.storage != self.storage
+                .is_none_or(|end| end > cursor.range.end)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "archive read lies outside logical entry",
             ));
         }
-        check_cancelled(&mut cancelled)?;
-        if output.is_empty() {
-            return Ok(());
-        }
-        let EntryStorage::Blocks { directory_offset } = self.storage else {
-            let position = self
-                .offset
-                .checked_add(offset)
-                .ok_or_else(|| invalid("archive raw offset overflow"))?;
-            input.seek(SeekFrom::Start(position))?;
-            for chunk in output.chunks_mut(BLOCK_BYTES) {
-                read_exact(input, chunk, &mut cancelled)?;
-            }
-            return check_cancelled(&mut cancelled);
+        let mut reader = Reader {
+            input,
+            cancelled,
+            next_position: None,
         };
-        let (encoded, decoded) = scratch.bytes.split_at_mut(BLOCK_BYTES);
-        let mut next_payload = None;
-        let mut logical_offset = offset;
         while !output.is_empty() {
-            check_cancelled(&mut cancelled)?;
-            let block = logical_offset / BLOCK_BYTES as u64;
-            let block_start = block * BLOCK_BYTES as u64;
-            let logical_length = (self.length - block_start).min(BLOCK_BYTES as u64) as usize;
-            let within = (logical_offset - block_start) as usize;
-            let size = output.len().min(logical_length - within);
-            let key = DecodedBlock {
-                version: self.version,
-                length: self.length,
-                block,
+            reader.check_cancelled()?;
+            let size = match self.storage {
+                EntryStorage::Raw => {
+                    let size = output.len().min(BLOCK_BYTES);
+                    let position = self
+                        .offset
+                        .checked_add(offset)
+                        .ok_or_else(|| invalid("archive raw offset overflow"))?;
+                    reader.read_at(position, &mut output[..size])?;
+                    size
+                }
+                EntryStorage::Blocks { directory_offset } => {
+                    let until_boundary = BLOCK_BYTES - (offset % BLOCK_BYTES as u64) as usize;
+                    let size = output.len().min(until_boundary);
+                    scratch.read_block(
+                        &mut reader,
+                        cursor,
+                        directory_offset,
+                        offset,
+                        &mut output[..size],
+                    )?;
+                    size
+                }
             };
-            if scratch.cached == Some(key) {
-                output[..size].copy_from_slice(&decoded[within..within + size]);
-                logical_offset += size as u64;
-                output = &mut output[size..];
-                continue;
-            }
-            if (block < cursor.first || block - cursor.first >= cursor.count)
-                && let Some(window) = scratch.encoded.as_ref()
-                && window.version == self.version
-                && window.entry_offset == self.offset
-                && block >= window.first
-                && block - window.first < window.records as u64
-            {
-                // The encoded window keeps its directory tail in the same 64 KiB.
-                let bytes = window.records * RECORD_BYTES as usize;
-                cursor.records[..bytes].copy_from_slice(&encoded[BLOCK_BYTES - bytes..]);
-                cursor.first = window.first;
-                cursor.count = window.records as u64;
-            }
-            if block < cursor.first || block - cursor.first >= cursor.count {
-                let record_offset = block
-                    .checked_mul(RECORD_BYTES)
-                    .and_then(|relative| directory_offset.checked_add(relative))
-                    .ok_or_else(|| invalid("archive block record offset overflow"))?;
-                cursor.first = block;
-                let last = if cursor.read_ahead {
-                    cursor.last_block
-                } else {
-                    cursor.end.saturating_sub(1) / BLOCK_BYTES as u64
-                };
-                let count = (last - block + 1)
-                    .min(cursor.records.len() as u64 / RECORD_BYTES)
-                    .min(if cursor.read_ahead {
-                        scratch.prefetch_records
-                    } else {
-                        u64::MAX
-                    });
-                cursor.count = 0;
-                input.seek(SeekFrom::Start(record_offset))?;
-                read_exact(
-                    input,
-                    &mut cursor.records[..(count * RECORD_BYTES) as usize],
-                    &mut cancelled,
-                )?;
-                cursor.count = count;
-                next_payload = None;
-            }
-            let record_at = ((block - cursor.first) * RECORD_BYTES) as usize;
-            let record = &cursor.records[record_at..record_at + RECORD_BYTES as usize];
-            let relative = u64::from_le_bytes(record[..8].try_into().unwrap());
-            let stored = u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
-            let codec = u32::from_le_bytes(record[12..16].try_into().unwrap());
-            let end = relative.checked_add(stored as u64);
-            if stored == 0
-                || end.is_none_or(|end| end > self.stored_length)
-                || (block == 0 && relative != 0)
-                || (block_start + logical_length as u64 == self.length
-                    && end != Some(self.stored_length))
-                || !matches!((codec, stored), (0, n) if n == logical_length)
-                    && !matches!((codec, stored), (1, n) if n < logical_length)
-            {
-                return Err(invalid("invalid archive block record"));
-            }
-            scratch.prefetch_records =
-                (BLOCK_BYTES / (stored + RECORD_BYTES as usize)).clamp(1, 256) as u64;
-            let payload_offset = self
-                .offset
-                .checked_add(relative)
-                .ok_or_else(|| invalid("archive block payload offset overflow"))?;
-            if codec == 0 {
-                // Raw blocks require neither a decode nor a full-block read.
-                let position = payload_offset + within as u64;
-                if next_payload != Some(position) {
-                    input.seek(SeekFrom::Start(position))?;
-                }
-                read_exact(input, &mut output[..size], &mut cancelled)?;
-                next_payload = Some(position + size as u64);
-            } else {
-                let encoded_start = if let Some(start) = scratch
-                    .encoded
-                    .as_ref()
-                    .and_then(|window| window.contains(self.version, self.offset, relative, stored))
-                {
-                    start
-                } else {
-                    let mut length = stored;
-                    let mut records = usize::from(stored + RECORD_BYTES as usize <= BLOCK_BYTES);
-                    if cursor.read_ahead {
-                        for following in block + 1..cursor.first + cursor.count {
-                            let at = ((following - cursor.first) * RECORD_BYTES) as usize;
-                            let record = &cursor.records[at..at + RECORD_BYTES as usize];
-                            let next_relative = u64::from_le_bytes(record[..8].try_into().unwrap());
-                            let next_stored =
-                                u32::from_le_bytes(record[8..12].try_into().unwrap()) as usize;
-                            let codec = u32::from_le_bytes(record[12..16].try_into().unwrap());
-                            let logical = (self.length - following * BLOCK_BYTES as u64)
-                                .min(BLOCK_BYTES as u64)
-                                as usize;
-                            if codec != 1
-                                || next_stored == 0
-                                || next_stored >= logical
-                                || next_relative != relative + length as u64
-                                || next_stored + (records + 1) * RECORD_BYTES as usize
-                                    > BLOCK_BYTES - length
-                                || next_relative
-                                    .checked_add(next_stored as u64)
-                                    .is_none_or(|end| end > self.stored_length)
-                            {
-                                break;
-                            }
-                            length += next_stored;
-                            records += 1;
-                        }
-                    }
-                    // A partial or failed read must never retain the old identity.
-                    scratch.encoded = None;
-                    if next_payload != Some(payload_offset) {
-                        input.seek(SeekFrom::Start(payload_offset))?;
-                    }
-                    read_exact(input, &mut encoded[..length], &mut cancelled)?;
-                    next_payload = Some(payload_offset + length as u64);
-                    let record_bytes = records * RECORD_BYTES as usize;
-                    let record_start = ((block - cursor.first) * RECORD_BYTES) as usize;
-                    encoded[BLOCK_BYTES - record_bytes..].copy_from_slice(
-                        &cursor.records[record_start..record_start + record_bytes],
-                    );
-                    scratch.encoded = Some(EncodedWindow {
-                        version: self.version,
-                        entry_offset: self.offset,
-                        relative,
-                        length,
-                        first: block,
-                        records,
-                    });
-                    0
-                };
-                check_cancelled(&mut cancelled)?;
-                let direct = within == 0 && size == logical_length;
-                let destination = if direct {
-                    &mut output[..size]
-                } else {
-                    // A failed decode may mutate scratch; retire its old identity first.
-                    scratch.cached = None;
-                    &mut decoded[..logical_length]
-                };
-                let written = lz4_flex::block::decompress_into(
-                    &encoded[encoded_start..encoded_start + stored],
-                    destination,
-                )
-                .map_err(|error| invalid(format!("invalid archive LZ4 block: {error}")))?;
-                if written != logical_length {
-                    return Err(invalid("archive block decoded length mismatch"));
-                }
-                if !direct {
-                    scratch.cached = Some(key);
-                    output[..size].copy_from_slice(&decoded[within..within + size]);
-                }
-            }
-            logical_offset += size as u64;
+            offset += size as u64;
             output = &mut output[size..];
         }
-        check_cancelled(&mut cancelled)
+        reader.check_cancelled()
     }
 }
 
-fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> io::Result<()> {
-    if cancelled() {
-        Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "archive read cancelled",
-        ))
-    } else {
-        Ok(())
-    }
+// Position is local to one read call. Another request can move the shared
+// descriptor before this cursor resumes, even when the directory is still hot.
+struct Reader<'a, R, C> {
+    input: &'a mut R,
+    cancelled: C,
+    next_position: Option<u64>,
 }
 
-fn read_exact(
-    input: &mut impl Read,
-    mut output: &mut [u8],
-    cancelled: &mut impl FnMut() -> bool,
-) -> io::Result<()> {
-    while !output.is_empty() {
-        check_cancelled(cancelled)?;
-        match input.read(output) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated archive data",
-                ));
-            }
-            Ok(size) => output = &mut output[size..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+impl<R: Read + Seek, C: FnMut() -> bool> Reader<'_, R, C> {
+    fn check_cancelled(&mut self) -> io::Result<()> {
+        if (self.cancelled)() {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "archive read cancelled",
+            ))
+        } else {
+            Ok(())
         }
     }
-    Ok(())
+
+    fn read_at(&mut self, position: u64, mut output: &mut [u8]) -> io::Result<()> {
+        let end = position
+            .checked_add(output.len() as u64)
+            .ok_or_else(|| invalid("archive read offset overflow"))?;
+        if self.next_position != Some(position) {
+            self.input.seek(SeekFrom::Start(position))?;
+        }
+        while !output.is_empty() {
+            self.check_cancelled()?;
+            match self.input.read(output) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated archive data",
+                    ));
+                }
+                Ok(size) => output = &mut output[size..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        self.next_position = Some(end);
+        Ok(())
+    }
 }
 
 /// Reusable input and compression buffers for one archive writer.
@@ -482,7 +531,7 @@ pub(super) fn write(
             (&scratch.raw[..size], 0u32)
         };
         if compress {
-            let mut record = [0; RECORD_BYTES as usize];
+            let mut record = [0; RECORD_BYTES];
             record[..8].copy_from_slice(&stored_length.to_le_bytes());
             record[8..12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
             record[12..].copy_from_slice(&codec.to_le_bytes());

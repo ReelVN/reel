@@ -13,6 +13,7 @@ pub struct ResourceTarget(String);
 
 /// A fixed source directory for one playback session. The first resolution
 /// discovers which target overlays exist without enumerating their contents.
+#[derive(Debug)]
 pub struct ResourceDirectory {
     root: PathBuf,
     target: ResourceTarget,
@@ -20,6 +21,11 @@ pub struct ResourceDirectory {
 }
 
 impl ResourceDirectory {
+    /// Base directory shared by the target-specific overlays.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Select a logical asset using this session's exact, shared and common roots.
     pub fn resolve(&self, logical: &str) -> io::Result<PathBuf> {
         const CHECK_COMMON: bool = cfg!(any(windows, target_os = "macos"));

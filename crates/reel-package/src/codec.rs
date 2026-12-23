@@ -1,6 +1,6 @@
 use super::{
-    Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, MAX_VISUAL_PLAN_BYTES, Metadata,
-    Products, distribution::Distribution, require,
+    Budget, CodePackage, EffectProducts, Error, ErrorKind, Limits, Metadata, Products,
+    distribution::Distribution, require,
 };
 use aside_vm::bytecode as bc;
 use aside_vm::resume::{ResumeLimits, ResumeTable, VerifiedResumeTable};
@@ -16,10 +16,9 @@ const METADATA: u32 = 2;
 const DISTRIBUTION: u32 = 3;
 const EFFECTS: u32 = 4;
 const RESUME: u32 = 5;
-const VISUAL_PLAN: u32 = 6;
 const REQUIRED: u32 = 1;
 
-/// Canonical writer: header, B01, metadata, distribution, effects, resume, visual plan, index.
+/// Write the header, bytecode, metadata, distribution, effects, resume table and index in order.
 /// Reuses the serialization's verified program for metadata validation.
 /// Host registrations validate nominal method targets in continuation metadata.
 pub fn encode(
@@ -30,11 +29,7 @@ pub fn encode(
     host_types: &[bc::HostTypeSupport],
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
-    let Products {
-        effects,
-        resume,
-        visual_plan,
-    } = products;
+    let Products { effects, resume } = products;
     let bytecode = encoded.as_bytes();
     let mut budget = Budget::new(limits);
     require(
@@ -42,8 +37,6 @@ pub fn encode(
         ErrorKind::Limit,
         "B01 byte budget exceeded",
     )?;
-    require_visual_plan_size(visual_plan.len(), limits)?;
-    budget.charge(visual_plan.len())?;
     budget.charge(bytecode.len())?;
     let bytecode_hash = blake3::hash(bytecode);
     metadata.validate(encoded.program(), bytecode_hash, limits, &mut budget)?;
@@ -78,7 +71,6 @@ pub fn encode(
         (DISTRIBUTION, distribution_bytes),
         (EFFECTS, effect_bytes.as_slice()),
         (RESUME, resume_bytes.as_slice()),
-        (VISUAL_PLAN, visual_plan),
     ]
     .into_iter()
     .filter(|(_, bytes)| !bytes.is_empty());
@@ -143,9 +135,8 @@ fn json_bytes(value: &impl serde::Serialize, limits: Limits) -> Result<Vec<u8>, 
 }
 
 fn index_entry(out: &mut Vec<u8>, kind: u32, offset: usize, length: usize, hash: blake3::Hash) {
-    let flags = if kind == VISUAL_PLAN { 0 } else { REQUIRED };
     out.extend_from_slice(&kind.to_le_bytes());
-    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&REQUIRED.to_le_bytes());
     out.extend_from_slice(&(offset as u64).to_le_bytes());
     out.extend_from_slice(&(length as u64).to_le_bytes());
     out.extend_from_slice(hash.as_bytes());
@@ -200,7 +191,6 @@ fn decode_sections<'a>(
     let mut distribution = None;
     let mut effects = EffectProducts::default();
     let mut resume = ResumeTable::default();
-    let mut visual_plan = Vec::new().into_boxed_slice();
     // The index is sorted by file offset. Verified code and metadata can be
     // decoded independently and linked after all the encoded buffers are gone.
     for section in sections {
@@ -217,20 +207,6 @@ fn decode_sections<'a>(
             DISTRIBUTION => distribution = Some(decode_distribution(&bytes, limits, budget)?),
             EFFECTS => effects = EffectProducts::decode(&bytes, limits, budget)?,
             RESUME => resume = decode_json(&bytes, limits, budget)?,
-            VISUAL_PLAN => {
-                budget.charge(bytes.len())?;
-                visual_plan = match bytes {
-                    Cow::Owned(bytes) => bytes.into_boxed_slice(),
-                    Cow::Borrowed(bytes) => {
-                        let mut owned = Vec::new();
-                        owned
-                            .try_reserve_exact(bytes.len())
-                            .map_err(|e| Error::new(ErrorKind::Limit, e.to_string()))?;
-                        owned.extend_from_slice(bytes);
-                        owned.into_boxed_slice()
-                    }
-                };
-            }
             _ => (),
         }
     }
@@ -244,7 +220,6 @@ fn decode_sections<'a>(
         distribution,
         effects,
         resume,
-        visual_plan,
     })
 }
 
@@ -408,8 +383,6 @@ fn parse_index(
         require(flags & !REQUIRED == 0, Version, "unknown section flags")?;
         if matches!(kind, B01 | METADATA | DISTRIBUTION | EFFECTS | RESUME) {
             require(flags == REQUIRED, Encoding, "core section must be required")?;
-        } else if kind == VISUAL_PLAN {
-            require(flags == 0, Encoding, "visual plan section must be optional")?;
         } else {
             require(flags == 0, Version, "unknown required section")?;
         }
@@ -431,8 +404,6 @@ fn parse_index(
                 Limit,
                 "metadata byte budget exceeded",
             )?;
-        } else if kind == VISUAL_PLAN {
-            require_visual_plan_size(section.len(), limits)?;
         }
         sections.push(Section {
             kind,
@@ -453,14 +424,6 @@ fn parse_index(
         end = section.range.end;
     }
     Ok(sections)
-}
-
-fn require_visual_plan_size(length: usize, limits: Limits) -> Result<(), Error> {
-    require(
-        length <= limits.max_metadata_bytes.min(MAX_VISUAL_PLAN_BYTES),
-        ErrorKind::Limit,
-        "visual plan byte budget exceeded",
-    )
 }
 
 fn check_digest(bytes: &[u8], digest: &[u8; 32]) -> Result<(), Error> {

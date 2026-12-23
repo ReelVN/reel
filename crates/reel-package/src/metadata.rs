@@ -19,6 +19,14 @@ pub struct Metadata {
     pub game_entry: Option<GameEntry>,
 }
 
+/// Indexed only by verified bytecode module IDs. The initializer consumes
+/// each source record once after the entry has been checked.
+#[derive(Clone, Copy, Default)]
+struct ModuleSlot<'a> {
+    bindings: usize,
+    source: Option<&'a ModuleMetadata>,
+}
+
 impl Metadata {
     pub(crate) fn validate(
         &self,
@@ -47,96 +55,116 @@ impl Metadata {
             Invalid,
             "metadata/B01 version mismatch",
         )?;
-        let records = self
-            .modules
-            .iter()
-            .map(|m| {
-                m.functions.len()
-                    + m.bindings.len()
-                    + m.globals.len()
-                    + m.declarations.len()
-                    + m.debug.as_ref().map_or(0, |d| d.declaration_spans.len())
-            })
-            .sum::<usize>();
-        let symbols = self
-            .modules
-            .iter()
-            .map(|m| u64::from(m.symbol_count))
-            .sum::<u64>();
-        require(
-            records <= limits.max_metadata_records
-                && symbols <= u64::from(limits.max_source_symbols),
-            ErrorKind::Limit,
-            "project metadata budget exceeded",
-        )?;
-        let mut ids = BTreeSet::new();
-        let mut sources = BTreeSet::new();
-        let mut functions = vec![Vec::new(); p.modules.len()];
-        budget.charge(p.functions.len() + p.modules.len())?;
-        for (index, function) in p.functions.iter().enumerate() {
-            functions[function.module.index()].push(index);
-            // An instruction can write a linked global only if the function
-            // has a descriptor for that binding.
-            let can_write_linked = function.descriptors.iter().any(|descriptor| {
-                let bc::Descriptor::Global { module, global } = descriptor else {
-                    return false;
-                };
-                p.modules[module.index()]
-                    .globals
-                    .get(global.index())
-                    .is_some_and(|definition| definition.linked_function.is_some())
-            });
-            if can_write_linked {
-                budget.charge(function.code.len())?;
-            }
-        }
         require(
             !program.writes_linked_globals(),
             Invalid,
             "linked declaration binding is initialized or written by code",
         )?;
+        require(
+            !self.modules.is_empty() && self.initialization_order.len() == self.modules.len(),
+            Invalid,
+            "initialization order does not cover source modules",
+        )?;
+
+        budget.charge(p.modules.len())?;
+        budget.charge(p.functions.len())?;
+        budget.charge(p.sources.len())?;
+        let mut modules = vec![ModuleSlot::default(); p.modules.len()];
+        for function in &p.functions {
+            let slot = &mut modules[function.module.index()];
+            slot.bindings = slot
+                .bindings
+                .checked_add(function.bindings.len())
+                .ok_or_else(|| Error::new(ErrorKind::Limit, "module binding count overflow"))?;
+        }
+
+        let mut sources = vec![false; p.sources.len()];
+        let mut remaining_records = limits.max_metadata_records;
+        let mut remaining_symbols = limits.max_source_symbols;
         for module in &self.modules {
+            let records = module.record_count()?;
             require(
-                (module.module_id as usize) < p.modules.len(),
+                records <= remaining_records && module.symbol_count <= remaining_symbols,
+                ErrorKind::Limit,
+                "project metadata budget exceeded",
+            )?;
+            remaining_records -= records;
+            remaining_symbols -= module.symbol_count;
+
+            let slot = modules
+                .get_mut(module.module_id as usize)
+                .ok_or_else(|| Error::new(Invalid, "code module is missing"))?;
+            require(
+                module.module_id != self.initializer.module_id,
                 Invalid,
-                "code module is missing",
+                "project initializer cannot be a source module",
             )?;
             require(
-                ids.insert(module.module_id),
+                slot.source.replace(module).is_none(),
                 Invalid,
                 "duplicate code module metadata",
             )?;
             if let Some(debug) = &module.debug {
+                let index = debug.source_id as usize;
                 require(
-                    (debug.source_id as usize) < p.sources.len() && sources.insert(debug.source_id),
+                    index < sources.len() && !sources[index],
                     Invalid,
                     "missing or duplicate source file metadata",
                 )?;
+                sources[index] = true;
             }
-            module.validate(
-                program,
-                limits,
-                budget,
-                &functions[module.module_id as usize],
-            )?;
+            module.validate(p, budget, records, slot.bindings)?;
         }
         require(
-            sources.len() == p.sources.len(),
+            sources.into_iter().all(|covered| covered),
             Invalid,
             "source files are not covered by debug metadata",
         )?;
-        require(
-            !ids.is_empty()
-                && self.initialization_order.len() == ids.len()
-                && self
-                    .initialization_order
-                    .iter()
-                    .copied()
-                    .collect::<BTreeSet<_>>()
-                    == ids,
-            Invalid,
-            "initialization order does not cover source modules",
-        )?;
+        for (index, module) in p.modules.iter().enumerate() {
+            require(
+                module.initializer.is_none()
+                    || index as u32 == self.initializer.module_id
+                    || modules[index].source.is_some(),
+                Invalid,
+                "source module metadata is missing",
+            )?;
+        }
+        if let Some(entry) = &self.game_entry {
+            let module = modules
+                .get(entry.module_id as usize)
+                .and_then(|slot| slot.source)
+                .ok_or_else(|| Error::new(Invalid, "entry module metadata missing"))?;
+            let declaration = module
+                .declarations
+                .get(entry.declaration_index as usize)
+                .ok_or_else(|| Error::new(Invalid, "entry declaration out of range"))?;
+            require(
+                entry.function_id == declaration.function_id
+                    && entry.function_id != module.initializer.function_id,
+                Invalid,
+                "game entry mapping mismatch",
+            )?;
+            let function = &p.functions[entry.function_id as usize];
+            let signature = &p.signatures[function.signature.index()];
+            require(
+                function.kind == bc::FunctionKind::Plain
+                    && function.context == bc::Context::Ordinary
+                    && function.captures.is_empty()
+                    && signature.parameters.iter().all(|p| p.default.is_some()),
+                Invalid,
+                "game entry requires Ordinary plain, capture-free function with zero required arguments",
+            )?;
+        }
+        self.validate_initializer(p, &mut modules, budget)
+    }
+
+    fn validate_initializer(
+        &self,
+        p: &bc::RuntimePackage,
+        modules: &mut [ModuleSlot<'_>],
+        budget: &mut Budget,
+    ) -> Result<(), Error> {
+        use ErrorKind::Metadata as Invalid;
         let init = p
             .functions
             .get(self.initializer.function_id as usize)
@@ -167,9 +195,18 @@ impl Metadata {
         let mut instructions = init.code.iter();
         for (index, &module) in self.initialization_order.iter().enumerate() {
             budget.charge(1)?;
-            let target = p.modules[module as usize]
-                .initializer
-                .expect("validated source initializer");
+            // The order has exactly as many entries as there are distinct
+            // source modules. Taking each slot rejects repeats and missing IDs.
+            let source = modules
+                .get_mut(module as usize)
+                .and_then(|slot| slot.source.take())
+                .ok_or_else(|| {
+                    Error::new(
+                        Invalid,
+                        "initialization order does not cover source modules",
+                    )
+                })?;
+            let target = bc::FunctionId(source.initializer.function_id);
             require(
                 instructions.next().transpose()?
                     == Some(bc::Instruction::new(bc::Opcode::Call, 0, index as u32, 0))
@@ -199,45 +236,6 @@ impl Metadata {
             Invalid,
             "project initializer terminal differs",
         )?;
-        for (index, _) in p
-            .modules
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.initializer.is_some())
-        {
-            require(
-                index as u32 == self.initializer.module_id || ids.contains(&(index as u32)),
-                Invalid,
-                "source module metadata is missing",
-            )?;
-        }
-        if let Some(entry) = &self.game_entry {
-            let module = self
-                .modules
-                .iter()
-                .find(|m| m.module_id == entry.module_id)
-                .ok_or_else(|| Error::new(Invalid, "entry module metadata missing"))?;
-            let declaration = module
-                .declarations
-                .get(entry.declaration_index as usize)
-                .ok_or_else(|| Error::new(Invalid, "entry declaration out of range"))?;
-            require(
-                entry.function_id == declaration.function_id
-                    && entry.function_id != module.initializer.function_id,
-                Invalid,
-                "game entry mapping mismatch",
-            )?;
-            let function = &p.functions[entry.function_id as usize];
-            let signature = &p.signatures[function.signature.index()];
-            require(
-                function.kind == bc::FunctionKind::Plain
-                    && function.context == bc::Context::Ordinary
-                    && function.captures.is_empty()
-                    && signature.parameters.iter().all(|p| p.default.is_some()),
-                Invalid,
-                "game entry requires Ordinary plain, capture-free function with zero required arguments",
-            )?;
-        }
         Ok(())
     }
 }
@@ -333,16 +331,8 @@ pub struct Declaration {
 }
 
 impl ModuleMetadata {
-    pub(crate) fn validate(
-        &self,
-        program: &bc::VerifiedProgram,
-        limits: Limits,
-        budget: &mut Budget,
-        module_functions: &[usize],
-    ) -> Result<(), Error> {
-        use ErrorKind::{Limit, Metadata as Invalid};
-        let p = program.package();
-        let records = [
+    fn record_count(&self) -> Result<usize, Error> {
+        [
             self.functions.len(),
             self.bindings.len(),
             self.globals.len(),
@@ -350,15 +340,19 @@ impl ModuleMetadata {
             self.debug.as_ref().map_or(0, |d| d.declaration_spans.len()),
         ]
         .into_iter()
-        .try_fold(0usize, |sum, len| sum.checked_add(len))
-        .ok_or_else(|| Error::new(Limit, "metadata record count overflow"))?;
-        require(
-            records <= limits.max_metadata_records
-                && self.symbol_count <= limits.max_source_symbols,
-            Limit,
-            "metadata record/symbol budget exceeded",
-        )?;
-        // Prepay tree comparisons and descriptor scans, including adversarial
+        .try_fold(0usize, usize::checked_add)
+        .ok_or_else(|| Error::new(ErrorKind::Limit, "metadata record count overflow"))
+    }
+
+    fn validate(
+        &self,
+        p: &bc::RuntimePackage,
+        budget: &mut Budget,
+        records: usize,
+        binding_count: usize,
+    ) -> Result<(), Error> {
+        use ErrorKind::{Limit, Metadata as Invalid};
+        // Prepay mapping checks and tree comparisons, including adversarial
         // long common prefixes in declaration names. No all-pairs lookup.
         let log = (usize::BITS - records.max(1).leading_zeros()) as usize + 1;
         let max_name = self
@@ -377,7 +371,6 @@ impl ModuleMetadata {
                     .and_then(|v| v.checked_mul(log))
                     .and_then(|v| n.checked_add(v))
             })
-            .and_then(|n| n.checked_add(module_functions.len()))
             .ok_or_else(|| Error::new(Limit, "metadata work overflow"))?;
         budget.charge(work)?;
         let module = &p.modules[self.module_id as usize];
@@ -465,23 +458,91 @@ impl ModuleMetadata {
                 "invalid/duplicate function mapping",
             )?;
         }
-        let mut globals = BTreeMap::new();
+        require(
+            self.globals.len() == module.globals.len(),
+            Invalid,
+            "incomplete global mappings",
+        )?;
+        let mut globals = vec![None; module.globals.len()];
         let mut global_sources = BTreeSet::new();
+        let mut declaration_count = 0;
         for g in &self.globals {
+            let index = g.global as usize;
             require(
-                (g.global as usize) < module.globals.len()
+                index < globals.len()
                     && g.source < self.symbol_count
-                    && globals.insert(g.global, g.source).is_none()
+                    && globals[index].replace(g.source).is_none()
                     && global_sources.insert(g.source),
                 Invalid,
                 "invalid/duplicate global mapping",
             )?;
+            let global = &module.globals[index];
+            let Some(function) = global.linked_function else {
+                continue;
+            };
+            let definition = &p.functions[function.index()];
+            if definition.kind != bc::FunctionKind::Plain {
+                continue;
+            }
+            require(
+                definition.module.0 == self.module_id
+                    && definition.name == global.name
+                    && definition.captures.is_empty()
+                    && !global.mutable,
+                Invalid,
+                "invalid linked declaration binding",
+            )?;
+            declaration_count += 1;
         }
+        self.validate_bindings(p, binding_count, &global_sources)?;
+
+        let mut names = BTreeSet::new();
+        let mut declaration_functions = BTreeSet::new();
         require(
-            globals.len() == module.globals.len(),
+            declaration_count == self.declarations.len(),
             Invalid,
-            "incomplete global mappings",
+            "declarations do not cover linked module functions",
         )?;
+        for d in &self.declarations {
+            let f = self
+                .functions
+                .get(d.source_function_id as usize)
+                .ok_or_else(|| Error::new(Invalid, "declaration source function out of range"))?;
+            let global = module
+                .globals
+                .get(d.global_id as usize)
+                .ok_or_else(|| Error::new(Invalid, "declaration global out of range"))?;
+            // Every declaration must consume a different mapped global and
+            // point to its plain function. Equal totals then prove coverage.
+            require(
+                f.output == Some(d.function_id)
+                    && globals[d.global_id as usize].take() == Some(d.source_symbol_id),
+                Invalid,
+                "declaration identity mismatch",
+            )?;
+            require(
+                global.linked_function == Some(bc::FunctionId(d.function_id)),
+                Invalid,
+                "declaration does not match linked B01 global/function binding",
+            )?;
+            require(
+                p.symbols[global.name.index()] == d.name
+                    && names.insert(&d.name)
+                    && declaration_functions.insert(d.function_id),
+                Invalid,
+                "declaration/B01 name mismatch or duplicate declaration",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn validate_bindings(
+        &self,
+        p: &bc::RuntimePackage,
+        binding_count: usize,
+        global_sources: &BTreeSet<u32>,
+    ) -> Result<(), Error> {
+        use ErrorKind::Metadata as Invalid;
         let mut bindings = BTreeSet::new();
         let mut function_symbols = BTreeSet::new();
         let mut symbol_contracts = BTreeMap::new();
@@ -511,54 +572,10 @@ impl ModuleMetadata {
             )?;
         }
         require(
-            bindings.len()
-                == module_functions
-                    .iter()
-                    .map(|&f| p.functions[f].bindings.len())
-                    .sum::<usize>(),
+            bindings.len() == binding_count,
             Invalid,
             "incomplete binding mappings",
-        )?;
-        let mut names = BTreeSet::new();
-        let mut declaration_functions = BTreeSet::new();
-        let actual_declarations = super::declarations::from_bindings(p, self.module_id, budget)?;
-        require(
-            actual_declarations.len() == self.declarations.len(),
-            Invalid,
-            "declarations do not cover linked module functions",
-        )?;
-        for d in &self.declarations {
-            let f = self
-                .functions
-                .get(d.source_function_id as usize)
-                .ok_or_else(|| Error::new(Invalid, "declaration source function out of range"))?;
-            let global = module
-                .globals
-                .get(d.global_id as usize)
-                .ok_or_else(|| Error::new(Invalid, "declaration global out of range"))?;
-            require(
-                f.output == Some(d.function_id)
-                    && globals.get(&d.global_id) == Some(&d.source_symbol_id),
-                Invalid,
-                "declaration identity mismatch",
-            )?;
-            require(
-                actual_declarations.get(&d.global_id) == Some(&d.function_id),
-                Invalid,
-                "declaration does not match linked B01 global/function binding",
-            )?;
-            let function = &p.functions[d.function_id as usize];
-            require(
-                p.symbols[global.name.index()] == d.name
-                    && p.symbols[function.name.index()] == d.name
-                    && !global.mutable
-                    && names.insert(&d.name)
-                    && declaration_functions.insert(d.function_id),
-                Invalid,
-                "declaration/B01 name mismatch or duplicate declaration",
-            )?;
-        }
-        Ok(())
+        )
     }
 }
 fn validate_span(span: Span, source: &str) -> Result<(), Error> {

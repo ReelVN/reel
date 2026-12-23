@@ -79,7 +79,7 @@ impl EffectProducts {
             )?;
         }
         let mut functions = BTreeSet::new();
-        let mut used = BTreeSet::new();
+        let mut used = vec![false; self.definitions.len()];
         for binding in &self.bindings {
             budget.charge(1)?;
             let function = program
@@ -109,15 +109,13 @@ impl EffectProducts {
                 ErrorKind::Metadata,
                 "duplicate effect function binding",
             )?;
-            require(
-                (binding.definition as usize) < self.definitions.len(),
-                ErrorKind::Metadata,
-                "effect definition index out of range",
-            )?;
-            used.insert(binding.definition);
+            let referenced = used.get_mut(binding.definition as usize).ok_or_else(|| {
+                Error::new(ErrorKind::Metadata, "effect definition index out of range")
+            })?;
+            *referenced = true;
         }
         require(
-            used.len() == self.definitions.len(),
+            !used.contains(&false),
             ErrorKind::Metadata,
             "unbound effect definition",
         )

@@ -15,9 +15,8 @@ All integers are little-endian.
 | 3 | UTF-8 JSON `Distribution` | Exported projects |
 | 4 | Effect definitions and linked function bindings | Projects using compiled effects |
 | 5 | UTF-8 JSON logical continuation and State table, version 1 | Projects declaring `State`, `Root`, or `flow` |
-| 6 | Visual preparation plan | Projects with planned visual resources |
 
-Kinds 1–5 set `flags=1`; kind 6 sets `flags=0`. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests; the seekable distribution reader validates header, index, and `Distribution` only.
+Kinds 1–5 set `flags=1` when present. Readers reject unknown required sections and unknown flag bits. Section kinds are unique and occupy disjoint ranges outside the header and index. Full decoding verifies all payload digests, then ignores unknown optional sections (`flags=0`). The seekable distribution reader validates the header, index, and `Distribution` only.
 
 `Distribution` holds optional `text`, ordered `resources`, `catalogs` (mapping canonical language tags to text-archive entries; requires `text` when nonempty), optional `loose` (`Project` or `Directory(path)`), and optional positive `vita_script_memory_mib`. Paths resolve relative to the ASB directory.
 
@@ -30,9 +29,9 @@ The section begins with `definition_count:u32` and `binding_count:u32`. All defi
 | Definition | `blake3:[u8;32], length:u64, bytes:[u8;length]` |
 | Binding | `kind:u8, module:u32, function:u32, definition:u32, key_len:u32, key:[u8;key_len]` |
 
-Definition bytes begin with `REELFXD1` followed by a postcard `(parameters, nodes, output)` tuple. Source spans, HIR IDs, and native handles are excluded. Digests are unique and every definition must be referenced.
+The [engine codec](../reel-engine/src/aside/source/effect_products.rs) writes `REELFXD1` followed by a postcard `(parameters, textures, nodes, output)` tuple. Source spans, HIR IDs, and native handles are excluded. The container treats the bytes as opaque. Digests are unique and every definition must be referenced.
 
-Each binding names a function in the specified bytecode module and a zero-based definition index.
+Each binding names a function in the specified bytecode module and a zero-based definition index. Indices refer to the definition order in the section. Readers must resolve them before sorting by digest.
 
 - Kind `0` binds a `Plain` function without captures. The key is empty and each function can have only one such binding.
 - Kind `1` identifies a mask template by a nonempty key. The function identifies its source owner.
@@ -46,13 +45,6 @@ Stores `aside_vm::resume::ResumeTable`, mapping stable flow, site, `State`, and 
 - **Returns**: `[key, callee, call, after_call, result, layout]` (`callee` is a declared flow's current function ID)
 
 `layout` indexes the flow's `layouts` array. The VM verifies every site against the decoded program on load. An omitted section means an empty table.
-
-## Visual preparation plan (Section 6)
-
-Opaque payload capped at 1 MiB (and the configured metadata limit; omitted when empty):
-- `record_count:u32`
-- Sorted 12-byte records: `(function_id:u32, word_pc:u32, group:u32)` (`group` packs 4-bit count `0..=8` in bits `0..4` and zero-based tail start index in bits `4..32`; count `0` denotes an ordinary return)
-- Tail array of `u32` string constant IDs verified against the bound text pool.
 
 ## Resource and text archives (`REELPAK\0` v1)
 

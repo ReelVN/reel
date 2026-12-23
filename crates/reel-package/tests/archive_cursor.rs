@@ -191,3 +191,39 @@ fn adjacent_payload_windows_reduce_physical_reads_for_independent_media_requests
         reel_package::archive::SCRATCH_BYTES
     );
 }
+
+#[test]
+fn invalid_last_record_stops_read_ahead_without_failing_its_neighbor() {
+    let payload = vec![17; 2 * BLOCK_BYTES];
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), ArchiveKind::Resources).unwrap();
+    writer.add("stream", &mut payload.as_slice()).unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let index = ArchiveIndex::read(&mut Cursor::new(&bytes)).unwrap();
+    let entry = index.get("stream").unwrap();
+    let EntryStorage::Blocks { directory_offset } = entry.storage else {
+        unreachable!()
+    };
+    // The final compressed block would end one byte short of the directory.
+    let directory = directory_offset as usize;
+    let length = directory + 24..directory + 28;
+    let stored = u32::from_le_bytes(bytes[length.clone()].try_into().unwrap());
+    bytes[length].copy_from_slice(&(stored - 1).to_le_bytes());
+    let mut reader = Counted::new(Cursor::new(&bytes), &entry);
+    let mut scratch = ReadScratch::new();
+    let mut output = [0];
+    entry
+        .read_range(&mut reader, 0, &mut output, &mut scratch, || false)
+        .unwrap();
+    assert_eq!(output, [17]);
+    assert_eq!(reader.bytes, 32 + entry.stored_length - u64::from(stored));
+    let error = entry
+        .read_range(
+            &mut reader,
+            BLOCK_BYTES as u64,
+            &mut output,
+            &mut scratch,
+            || false,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}

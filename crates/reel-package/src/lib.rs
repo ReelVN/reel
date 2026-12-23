@@ -1,7 +1,6 @@
 //! ASB 1.0 containers for linked source graphs and embedded distribution metadata.
 pub mod archive;
 mod codec;
-mod declarations;
 mod effects;
 pub use effects::{
     EffectBinding, EffectBindingKind, EffectDefinition, EffectDefinitionId, EffectProducts,
@@ -15,17 +14,12 @@ pub use codec::{
 };
 pub use metadata::*;
 
-/// Maximum bytes retained for a visual preparation plan in an ASB.
-pub const MAX_VISUAL_PLAN_BYTES: usize = 1024 * 1024;
-
 /// Build products accompanying the immutable bytecode in an ASB.
 pub struct Products<'a> {
     /// Bound effect definitions for this bytecode.
     pub effects: &'a EffectProducts,
     /// Current logical continuation metadata.
     pub resume: &'a aside_vm::resume::ResumeTable,
-    /// Optional opaque visual preparation plan. An empty slice omits the section.
-    pub visual_plan: &'a [u8],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +102,6 @@ pub struct CodePackage {
     distribution: Option<distribution::Distribution>,
     effects: EffectProducts,
     resume: aside_vm::resume::VerifiedResumeTable,
-    visual_plan: Box<[u8]>,
 }
 impl CodePackage {
     /// Bind the external immutable text storage before runtime admission.
@@ -132,14 +125,6 @@ impl CodePackage {
     /// Current continuation metadata, already verified against this code.
     pub fn resume(&self) -> &aside_vm::resume::VerifiedResumeTable {
         &self.resume
-    }
-    /// Size- and digest-checked plan bytes, interpreted by the engine.
-    pub fn visual_plan(&self) -> &[u8] {
-        &self.visual_plan
-    }
-    /// Transfer the opaque plan to engine admission without copying it.
-    pub fn take_visual_plan(&mut self) -> Box<[u8]> {
-        std::mem::take(&mut self.visual_plan)
     }
     /// Transfer code, metadata, effects and continuations together to engine admission.
     pub fn into_parts(
