@@ -10,7 +10,6 @@ use crate::common::{
     glyph,
     glyph_key::{CachedRun, RunKey},
     mesh,
-    resources::ResourceSource,
 };
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use reel_ui::{
@@ -151,8 +150,8 @@ impl GlyphCache {
             .retain(|_, run| run.retain(|glyph| Rc::strong_count(glyph) > 1));
         self.pages.retain(|page| page.strong_count() != 0);
     }
-    pub fn prune(&mut self, versions: &[ResourceVersion]) {
-        self.entries.retain(|_, run| run.source.retained(versions));
+    pub fn prune(&mut self) {
+        self.entries.retain(|_, run| !run.source.is_released());
         self.pages.retain(|page| page.strong_count() != 0);
     }
     pub fn take_uploads(&mut self) -> Vec<Rc<Glyph>> {
@@ -335,7 +334,7 @@ impl crate::common::glyph_plan::Prepare for Context<'_> {
                     .glyph_cache
                     .entries
                     .entry_ref(&key)
-                    .or_insert_with(|| CachedRun::new(ResourceSource::new(raster.source)));
+                    .or_insert_with(|| CachedRun::new(raster.source.downgrade()));
                 entry.glyphs.insert(position.id, glyph.clone());
                 cached_run = Some(entry);
                 glyph
@@ -484,7 +483,7 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         self.composite_supported(batch.composite, at)?;
         let image = self.image_resource(batch.brush.image.resource, at)?;
-        let source = image.source.as_ref().and_then(|s| s.lease.upgrade());
+        let source = image.source.as_ref().and_then(|s| s.upgrade());
         let coverage = source.as_ref().and_then(|s| s.image_coverage());
         if self.sprite_instances(target, batch, outer, &image, coverage, at)? {
             return Ok(());
@@ -744,10 +743,7 @@ impl Context<'_> {
         }
         let image = self.image_resource(first_brush.image.resource, first.origin.at)?;
         self.image_instances(&image)?;
-        let source = image
-            .source
-            .as_ref()
-            .and_then(|source| source.lease.upgrade());
+        let source = image.source.as_ref().and_then(|source| source.upgrade());
         let coverage = source.as_ref().and_then(|source| source.image_coverage());
         let repeat = [
             first_brush.sampler.x_extend == Extend::Repeat,

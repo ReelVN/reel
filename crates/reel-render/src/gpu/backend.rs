@@ -1,6 +1,5 @@
 use super::{Gpu, GpuError, Renderer, SurfacePass, device::SurfaceFailure, surface::negotiate};
 use crate::*;
-use reel_core::result::{RejectCode, RejectReason};
 
 /// WGPU presentation adapter. The host supplies a surface; no window system is required.
 pub struct WgpuBackend {
@@ -130,10 +129,6 @@ impl RenderBackend for WgpuBackend {
             ],
             max_texture_size: max,
             max_offscreen_size: max,
-            upload_limits: QueueLimits {
-                max_requests: 0,
-                max_bytes: 0,
-            },
         }
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), GpuError> {
@@ -155,15 +150,6 @@ impl RenderBackend for WgpuBackend {
         self.info = Some(info);
         Ok(())
     }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        Err(Rejected {
-            request: batch,
-            reason: RejectReason::new(
-                RejectCode::Unsupported,
-                "WGPU uploads resources from the immutable frame during preparation",
-            ),
-        })
-    }
     fn render_present(
         &mut self,
         frame: &RenderFrame,
@@ -181,9 +167,17 @@ impl RenderBackend for WgpuBackend {
         if info.physical_size.contains(&0) {
             return Ok(PresentOutcome::SurfaceUnavailable);
         }
+        self.renderer.readbacks.cancel_window(None);
         let mut prepared = match self.renderer.prepare(frame) {
             Err(GpuError::Preparing) => return Ok(PresentOutcome::Preparing),
-            result => result?,
+            Err(error) => {
+                return Err(self.renderer.readbacks.resolve_pressure(
+                    error,
+                    crate::common::resources::FrameRequest::Window(frame),
+                    self.renderer.has_pending(),
+                ));
+            }
+            Ok(prepared) => prepared,
         };
         let acquired = {
             let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SurfaceAcquire);
@@ -241,9 +235,6 @@ impl RenderBackend for WgpuBackend {
         completed?;
         Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
     }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        self.renderer.retire(resources);
-    }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
         self.renderer.cancel_preparation(frame);
     }
@@ -260,7 +251,7 @@ impl RenderBackend for WgpuBackend {
         Ok(())
     }
     fn has_pending(&self) -> bool {
-        self.renderer.has_pending()
+        self.renderer.has_pending() || self.renderer.readbacks.pending()
     }
     fn suspend(&mut self) {
         self.renderer.cancel_preparations();

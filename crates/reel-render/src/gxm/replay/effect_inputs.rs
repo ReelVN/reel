@@ -1,11 +1,6 @@
 //! Freeze cached source views before acquiring the remaining scratch owners.
 use super::*;
-use crate::common::{
-    effect_inputs::{Hit, Key, Raster},
-    effect_result::Token,
-    target_plan,
-};
-use reel_core::budget::BudgetCategory;
+use crate::common::{effect_inputs::Hit, effect_result::Token, target_plan};
 
 #[derive(Default)]
 pub(super) struct Inputs {
@@ -21,37 +16,20 @@ impl Context<'_> {
             inputs.held.iter().any(|(selected, _)| *selected == token)
         });
         self.effect_inputs = inputs.held;
-        self.effect_pins = inputs.pins;
+        self.frame_effects.adopt_inputs(inputs.pins);
         self.tickets.extend(inputs.tickets);
         self.offscreen.set_effect_inputs(inputs.plan);
     }
 
     pub(super) fn collect_effect_inputs(
         &self,
-        frame: &RenderFrame,
-        schedule: &crate::common::offscreen::Plan,
+        input: &target_plan::Input<'_>,
         ordinary_bytes: u64,
-        enabled: bool,
+        scratch_capacity: u64,
     ) -> Result<(u64, Inputs), GpuError> {
-        if !enabled || self.capture || !self.effect_results.has_outputs() {
+        if !self.frame_effects.enabled() || !self.effect_results.has_outputs() {
             return Ok((ordinary_bytes, Inputs::default()));
         }
-        let color = |size| super::super::targets::cost(self.gpu, size, false);
-        let coverage = |size| super::super::targets::cost(self.gpu, size, true);
-        let input = target_plan::Input {
-            frame,
-            second: None,
-            size: self.size,
-            capture: self.capture,
-            samples: 1,
-            max_dimension: self.gpu.capabilities().max_texture_size,
-            glyphs: &self.glyph_plan,
-            schedule,
-            masks: target_plan::MaskExecution::Sampled,
-            selection: &self.selection,
-            cost: &color,
-            coverage_cost: schedule.coverage_enabled().then_some(&coverage),
-        };
         let mut held: Vec<(Token, Target)> = Vec::new();
         let mut lookup_tickets = Vec::new();
         let mut plan_tickets = Vec::new();
@@ -90,8 +68,8 @@ impl Context<'_> {
             })
         };
         let plan = match input.collect_effect_inputs(
-            [0, 1],
-            self.limits.target_bytes,
+            EFFECT_QUALITY,
+            scratch_capacity,
             &self.budgets.transient,
             &mut lookup,
             |bytes| {
@@ -128,23 +106,10 @@ impl Context<'_> {
         for &owner in plan.owners() {
             let target = held[owner].1.clone();
             let bytes = target.view.allocated_bytes() as u64;
-            let local = self
-                .budget_scope
-                .targets
-                .reserve(bytes)
-                .map_err(|_| GpuError::Budget {
-                    domain: "offscreen targets",
-                    category: Some(BudgetCategory::Offscreen),
-                    requested: bytes,
-                    available: self
-                        .limits
-                        .target_bytes
-                        .saturating_sub(self.budget_scope.targets.usage().bytes),
-                })?;
-            owner_tickets.push(Reservation {
-                _shared: None,
-                _local: local,
-            });
+            owner_tickets.push(
+                self.budget_scope
+                    .borrow_target(bytes, self.limits.target_bytes)?,
+            );
             pins.push(target);
         }
         held.retain(|(token, _)| plan.entries().iter().any(|entry| entry.token == *token));
@@ -162,47 +127,7 @@ impl Context<'_> {
         ))
     }
 
-    /// Only the frozen root or its proved forwarding descendants can defer a
-    /// target. The selected consumer installs a readonly view and keeps its Pop.
-    pub(super) fn selected_effect_input(
-        &self,
-        current: &mut Stream<'_>,
-        forward: bool,
-        region: Scissor,
-    ) -> (Option<usize>, Option<Target>) {
-        let plan = self.offscreen.effect_inputs();
-        if plan.is_empty() {
-            return (None, None);
-        }
-        let Some(offset) = current.offset else {
-            return (None, None);
-        };
-        let key = Key::new(
-            current.drawing,
-            offset + current.next - 1,
-            Raster::new(
-                current.transform,
-                self.size,
-                self.offscreen.storage_size(self.size),
-                region,
-            ),
-        );
-        let selected = current
-            .scopes
-            .last()
-            .effect_input
-            .filter(|_| forward)
-            .or_else(|| plan.root(&key));
-        let Some(index) = selected else {
-            return (None, None);
-        };
-        // This path skips the raw producer, including a deferred crop leaf.
-        // Its pending placement must not escape into a later source scope.
-        current.source_crop = None;
-        let entry = plan.entry(index);
-        if entry.input != key {
-            return (selected, None);
-        }
+    pub(super) fn effect_input(&self, entry: &crate::common::effect_inputs::Entry) -> Target {
         let target = self
             .effect_inputs
             .iter()
@@ -217,19 +142,6 @@ impl Context<'_> {
                 .map_or_else(|| target.view.size(), |crop| crop.canonical_storage()),
             entry.grid.output_storage
         );
-        #[cfg(feature = "profiling")]
-        if let FrameOp::PushGroup(producer) = &current.drawing.commands()[entry.commands.start].op
-            && let Some(effect) = &producer.effect
-        {
-            crate::profiling::record_effect(crate::profiling::EffectSample {
-                definition: effect.definition,
-                variant: 3,
-                hits: 1,
-                early_hits: 1,
-                ..Default::default()
-            });
-        }
-        current.next = entry.resume - offset;
-        (selected, Some(target))
+        target
     }
 }

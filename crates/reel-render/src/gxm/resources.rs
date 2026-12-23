@@ -1,11 +1,11 @@
 pub(super) use super::programs::Target;
 use super::*;
-use crate::common::resources::{ResidentImage, ResourceSource};
+use crate::common::resources::{FrameRequest, ResidentImage, UploadOwners};
 use reel_core::budget::BudgetCategory;
 use reel_core::texture::{TextureFormat, TextureLayout, TextureStorageLayout};
 use reel_ui::{
     peniko::{ImageAlphaType, ImageFormat},
-    resources::ResourcePixels,
+    resources::{ResourcePixels, ResourceWeak},
 };
 
 pub(super) struct Image {
@@ -22,7 +22,7 @@ pub(super) struct Image {
     native_import: bool,
     reuse_count: u8,
     pub discard_pending: std::cell::Cell<bool>,
-    pub source: Option<ResourceSource>,
+    pub source: Option<ResourceWeak>,
     _storage: Option<super::ownership::NativeTicket>,
     pub(super) _backing: Option<Rc<Image>>,
     _view_storage: Option<crate::common::renderer::Reservation>,
@@ -127,6 +127,7 @@ impl Image {
 }
 
 struct Pending {
+    owners: UploadOwners,
     source: ResourceLease,
     pixels: Option<ResourcePixels>,
     _metadata: BudgetTicket,
@@ -175,7 +176,7 @@ impl Images {
                 || image
                     .source
                     .as_ref()
-                    .is_some_and(|source| !source.lease.is_released())
+                    .is_some_and(|source| !source.is_released())
             {
                 readers += bytes;
             }
@@ -276,15 +277,15 @@ impl Images {
             .checked_add(pending_staging)
             .ok_or(GpuError::InvalidSize)
     }
-    pub fn prune(&mut self, versions: &[ResourceVersion]) {
+    pub fn prune(&mut self) {
         for (_, entry) in self.entries.extract_if(|_, entry| {
-            entry.source_retired()
-                || (Rc::strong_count(&entry.image) == 1 && entry.owns_unused_source())
-                || !entry
+            entry.release_retired_source();
+            (Rc::strong_count(&entry.image) == 1 && entry.owns_unused_source())
+                || entry
                     .image
                     .source
                     .as_ref()
-                    .is_some_and(|source| source.retained(versions))
+                    .is_none_or(ResourceWeak::is_released)
         }) {
             let image = entry.image;
             if !image.coverage && !image.native_import {
@@ -293,11 +294,6 @@ impl Images {
             }
         }
         self.retired.prune_cold(reusable);
-        self.pending.retain(|_, pending| {
-            // The pending upload itself owns a valid pre-retirement lease.
-            // prepare() discards it when the next demand no longer includes it.
-            !versions.contains(pending.source.version())
-        });
     }
     fn make_room(&mut self, budget: &BudgetPool, cost: u64, limit: u64) {
         if cost > limit.saturating_sub(budget.usage().bytes) {
@@ -320,11 +316,7 @@ impl Images {
         if !image.discard_pending.get() {
             return;
         }
-        let Some(source) = image
-            .source
-            .as_ref()
-            .and_then(|source| source.lease.upgrade())
-        else {
+        let Some(source) = image.source.as_ref().and_then(|source| source.upgrade()) else {
             image.discard_pending.set(false);
             return;
         };
@@ -405,6 +397,7 @@ impl Images {
     }
     fn allocate(
         &mut self,
+        request: FrameRequest<'_>,
         gpu: &super::ownership::Device,
         budgets: &Budgets,
         limits: crate::common::GpuLimits,
@@ -582,15 +575,13 @@ impl Images {
             native_import,
             reuse_count,
             discard_pending: std::cell::Cell::new(source.pixel_discard_pending()),
-            source: Some(ResourceSource {
-                version: source.version().clone(),
-                lease: source.downgrade(),
-            }),
+            source: Some(source.downgrade()),
             _storage: Some(storage),
             _backing: None,
             _view_storage: None,
         });
         Ok(Pending {
+            owners: UploadOwners::new(request),
             source: source.clone(),
             pixels,
             _metadata: metadata,
@@ -599,12 +590,21 @@ impl Images {
             row: 0,
         })
     }
+    pub(super) fn clear_window(&mut self) {
+        self.pending.retain(|_, image| image.owners.clear_window());
+    }
+
+    pub(super) fn cancel(&mut self, request: FrameRequest<'_>) {
+        self.pending.retain(|_, image| image.owners.cancel(request));
+    }
+
     /// Progress at most the remaining slice, except one complete row or compressed
     /// mip, whose native command is indivisible. Return every touched image so the
     /// submission owner can retain it until the upload fence signals.
     pub fn prepare(
         &mut self,
         device: DeviceResources<'_>,
+        request: FrameRequest<'_>,
         required: &[crate::common::image_plan::Required<'_>],
         quota: &mut u64,
         output: &mut HashMap<ResourceHandle, Rc<Image>>,
@@ -616,8 +616,12 @@ impl Images {
             limits,
         } = device;
         let mut ready = true;
-        self.pending
-            .retain(|handle, _| required.iter().any(|item| item.source.handle() == *handle));
+        self.pending.retain(|handle, image| {
+            image.owners.update(
+                request,
+                required.iter().any(|item| item.source.handle() == *handle),
+            )
+        });
         // Pin all demanded cached textures before an allocation evicts idle entries.
         for item in required {
             let source = item.source;
@@ -651,7 +655,7 @@ impl Images {
                 continue;
             }
             if !self.pending.contains_key(&source.handle()) {
-                let pending = self.allocate(gpu, budgets, limits, item)?;
+                let pending = self.allocate(request, gpu, budgets, limits, item)?;
                 if pending
                     .image
                     .format
@@ -762,7 +766,7 @@ fn reusable(image: &Rc<Image>) -> bool {
         && image
             .source
             .as_ref()
-            .is_some_and(|source| source.lease.is_released())
+            .is_some_and(|source| source.is_released())
 }
 
 fn recyclable(

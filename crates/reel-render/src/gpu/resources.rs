@@ -1,6 +1,5 @@
 use super::{Gpu, GpuError};
 use crate::common::mesh::ImageSampling;
-pub(super) use crate::common::resources::ResourceSource;
 use crate::common::resources::TextureUploadLayout;
 use reel_core::image_coverage::IMAGE_COVERAGE_BANDS;
 use reel_core::profile::{Phase, Scope};
@@ -12,7 +11,7 @@ use reel_ui::peniko::{
     ImageAlphaType,
     color::{AlphaColor, LinearSrgb, PremulColor, Srgb},
 };
-use reel_ui::resources::{ColorEncoding, ResourceLease};
+use reel_ui::resources::{ColorEncoding, ResourceLease, ResourceWeak};
 
 use crate::common::resources::Rgba8LinearF16;
 use std::sync::{
@@ -58,7 +57,7 @@ pub struct Image {
     pub(super) encoding: ColorEncoding,
     pub(super) yuv: Option<super::video::Planes>,
     pub(super) residency: Option<reel_core::budget::BudgetTicket>,
-    pub(super) source: Option<ResourceSource>,
+    pub(super) source: Option<ResourceWeak>,
     pub(super) reuse_count: u8,
     pub(super) discard_pending: std::sync::atomic::AtomicBool,
     pub(super) backing: Option<std::sync::Arc<Image>>,

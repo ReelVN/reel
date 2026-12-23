@@ -25,10 +25,7 @@ use super::{Options, native, native_error};
 use crate::common::GpuError;
 use crate::common::renderer::Budgets;
 use crate::*;
-use reel_core::{
-    budget::{BudgetCategory, BudgetGroup, BudgetPool},
-    result::{RejectCode, RejectReason},
-};
+use reel_core::budget::{BudgetCategory, BudgetGroup, BudgetPool, OwnedBytes, QueueLimits};
 use resources::{Image, Images, UploadImage};
 use std::{
     collections::{HashMap, VecDeque},
@@ -48,14 +45,18 @@ struct DeviceResources<'a> {
     limits: crate::common::GpuLimits,
 }
 
+enum FlightWork {
+    Upload(Vec<UploadImage>),
+    Replay {
+        prepared: Rc<replay::Prepared>,
+        presentation: Option<SubmissionId>,
+    },
+}
+
 struct Flight {
     fence: Rc<native::Fence>,
-    submission: Option<(SubmissionId, FrameId)>,
-    _frame: RenderFrame,
-    _prepared: Option<Rc<replay::Prepared>>,
-    uploads: Vec<UploadImage>,
-    upload: bool,
-    retained: Option<usize>,
+    frame: RenderFrame,
+    work: FlightWork,
     #[cfg(feature = "profiling")]
     trace: Option<crate::profiling::TraceLink>,
 }
@@ -64,7 +65,6 @@ struct Flight {
 pub struct Backend {
     context: ownership::Device,
     programs: Rc<programs::Programs>,
-    options: Options,
     limits: crate::common::GpuLimits,
     total_bytes: u64,
     budgets: Budgets,
@@ -84,6 +84,7 @@ pub struct Backend {
     next_submission: u64,
     device_generation: u64,
     flights: VecDeque<Flight>,
+    readbacks: crate::common::resources::Readbacks,
     events: VecDeque<RenderEvent<GpuError>>,
     failed_work: Vec<replay::Work>,
     failed_prepared: Vec<Rc<replay::Prepared>>,
@@ -119,10 +120,6 @@ impl Backend {
         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, GpuError> {
         let context = super::create_context(&options, wake).map_err(native_error)?;
-        Self::with_context(context, options)
-    }
-
-    fn with_context(context: native::Context, options: Options) -> Result<Self, GpuError> {
         if options.limits.max_inflight == 0 || options.limits.image_upload_bytes_per_prepare == 0 {
             return Err(GpuError::InvalidSize);
         }
@@ -156,7 +153,6 @@ impl Backend {
         Ok(Self {
             context,
             programs,
-            options,
             limits,
             total_bytes,
             budgets,
@@ -176,6 +172,7 @@ impl Backend {
             next_submission: 1,
             device_generation,
             flights: VecDeque::new(),
+            readbacks: Default::default(),
             events: VecDeque::new(),
             failed_work: Vec::new(),
             failed_prepared: Vec::new(),
@@ -242,6 +239,7 @@ impl Backend {
         self.failed_images.clear();
         self.check_native()?;
         self.events.clear();
+        self.readbacks.cancel_window(None);
         self.images = Images::default();
         self.check_native()?;
         self.glyphs = draw::GlyphCache::default();
@@ -344,16 +342,19 @@ impl Backend {
             if metadata_pressure {
                 self.targets.groups.clear();
             }
-            return self.resolve_pressure(result);
+            result
+        } else {
+            result
         }
-        self.resolve_pressure(result)
+        .map_err(|error| {
+            self.readbacks.resolve_pressure(
+                error,
+                crate::common::resources::FrameRequest::new(frame, capture),
+                !self.flights.is_empty(),
+            )
+        })
     }
 
-    fn resolve_pressure<T>(&self, result: Result<T, GpuError>) -> Result<T, GpuError> {
-        // Completed work has been polled and idle caches reclaimed. Only live
-        // submissions can justify waiting for another release notification.
-        result.map_err(|error| error.after_reclamation(!self.flights.is_empty()))
-    }
     fn prepare_cached(
         &mut self,
         frame: &RenderFrame,
@@ -377,8 +378,8 @@ impl Backend {
         if self.flights.len() >= limits.max_inflight {
             return Err(GpuError::Busy);
         }
-        self.images.prune(&[]);
-        self.glyphs.prune(&[]);
+        self.images.prune();
+        self.glyphs.prune();
         self.effects.prune();
         self.check_native()?;
         let local = Budgets::new(limits);
@@ -402,7 +403,7 @@ impl Backend {
                 Ok(())
             },
         )?);
-        self.retained.retain(&selection);
+        self.retained.retain(&selection, capture);
         let warm = selection
             .warm
             .map(|index| {
@@ -514,6 +515,7 @@ impl Backend {
                     budgets: &self.budgets,
                     limits,
                 },
+                crate::common::resources::FrameRequest::new(frame, capture),
                 &plan.images,
                 &mut quota,
                 &mut images,
@@ -578,12 +580,8 @@ impl Backend {
             }
             self.flights.push_back(Flight {
                 fence,
-                submission: None,
-                _frame: frame.clone(),
-                _prepared: None,
-                uploads: touched,
-                upload: true,
-                retained: None,
+                frame: frame.clone(),
+                work: FlightWork::Upload(touched),
                 #[cfg(feature = "profiling")]
                 trace: crate::profiling::trace_link(),
             });
@@ -683,12 +681,8 @@ impl Backend {
                             // needed for pressure reclamation and another attempt.
                             self.flights.push_back(Flight {
                                 fence: Rc::new(fence),
-                                submission: None,
-                                _frame: frame.clone(),
-                                _prepared: None,
-                                uploads: touched,
-                                upload: true,
-                                retained: None,
+                                frame: frame.clone(),
+                                work: FlightWork::Upload(touched),
                                 #[cfg(feature = "profiling")]
                                 trace: crate::profiling::trace_link(),
                             });
@@ -708,7 +702,7 @@ impl Backend {
         &mut self,
         frame: &RenderFrame,
         prepared: replay::Prepared,
-        submission: Option<(SubmissionId, FrameId)>,
+        presentation: Option<SubmissionId>,
     ) -> Result<(Rc<replay::Prepared>, Rc<native::Fence>), GpuError> {
         let mut queued_frame = frame.clone();
         queued_frame.retain_feedback();
@@ -751,12 +745,11 @@ impl Backend {
         }
         self.flights.push_back(Flight {
             fence: fence.clone(),
-            submission,
-            _frame: queued_frame,
-            _prepared: Some(prepared.clone()),
-            uploads: Vec::new(),
-            upload: false,
-            retained: prepared.retained,
+            frame: queued_frame,
+            work: FlightWork::Replay {
+                prepared: prepared.clone(),
+                presentation,
+            },
             #[cfg(feature = "profiling")]
             trace: crate::profiling::trace_link(),
         });
@@ -870,10 +863,6 @@ impl RenderBackend for Backend {
             ],
             max_texture_size: self.context.capabilities().max_texture_size,
             max_offscreen_size: self.context.capabilities().max_texture_size,
-            upload_limits: QueueLimits {
-                max_requests: self.options.limits.max_inflight as u32,
-                max_bytes: self.limits.transient_bytes,
-            },
         }
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), GpuError> {
@@ -883,6 +872,8 @@ impl RenderBackend for Backend {
         }) {
             self.feedback.reset_live();
         }
+        self.readbacks.cancel_window(None);
+        self.images.clear_window();
         self.retained.clear();
         self.effect_results.clear();
         self.check_native()?;
@@ -898,15 +889,6 @@ impl RenderBackend for Backend {
         self.info = Some(info);
         self.suspended = false;
         Ok(())
-    }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        Err(Rejected {
-            request: batch,
-            reason: RejectReason::new(
-                RejectCode::Unsupported,
-                "GXM prepares immutable frame resources directly",
-            ),
-        })
     }
     fn render_present(
         &mut self,
@@ -935,6 +917,7 @@ impl RenderBackend for Backend {
             let completion = crate::profiling::FrameCompletion::start();
             #[cfg(feature = "profiling")]
             let prepare_trace = crate::profiling::TracePass::begin("prepare", Default::default());
+            self.readbacks.cancel_window(None);
             let preparation = self.prepare(frame, info.physical_size, false);
             #[cfg(feature = "profiling")]
             if let Some(trace) = prepare_trace {
@@ -965,7 +948,7 @@ impl RenderBackend for Backend {
             self.next_submission = next;
             #[cfg(feature = "profiling")]
             crate::profiling::trace_submission(id.0);
-            let (_, fence) = self.submit(frame, prepared, Some((id, frame.frame_id())))?;
+            let (_, fence) = self.submit(frame, prepared, Some(id))?;
             #[cfg(feature = "profiling")]
             if let Some(completion) = completion {
                 completion
@@ -995,18 +978,10 @@ impl RenderBackend for Backend {
         }
         result
     }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        self.images.prune(resources);
-        if self.check_native().is_err() {
-            return;
-        }
-        self.glyphs.prune(resources);
-        if self.check_native().is_err() {
-            return;
-        }
-        self.effects.prune();
-    }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
+        self.readbacks.cancel_window(Some(frame));
+        self.images
+            .cancel(crate::common::resources::FrameRequest::Window(frame));
         self.retained.cancel(&frame.key());
     }
     fn poll(&mut self, out: &mut Vec<RenderEvent<GpuError>>, limit: usize) -> Result<(), GpuError> {
@@ -1021,55 +996,80 @@ impl RenderBackend for Backend {
             let flight = self.flights.pop_front().unwrap();
             #[cfg(feature = "profiling")]
             if let Some(link) = flight.trace {
-                let mut data = flight
-                    ._prepared
-                    .as_ref()
-                    .map_or_else(crate::profiling::TraceData::default, |prepared| {
-                        prepared.output.trace_data()
-                    });
-                data.label = if flight.submission.is_some() {
-                    "final-flight-observed"
-                } else if flight.upload {
-                    "upload-flight-observed"
-                } else {
-                    "retained-flight-observed"
+                let (mut data, label) = match &flight.work {
+                    FlightWork::Upload(_) => (
+                        crate::profiling::TraceData::default(),
+                        "upload-flight-observed",
+                    ),
+                    FlightWork::Replay {
+                        prepared,
+                        presentation,
+                    } => {
+                        let label = if presentation.is_some() {
+                            "final-flight-observed"
+                        } else if prepared.readback.is_some() {
+                            "capture-flight-observed"
+                        } else {
+                            "retained-flight-observed"
+                        };
+                        (prepared.output.trace_data(), label)
+                    }
                 };
+                data.label = label;
                 data.count = 1;
                 crate::profiling::trace_completed(link, data);
             }
-            if let Some(prepared) = &flight._prepared {
-                for image in prepared.images().values() {
-                    self.images.complete_upload(image);
+            let event = match &flight.work {
+                FlightWork::Upload(uploads) => {
+                    self.images.complete_uploads(uploads);
+                    RenderEvent::ResourcesAvailable
                 }
-                prepared.recycle_geometry(&mut self.geometry);
-            }
-            self.images.complete_uploads(&flight.uploads);
-            if let Some(token) = flight.retained {
-                self.retained.complete(token);
-            }
-            if flight.upload || flight.retained.is_some() {
-                self.events.push_back(RenderEvent::ResourcesAvailable);
-            }
-            if let Some((id, frame)) = flight.submission {
-                self.events
-                    .push_back(RenderEvent::RenderFinished { id, frame });
-            }
+                FlightWork::Replay {
+                    prepared,
+                    presentation,
+                } => {
+                    for image in prepared.images().values() {
+                        self.images.complete_upload(image);
+                    }
+                    prepared.recycle_geometry(&mut self.geometry);
+                    if let Some(token) = prepared.retained {
+                        self.retained.complete(token);
+                    }
+                    match presentation {
+                        Some(id) => RenderEvent::RenderFinished {
+                            id: *id,
+                            frame: flight.frame.frame_id(),
+                        },
+                        None => RenderEvent::ResourcesAvailable,
+                    }
+                }
+            };
+            self.events.push_back(event);
         }
         // A frame fence represents its last scene. Retire every completed native
         // scene and transfer before pruning pools or admitting the next frame.
         self.context.poll().map_err(native_error)?;
+        if self.events.len() < limit
+            && self.readbacks.take_available()
+            && !self
+                .events
+                .iter()
+                .any(|event| matches!(event, RenderEvent::ResourcesAvailable))
+        {
+            self.events.push_back(RenderEvent::ResourcesAvailable);
+        }
         out.extend(self.events.drain(..limit.min(self.events.len())));
-        self.images.prune(&[]);
-        self.glyphs.prune(&[]);
+        self.images.prune();
+        self.glyphs.prune();
         self.effects.prune();
-        self.check_native()?;
-        self.check_native()?;
-        Ok(())
+        self.check_native()
     }
     fn has_pending(&self) -> bool {
-        !self.flights.is_empty() || !self.events.is_empty()
+        !self.flights.is_empty() || !self.events.is_empty() || self.readbacks.pending()
     }
     fn suspend(&mut self) {
+        self.readbacks.cancel_window(None);
+        self.images.clear_window();
         self.retained.clear();
         self.effect_results.clear();
         self.suspended = true;
@@ -1104,7 +1104,8 @@ impl crate::capture::CaptureBackend for Backend {
             return Err(GpuError::InvalidSize);
         }
         let _feedback = frame.drawing().capture_feedback();
-        let prepared = self.prepare(frame, size, true)?;
+        let mut prepared = self.prepare(frame, size, true)?;
+        prepared.readback = Some(self.readbacks.lease(&wake));
         let (prepared, fence) = self.submit(frame, prepared, None)?;
         wake.wake();
         Ok(Capture {
@@ -1116,6 +1117,10 @@ impl crate::capture::CaptureBackend for Backend {
             pixels: None,
             wake,
         })
+    }
+    fn cancel_capture_preparation(&mut self, frame: &RenderFrame) {
+        self.images
+            .cancel(crate::common::resources::FrameRequest::Capture(frame));
     }
     fn poll_capture(
         &mut self,

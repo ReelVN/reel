@@ -8,9 +8,6 @@ mod fixture;
 mod r01_fixture;
 
 use r01_fixture::*;
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
-#[global_allocator]
-static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
 use reel_core::identity::FrameId;
 use reel_ui::{
     frame::{FrameBuild, FrameInfo, FrameOp, InkBounds, RenderFrame},
@@ -21,6 +18,12 @@ use reel_ui::{
     kurbo::{Affine, Rect},
     peniko::Color,
 };
+use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+
+#[global_allocator]
+static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
+// Allocation and profiling counters include every submission in this process.
+static SUBMISSIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const SIZE: [u32; 2] = [960, 544];
 const TARGET_BYTES: u64 = SIZE[0] as u64 * SIZE[1] as u64 * 4;
@@ -235,10 +238,12 @@ const ATLAS_TARGET_BYTES: u64 = TARGET_BYTES + 128 * 544 * 4;
 
 #[test]
 fn wgpu_nested_isolation_keeps_only_required_targets() {
+    let _serial = SUBMISSIONS.lock().unwrap();
     wgpu_isolation(1, false);
 }
 #[test]
 fn wgpu_independent_groups_batch_within_the_target_budget() {
+    let _serial = SUBMISSIONS.lock().unwrap();
     for width in [2, 4, 8] {
         wgpu_isolation(width, false);
     }
@@ -325,6 +330,7 @@ fn wgpu_isolation(width: u64, atlas: bool) {
 #[test]
 fn wgpu_source_over_containers_use_one_target() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
+    let _serial = SUBMISSIONS.lock().unwrap();
     let frame = source_over_frame();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
@@ -358,6 +364,7 @@ fn wgpu_source_over_containers_use_one_target() {
 #[test]
 fn wgpu_bounded_groups_and_retained_masks_submit() {
     use reel_render::gpu::{DeviceGeneration, Gpu, GpuLimits, Renderer};
+    let _serial = SUBMISSIONS.lock().unwrap();
     let frame = frame();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
@@ -448,6 +455,7 @@ fn separable_modes() -> [reel_ui::frame::BlendMode; 7] {
 #[test]
 fn wgpu_separable_blends_and_masks_submit() {
     use reel_render::gpu::{DeviceGeneration, Gpu, Renderer};
+    let _serial = SUBMISSIONS.lock().unwrap();
     let gpu = pollster::block_on(Gpu::request(
         &wgpu::Instance::default(),
         None,

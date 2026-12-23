@@ -57,14 +57,13 @@ pub(in crate::gxm) fn prepare(
         mask_cache,
         effects: Vec::new(),
         effect_results,
-        effect_admission: Default::default(),
-        effect_pending: Vec::new(),
+        frame_effects: crate::common::effect_result::FrameEffects::new(
+            effect_results_enabled && !capture,
+        ),
         feedback_cache,
         feedback_pending: Vec::new(),
         feedback_provenance: Default::default(),
         feedback_inputs: Vec::new(),
-        effect_tails: Vec::new(),
-        effect_pins: Vec::new(),
         effect_inputs: Vec::new(),
         effect_replacements: Default::default(),
         macrotile_outputs: Vec::new(),
@@ -176,9 +175,7 @@ pub(in crate::gxm) fn prepare(
                     sampled: sampled.as_ref().unwrap_or(&direct),
                     borrow_viewport: false,
                 }),
-                |schedule, bytes| {
-                    context.collect_effect_inputs(frame, schedule, bytes, effect_results_enabled)
-                },
+                |input, bytes, limit| context.collect_effect_inputs(input, bytes, limit),
                 |bytes| {
                     reserve(
                         &budgets.transient,
@@ -205,16 +202,20 @@ pub(in crate::gxm) fn prepare(
         }
         context.adopt_effect_inputs(inputs);
         let bytes = context.prepare_target_plan(frame, bytes)?;
-        context.effect_admission = crate::common::effect_result::Admission::new(
-            bytes,
-            scratch_capacity,
-            effect_results_enabled && !capture,
-        );
+        context.frame_effects.plan(bytes, scratch_capacity);
         context.prepare_effect_replacements()?;
         stream_started = true;
         let result = context.stream(frame.drawing(), transform);
         if result.is_ok() {
-            context.seal_effect_tails();
+            context.frame_effects.seal(
+                &context.target_writes,
+                |target, token| target.pin_effect(token, &budgets.transient),
+                budgets.transient_reservations(
+                    &context.budget_scope,
+                    limits.transient_bytes,
+                    &mut context.tickets,
+                ),
+            );
         }
         drop(std::mem::take(&mut context.offscreen));
         drop(retained);
@@ -229,6 +230,7 @@ pub(in crate::gxm) fn prepare(
         context.glyph_cache.discard_unready();
     }
     context.glyphs.extend(context.glyph_cache.take_uploads());
+    let (effect_pending, effect_pins) = context.frame_effects.into_work();
     let work = Work {
         stream_started,
         _tickets: context.tickets,
@@ -236,10 +238,10 @@ pub(in crate::gxm) fn prepare(
         _images: context.images,
         _glyphs: context.glyphs,
         _effects: context.effects,
-        effect_pending: std::cell::RefCell::new(context.effect_pending),
+        effect_pending: std::cell::RefCell::new(effect_pending),
         feedback_pending: std::cell::RefCell::new(context.feedback_pending),
         _feedback_inputs: context.feedback_inputs,
-        _effect_pins: context.effect_pins,
+        _effect_pins: effect_pins,
         _effect_inputs: context.effect_inputs,
         _targets: context.targets,
         _retained_inputs: context.retained_inputs,
@@ -251,6 +253,7 @@ pub(in crate::gxm) fn prepare(
             retained: context.warmed.then_some(context.warm).flatten(),
             retained_capture_excluded: context.warmed_capture_excluded,
             _work: work,
+            readback: None,
         }),
         Err(error) => Err((error, work)),
     }

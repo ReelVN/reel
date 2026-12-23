@@ -10,7 +10,7 @@ mod geometry;
 mod multiple;
 #[cfg(any(feature = "gxm", test))]
 mod warming;
-pub(crate) use admission::Admission;
+pub(crate) use admission::FrameEffects;
 #[cfg(test)]
 mod content_tests;
 #[cfg(test)]
@@ -37,6 +37,30 @@ fn rect(value: Rect) -> [u64; 4] {
     ]
 }
 
+/// A raster's transform, logical extent, physical storage and valid pixel region.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Raster {
+    transform: [u64; 6],
+    size: [u32; 2],
+    storage: [u32; 2],
+    region: [u32; 4],
+}
+impl Raster {
+    pub(crate) fn new(
+        transform: Affine,
+        size: [u32; 2],
+        storage: [u32; 2],
+        region: super::scissor::Scissor,
+    ) -> Self {
+        Self {
+            transform: affine(transform),
+            size,
+            storage,
+            region: [region.x, region.y, region.width, region.height],
+        }
+    }
+}
+
 /// Exact raster grid. Values must describe the actual effect invocation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Grid {
@@ -53,9 +77,39 @@ pub(crate) struct Grid {
     pub quality: [u32; 2],
 }
 impl Grid {
-    pub(crate) fn transforms(source: Affine, effect: Affine) -> ([u64; 6], [u64; 6]) {
-        (affine(source), affine(effect))
+    pub(crate) fn new(source: Raster, output: Raster, quality: [u32; 2]) -> Self {
+        Self {
+            source_transform: source.transform,
+            effect_transform: output.transform,
+            effect_context: None,
+            source_size: source.size,
+            source_storage: source.storage,
+            source_scissor: source.region,
+            output_size: output.size,
+            output_storage: output.storage,
+            scissor: output.region,
+            quality,
+        }
     }
+    /// A source chain and its eventual color pass must use the same shader
+    /// inputs. The chain also needs the footprint to prove exact coverage.
+    pub(crate) fn shader_grid(
+        self,
+        drawing: &FrameDrawing,
+        effect: &FrameEffect,
+        at: reel_ui::frame::RecordLocation,
+    ) -> Result<(Self, Option<reel_ui::resources::EffectSourceFootprint>), super::GpuError> {
+        let descriptor = super::effect_plan::shader(drawing, effect, at)?.descriptor;
+        let grid = if descriptor.output == reel_ui::stage::effect::EffectType::Vec4
+            && self.effect_context.is_none()
+        {
+            self.color_context(effect)
+        } else {
+            self
+        };
+        Ok((grid, descriptor.source_footprint))
+    }
+
     /// Use the exact uploaded inputs for an ordinary materialized color pass.
     /// Cropped sources and scalar or terminal passes retain their affine key.
     pub(crate) fn color_context(mut self, effect: &FrameEffect) -> Self {

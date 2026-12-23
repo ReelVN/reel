@@ -4,13 +4,13 @@ use super::{
     Gpu, GpuError, glyph,
     renderer::{Budgets, Reservation, reserve},
 };
-use crate::common::{glyph_key::CachedRun, resources::ResourceSource};
+use crate::common::glyph_key::CachedRun;
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use hashbrown::{HashMap, HashSet};
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::{FrameDrawing, FrameGlyphRun, InkBounds, RecordLocation},
-    resources::ResourceVersion,
+    resources::ResourceWeak,
 };
 use std::sync::{Arc, Mutex, Weak};
 
@@ -65,7 +65,7 @@ pub(super) struct FrameRun {
 }
 
 struct Pending {
-    source: ResourceSource,
+    source: ResourceWeak,
     ids: Vec<u32>,
 }
 
@@ -230,7 +230,7 @@ impl Preparation<'_> {
         }
         let frame = self.frame.entries.get_mut(key).unwrap();
         let pending = frame.pending.get_or_insert_with(|| Pending {
-            source: ResourceSource::new(raster.source),
+            source: raster.source.downgrade(),
             ids: Vec::with_capacity(missing.len()),
         });
         for (&(id, _), bitmap) in missing.iter().zip(bitmaps) {
@@ -271,7 +271,7 @@ impl GlyphCache {
                 continue;
             };
             let mut entries = self.entries.lock().unwrap();
-            if pending.source.retained(&[]) {
+            if !pending.source.is_released() {
                 let cached = entries
                     .entry_ref(key)
                     .or_insert_with(|| CachedRun::new(pending.source));
@@ -281,11 +281,11 @@ impl GlyphCache {
             }
         }
     }
-    pub fn retire(&self, versions: &[ResourceVersion]) {
+    pub fn prune(&self) {
         self.entries
             .lock()
             .unwrap()
-            .retain(|_, run| run.source.retained(versions));
+            .retain(|_, run| !run.source.is_released());
     }
     pub fn make_room(&self, pool: &BudgetPool, cost: u64, limit: u64) {
         if cost > limit.saturating_sub(pool.usage().bytes) {

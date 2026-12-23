@@ -1,15 +1,26 @@
 //! Acquire and recycle physical scratch targets under the current frame budget.
 use super::*;
+use crate::common::source_crop::Crop;
 use reel_core::budget::BudgetCategory;
 
 impl Context<'_> {
     pub(in crate::gpu) fn target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(false)
+        self.target_for(self.size, false)
     }
     pub(in crate::gpu) fn coverage_target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(true)
+        self.target_for(self.size, true)
     }
-    fn target_for(&mut self, coverage: bool) -> Result<Target, GpuError> {
+    pub(in crate::gpu) fn cropped_target(&mut self, crop: Crop) -> Result<Target, GpuError> {
+        let mut target = self.target_for(crop.size, false)?;
+        target.size = self.size;
+        target.source_crop = Some(crop);
+        Ok(target)
+    }
+    pub(in crate::gpu) fn target_for(
+        &mut self,
+        size: [u32; 2],
+        coverage: bool,
+    ) -> Result<Target, GpuError> {
         self.flush_draws()?;
         let quality = if coverage {
             self.coverage_quality.expect("admitted coverage format")
@@ -17,9 +28,9 @@ impl Context<'_> {
             self.quality
         };
         let storage_size = if coverage {
-            self.size
+            size
         } else {
-            self.offscreen.storage_size(self.size)
+            self.offscreen.storage_size(size)
         };
         let mut target = if let Some(index) = self.available_targets.iter().rposition(|target| {
             target.storage_size() == storage_size && target.texture.format() == quality.format
@@ -75,7 +86,7 @@ impl Context<'_> {
                         // Required scratch takes precedence over optional pixels.
                         // Existing readers retain their pins; content observations
                         // continue to identify unchanged downstream dependencies.
-                        self.effect_admission = Default::default();
+                        self.frame_effects.disable();
                     }
                     result => break result?,
                 }
@@ -92,7 +103,7 @@ impl Context<'_> {
             pushed?;
             target
         };
-        target.size = self.size;
+        target.size = size;
         target.source_crop = None;
         target.clear_effect_content();
         let mut writes = std::mem::take(&mut self.target_writes);

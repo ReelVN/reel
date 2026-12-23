@@ -1,39 +1,51 @@
-//! Initialize the replay scope for a frame, retained picture, or mask.
+//! Start child streams while keeping target setup and pinning device-specific.
 use super::*;
 
 impl Context<'_> {
     pub(super) fn start_stream<'a>(
         &mut self,
-        drawing: &'a FrameDrawing,
-        commands: &'a [FrameCommand],
-        offset: Option<usize>,
-        transitions_enabled: bool,
-        transform: Affine,
-        scissor: Scissor,
+        source: replay::StreamSource<'a>,
+        feedback_live: bool,
     ) -> Result<Stream<'a>, GpuError> {
-        let groups = crate::common::scopes::Proof::for_stream(
-            self.offscreen.groups(commands, transitions_enabled),
-            drawing,
-            commands,
-            offset,
-            transitions_enabled,
-            self.capture,
-            |bytes| self.transient(bytes),
-        )?;
+        let cached = self
+            .offscreen
+            .groups(source.cursor.commands, source.cursor.transitions_enabled());
+        let groups = source.groups(cached, self.capture, |bytes| self.transient(bytes))?;
         Ok(Stream::new(
-            replay::StreamSource {
-                drawing,
-                commands,
-                offset,
-                transitions_enabled,
-                transform,
-                scissor,
-            },
+            source,
             groups,
             self.target()?,
             self.size,
             self.feedback_provenance.checkpoint(),
-            true,
+            feedback_live,
         ))
+    }
+
+    pub(super) fn begin_transition<'a>(
+        &mut self,
+        parent: &mut Stream<'a>,
+        definition: &'a SceneTransition,
+    ) -> Result<Stream<'a>, GpuError> {
+        self.feedback_provenance.mark(!definition.capture_included);
+        let mut pin = None;
+        let pass = parent.cursor.transition(
+            definition,
+            &self.selection,
+            parent.transform,
+            parent.scopes.last().scissor,
+            |input| {
+                let (previous, excluded) = self.retained_cache.output(input);
+                self.feedback_provenance.mark(excluded);
+                pin = Some(previous.read);
+                previous.target
+            },
+        );
+        if let Some(previous) = pin {
+            let mut inputs = std::mem::take(&mut self.transition_reads);
+            let result = push_stack(&mut inputs, previous, |bytes| self.transient(bytes));
+            self.transition_reads = inputs;
+            result?;
+        }
+        parent.transition_stream(pass, self)
     }
 }

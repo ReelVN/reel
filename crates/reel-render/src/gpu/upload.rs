@@ -233,19 +233,13 @@ impl Cache {
         &mut self,
         gpu: &Gpu,
         budgets: &Budgets,
-        viewport_upload: u64,
+        batch_bytes: u64,
     ) -> Result<(), GpuError> {
         if self.warmed {
             return Ok(());
         }
         let alignment = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let bytes = gpu
-            .limits
-            .image_upload_bytes_per_prepare
-            .min(viewport_upload)
-            .min(gpu.limits.resource_bytes / 8)
-            / alignment
-            * alignment;
+        let bytes = batch_bytes.min(gpu.limits.resource_bytes / 8) / alignment * alignment;
         if bytes == 0
             || self
                 .slots

@@ -56,10 +56,7 @@ impl Context<'_> {
         self.expand_instances()?;
         let handle = first.brush.image.resource;
         let image = self.image_resource(handle, commands[0].origin.at)?;
-        let source = image
-            .source
-            .as_ref()
-            .and_then(|source| source.lease.upgrade());
+        let source = image.source.as_ref().and_then(|source| source.upgrade());
         let coverage = source.as_ref().and_then(|source| source.image_coverage());
         let mut batch = mesh::Mesh::new(self.mesh_allocation());
         let mut count = 0;

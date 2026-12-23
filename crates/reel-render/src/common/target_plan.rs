@@ -1,10 +1,13 @@
 //! Physical target lifetimes shared by admission and renderer scheduling.
 use super::GpuError;
 use super::offscreen;
-use super::scissor::Scissor;
-use reel_ui::frame::{
-    FrameCommand, FrameDrawing, FrameGroup, FrameOp, RenderFrame, SceneTransition,
+use super::replay::{
+    Cursor, EffectRoute, GroupRaster, GroupStep, Previous, Step, StreamSource, Transition,
 };
+use super::scissor::Scissor;
+#[cfg(any(feature = "gxm", test))]
+use reel_ui::frame::{FrameCommand, FrameDrawing};
+use reel_ui::frame::{FrameGroup, FrameOp, RenderFrame};
 use reel_ui::kurbo::Affine;
 mod inputs;
 #[cfg(any(feature = "gxm", test))]
@@ -322,31 +325,19 @@ struct Scope<'a> {
     source_owner: Option<inputs::Source>,
     input_candidate: Option<usize>,
 }
-enum Pending<'a> {
-    Old(&'a SceneTransition, Option<usize>),
-    New {
-        source: [u32; 2],
-        mask_surface: bool,
-        cached: bool,
-    },
-    Mask {
-        source: [u32; 2],
-        backdrop: bool,
-        mask_surface: bool,
-    },
+type Pending<'a> = super::replay::Pending<'a, [u32; 2], MaskCost>;
+
+struct MaskCost {
+    source: [u32; 2],
+    backdrop: bool,
+    mask_surface: bool,
 }
 struct Stream<'a> {
     source_crop: Option<super::source_crop::Planned>,
-    retained_context: usize,
     scheduled: bool,
     deferred: Vec<DeferredSource>,
-    drawing: &'a FrameDrawing,
-    commands: &'a [FrameCommand],
-    offset: Option<usize>,
-    transitions_enabled: bool,
-    transition_next: usize,
+    cursor: Cursor<'a>,
     pending: Option<Pending<'a>>,
-    next: usize,
     groups: crate::common::scopes::Proof,
     scopes: Vec<Scope<'a>>,
     transform: Affine,
@@ -369,7 +360,7 @@ impl<'a> Stream<'a> {
                 self.transform,
             ),
             accepts_forwarded_source: parent.is_some_and(|scope| scope.isolated)
-                && self.groups.is_source_child(self.next - 1),
+                && self.groups.is_source_child(self.cursor.next - 1),
             shared_source: parent.is_some_and(|scope| scope.shared_source),
         }
     }
@@ -411,52 +402,28 @@ impl Scratch {
         Ok(())
     }
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one existing command stream retains its coordinate and capture domain"
-)]
 fn stream<'a>(
-    drawing: &'a FrameDrawing,
-    commands: &'a [FrameCommand],
-    offset: Option<usize>,
-    transitions_enabled: bool,
-    transform: Affine,
+    source: StreamSource<'a>,
     size: [u32; 2],
-    scissor: Scissor,
     capture: bool,
     schedule: &offscreen::Plan,
     scratch: &mut Scratch,
     reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
 ) -> Result<Stream<'a>, GpuError> {
-    let groups = super::scopes::Proof::for_stream(
-        schedule.groups(commands, transitions_enabled),
-        drawing,
-        commands,
-        offset,
-        transitions_enabled,
-        capture,
-        &mut *reserve,
-    )?;
+    let cached = schedule.groups(source.cursor.commands, source.cursor.transitions_enabled());
+    let groups = source.groups(cached, capture, &mut *reserve)?;
     scratch.acquire(size, reserve)?;
     Ok(Stream {
         source_crop: None,
-        retained_context: 0,
         scheduled: false,
         deferred: Vec::new(),
-        drawing,
-        commands,
-        offset,
-        transitions_enabled,
-        transition_next: drawing
-            .transitions()
-            .partition_point(|t| t.commands.start < offset.unwrap_or(0)),
+        cursor: source.cursor,
         pending: None,
-        next: 0,
         groups,
         scopes: Vec::new(),
-        transform,
+        transform: source.transform,
         size,
-        scissor,
+        scissor: source.scissor,
         #[cfg(any(feature = "gxm", test))]
         macrotile: None,
     })
@@ -552,13 +519,8 @@ impl Input<'_> {
                 f64::from(size[1]) / frame.info().logical_size[1],
             );
             let mut first = stream(
-                frame.drawing(),
-                frame.commands(),
-                Some(0),
-                true,
-                transform,
+                StreamSource::drawing(frame.drawing(), transform, Scissor::full(size), 0),
                 size,
-                Scissor::full(size),
                 capture,
                 schedule,
                 &mut scratch,
@@ -569,36 +531,21 @@ impl Input<'_> {
             super::scopes::push_stack(&mut stack, first, &mut reserve)?;
             loop {
                 let current = stack.last_mut().unwrap();
-                if current.transitions_enabled
-                    && let Some(transition) =
-                        current.drawing.transitions().get(current.transition_next)
-                    && transition.commands.start == current.offset.unwrap() + current.next
-                {
-                    current.transition_next += 1;
-                    current.next = transition.commands.end - current.offset.unwrap();
-                    if capture && !transition.capture_included {
-                        continue;
-                    }
-                    let retained = selection.entry(current.retained_context, transition);
-                    if let Some((_, entry)) = retained
-                        && entry.input.is_some()
-                    {
-                        current.pending = Some(Pending::New {
-                            source: current.size,
-                            mask_surface: matches!(masks, MaskExecution::Sampled)
-                                && transition.mask.is_some()
-                                && transition.progress > 0.
-                                && transition.progress < 1.,
-                            cached: true,
-                        });
-                        let child = stream(
-                            current.drawing,
-                            &current.drawing.commands()[transition.commands.clone()],
-                            Some(transition.commands.start),
-                            false,
+                let command = match current.cursor.step(capture) {
+                    Step::Command(command) => command,
+                    Step::Excluded { .. } => continue,
+                    Step::Transition(definition) => {
+                        let pass = current.cursor.transition(
+                            definition,
+                            selection,
                             current.transform,
-                            current.size,
                             current.scissor,
+                            |_| current.size,
+                        );
+                        current.pending = Some(Pending::Transition(pass.resume));
+                        let child = stream(
+                            pass.source,
+                            current.size,
                             capture,
                             schedule,
                             &mut scratch,
@@ -607,128 +554,81 @@ impl Input<'_> {
                         super::scopes::push_stack(&mut stack, child, &mut reserve)?;
                         continue;
                     }
-                    current.pending =
-                        Some(Pending::Old(transition, retained.map(|(index, _)| index)));
-                    let mut child = stream(
-                        transition.previous.drawing(),
-                        transition.previous.drawing().commands(),
-                        Some(0),
-                        true,
-                        current.transform
-                            * transition.parent_to_window
-                            * transition.previous.to_parent(),
-                        current.size,
-                        current.scissor,
-                        capture,
-                        schedule,
-                        &mut scratch,
-                        &mut reserve,
-                    )?;
-                    child.retained_context = retained.map_or(0, |(index, _)| index + 1);
-                    super::scopes::push_stack(&mut stack, child, &mut reserve)?;
-                    continue;
-                }
-                if capture
-                    && current.next < current.commands.len()
-                    && let Some(offset) = current.offset
-                    && let Some(end) = current.drawing.capture_exclusion_end(offset + current.next)
-                {
-                    current.next = (end - offset).min(current.commands.len());
-                    current.transition_next = current
-                        .drawing
-                        .transitions()
-                        .partition_point(|t| t.commands.start < end);
-                    continue;
-                }
-                let Some(command) = current.commands.get(current.next) else {
-                    let finished = stack.pop().unwrap();
-                    let Some(parent) = stack.last_mut() else {
-                        break;
-                    };
-                    match parent.pending.take().expect("suspended target plan") {
-                        Pending::Old(transition, entry) => {
-                            if entry.is_some() && entry == selection.warm {
-                                return Ok(scratch);
+                    Step::End => {
+                        let finished = stack.pop().unwrap();
+                        let Some(parent) = stack.last_mut() else {
+                            break;
+                        };
+                        match parent.pending.take().expect("suspended target plan") {
+                            Pending::Transition(Transition::Warm) => return Ok(scratch),
+                            Pending::Transition(Transition::Previous(definition)) => {
+                                let pass = parent.cursor.incoming(
+                                    definition,
+                                    parent.transform,
+                                    parent.scissor,
+                                    Previous::Rendered(finished.size),
+                                );
+                                parent.pending = Some(Pending::Transition(pass.resume));
+                                let child = stream(
+                                    pass.source,
+                                    parent.size,
+                                    capture,
+                                    schedule,
+                                    &mut scratch,
+                                    &mut reserve,
+                                )?;
+                                super::scopes::push_stack(&mut stack, child, &mut reserve)?;
                             }
-                            parent.pending = Some(Pending::New {
-                                source: finished.size,
-                                mask_surface: matches!(masks, MaskExecution::Sampled)
-                                    && transition.mask.is_some()
-                                    && transition.progress > 0.
-                                    && transition.progress < 1.,
-                                cached: false,
-                            });
-                            let child = stream(
-                                parent.drawing,
-                                &parent.drawing.commands()[transition.commands.clone()],
-                                Some(transition.commands.start),
-                                false,
-                                parent.transform,
-                                parent.size,
-                                parent.scissor,
-                                capture,
-                                schedule,
-                                &mut scratch,
-                                &mut reserve,
-                            )?;
-                            super::scopes::push_stack(&mut stack, child, &mut reserve)?;
-                        }
-                        Pending::New {
-                            source,
-                            mask_surface,
-                            cached,
-                        } => {
-                            scratch.composite(
-                                parent.size,
-                                false,
-                                mask_surface,
-                                coverage_cost.is_some(),
-                                &mut reserve,
-                            )?;
-                            if !cached {
-                                scratch.release(source, &mut reserve)?;
+                            Pending::Transition(Transition::Incoming {
+                                definition,
+                                previous,
+                            }) => {
+                                let mask_surface = matches!(masks, MaskExecution::Sampled)
+                                    && definition.mask.is_some()
+                                    && definition.progress > 0.
+                                    && definition.progress < 1.;
+                                scratch.composite(
+                                    parent.size,
+                                    false,
+                                    mask_surface,
+                                    coverage_cost.is_some(),
+                                    &mut reserve,
+                                )?;
+                                if let Previous::Rendered(source) = previous {
+                                    scratch.release(source, &mut reserve)?;
+                                }
+                                scratch.release(finished.size, &mut reserve)?;
                             }
-                            scratch.release(finished.size, &mut reserve)?;
-                        }
-                        Pending::Mask {
-                            source,
-                            backdrop,
-                            mask_surface,
-                        } => {
-                            scratch.composite(
-                                parent.size,
+                            Pending::Mask(MaskCost {
+                                source,
                                 backdrop,
                                 mask_surface,
-                                coverage_cost.is_some(),
-                                &mut reserve,
-                            )?;
-                            scratch.release(source, &mut reserve)?;
-                            scratch.release(finished.size, &mut reserve)?;
+                            }) => {
+                                scratch.composite(
+                                    parent.size,
+                                    backdrop,
+                                    mask_surface,
+                                    coverage_cost.is_some(),
+                                    &mut reserve,
+                                )?;
+                                scratch.release(source, &mut reserve)?;
+                                scratch.release(finished.size, &mut reserve)?;
+                            }
                         }
+                        continue;
                     }
-                    continue;
                 };
-                current.next += 1;
                 let at = command.origin.at;
                 match &command.op {
                     FrameOp::PushClip(clip) => {
                         let parent_scissor = current.scissor;
-                        let plan = super::scopes::ClipPlan::new(
+                        let (plan, clip_child) = current.cursor.clip(
                             clip,
                             current.transform,
                             current.size,
                             samples,
                             parent_scissor,
-                            || {
-                                super::scopes::flat_clip(
-                                    current.drawing,
-                                    current.commands,
-                                    current.next,
-                                    current.offset,
-                                    current.transitions_enabled,
-                                    capture,
-                                )
-                            },
+                            capture,
                         );
                         current.scissor = plan.scissor;
                         let isolated = plan.isolated;
@@ -747,17 +647,7 @@ impl Input<'_> {
                                 forward_source: false,
                                 clip: isolated,
                                 group: None,
-                                clip_child: isolated
-                                    .then(|| {
-                                        super::effect_plan::clipped_effect(
-                                            current.drawing,
-                                            current.commands,
-                                            current.next,
-                                            samples,
-                                            capture || !current.drawing.transitions().is_empty(),
-                                        )
-                                    })
-                                    .flatten(),
+                                clip_child,
                                 retained_source: None,
                                 restore: None,
                                 source_effect_transform: None,
@@ -770,52 +660,45 @@ impl Input<'_> {
                         )?;
                     }
                     FrameOp::PushGroup(group) => {
-                        if let Some(consumed) = crate::common::scopes::invisible_group(
-                            group,
-                            &current.commands[current.next..],
-                            current.transform,
-                            current.size,
-                            current.scissor,
-                            current.transitions_enabled
-                                && !current.drawing.transitions().is_empty()
-                                || capture && !current.drawing.capture_exclusions().is_empty(),
-                        ) {
-                            current.next += consumed;
-                            continue;
-                        }
-                        if self.source_free(current, group, &mut scratch, &mut reserve, at)? {
-                            continue;
-                        }
-                        if let Some(fill) = crate::common::scopes::inline_group_fill(
-                            group,
-                            &current.commands[current.next..],
-                            current.transform,
-                            current.size,
+                        let raster = GroupRaster {
+                            transform: current.transform,
+                            size: current.size,
+                            scissor: current.scissor,
                             samples,
-                        ) && !fill.crosses_boundary(
-                            current.drawing,
-                            current.offset,
-                            current.next,
-                            current.transitions_enabled,
+                        };
+                        let batch = match current.cursor.group(
+                            group,
+                            raster,
                             capture,
+                            selection,
+                            current.scheduled.then_some(schedule),
                         ) {
-                            current.next += fill.consumed;
-                            continue;
-                        }
-                        let isolated = !current.groups.can_inline(current.next - 1);
+                            GroupStep::Skip(end) => {
+                                current.cursor.next = end;
+                                continue;
+                            }
+                            GroupStep::SourceFree(end) => {
+                                self.source_free(current, group, &mut scratch, &mut reserve, at)?;
+                                current.cursor.next = end;
+                                continue;
+                            }
+                            GroupStep::Inline(fill) => {
+                                current.cursor.next += fill.consumed;
+                                continue;
+                            }
+                            GroupStep::Reuse { end, last, .. } => {
+                                current.cursor.next = end;
+                                if last {
+                                    scratch
+                                        .release_deferred(&mut current.deferred, &mut reserve)?;
+                                }
+                                continue;
+                            }
+                            GroupStep::Enter(batch) => batch,
+                        };
+                        let isolated = !current.groups.can_inline(current.cursor.next - 1);
                         let parent_scissor = current.scissor;
                         let ink = glyph_plan.group_ink(group);
-                        let batch = current
-                            .scheduled
-                            .then(|| schedule.entry(current.next - 1))
-                            .flatten();
-                        if let Some(entry) = batch.filter(|entry| entry.canonical_push.is_some()) {
-                            current.next = entry.end;
-                            if entry.last {
-                                scratch.release_deferred(&mut current.deferred, &mut reserve)?;
-                            }
-                            continue;
-                        }
                         let view = batch.and_then(|entry| entry.view).or_else(|| {
                             isolated
                                 .then(|| {
@@ -825,8 +708,7 @@ impl Input<'_> {
                                         current.transform,
                                         current.size,
                                         parent_scissor,
-                                        current.transitions_enabled
-                                            && !current.drawing.transitions().is_empty(),
+                                        current.cursor.has_retained_transitions(),
                                         max_dimension,
                                     )
                                 })
@@ -849,12 +731,11 @@ impl Input<'_> {
                                 group,
                                 current.transform,
                                 current.size,
-                                current.transitions_enabled
-                                    && !current.drawing.transitions().is_empty(),
+                                current.cursor.has_retained_transitions(),
                             )
                             .map_or(parent_scissor, |s| parent_scissor.intersect(s));
                             let source_scissor = super::effect_plan::roi::source_scissor(
-                                current.drawing,
+                                current.cursor.drawing,
                                 group,
                                 effect_transform,
                                 current.size,
@@ -864,9 +745,9 @@ impl Input<'_> {
                             );
                             forward_source = parent.forwards(group, &source);
                             (defer_source, crop_source) = super::source_crop::Request {
-                                drawing: current.drawing,
-                                commands: current.commands,
-                                root: current.next - 1,
+                                drawing: current.cursor.drawing,
+                                commands: current.cursor.commands,
+                                root: current.cursor.next - 1,
                                 groups: &current.groups,
                                 schedule,
                                 boundary: capture || samples != 1,
@@ -903,8 +784,7 @@ impl Input<'_> {
                                 group,
                                 current.transform,
                                 current.size,
-                                current.transitions_enabled
-                                    && !current.drawing.transitions().is_empty(),
+                                current.cursor.has_retained_transitions(),
                             )
                             .map_or(parent_scissor, |s| parent_scissor.intersect(s));
                             None
@@ -932,10 +812,10 @@ impl Input<'_> {
                                 .is_some_and(|scope| scope.macro_source)
                         } else {
                             schedule.collect_output_crops()
-                                && current.offset == Some(0)
+                                && current.cursor.offset() == Some(0)
                                 && super::effect_output::macro_source(
-                                    current.drawing,
-                                    current.next - 1,
+                                    current.cursor.drawing,
+                                    current.cursor.next - 1,
                                     &current.groups,
                                     schedule.storage_size(current.size),
                                 )
@@ -951,11 +831,11 @@ impl Input<'_> {
                             && original_source
                             && inputs::ordinary(group))
                         .then(|| {
-                            current.offset.map(|offset| {
+                            current.cursor.offset().map(|offset| {
                                 let key = super::effect_inputs::Key::new(
-                                    current.drawing,
-                                    offset + current.next - 1,
-                                    super::effect_inputs::Raster::new(
+                                    current.cursor.drawing,
+                                    offset + current.cursor.next - 1,
+                                    super::effect_result::Raster::new(
                                         current.transform,
                                         current.size,
                                         schedule.storage_size(current.size),
@@ -1015,7 +895,10 @@ impl Input<'_> {
                         super::scopes::push_stack(
                             &mut current.scopes,
                             Scope {
-                                push: current.offset.map(|offset| offset + current.next - 1),
+                                push: current
+                                    .cursor
+                                    .offset()
+                                    .map(|offset| offset + current.cursor.next - 1),
                                 macro_source,
                                 defer: batch.is_some(),
                                 shared_source: batch.is_some_and(|entry| entry.shared),
@@ -1041,7 +924,8 @@ impl Input<'_> {
                         if let Some(index) = scope.input_candidate {
                             let candidate = &mut scratch.effect_inputs[index];
                             candidate.events.end = scratch.events.as_ref().unwrap().len();
-                            candidate.entry.resume = current.offset.unwrap() + current.next - 1;
+                            candidate.entry.resume =
+                                current.cursor.offset().unwrap() + current.cursor.next - 1;
                         }
                         #[cfg(any(feature = "gxm", test))]
                         let macrotile = current
@@ -1138,22 +1022,21 @@ impl Input<'_> {
                             if scope.group.is_some_and(|group| {
                                 super::effect_plan::direct_mask_projection(
                                     group,
-                                    current.transitions_enabled
-                                        && !current.drawing.transitions().is_empty(),
+                                    current.cursor.has_retained_transitions(),
                                 )
                             }) {
                                 scratch.release_input(&scope, source, &mut reserve)?;
                                 continue;
                             }
-                            if scope.group.is_some_and(|definition| {
-                                definition.feedback.is_none()
-                                    && current
-                                        .scopes
-                                        .last()
-                                        .and_then(|parent| parent.clip_child)
-                                        .is_some_and(|child| std::ptr::eq(child, definition))
-                            }) && super::effect_plan::coverage_retention(source, parent_size)
-                            {
+                            let route = current.cursor.effect_route(
+                                scope.group,
+                                current.scopes.last().and_then(|parent| parent.clip_child),
+                                source,
+                                parent_size,
+                                samples,
+                                capture,
+                            );
+                            if route == EffectRoute::ParentClip {
                                 scratch.release(parent_size, &mut reserve)?;
                                 current
                                     .scopes
@@ -1170,13 +1053,7 @@ impl Input<'_> {
                                     .and_then(|g| g.effect.as_ref()),
                                 &mut reserve,
                             )?;
-                            if scope.group.is_some_and(|group| {
-                                super::effect_plan::terminal_composite(
-                                    group,
-                                    samples,
-                                    capture || !current.drawing.transitions().is_empty(),
-                                )
-                            }) {
+                            if route == EffectRoute::Composite {
                                 scratch.end_resolution(reduced, &mut reserve)?;
                                 #[cfg(any(feature = "gxm", test))]
                                 let macrotile = macrotile.map(|open| {
@@ -1212,17 +1089,7 @@ impl Input<'_> {
                                 }
                                 continue;
                             }
-                            let coverage_tail = scope.group.is_some_and(|group| {
-                                super::effect_plan::terminal_tail(
-                                    current.drawing,
-                                    group,
-                                    samples,
-                                    capture || !current.drawing.transitions().is_empty(),
-                                ) == Some(crate::effect::OutputTail::AlphaCoverage)
-                            });
-                            if !coverage_tail
-                                || !super::effect_plan::coverage_retention(source, parent_size)
-                            {
+                            if route != EffectRoute::Coverage {
                                 scratch.acquire(parent_size, &mut reserve)?;
                                 scratch.release_input(&scope, source, &mut reserve)?;
                                 source = parent_size;
@@ -1265,25 +1132,20 @@ impl Input<'_> {
                             source = current.size;
                         }
                         if let Some(mask) = mask {
-                            let definition = current.drawing.masks().get(&mask.mask).ok_or(
-                                GpuError::Unsupported {
-                                    at,
-                                    record: "missing mask",
-                                },
+                            let (child_source, _) = current.cursor.mask(
+                                mask,
+                                current.transform,
+                                current.scissor,
+                                at,
                             )?;
-                            current.pending = Some(Pending::Mask {
+                            current.pending = Some(Pending::Mask(MaskCost {
                                 source,
                                 backdrop,
                                 mask_surface: masks.surface(scope.group, false),
-                            });
+                            }));
                             let child = stream(
-                                current.drawing,
-                                &definition.commands,
-                                None,
-                                false,
-                                current.transform * mask.transform,
+                                child_source,
                                 current.size,
-                                current.scissor,
                                 capture,
                                 schedule,
                                 &mut scratch,

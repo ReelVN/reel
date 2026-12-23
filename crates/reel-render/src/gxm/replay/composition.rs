@@ -265,12 +265,74 @@ impl Context<'_> {
         )?;
         self.recycle_target(backdrop)
     }
+}
 
-    pub(super) fn combine_group(
+impl ChildOutput for Context<'_> {
+    fn transition_target<'a>(
+        &mut self,
+        source: replay::StreamSource<'a>,
+        feedback_live: bool,
+        base: &Target,
+    ) -> Result<Stream<'a>, GpuError> {
+        self.scissor = source.scissor;
+        let child = self.start_stream(source, feedback_live)?;
+        self.combine(
+            child.scopes.last().target(),
+            base,
+            base,
+            1.,
+            0.,
+            CompositeOperation::Transition(0.),
+        )?;
+        Ok(child)
+    }
+
+    fn combine_view(
         &mut self,
         target: &Target,
         source: &Target,
-        mask: &Target,
+        view: crate::common::source_view::SourceView,
+        composite: reel_ui::frame::GroupComposite,
+        invert: f32,
+    ) -> Result<(), GpuError> {
+        if composite.blend != Default::default() {
+            return self.combine_cropped(target, source, view, composite, invert);
+        }
+        self.composition(
+            target,
+            Composition {
+                source,
+                mask: source,
+                backdrop: source,
+                backdrop_origin: [0; 2],
+                alpha: composite.alpha,
+                invert,
+                operation: CompositeOperation::SourceOver,
+                blend: 0,
+                expression: None,
+                source_origin: view.origin(),
+            },
+        )
+    }
+
+    fn clip_source(&mut self, source: &Target, coverage: &Target) -> Result<Target, GpuError> {
+        let clipped = self.target()?;
+        self.combine(
+            &clipped,
+            source,
+            coverage,
+            1.,
+            0.,
+            CompositeOperation::AlphaMask,
+        )?;
+        Ok(clipped)
+    }
+
+    fn combine_group(
+        &mut self,
+        target: &Target,
+        source: &Target,
+        coverage: Option<(&Target, &MaskMode)>,
         paint: GroupPaint<'_>,
     ) -> Result<(), GpuError> {
         self.flush_draws()?;
@@ -278,12 +340,15 @@ impl Context<'_> {
             return Ok(());
         }
         let GroupPaint {
-            source_origin,
             composite,
             invert,
-            operation,
             image_mask,
         } = paint;
+        let (mask, operation) = match coverage {
+            Some((mask, MaskMode::Alpha)) => (mask, CompositeOperation::AlphaMask),
+            Some((mask, MaskMode::Luminance)) => (mask, CompositeOperation::LuminanceMask),
+            None => (source, CompositeOperation::SourceOver),
+        };
         let blend = blend_code(composite.blend)
             .ok_or(GpuError::Device("unsupported group blend".into()))?;
         if blend == 0
@@ -327,7 +392,7 @@ impl Context<'_> {
                 operation,
                 blend,
                 expression: expression.as_ref(),
-                source_origin,
+                source_origin: [0; 2],
             },
         )?;
         if let Some(backdrop) = backdrop {
@@ -338,7 +403,8 @@ impl Context<'_> {
         }
         Ok(())
     }
-    pub(super) fn combine_transition(
+
+    fn combine_transition(
         &mut self,
         target: &Target,
         old: &Target,

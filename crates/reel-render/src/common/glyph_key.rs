@@ -1,5 +1,5 @@
-use super::resources::ResourceSource;
 use hashbrown::HashMap;
+use reel_ui::resources::ResourceWeak;
 use reel_ui::{frame::FrameGlyphRun, resources::ResourceHandle};
 use smallvec::SmallVec;
 use std::{
@@ -9,12 +9,12 @@ use std::{
 
 /// A raster configuration uses one immutable font lease for all glyph IDs.
 pub(crate) struct CachedRun<G> {
-    pub source: ResourceSource,
+    pub source: ResourceWeak,
     pub glyphs: HashMap<u32, G>,
 }
 
 impl<G> CachedRun<G> {
-    pub fn new(source: ResourceSource) -> Self {
+    pub fn new(source: ResourceWeak) -> Self {
         Self {
             source,
             glyphs: HashMap::new(),

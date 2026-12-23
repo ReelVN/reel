@@ -497,7 +497,7 @@ fn long_text_reuses_atlas_and_batches_glyphs_across_frames_and_aborted_preparati
         draws / 120
     );
     registry.retire(handle);
-    renderer.retire(&[]);
+    renderer.poll().unwrap();
     assert_eq!(
         renderer.usage().resources,
         resident,
@@ -505,7 +505,7 @@ fn long_text_reuses_atlas_and_batches_glyphs_across_frames_and_aborted_preparati
     );
     drop(runs);
     drop(frame);
-    renderer.retire(&[]);
+    renderer.poll().unwrap();
     assert_eq!(
         renderer.usage().resources,
         0,

@@ -2,7 +2,7 @@
 use super::*;
 use crate::common::{
     effect_inputs as selected,
-    effect_result::{Grid, chain},
+    effect_result::{Grid, Raster, chain},
 };
 use reel_core::budget::BudgetPool;
 
@@ -38,35 +38,23 @@ impl Collector<'_> {
         schedule: &offscreen::Plan,
     ) -> Option<selected::Candidate> {
         let parent = current.scopes.last().and_then(|scope| scope.source_owner)?;
-        let offset = current.offset?;
-        let push = current.next - 1;
-        let end = crate::common::effect_result::source_end(current.commands, push)?;
+        let offset = current.cursor.offset()?;
+        let push = current.cursor.next - 1;
+        let end = crate::common::effect_result::source_end(current.cursor.commands, push)?;
         // Forwarding proves these source and output rasters identical. The
         // parent's source scissor remains its consumer's complete visible input.
         let output = Scissor::group_bounds(group, current.transform, current.size, false)
             .map_or(parent_scissor, |bounds| parent_scissor.intersect(bounds));
-        let (source_transform, effect_transform) = Grid::transforms(current.transform, transform);
-        let grid = Grid {
-            source_transform,
-            effect_transform,
-            effect_context: None,
-            source_size: current.size,
-            source_storage: schedule.storage_size(current.size),
-            source_scissor: [
-                current.scissor.x,
-                current.scissor.y,
-                current.scissor.width,
-                current.scissor.height,
-            ],
-            output_size: current.size,
-            output_storage: schedule.storage_size(current.size),
-            scissor: [output.x, output.y, output.width, output.height],
-            quality: self.quality,
-        };
+        let storage = schedule.storage_size(current.size);
+        let grid = Grid::new(
+            Raster::new(current.transform, current.size, storage, current.scissor),
+            Raster::new(transform, current.size, storage, output),
+            self.quality,
+        );
         let commands = offset + push..offset + end;
         self.scans += 1;
         let proof = chain::source(
-            current.drawing,
+            current.cursor.drawing,
             commands.clone(),
             grid,
             &current.groups,

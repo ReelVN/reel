@@ -1,34 +1,74 @@
 //! Only submitted uploads may be reused by another preparation.
 use super::{
-    Gpu, GpuError,
+    Gpu, GpuError, GpuLimits,
     glyph_cache::GlyphCache,
     image_plan,
     renderer::{Budgets, Reservation, reserve},
     resources::{self, Image},
 };
-use crate::common::resources::{CachedImages, ResidentImage};
+use crate::common::resources::{CachedImages, FrameRequest, ResidentImage, UploadOwners};
 use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket};
-use reel_ui::resources::{
-    ResourceHandle, ResourceLease, ResourcePixels, ResourceVersion, ResourceView,
-};
+use reel_ui::resources::{ResourceHandle, ResourceLease, ResourcePixels, ResourceView};
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
 pub(super) struct ImageCache {
     images: Mutex<CachedImages<ResidentImage<Arc<Image>>>>,
-    uploads: Mutex<Vec<Upload>>,
-    partial: Mutex<HashMap<ResourceHandle, Partial>>,
+    uploads: Mutex<UploadQueue>,
     staging: Mutex<super::upload::Cache>,
     retired: Mutex<crate::common::resources::RetiredImages<Arc<Image>>>,
 }
 
+#[derive(Default)]
+struct UploadQueue {
+    in_flight: Vec<Upload>,
+    partial: HashMap<ResourceHandle, Partial>,
+    pacing: Option<UploadPacing>,
+}
+
+struct UploadPacing {
+    target: Duration,
+    bytes: u64,
+}
+
+impl UploadPacing {
+    fn observe(&mut self, converted: u64, elapsed: Duration, ceiling: u64) {
+        // Limit the impact of a single slow batch, and only grow when a
+        // substantial sample demonstrates that the larger batch will fit.
+        let estimate = u128::from(converted).saturating_mul(self.target.as_nanos())
+            / elapsed.as_nanos().max(1);
+        let half = self.bytes.div_ceil(2);
+        let larger = self.bytes.saturating_mul(2).min(ceiling);
+        if elapsed > self.target {
+            self.bytes = estimate.clamp(u128::from(half), u128::from(self.bytes)) as u64;
+        } else if converted >= half && estimate >= u128::from(larger) {
+            self.bytes = larger;
+        }
+    }
+}
+
+impl UploadQueue {
+    fn budget(&self, limits: GpuLimits) -> u64 {
+        self.pacing
+            .as_ref()
+            .map_or(limits.image_upload_bytes_per_prepare, |p| p.bytes)
+    }
+
+    fn prune(&mut self) {
+        self.partial
+            .retain(|_, pending| !pending.image.source.as_ref().unwrap().is_released());
+    }
+}
+
 struct Partial {
+    owners: UploadOwners,
     image: Arc<Image>,
     pixels: ResourcePixels,
     next_row: u32,
@@ -50,16 +90,36 @@ struct Copy {
 }
 
 impl ImageCache {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn set_upload_target(&mut self, target: Option<Duration>, ceiling: u64) {
+        let pacing = &mut self.uploads.get_mut().unwrap().pacing;
+        let Some(target) = target.filter(|time| !time.is_zero()) else {
+            *pacing = None;
+            return;
+        };
+        if let Some(pacing) = pacing {
+            pacing.target = target;
+        } else {
+            *pacing = Some(UploadPacing {
+                target,
+                bytes: GpuLimits::default()
+                    .image_upload_bytes_per_prepare
+                    .min(ceiling),
+            });
+        }
+    }
+
     pub(super) fn prepare_staging(
         &self,
         gpu: &Gpu,
         budgets: &Budgets,
         viewport_upload: u64,
     ) -> Result<(), GpuError> {
+        let budget = self.uploads.lock().unwrap().budget(gpu.limits);
         self.staging
             .lock()
             .unwrap()
-            .warm(gpu, budgets, viewport_upload)
+            .warm(gpu, budgets, viewport_upload.min(budget))
     }
     pub(super) fn submitted(&self) {
         self.images.lock().unwrap().submitted();
@@ -92,32 +152,29 @@ impl ImageCache {
         });
         self.retired.lock().unwrap().clear();
     }
-    pub(super) fn clear_idle(&self) -> bool {
-        let mut cache = self.staging.lock().unwrap();
-        let mut retired = self.retired.lock().unwrap();
-        let had_storage = cache.capacity() != 0 || retired.iter().next().is_some();
-        cache.clear();
-        retired.clear();
-        had_storage
+    pub(super) fn clear_staging_and_retired(&self) {
+        self.staging.lock().unwrap().clear();
+        self.retired.lock().unwrap().clear();
     }
-    pub(super) fn retire(&self, versions: &[ResourceVersion]) {
-        if !versions.is_empty() {
-            for upload in self.uploads.lock().unwrap().iter() {
-                for copy in &upload.copies {
-                    if versions.contains(copy.source.version()) {
-                        copy.source.prohibit_new_leases();
-                    }
-                }
-            }
-        }
-        self.partial.lock().unwrap().retain(|_, pending| {
-            let source = pending.image.source.as_ref().unwrap();
-            source.retained(versions)
+    pub(super) fn release_idle(&mut self) {
+        // A displayed frame can own its source even after submission completes
+        // and the cache holds the only texture reference. Keep both kinds of use.
+        self.images.get_mut().unwrap().retain(|_, entry| {
+            entry.release_retired_source();
+            Arc::strong_count(&entry.image) > 1
+                || (!entry.owns_unused_source()
+                    && !entry.image.source.as_ref().unwrap().is_released())
         });
+        self.uploads.get_mut().unwrap().prune();
+        self.clear_staging_and_retired();
+    }
+    pub(super) fn prune(&self) {
+        self.uploads.lock().unwrap().prune();
         let mut cache = self.images.lock().unwrap();
         let mut retired = self.retired.lock().unwrap();
         for entry in cache.retire(|entry| {
-            entry.source_retired() || !entry.image.source.as_ref().unwrap().retained(versions)
+            entry.release_retired_source();
+            entry.image.source.as_ref().unwrap().is_released()
         }) {
             let image = entry.image;
             let uses = image.reuse_count;
@@ -126,9 +183,30 @@ impl ImageCache {
         retired.prune_cold(reusable);
     }
 
+    pub(super) fn clear_window(&mut self) {
+        self.uploads
+            .get_mut()
+            .unwrap()
+            .partial
+            .retain(|_, image| image.owners.clear_window());
+    }
+
+    pub(super) fn cancel(&self, request: FrameRequest<'_>) {
+        self.uploads
+            .lock()
+            .unwrap()
+            .partial
+            .retain(|_, image| image.owners.cancel(request));
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "image demand and the device's existing admission budgets"
+    )]
     pub(super) fn prepare(
         &self,
         gpu: &Gpu,
+        request: FrameRequest<'_>,
         required: &mut [image_plan::Required<'_>],
         budgets: &Budgets,
         local: &Budgets,
@@ -139,10 +217,18 @@ impl ImageCache {
         // Serialize cold preparations, so concurrent callers cannot upload the
         // same texture twice. Queue ordering makes submitted copies reusable.
         let mut uploads = self.uploads.lock().unwrap();
-        let mut partial = self.partial.lock().unwrap();
-        // A new candidate may abandon a large image midway through upload.
-        // Submitted copies retain their own Arc until GPU completion.
-        partial.retain(|handle, _| required.iter().any(|item| item.source.handle() == *handle));
+        let budget = uploads.budget(gpu.limits);
+        let UploadQueue {
+            partial,
+            pacing,
+            in_flight,
+        } = &mut *uploads;
+        partial.retain(|handle, image| {
+            image.owners.update(
+                request,
+                required.iter().any(|item| item.source.handle() == *handle),
+            )
+        });
         let mut images = HashMap::with_capacity(required.len());
         {
             let mut cache = self.images.lock().unwrap();
@@ -228,8 +314,8 @@ impl ImageCache {
         let mut staging = super::upload::Batch::new(capacity, buffer_slots);
         let reserve_gpu = |bytes| super::upload::reserve(gpu, budgets, bytes);
         let mut deferred = None;
-        let mut work_remaining = gpu.limits.image_upload_bytes_per_prepare;
-        let mut converted = false;
+        let mut started = pacing.as_ref().map(|_| Instant::now());
+        let mut converted = 0;
         for item in required {
             let handle = item.source.handle();
             if images.contains_key(&handle) {
@@ -241,7 +327,8 @@ impl ImageCache {
                 item.texture.map(resources::texture_row_bytes)
             };
             let staging_limit = if let Some(row) = row {
-                if converted && work_remaining < row {
+                let work_remaining = budget.saturating_sub(converted);
+                if converted != 0 && work_remaining < row {
                     deferred = Some(GpuError::Preparing);
                     break;
                 }
@@ -370,11 +457,9 @@ impl ImageCache {
                         image
                             .discard_pending
                             .store(item.source.pixel_discard_pending(), Ordering::Relaxed);
-                        image.source = Some(resources::ResourceSource {
-                            version: item.source.version().clone(),
-                            lease: item.source.downgrade(),
-                        });
+                        image.source = Some(item.source.downgrade());
                         entry.insert(Partial {
+                            owners: UploadOwners::new(request),
                             image: Arc::new(image),
                             pixels: crate::common::image_plan::required_pixels(
                                 item.source,
@@ -455,8 +540,7 @@ impl ImageCache {
                     }
                     Err(error) => return Err(error),
                 }
-                work_remaining = work_remaining.saturating_sub(row_bytes * u64::from(count));
-                converted = true;
+                converted += row_bytes * u64::from(count);
                 uploaded.push(Copy {
                     image: pending.image.clone(),
                     source: item.source.clone(),
@@ -469,6 +553,8 @@ impl ImageCache {
                     break;
                 }
             } else if let ResourceView::Yuv420(source) = item.source.view() {
+                // A video frame is indivisible and does not measure row conversion.
+                started = None;
                 let residency = if let Some(image) = &mut recycled {
                     image.residency.take().unwrap()
                 } else {
@@ -493,10 +579,7 @@ impl ImageCache {
                     super::video::upload(gpu, &mut encoder, source, recycled, upload.as_deref())?;
                 staging.buffers.extend(upload);
                 image.residency = Some(residency);
-                image.source = Some(resources::ResourceSource {
-                    version: item.source.version().clone(),
-                    lease: item.source.downgrade(),
-                });
+                image.source = Some(item.source.downgrade());
                 let image = Arc::new(image);
                 images.insert(handle, image.clone());
                 uploaded.push(Copy {
@@ -510,6 +593,7 @@ impl ImageCache {
             for buffer in &staging.buffers {
                 buffer.finish_spans(&mut encoder);
             }
+            let elapsed = started.map(|start| start.elapsed());
             let done = Arc::new(AtomicBool::new(false));
             gpu.submit(encoder);
             // Advance source cursors only after submission. Failed encoding
@@ -533,7 +617,7 @@ impl ImageCache {
             let signal = done.clone();
             gpu.queue
                 .on_submitted_work_done(move || signal.store(true, Ordering::Release));
-            uploads.push(Upload {
+            in_flight.push(Upload {
                 done,
                 copies: uploaded,
                 _admission: admitted,
@@ -541,6 +625,15 @@ impl ImageCache {
                 staging,
             });
             gpu.check()?;
+            if matches!(deferred, None | Some(GpuError::Preparing))
+                && let Some((pacing, elapsed)) = pacing.as_mut().zip(elapsed)
+            {
+                pacing.observe(
+                    converted,
+                    elapsed,
+                    gpu.limits.image_upload_bytes_per_prepare,
+                );
+            }
         }
         match deferred {
             Some(error) => {
@@ -574,11 +667,7 @@ impl ImageCache {
         else {
             return;
         };
-        if let Some(source) = image
-            .source
-            .as_ref()
-            .and_then(|source| source.lease.upgrade())
-        {
+        if let Some(source) = image.source.as_ref().and_then(|source| source.upgrade()) {
             if source.pixel_discard_pending() && !source.discard_uploaded_pixels() {
                 return;
             }
@@ -588,7 +677,7 @@ impl ImageCache {
     }
 
     pub(super) fn has_pending(&self) -> bool {
-        !self.uploads.lock().unwrap().is_empty()
+        !self.uploads.lock().unwrap().in_flight.is_empty()
     }
 
     fn recycle(&self, item: &image_plan::Required<'_>) -> Option<Image> {
@@ -624,7 +713,7 @@ impl ImageCache {
     }
 
     pub(super) fn poll(&self) -> bool {
-        let mut uploads = self.uploads.lock().unwrap();
+        let uploads = &mut self.uploads.lock().unwrap().in_flight;
         let before = uploads.len();
         let mut index = 0;
         while index < uploads.len() {
@@ -670,7 +759,7 @@ impl ImageCache {
 }
 
 fn reusable(image: &Arc<Image>) -> bool {
-    Arc::strong_count(image) == 1 && image.source.as_ref().is_some_and(|s| s.lease.is_released())
+    Arc::strong_count(image) == 1 && image.source.as_ref().is_some_and(|s| s.is_released())
 }
 
 pub(super) fn reserve_local(
@@ -684,4 +773,21 @@ pub(super) fn reserve_local(
         requested: bytes,
         available: limit.saturating_sub(local.usage().bytes),
     })
+}
+
+#[test]
+fn upload_pacing_recovers_from_a_slow_batch_without_extrapolating_a_small_tail() {
+    let mut pacing = UploadPacing {
+        target: Duration::from_millis(4),
+        bytes: 4096,
+    };
+    let ceiling = 6144;
+    pacing.observe(4096, Duration::from_millis(16), ceiling);
+    assert_eq!(pacing.bytes, 2048);
+    pacing.observe(256, Duration::from_micros(20), ceiling);
+    assert_eq!(pacing.bytes, 2048);
+    pacing.observe(2048, Duration::from_millis(2), ceiling);
+    assert_eq!(pacing.bytes, 4096);
+    pacing.observe(4096, Duration::from_millis(1), ceiling);
+    assert_eq!(pacing.bytes, ceiling);
 }

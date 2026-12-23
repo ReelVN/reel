@@ -10,6 +10,18 @@ pub struct Quality {
     pub samples: u32,
     pub degraded: bool,
 }
+impl Quality {
+    /// Raster identities must not alias unsupported attachment formats.
+    pub(super) fn raster_key(self) -> Option<[u32; 2]> {
+        let format = match self.format {
+            wgpu::TextureFormat::Rgba8Unorm => 0,
+            wgpu::TextureFormat::Rgba16Float => 1,
+            _ => return None,
+        };
+        Some([format, self.samples])
+    }
+}
+
 #[derive(Debug)]
 pub struct DeviceLoss {
     pub reason: wgpu::DeviceLostReason,

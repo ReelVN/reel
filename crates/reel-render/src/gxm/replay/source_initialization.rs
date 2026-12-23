@@ -10,10 +10,10 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         if self.capture
             || self.warm.is_some()
-            || current.retained_context != 0
-            || current.offset.is_none()
-            || !current.drawing.transitions().is_empty()
-            || !current.drawing.capture_exclusions().is_empty()
+            || current.cursor.retained_context() != 0
+            || current.cursor.offset().is_none()
+            || !current.cursor.drawing.transitions().is_empty()
+            || !current.cursor.drawing.capture_exclusions().is_empty()
             || target.macrotile_extent().is_some()
             || target.is_effect_pinned()
             || !self.target_writes.pending(target.slot)
@@ -21,14 +21,15 @@ impl Context<'_> {
         {
             return Ok(());
         }
-        let Some(end) =
-            crate::common::effect_result::source_end(current.commands, current.next - 1)
-        else {
+        let Some(end) = crate::common::effect_result::source_end(
+            current.cursor.commands,
+            current.cursor.next - 1,
+        ) else {
             return Ok(());
         };
         // Raw geometry and neutral wrappers can share this fresh source. Nested
         // effects, clips and external producers retain their own complete domains.
-        if !current.commands[current.next..end - 1]
+        if !current.cursor.commands[current.cursor.next..end - 1]
             .iter()
             .enumerate()
             .all(|(index, command)| match &command.op {
@@ -36,7 +37,7 @@ impl Context<'_> {
                 | FrameOp::PushContext(_)
                 | FrameOp::PopContext
                 | FrameOp::PopGroup => true,
-                FrameOp::PushGroup(_) => current.groups.can_inline(current.next + index),
+                FrameOp::PushGroup(_) => current.groups.can_inline(current.cursor.next + index),
                 _ => false,
             })
         {

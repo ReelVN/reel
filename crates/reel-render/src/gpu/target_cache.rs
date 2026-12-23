@@ -623,10 +623,10 @@ impl Entries {
     }
 }
 #[derive(Default)]
-pub(super) struct TargetCache(
-    Mutex<Option<Entries>>,
-    pub(super) Mutex<crate::common::scopes::Cache>,
-);
+pub(super) struct TargetCache {
+    entries: Mutex<Option<Entries>>,
+    pub(super) groups: Mutex<crate::common::scopes::Cache>,
+}
 
 impl TargetCache {
     pub(super) fn warm(
@@ -642,7 +642,7 @@ impl TargetCache {
         let cost = super::targets::target_bytes(size, quality)?;
         let mut owners = smallvec::SmallVec::<[Arc<Allocation>; 3]>::new();
         for index in 0..count {
-            let mut cache = self.0.lock().unwrap();
+            let mut cache = self.entries.lock().unwrap();
             let tier = cache.as_mut().unwrap().tier_mut(quality).unwrap();
             if let Some(owner) = tier
                 .slots
@@ -683,7 +683,7 @@ impl TargetCache {
         quality: Quality,
         reserve: impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<crate::common::target_plan::Requirements, GpuError> {
-        let cache = self.0.lock().unwrap();
+        let cache = self.entries.lock().unwrap();
         let Some(tier) = cache
             .as_ref()
             .filter(|entries| entries.size == size)
@@ -695,17 +695,17 @@ impl TargetCache {
     }
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(super) fn metadata_bytes(&self) -> u64 {
-        self.0.lock().unwrap().as_ref().map_or(0, |entries| {
+        self.entries.lock().unwrap().as_ref().map_or(0, |entries| {
             entries
                 .tiers
                 .iter()
                 .flatten()
                 .map(|tier| tier.slots.capacity_bytes())
                 .sum::<u64>()
-        }) + self.1.lock().unwrap().metadata_bytes()
+        }) + self.groups.lock().unwrap().metadata_bytes()
     }
     pub(super) fn configure(&self, size: [u32; 2], quality: Quality) {
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = self.entries.lock().unwrap();
         if cache.as_ref().is_none_or(|entries| entries.size != size) {
             *cache = Some(Entries {
                 size,
@@ -741,7 +741,7 @@ impl TargetCache {
         required: &crate::common::target_plan::Requirements,
     ) -> Result<Arc<Allocation>, GpuError> {
         if let Some(tier) = self
-            .0
+            .entries
             .lock()
             .unwrap()
             .as_ref()
@@ -757,7 +757,7 @@ impl TargetCache {
         for recent in [false, true] {
             while resident.is_err() {
                 let released = self
-                    .0
+                    .entries
                     .lock()
                     .unwrap()
                     .as_mut()
@@ -806,7 +806,7 @@ impl TargetCache {
         metadata: &BudgetPool,
         limit: u64,
     ) {
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = self.entries.lock().unwrap();
         if let Some(tier) = cache
             .as_mut()
             .filter(|entries| entries.size == size)
@@ -829,7 +829,7 @@ impl TargetCache {
     }
 
     pub(super) fn publish(&self, size: [u32; 2], quality: Quality, slots: &[Arc<Allocation>]) {
-        let mut cache = self.0.lock().unwrap();
+        let mut cache = self.entries.lock().unwrap();
         if let Some(entries) = cache.as_mut().filter(|entries| entries.size == size) {
             for tier in entries.tiers.iter_mut().flatten() {
                 tier.slots.submitted();
@@ -859,7 +859,7 @@ impl TargetCache {
     }
 
     pub(super) fn release_idle(&self) {
-        if let Some(entries) = self.0.lock().unwrap().as_mut() {
+        if let Some(entries) = self.entries.lock().unwrap().as_mut() {
             for tier in entries.tiers.iter_mut().flatten() {
                 tier.slots
                     .release_idle(|owner| Arc::strong_count(owner) == 1);
@@ -867,7 +867,7 @@ impl TargetCache {
         }
     }
     pub(super) fn clear(&self) {
-        self.1.lock().unwrap().clear();
-        *self.0.lock().unwrap() = None;
+        self.groups.lock().unwrap().clear();
+        *self.entries.lock().unwrap() = None;
     }
 }

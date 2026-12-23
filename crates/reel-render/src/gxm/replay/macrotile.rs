@@ -313,7 +313,11 @@ impl Context<'_> {
         &mut self,
         current: &Stream<'_>,
     ) -> Result<Option<Target>, GpuError> {
-        let key = Key::new(current.drawing, current.commands, current.next - 1);
+        let key = Key::new(
+            current.cursor.drawing,
+            current.cursor.commands,
+            current.cursor.next - 1,
+        );
         let Some(index) = self
             .macrotile_sources
             .iter()
@@ -324,7 +328,7 @@ impl Context<'_> {
         let mut source = self.macrotile_sources.swap_remove(index);
         if self.size != source.plan.logical {
             return Err(GpuError::InvalidRecord {
-                at: current.commands[current.next - 1].origin.at,
+                at: current.cursor.commands[current.cursor.next - 1].origin.at,
                 record: "selected macrotile source grid mismatch",
             });
         }
@@ -347,7 +351,7 @@ impl Context<'_> {
             }
         }
         for (index, &push) in source.plan.effects[..source.plan.count].iter().enumerate() {
-            let FrameOp::PushGroup(group) = &current.commands[push].op else {
+            let FrameOp::PushGroup(group) = &current.cursor.commands[push].op else {
                 unreachable!()
             };
             let identity = std::ptr::from_ref(group.effect.as_ref().unwrap()) as usize;

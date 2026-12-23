@@ -258,7 +258,7 @@ fn nv12_submit_preserves_producer_and_reuses_only_matching_completed_planes() {
     assert!(third_pixels.upgrade().is_none());
     assert!(!renderer.has_pending_image_uploads());
     assert_eq!(renderer.usage().transient, settled);
-    assert!(renderer.images.clear_idle());
+    renderer.images.clear_staging_and_retired();
     assert!(renderer.usage().transient < settled);
     assert_eq!(pool.usage().bytes, 0);
 }
@@ -1355,7 +1355,6 @@ fn composed_masks_transform_sample_animate_and_retire() {
     let mut registry = ResourceRegistry::new(2, 65536).unwrap();
     let mut handles = Vec::new();
     let mut images = Vec::new();
-    let mut versions = Vec::new();
     let alphas = [[0_u8, 128, 192, 255], [255_u8, 64, 128, 0]];
     for (index, values) in alphas.iter().enumerate() {
         let bytes = values
@@ -1368,7 +1367,7 @@ fn composed_masks_transform_sample_animate_and_retire() {
         };
         let handle = registry
             .register_image(
-                version.clone(),
+                version,
                 OwnedBytes::new(bytes, pool.reserve(16).unwrap()).unwrap(),
                 [2, 2],
                 ImageFormat::Rgba8,
@@ -1376,10 +1375,8 @@ fn composed_masks_transform_sample_animate_and_retire() {
                 ColorEncoding::Srgb,
             )
             .unwrap();
-        let lease = registry.acquire(handle).unwrap();
-        images.push(lease.clone());
+        images.push(registry.acquire(handle).unwrap());
         handles.push(handle);
-        versions.push(version);
     }
     let c = |v: f32| MaskOp::Constant(v.to_bits());
     let program = MaskProgram::new(
@@ -1548,7 +1545,10 @@ fn composed_masks_transform_sample_animate_and_retire() {
         renderer.usage().resources < before,
         "released pipeline metadata refunds its ticket"
     );
-    renderer.retire(&versions);
+    for handle in handles {
+        registry.retire(handle);
+    }
+    renderer.poll().unwrap();
     empty(&renderer);
 }
 

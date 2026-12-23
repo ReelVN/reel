@@ -188,18 +188,7 @@ fn warm_terminal_chain_windows_keep_input_hits_budget_and_pixels_exact() {
         hits += iteration_hits;
         let local = prepared.budget_scope.targets.usage().bytes;
         assert!(local <= limit && subject.usage().targets <= limit);
-        let mut owners = Vec::new();
-        for owner in prepared.targets.iter().chain(&prepared.retained_inputs) {
-            if !owners.iter().any(|old| Arc::ptr_eq(old, owner)) {
-                owners.push(owner.clone());
-            }
-        }
-        let physical: u64 = owners
-            .iter()
-            .map(|owner| {
-                crate::gpu::targets::target_bytes(owner.target.storage_size(), quality).unwrap()
-            })
-            .sum();
+        let physical = physical_target_bytes(&prepared);
         assert_eq!(
             local, physical,
             "every warm input and scratch owner is charged once"

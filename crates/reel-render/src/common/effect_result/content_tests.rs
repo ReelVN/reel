@@ -77,7 +77,34 @@ fn physical_pressure_releases_pixels_without_changing_dependency_versions() {
         .lookup(&probe(&effect, grid(), scene.clone()))
         .unwrap()
         .1;
+    // A scratch allocation can encounter pressure after observing a reusable
+    // tail. Replanning must not promote it or revoke a reader already in use.
+    let mut writes = crate::common::target_writes::TargetWrites::default();
+    writes.begin(0, |_| Ok(())).unwrap();
+    let mut frame = FrameEffects::new(true);
+    frame.plan(4096, 4096);
+    frame.hold(reader.clone(), |_| Ok(())).unwrap();
+    let observation = cache
+        .prepare(probe(&effect, grid(), scene.clone()), &pool)
+        .unwrap();
+    frame.observe(
+        observation.observe(),
+        Some((0, &reader)),
+        &mut writes,
+        |_| Ok(()),
+    );
+    frame.disable();
     cache.release_outputs();
+    frame.plan(0, 4096);
+    assert!(!frame.can_retain(0));
+    frame.seal(
+        &writes,
+        |_, _| panic!("pressure disabled optional pins"),
+        |_| Ok(()),
+    );
+    let (mut pending, pins) = frame.into_work();
+    assert_eq!(pins.len(), 1);
+    assert!(cache.publish(pending.pop().unwrap(), &pool));
     assert!(
         cache
             .lookup(&probe(&effect, grid(), scene.clone()))
@@ -89,6 +116,8 @@ fn physical_pressure_releases_pixels_without_changing_dependency_versions() {
     );
     assert!(retired.upgrade().is_some());
     drop(reader);
+    assert!(retired.upgrade().is_some());
+    drop(pins);
     assert!(retired.upgrade().is_none());
     let repeated = cache
         .prepare(probe(&effect, grid(), scene.clone()), &pool)

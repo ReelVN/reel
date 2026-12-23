@@ -221,7 +221,7 @@ impl Context<'_> {
     ) -> Result<(), GpuError> {
         self.composite_supported(batch.composite, at)?;
         let image = self.image_resource(batch.brush.image.resource, at)?;
-        let source = image.source.as_ref().and_then(|s| s.lease.upgrade());
+        let source = image.source.as_ref().and_then(|s| s.upgrade());
         let coverage = source.as_ref().and_then(|s| s.image_coverage());
         if self.sprite_instances(target, batch, outer, at, &image, coverage)? {
             return Ok(());

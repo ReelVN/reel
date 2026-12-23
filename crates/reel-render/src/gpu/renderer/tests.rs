@@ -243,7 +243,7 @@ fn empty(renderer: &Renderer) {
     renderer.targets.clear();
     renderer.coverage_targets.clear();
     renderer.geometry.clear();
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     let (white, brush) = renderer
         .white
         .lock()
@@ -504,7 +504,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 4);
     let p = renderer.prepare(&mixed).unwrap();
     counts(&renderer, 2);
@@ -520,8 +520,6 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     counts(&renderer, 2);
     assert_eq!(renderer.usage().resources, 4 + 8);
     drop(cached);
-    renderer.retire(std::slice::from_ref(lease.version()));
-    empty(&renderer);
 
     let mut limited = self::renderer(crate::gpu::GpuLimits {
         resource_bytes: 264,
@@ -529,7 +527,7 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     });
     let prepared = limited.prepare(&image_only).unwrap();
     limited.readback(prepared).unwrap();
-    limited.images.clear_idle();
+    limited.images.clear_staging_and_retired();
     let held = limited.prepare(&image_only).unwrap();
     let other_residency = limited.budgets.resources.reserve(256).unwrap();
     let solid = frame(workload(1, 0, Color::WHITE), &pool);
@@ -544,6 +542,11 @@ fn white_texture_image_only_and_mixed_resources_are_independent() {
     limited.readback(prepared).unwrap();
     drop(other_residency);
     empty(&limited);
+
+    registry.retire(handle);
+    drop((lease, mixed, image_only));
+    renderer.poll().unwrap();
+    empty(&renderer);
 }
 
 #[test]
@@ -1261,7 +1264,7 @@ fn retained_transition_reuploads_retired_images_and_releases_them_after_completi
     counts(&renderer, 4); // Three retained images and the shared solid-color white texture.
     drop(frame);
     renderer.poll().unwrap();
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 8);
     // Retained preparation keeps reusable targets and queue capacity until teardown.
     let budgets = [

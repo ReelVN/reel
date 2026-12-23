@@ -13,28 +13,46 @@ use std::sync::{
 pub(super) struct ReadbackStorage {
     buffer: wgpu::Buffer,
     _storage: Reservation,
+    _lease: crate::common::resources::ReadbackLease,
 }
 pub struct GpuCapture {
-    storage: Arc<ReadbackStorage>,
+    storage: Option<Arc<ReadbackStorage>>,
     ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
     size: [u32; 2],
     row: u32,
     output: Option<BudgetTicket>,
     generation: super::DeviceGeneration,
     mapped: bool,
-    mapping_live: bool,
     pixels: Vec<u8>,
     wake: WakeSignal,
 }
 impl Drop for GpuCapture {
     fn drop(&mut self) {
-        if self.mapping_live {
-            self.storage.buffer.unmap();
+        if let Some(storage) = &self.storage {
+            storage.buffer.unmap();
         }
     }
 }
 impl Renderer {
+    /// Submit a capture of an accepted drawing, retaining its inputs until completion.
     pub fn capture(
+        &mut self,
+        frame: &RenderFrame,
+        size: [u32; 2],
+        output: &BudgetPool,
+        wake: WakeSignal,
+    ) -> Result<GpuCapture, GpuError> {
+        self.submit_capture(frame, size, output, wake)
+            .map_err(|error| {
+                self.readbacks.resolve_pressure(
+                    error,
+                    crate::common::resources::FrameRequest::Capture(frame),
+                    self.has_pending(),
+                )
+            })
+    }
+
+    fn submit_capture(
         &mut self,
         frame: &RenderFrame,
         size: [u32; 2],
@@ -83,6 +101,7 @@ impl Renderer {
         );
         let storage = Arc::new(ReadbackStorage {
             _storage: self.reserve_readback(&prepared, bytes)?,
+            _lease: self.readbacks.lease(&wake),
             buffer: self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("capture readback"),
                 size: bytes,
@@ -124,14 +143,13 @@ impl Renderer {
                 map_wake.wake();
             });
         Ok(GpuCapture {
-            storage,
+            storage: Some(storage),
             ready,
             size,
             row,
             output: Some(output),
             generation: self.gpu.generation(),
             mapped: false,
-            mapping_live: true,
             pixels: Vec::new(),
             wake,
         })
@@ -142,9 +160,9 @@ impl Renderer {
         max_bytes: u64,
     ) -> Result<Option<CapturedPixels>, GpuError> {
         self.gpu.check()?;
-        if !capture.mapping_live {
+        let Some(storage) = &capture.storage else {
             return Ok(None);
-        }
+        };
         if capture.generation != self.gpu.generation() {
             return Err(GpuError::WrongDevice);
         }
@@ -177,8 +195,7 @@ impl Renderer {
         let first = capture.pixels.len() / width;
         let rows =
             crate::capture::readback_rows(width, capture.size[1] as usize - first, max_bytes);
-        let mapped = capture
-            .storage
+        let mapped = storage
             .buffer
             .slice(..)
             .get_mapped_range()
@@ -195,8 +212,8 @@ impl Renderer {
             capture.wake.wake();
             return Ok(None);
         }
-        capture.storage.buffer.unmap();
-        capture.mapping_live = false;
+        storage.buffer.unmap();
+        capture.storage = None;
         let rgba = OwnedBytes::new(
             std::mem::take(&mut capture.pixels),
             capture.output.take().unwrap(),
@@ -220,6 +237,9 @@ impl CaptureBackend for WgpuBackend {
         wake: WakeSignal,
     ) -> Result<GpuCapture, GpuError> {
         self.renderer_mut().capture(frame, size, output, wake)
+    }
+    fn cancel_capture_preparation(&mut self, frame: &RenderFrame) {
+        self.renderer_mut().cancel_capture_preparation(frame);
     }
     fn poll_capture(
         &mut self,
@@ -303,7 +323,44 @@ mod tests {
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
+        let released = |renderer: &mut Renderer| {
+            renderer
+                .poll_completed(8, |_, _| panic!("capture is not presentation"))
+                .unwrap()
+        };
+        assert!(released(&mut renderer), "the submission slot is free");
+        assert!(!renderer.has_pending());
+        let pressure = || GpuError::Pressure {
+            domain: "readback",
+            category: Some(BudgetCategory::Temporary),
+            requested: 512,
+            available: 0,
+        };
+        let window = crate::common::resources::FrameRequest::Window(&frame);
+        assert!(
+            renderer
+                .readbacks
+                .resolve_pressure(pressure(), window, false)
+                .is_retryable()
+        );
+        assert!(
+            !released(&mut renderer),
+            "the reader still holds the buffer"
+        );
+        wake.acknowledge();
         let reference = renderer.poll_capture(&mut full, u64::MAX).unwrap().unwrap();
+        assert!(wake.acknowledge());
+        assert!(
+            released(&mut renderer),
+            "the reader returned its reservation"
+        );
+        assert!(!released(&mut renderer));
+        assert!(
+            !renderer
+                .readbacks
+                .resolve_pressure(pressure(), window, false)
+                .is_retryable()
+        );
         assert_ne!(
             &reference.rgba.as_slice()[0..4],
             &reference.rgba.as_slice()[260..264]
@@ -338,9 +395,17 @@ mod tests {
             .unwrap();
         assert!(renderer.poll_capture(&mut cancelled, 1).unwrap().is_none());
         assert_eq!(cancelled.pixels.len(), 260);
+        assert!(released(&mut renderer));
+        assert!(
+            renderer
+                .readbacks
+                .resolve_pressure(pressure(), window, false)
+                .is_retryable()
+        );
         drop(cancelled);
         assert_eq!(output.usage().bytes, 0);
-        renderer.poll().unwrap();
+        assert!(released(&mut renderer));
+        assert!(!released(&mut renderer));
         let pending = renderer
             .capture(&frame, [65, 11], &output, WakeSignal::new(|| {}))
             .unwrap();

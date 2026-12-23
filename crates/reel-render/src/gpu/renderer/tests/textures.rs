@@ -159,7 +159,6 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
     renderer.sprite_instances_enabled = false;
     let mut expected = [0; 8];
     let mut opaque = [0; 3];
-    let mut versions = Vec::new();
     for (index, format) in [
         TextureFormat::Rgba8,
         TextureFormat::Bc1Rgb,
@@ -180,7 +179,6 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
             key: AssetKey(format!("direct-paint-{index}")),
             version: ContentVersion([index as u8; 32]),
         };
-        versions.push(version.clone());
         let handle = registry
             .register_texture(
                 version,
@@ -240,7 +238,8 @@ fn direct_paint_submits_whole_and_regional_alpha_policies() {
     assert_eq!(opaque, [1, 1, 0]);
     assert_eq!(renderer.pipelines.resample_pipeline_count(), 0);
     super::pipelines::counts(&renderer, 1);
-    renderer.retire(&versions);
+    drop(registry);
+    renderer.poll().unwrap();
     super::empty(&renderer);
 }
 
@@ -404,7 +403,6 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
         );
         assert_eq!(image.layout.logical_size, [18, 10]);
     }
-    let versions: Vec<_> = leases.iter().map(|l| l.version().clone()).collect();
     let id = renderer.submit(prepared).unwrap();
     drop(frame);
     drop(bridge);
@@ -419,7 +417,6 @@ fn typed_tiles_submit_mixed_raster_bc1_bc3_resources_with_exact_leases() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     assert!(renderer.poll().unwrap().contains(&id));
-    renderer.retire(&versions);
     assert_eq!(
         pool.usage().bytes,
         0,
@@ -479,10 +476,7 @@ fn prepared_bc_textures_submit_exact_storage_and_preserve_sampling_metadata() {
         };
         let mut registry = ResourceRegistry::new(1, 65536).unwrap();
         let handle = registry
-            .register_texture(
-                version.clone(),
-                TexturePayload::new(descriptor, bytes).unwrap(),
-            )
+            .register_texture(version, TexturePayload::new(descriptor, bytes).unwrap())
             .unwrap();
         let lease = registry.acquire(handle).unwrap();
         let expected_layout = TextureLayout {
@@ -547,7 +541,7 @@ fn prepared_bc_textures_submit_exact_storage_and_preserve_sampling_metadata() {
                 .unwrap();
             assert!(renderer.poll().unwrap().contains(&id));
         }
-        renderer.retire(&[version]);
+        registry.retire(handle);
         drop(lease);
         drop(registry);
     }
@@ -630,10 +624,7 @@ fn retired_texture_storage_reuses_exact_footprints_and_preserves_reader_pins() {
             };
             let mut registry = ResourceRegistry::new(1, 65536).unwrap();
             let handle = registry
-                .register_texture(
-                    resource.clone(),
-                    TexturePayload::new(descriptor, bytes).unwrap(),
-                )
+                .register_texture(resource, TexturePayload::new(descriptor, bytes).unwrap())
                 .unwrap();
             let lease = registry.acquire(handle).unwrap();
             if index == 4 && version == 1 {
@@ -681,7 +672,6 @@ fn retired_texture_storage_reuses_exact_footprints_and_preserves_reader_pins() {
             }
             renderer.submit(prepared).unwrap();
             registry.retire(handle);
-            renderer.retire(&[resource]);
             drop(frame);
             drop(registry);
             renderer
@@ -705,7 +695,7 @@ fn retired_texture_storage_reuses_exact_footprints_and_preserves_reader_pins() {
                 - start
         );
     }
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.budgets.resources.usage().bytes, 0);
     assert_eq!(pool.usage().bytes, 0);
 }

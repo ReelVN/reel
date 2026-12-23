@@ -23,12 +23,12 @@ impl Input<'_> {
             && self.samples == 1
             && !self.capture
             && self.second.is_none()
-            && current.offset == Some(0)
-            && std::ptr::eq(current.drawing, self.frame.drawing())
-            && current.retained_context == 0
-            && current.drawing.transitions().is_empty()
-            && current.drawing.masks().is_empty()
-            && current.drawing.capture_exclusions().is_empty()
+            && current.cursor.offset() == Some(0)
+            && std::ptr::eq(current.cursor.drawing, self.frame.drawing())
+            && current.cursor.retained_context() == 0
+            && current.cursor.drawing.transitions().is_empty()
+            && current.cursor.drawing.masks().is_empty()
+            && current.cursor.drawing.capture_exclusions().is_empty()
             && current
                 .scopes
                 .last()
@@ -38,9 +38,9 @@ impl Input<'_> {
             && let Some(effect) = &group.effect
             && effect.resolution_scale == 1.
             && super::super::effect_plan::shader(
-                current.drawing,
+                current.cursor.drawing,
                 effect,
-                current.commands[push].origin.at,
+                current.cursor.commands[push].origin.at,
             )
             .is_ok_and(|shader| shader.descriptor.output == EffectType::Vec4)
         {

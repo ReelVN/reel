@@ -3,7 +3,9 @@ mod cull;
 use super::{GpuError, mesh::RectClip, scissor::Scissor};
 pub(crate) use cache::{Cache, Cached, Proof};
 pub(crate) use cull::invisible_group;
-use reel_ui::frame::{FrameCommand, FrameDraw, FrameGroup, FrameOp, RecordLocation};
+use reel_ui::frame::{
+    CommandOrigin, FrameCommand, FrameDraw, FrameGroup, FrameOp, LocalId, RecordLocation,
+};
 use reel_ui::{imaging::record::Clip, kurbo::Affine};
 use std::ops::Range;
 
@@ -261,14 +263,31 @@ pub(crate) fn flat_clip(
 /// One rectangle and its pixel-aligned clips share the parent's target.
 /// The compiled draw already carries its context transform. Preserve the original
 /// command range for transition/capture admission and the draw location for errors.
-pub(crate) struct InlineFill {
-    pub draw: FrameDraw,
-    pub at: RecordLocation,
+pub(crate) struct InlineFill<'a> {
+    draw: &'a FrameDraw,
+    at: RecordLocation,
+    opacity: f32,
     pub consumed: usize,
     pub command: usize,
     pub scissor: super::scissor::Scissor,
 }
-impl InlineFill {
+impl InlineFill<'_> {
+    /// Only an actual draw needs a copy with the group's opacity applied.
+    /// The synthetic fill has no local recording ID of its own.
+    pub(crate) fn materialize(&self) -> (FrameDraw, CommandOrigin) {
+        let mut draw = self.draw.clone();
+        let FrameDraw::Fill { composite, .. } = &mut draw else {
+            unreachable!("inline group contains a single fill")
+        };
+        composite.alpha *= self.opacity;
+        let origin = CommandOrigin {
+            source: 0,
+            local: LocalId::None,
+            at: self.at,
+        };
+        (draw, origin)
+    }
+
     pub fn crosses_boundary(
         &self,
         drawing: &reel_ui::frame::FrameDrawing,
@@ -289,13 +308,13 @@ impl InlineFill {
 
 /// Multiple draws and glyph runs retain isolation because their pixels can overlap.
 /// Only clips with the same raster coverage as a scissor are folded into the draw.
-pub(crate) fn inline_group_fill(
+pub(crate) fn inline_group_fill<'a>(
     group: &FrameGroup,
-    commands: &[FrameCommand],
+    commands: &'a [FrameCommand],
     outer: reel_ui::kurbo::Affine,
     size: [u32; 2],
     samples: u32,
-) -> Option<InlineFill> {
+) -> Option<InlineFill<'a>> {
     use super::scissor::Scissor;
     use reel_ui::{imaging::record::Geometry, peniko::Brush};
     if group.feedback.is_some()
@@ -323,43 +342,24 @@ pub(crate) fn inline_group_fill(
             FrameOp::PopClip if draw.is_some() && clips > 0 => {
                 clips -= 1;
             }
-            FrameOp::Draw(FrameDraw::Fill {
-                shape: Geometry::Rect(rect),
-                transform,
-                fill_rule,
-                brush,
-                brush_transform,
-                composite,
-            }) if draw.is_none()
+            FrameOp::Draw(
+                fill @ FrameDraw::Fill {
+                    shape: Geometry::Rect(_),
+                    brush,
+                    composite,
+                    ..
+                },
+            ) if draw.is_none()
                 && composite.blend == Default::default()
                 && matches!(brush, Brush::Solid(_) | Brush::Image(_)) =>
             {
-                draw = Some((
-                    rect,
-                    transform,
-                    fill_rule,
-                    brush,
-                    brush_transform,
-                    composite,
-                    command.origin.at,
-                    index,
-                ));
+                draw = Some((fill, command.origin.at, index));
             }
             FrameOp::PopGroup if clips == 0 => {
-                let (rect, transform, fill_rule, brush, brush_transform, composite, at, command) =
-                    draw?;
+                let (draw, at, command) = draw?;
                 return Some(InlineFill {
-                    draw: FrameDraw::Fill {
-                        shape: Geometry::Rect(*rect),
-                        transform: *transform,
-                        fill_rule: *fill_rule,
-                        brush: brush.clone(),
-                        brush_transform: *brush_transform,
-                        composite: reel_ui::imaging::Composite {
-                            alpha: composite.alpha * group.composite.alpha,
-                            blend: composite.blend,
-                        },
-                    },
+                    draw,
+                    opacity: group.composite.alpha,
                     at,
                     consumed: index + 1,
                     command,
@@ -818,18 +818,13 @@ mod tests {
             }),
         );
         let body = [draw.clone(), command(2, FrameOp::PopGroup)];
-        let InlineFill {
-            draw: FrameDraw::Fill { composite, .. },
-            at: location,
-            consumed,
-            ..
-        } = inline_group_fill(&group, &body, Affine::IDENTITY, [100, 100], 1).unwrap()
-        else {
+        let fill = inline_group_fill(&group, &body, Affine::IDENTITY, [100, 100], 1).unwrap();
+        let (FrameDraw::Fill { composite, .. }, origin) = fill.materialize() else {
             panic!("fused rectangle");
         };
         assert_eq!(composite.alpha, 0.2);
-        assert_eq!(consumed, 2);
-        assert_eq!(location, at(1));
+        assert_eq!(fill.consumed, 2);
+        assert_eq!(origin.at, at(1));
         assert!(
             matches!(&body[0].op, FrameOp::Draw(FrameDraw::Fill { composite, .. }) if composite.alpha == 0.5)
         );
@@ -892,7 +887,7 @@ mod tests {
                 }
             );
             assert!(
-                matches!(fill.draw, FrameDraw::Fill { composite, .. } if composite.alpha == 0.2)
+                matches!(fill.materialize().0, FrameDraw::Fill { composite, .. } if composite.alpha == 0.2)
             );
         }
         commands[0] = clip(0, Rect::new(0.25, 0.25, 80., 70.));

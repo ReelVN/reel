@@ -1,338 +1,153 @@
 //! Bounded semantic consumers used to test the renderer contract without a GPU.
 use crate::{
     ConsumerKind, PixelFormat, PresentOutcome, RenderBackend, RenderCaps, RenderEffect,
-    RenderError, RenderEvent, SkipReason, SubmissionId, SurfaceInfo, UploadBatch, UploadId,
-    UploadItem, UploadPayload,
+    RenderError, RenderEvent, SkipReason, SubmissionId, SurfaceInfo,
 };
-use reel_core::{
-    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
-    identity::ResourceVersion,
-    result::{RejectCode, RejectReason, Rejected, Terminal},
-};
-use reel_ui::{
-    frame::RenderFrame,
-    resources::{ResourceHandle, ResourceLease, ResourceWeak},
-};
-use std::sync::Arc;
+use reel_core::budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits};
+use reel_ui::frame::RenderFrame;
 
+/// Storage reserved up front by the recording backend.
 #[derive(Clone, Copy, Debug)]
 pub struct ConsumerLimits {
-    pub max_uploads: u32,
-    pub max_resources: usize,
+    /// Maximum simultaneous frame submissions.
     pub max_frames: usize,
+    /// Completion slots, including one reserved per in-flight frame.
     pub max_events: usize,
-    /// Aggregate payload-capacity tickets in the pending upload queue.
-    pub max_upload_bytes: u64,
-    pub max_retained_bytes: u64,
-    pub max_metadata_bytes: u64,
+    /// Total allocation for submission and completion slots.
     pub max_fixed_bytes: u64,
 }
-struct PendingUpload {
-    id: UploadId,
-    batch: UploadBatch,
-    metadata: Arc<BudgetTicket>,
-}
-struct Resident {
-    handle: ResourceHandle,
-    version: ResourceVersion,
-    source: ResourceWeak,
-    lease: Option<ResourceLease>,
-    payload: UploadPayload,
-    retired: bool,
-    metadata: Arc<BudgetTicket>,
-}
+
 struct Submission {
     id: SubmissionId,
     frame: RenderFrame,
 }
+
+/// A semantic consumer that retains accepted frames until explicit completion.
 pub struct RecordingBackend {
     limits: ConsumerLimits,
     surface: Option<SurfaceInfo>,
     suspended: bool,
-    uploads: Vec<PendingUpload>,
-    resident: Vec<Resident>,
     inflight: Vec<Submission>,
     events: Vec<RenderEvent>,
-    metadata: BudgetPool,
-    next_upload: u64,
     next_submit: u64,
     last_submission: Option<SubmissionId>,
     _fixed: BudgetTicket,
 }
+
 impl RecordingBackend {
+    /// Reserve bounded submission and completion storage.
     pub fn new(limits: ConsumerLimits) -> Result<Self, RenderError> {
-        let bytes = (limits.max_uploads as usize)
-            .checked_mul(size_of::<PendingUpload>())
-            .and_then(|n| n.checked_add(limits.max_resources.checked_mul(size_of::<Resident>())?))
-            .and_then(|n| n.checked_add(limits.max_frames.checked_mul(size_of::<Submission>())?))
-            .and_then(|n| n.checked_add(limits.max_events.checked_mul(size_of::<RenderEvent>())?))
-            .ok_or(RenderError::Busy)?;
-        let fixed = BudgetPool::new(
+        let cost = |frames: usize, events: usize| {
+            frames
+                .checked_mul(size_of::<Submission>())
+                .and_then(|n| n.checked_add(events.checked_mul(size_of::<RenderEvent>())?))
+                .map(|bytes| bytes as u64)
+                .ok_or(RenderError::Busy)
+        };
+        let mut fixed = BudgetPool::new(
             BudgetCategory::Temporary,
             QueueLimits {
                 max_requests: 1,
                 max_bytes: limits.max_fixed_bytes,
             },
         )
-        .reserve(bytes as u64)
+        .reserve(cost(limits.max_frames, limits.max_events)?)
         .map_err(|_| RenderError::Busy)?;
-        let requests = limits
-            .max_resources
-            .checked_add(limits.max_uploads as usize)
-            .and_then(|n| n.try_into().ok())
-            .ok_or(RenderError::Busy)?;
-        let metadata = BudgetPool::new(
-            BudgetCategory::Temporary,
-            QueueLimits {
-                max_requests: requests,
-                max_bytes: limits.max_metadata_bytes,
-            },
-        );
+        let mut inflight = Vec::new();
+        let mut events = Vec::new();
+        inflight
+            .try_reserve_exact(limits.max_frames)
+            .map_err(|_| RenderError::Busy)?;
+        events
+            .try_reserve_exact(limits.max_events)
+            .map_err(|_| RenderError::Busy)?;
+        fixed
+            .resize(cost(inflight.capacity(), events.capacity())?)
+            .map_err(|_| RenderError::Busy)?;
         Ok(Self {
             limits,
             surface: None,
             suspended: false,
-            uploads: Vec::with_capacity(limits.max_uploads as usize),
-            resident: Vec::with_capacity(limits.max_resources),
-            inflight: Vec::with_capacity(limits.max_frames),
-            events: Vec::with_capacity(limits.max_events),
-            metadata,
-            next_upload: 1,
+            inflight,
+            events,
             next_submit: 1,
             last_submission: None,
             _fixed: fixed,
         })
     }
+
+    /// Identity of the last accepted submission, if any.
     pub fn last_submission(&self) -> Option<SubmissionId> {
         self.last_submission
     }
+
+    /// Number of accepted frames awaiting completion.
     pub fn inflight_count(&self) -> usize {
         self.inflight.len()
     }
-    pub fn resident_count(&self) -> usize {
-        self.resident.len()
-    }
-    pub fn pending_upload_count(&self) -> usize {
-        self.uploads.len()
-    }
-    pub fn retained_bytes(&self) -> u64 {
-        self.resident
-            .iter()
-            .map(|r| r.payload.bytes().ticket().bytes())
-            .sum::<u64>()
-            + self.queued_upload_bytes()
-    }
-    pub fn queued_upload_bytes(&self) -> u64 {
-        self.uploads
-            .iter()
-            .flat_map(|u| &u.batch.items)
-            .map(|i| i.payload.bytes().ticket().bytes())
-            .sum()
-    }
-    fn obligations(&self) -> usize {
-        self.events.len()
-            + self.inflight.len()
-            + self.uploads.len()
-            + self.resident.len()
-            + self
-                .uploads
-                .iter()
-                .map(|u| u.batch.items.len())
-                .sum::<usize>()
-    }
-    fn slots(&self) -> usize {
-        self.resident.len()
-            + self
-                .uploads
-                .iter()
-                .map(|u| u.batch.items.len())
-                .sum::<usize>()
-    }
-    fn has_resource(&self, handle: ResourceHandle) -> bool {
-        self.resident.iter().any(|r| r.handle == handle)
-            || self
-                .uploads
-                .iter()
-                .any(|u| u.batch.items.iter().any(|i| i.resource.handle() == handle))
-    }
-    /// Caller-driven logical upload completion keeping simulated CPU residency.
-    pub fn complete_upload(&mut self, id: UploadId, result: Terminal<(), RenderError>) -> bool {
-        let Some(index) = self.uploads.iter().position(|u| u.id == id) else {
-            return false;
-        };
-        let PendingUpload {
-            batch, metadata, ..
-        } = self.uploads.remove(index);
-        let UploadBatch {
-            items,
-            scope,
-            storage,
-        } = batch;
-        if matches!(result, Terminal::Completed(())) {
-            for item in items {
-                let resource = item.resource;
-                let retired = resource.is_retired();
-                self.resident.push(Resident {
-                    handle: resource.handle(),
-                    version: resource.version().clone(),
-                    source: resource.downgrade(),
-                    lease: if retired { None } else { Some(resource) },
-                    payload: item.payload,
-                    retired,
-                    metadata: metadata.clone(),
-                });
-            }
-        } else {
-            // Return vector capacity only after its items and payloads are freed.
-            drop(items);
-        }
-        drop(storage);
-        self.events
-            .push(RenderEvent::UploadFinished { id, scope, result });
-        self.collect_retired();
-        true
-    }
-    /// PresentAccepted alone retains resources. Only this separate simulated
-    /// completion releases the backend's owned frame lease.
+
+    /// Release the owned frame and queue one completion. Returns false for an
+    /// unknown or already completed submission.
     pub fn complete_render(&mut self, id: SubmissionId) -> bool {
         let Some(index) = self.inflight.iter().position(|s| s.id == id) else {
             return false;
         };
-        let submission = self.inflight.remove(index);
-        let frame = submission.frame.frame_id();
-        drop(submission);
+        let frame = self.inflight.swap_remove(index).frame.frame_id();
         self.events.push(RenderEvent::RenderFinished { id, frame });
-        self.collect_retired();
         true
     }
-    fn collect_retired(&mut self) {
-        let mut index = 0;
-        while index < self.resident.len() {
-            if self.resident[index].retired && self.resident[index].source.is_released() {
-                let Resident {
-                    version,
-                    payload,
-                    metadata,
-                    ..
-                } = self.resident.remove(index);
-                // Version vector storage was included in the accepted metadata reservation.
-                drop(payload);
-                self.events.push(RenderEvent::ResourcesRetired {
-                    versions: vec![version],
-                    storage: metadata,
-                });
-            } else {
-                index += 1;
-            }
-        }
+}
+
+fn semantic_capabilities(consumer: ConsumerKind) -> RenderCaps {
+    RenderCaps {
+        consumer,
+        rasterizes: false,
+        formats: &[
+            PixelFormat::Rgba8,
+            PixelFormat::SrgbRgb8,
+            PixelFormat::Yuv422,
+            PixelFormat::SrgbRgba8,
+            PixelFormat::Bgra8,
+            PixelFormat::LinearRgba16Float,
+            PixelFormat::Bc1Rgb,
+            PixelFormat::Bc3Rgba,
+            PixelFormat::SrgbBc1Rgb,
+            PixelFormat::SrgbBc3Rgba,
+        ],
+        effects: &[
+            RenderEffect::Groups,
+            RenderEffect::Clips,
+            RenderEffect::AlphaMask,
+            RenderEffect::LuminanceMask,
+            RenderEffect::ImageMask,
+            RenderEffect::ShaderEffect,
+            RenderEffect::Filters,
+            RenderEffect::External,
+        ],
+        max_texture_size: u32::MAX,
+        max_offscreen_size: 0,
     }
 }
-fn validate_batch(batch: &UploadBatch, max_bytes: u64) -> Result<u64, RejectCode> {
-    if batch.items.is_empty()
-        || (batch.items.capacity() as u64)
-            .checked_mul(size_of::<UploadItem>() as u64)
-            .is_none_or(|n| n > batch.storage.bytes())
-    {
-        return Err(RejectCode::InvalidRequest);
+
+fn validate_scale(info: SurfaceInfo) -> Result<(), RenderError> {
+    if info.scale_factor.is_finite() && info.scale_factor > 0. {
+        Ok(())
+    } else {
+        Err(RenderError::InvalidSurface)
     }
-    let mut bytes = 0u64;
-    for (index, item) in batch.items.iter().enumerate() {
-        if batch.items[..index]
-            .iter()
-            .any(|other| other.resource.handle() == item.resource.handle())
-        {
-            return Err(RejectCode::InvalidRequest);
-        }
-        bytes = bytes
-            .checked_add(item.payload.bytes().ticket().bytes())
-            .filter(|n| *n <= max_bytes)
-            .ok_or(RejectCode::InvalidRequest)?;
-        match &item.payload {
-            UploadPayload::Texture { descriptor, bytes } => {
-                let Some(source) = item.resource.texture_descriptor() else {
-                    return Err(RejectCode::Unsupported);
-                };
-                if *descriptor != source || descriptor.validate(bytes.as_slice().len()).is_err() {
-                    return Err(RejectCode::InvalidRequest);
-                }
-            }
-            UploadPayload::Pixels {
-                size,
-                stride,
-                format,
-                bytes,
-                ..
-            } => {
-                let Some(image) = item.resource.image_descriptor() else {
-                    return Err(RejectCode::Unsupported);
-                };
-                let row = (size[0] as u64)
-                    .checked_mul(format.pixel_bytes().ok_or(RejectCode::Unsupported)?)
-                    .ok_or(RejectCode::InvalidRequest)?;
-                let len = stride
-                    .checked_mul(size[1] as u64)
-                    .ok_or(RejectCode::InvalidRequest)?;
-                if *size != [image.width, image.height]
-                    || row > *stride
-                    || len != bytes.as_slice().len() as u64
-                {
-                    return Err(RejectCode::InvalidRequest);
-                }
-            }
-            UploadPayload::Font { bytes } => {
-                let reel_ui::resources::ResourceView::Font(font) = item.resource.view() else {
-                    return Err(RejectCode::Unsupported);
-                };
-                if bytes.as_slice().len() != font.len() {
-                    return Err(RejectCode::InvalidRequest);
-                }
-            }
-        }
-    }
-    Ok(bytes)
 }
+
 impl RenderBackend for RecordingBackend {
     type Error = RenderError;
     fn capabilities(&self) -> RenderCaps {
-        RenderCaps {
-            consumer: ConsumerKind::Recording,
-            rasterizes: false,
-            formats: &[
-                PixelFormat::Rgba8,
-                PixelFormat::SrgbRgb8,
-                PixelFormat::Yuv422,
-                PixelFormat::SrgbRgba8,
-                PixelFormat::Bgra8,
-                PixelFormat::LinearRgba16Float,
-                PixelFormat::Bc1Rgb,
-                PixelFormat::Bc3Rgba,
-                PixelFormat::SrgbBc1Rgb,
-                PixelFormat::SrgbBc3Rgba,
-            ],
-            effects: &[
-                RenderEffect::Groups,
-                RenderEffect::Clips,
-                RenderEffect::AlphaMask,
-                RenderEffect::LuminanceMask,
-                RenderEffect::ImageMask,
-                RenderEffect::ShaderEffect,
-                RenderEffect::Filters,
-                RenderEffect::External,
-            ],
-            max_texture_size: u32::MAX,
-            max_offscreen_size: 0,
-            upload_limits: QueueLimits {
-                max_requests: self.limits.max_uploads,
-                max_bytes: self.limits.max_upload_bytes,
-            },
-        }
+        semantic_capabilities(ConsumerKind::Recording)
     }
+
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), RenderError> {
-        if !info.scale_factor.is_finite()
-            || info.scale_factor <= 0.
-            || self
-                .surface
-                .is_some_and(|s| info.surface_epoch < s.surface_epoch)
+        validate_scale(info)?;
+        if self
+            .surface
+            .is_some_and(|s| info.surface_epoch < s.surface_epoch)
         {
             return Err(RenderError::InvalidSurface);
         }
@@ -340,59 +155,7 @@ impl RenderBackend for RecordingBackend {
         self.suspended = false;
         Ok(())
     }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        let reject = |batch, code| Rejected {
-            request: batch,
-            reason: RejectReason::new(code, "recording upload rejected before acceptance"),
-        };
-        if batch.items.len() > self.limits.max_resources {
-            return Err(reject(batch, RejectCode::Busy));
-        }
-        let bytes = match validate_batch(&batch, self.limits.max_upload_bytes) {
-            Ok(bytes) => bytes,
-            Err(code) => return Err(reject(batch, code)),
-        };
-        if self.uploads.len() >= self.limits.max_uploads as usize
-            || self
-                .queued_upload_bytes()
-                .checked_add(bytes)
-                .is_none_or(|n| n > self.limits.max_upload_bytes)
-            || batch.items.len() > self.limits.max_resources - self.slots()
-            || batch.items.len() + 1 > self.limits.max_events - self.obligations()
-            || self
-                .retained_bytes()
-                .checked_add(bytes)
-                .is_none_or(|n| n > self.limits.max_retained_bytes)
-            || batch
-                .items
-                .iter()
-                .any(|i| self.has_resource(i.resource.handle()))
-        {
-            return Err(reject(batch, RejectCode::Busy));
-        }
-        let Some(next) = self.next_upload.checked_add(1) else {
-            return Err(reject(batch, RejectCode::Unavailable));
-        };
-        let meta = batch.items.iter().try_fold(
-            size_of::<BudgetTicket>() + 2 * size_of::<usize>(),
-            |n, i| n.checked_add(size_of::<ResourceVersion>() + i.resource.version().key.0.len()),
-        );
-        let Some(meta) = meta else {
-            return Err(reject(batch, RejectCode::OutOfMemory));
-        };
-        let metadata = match self.metadata.reserve(meta as u64) {
-            Ok(ticket) => Arc::new(ticket),
-            Err(_) => return Err(reject(batch, RejectCode::Busy)),
-        };
-        let id = UploadId(self.next_upload);
-        self.next_upload = next;
-        self.uploads.push(PendingUpload {
-            id,
-            batch,
-            metadata,
-        });
-        Ok(id)
-    }
+
     fn render_present(
         &mut self,
         frame: &RenderFrame,
@@ -412,14 +175,8 @@ impl RenderBackend for RecordingBackend {
         if surface.physical_size.contains(&0) {
             return Ok(PresentOutcome::SurfaceUnavailable);
         }
-        if frame.resources().leases().iter().any(|r| {
-            !matches!(r.view(), reel_ui::resources::ResourceView::External { .. })
-                && !self.resident.iter().any(|ready| ready.handle == r.handle())
-        }) {
-            return Err(RenderError::ResourcesUnavailable);
-        }
         if self.inflight.len() >= self.limits.max_frames
-            || self.obligations() >= self.limits.max_events
+            || self.inflight.len() + self.events.len() >= self.limits.max_events
         {
             return Err(RenderError::Busy);
         }
@@ -437,62 +194,29 @@ impl RenderBackend for RecordingBackend {
         before_present();
         Ok(PresentOutcome::PresentAccepted(frame.frame_id()))
     }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        for upload in &self.uploads {
-            for item in &upload.batch.items {
-                if resources.contains(item.resource.version()) {
-                    item.resource.prohibit_new_leases();
-                }
-            }
-        }
-        for resident in &mut self.resident {
-            if resources.contains(&resident.version) {
-                resident.retired = true;
-                if let Some(lease) = resident.lease.take() {
-                    lease.prohibit_new_leases();
-                }
-            }
-        }
-        self.collect_retired();
-    }
+
     fn poll(&mut self, out: &mut Vec<RenderEvent>, limit: usize) -> Result<(), RenderError> {
-        self.collect_retired();
         out.extend(self.events.drain(..limit.min(self.events.len())));
         Ok(())
     }
     fn has_pending(&self) -> bool {
-        !self.inflight.is_empty()
-            || !self.uploads.is_empty()
-            || !self.events.is_empty()
-            || self.resident.iter().any(|resource| resource.retired)
+        !self.inflight.is_empty() || !self.events.is_empty()
     }
     fn suspend(&mut self) {
         self.suspended = true;
     }
 }
+
 /// Logical consumer that always skips presentation and installs no geometry.
-pub struct NullBackend(RecordingBackend);
-impl NullBackend {
-    pub fn new(limits: ConsumerLimits) -> Result<Self, RenderError> {
-        Ok(Self(RecordingBackend::new(limits)?))
-    }
-    pub fn complete_upload(&mut self, id: UploadId, result: Terminal<(), RenderError>) -> bool {
-        self.0.complete_upload(id, result)
-    }
-}
+pub struct NullBackend;
+
 impl RenderBackend for NullBackend {
     type Error = RenderError;
     fn capabilities(&self) -> RenderCaps {
-        RenderCaps {
-            consumer: ConsumerKind::Null,
-            ..self.0.capabilities()
-        }
+        semantic_capabilities(ConsumerKind::Null)
     }
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), RenderError> {
-        self.0.configure(info)
-    }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        self.0.upload(batch)
+        validate_scale(info)
     }
     fn render_present(
         &mut self,
@@ -501,16 +225,11 @@ impl RenderBackend for NullBackend {
     ) -> Result<PresentOutcome, RenderError> {
         Ok(PresentOutcome::Skipped(SkipReason::NullConsumer))
     }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        self.0.retire(resources)
-    }
-    fn poll(&mut self, out: &mut Vec<RenderEvent>, limit: usize) -> Result<(), RenderError> {
-        self.0.poll(out, limit)
+    fn poll(&mut self, _: &mut Vec<RenderEvent>, _: usize) -> Result<(), RenderError> {
+        Ok(())
     }
     fn has_pending(&self) -> bool {
-        self.0.has_pending()
+        false
     }
-    fn suspend(&mut self) {
-        self.0.suspend()
-    }
+    fn suspend(&mut self) {}
 }

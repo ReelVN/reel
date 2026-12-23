@@ -13,17 +13,10 @@ fn retired_decoded_images_reuse_completed_storage_across_resource_versions() {
             assert_eq!(image.residency.as_ref().unwrap().bytes(), 8 * 8 * 8);
         }
         assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 3);
-        let versions: Vec<_> = frame
-            .resources()
-            .leases()
-            .iter()
-            .map(|lease| lease.version().clone())
-            .collect();
         renderer.submit(prepared).unwrap();
         for handle in handles {
             registry.retire(handle);
         }
-        renderer.retire(&versions);
         drop(frame);
         drop(registry);
         renderer
@@ -185,7 +178,7 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
             let ticket = pool.reserve(bytes.capacity() as u64).unwrap();
             let handle = registry
                 .register_image(
-                    version.clone(),
+                    version,
                     OwnedBytes::new(bytes, ticket).unwrap(),
                     size,
                     ImageFormat::Rgba8,
@@ -235,7 +228,6 @@ fn sparse_raster_rows_are_zero_on_fresh_and_recycled_storage() {
                 let red = if active.contains(&(y as u32)) { 1. } else { 0. };
                 assert!(row.iter().all(|pixel| pixel[0] == red), "row {y}");
             }
-            renderer.retire(&[version]);
             registry.retire(handle);
             drop(frame);
         }
@@ -356,7 +348,7 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         Err(GpuError::Pressure { .. })
     ));
     counts(&renderer, 2); // Retrying before completion does not recreate textures.
-    renderer.images.clear_idle();
+    renderer.release_idle();
     assert_eq!(renderer.usage().resources, 4 * resident);
     renderer
         .gpu
@@ -373,7 +365,7 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         "uploads have no presentation identity"
     );
     assert_eq!(renderer.usage().resources, 4 * resident);
-    renderer.images.clear_idle(); // Completed staging is now cached and reclaimable.
+    renderer.release_idle(); // Completed staging is now cached and reclaimable.
     assert_eq!(renderer.usage().resources, 2 * resident);
     let first = renderer.prepare(&frame).unwrap();
     counts(&renderer, 3);
@@ -388,7 +380,7 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
         .unwrap();
     assert_eq!(renderer.poll().unwrap().len(), 1);
     assert_eq!(renderer.usage().resources, 4 * resident);
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 3 * resident);
     let reused = renderer.prepare(&frame).unwrap();
     let pixels = renderer.readback(reused).unwrap();
@@ -399,18 +391,14 @@ fn cold_restore_batches_survive_cancel_and_release_only_completed_staging() {
     }));
     counts(&renderer, 3);
     let retained = renderer.prepare(&frame).unwrap();
-    let versions: Vec<_> = frame
-        .resources()
-        .leases()
-        .iter()
-        .map(|lease| lease.version().clone())
-        .collect();
     for handle in handles {
         assert!(registry.retire(handle));
     }
-    renderer.retire(&versions);
+    drop(frame);
+    renderer.poll().unwrap();
     assert_eq!(renderer.usage().resources, 3 * resident);
     drop(retained);
+    renderer.poll().unwrap();
     empty(&renderer);
 }
 
@@ -446,6 +434,38 @@ fn cold_upload_progress_with_one_submission_slot() {
     drop(frame);
     renderer.poll().unwrap();
     empty(&renderer); // The cache does not own decoded pixels after completion.
+}
+
+#[test]
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn adaptive_uploads_warm_one_initial_batch_per_buffer_and_resume_the_partial_image() {
+    let mut renderer = renderer(crate::gpu::GpuLimits {
+        image_upload_bytes_per_prepare: 8 << 20,
+        ..Default::default()
+    });
+    // Make the conversion fit the time target on any device.
+    renderer.set_image_upload_target(Some(std::time::Duration::MAX));
+    renderer
+        .images
+        .prepare_staging(&renderer.gpu, &renderer.budgets, 8 << 20)
+        .unwrap();
+    assert_eq!(renderer.usage().resources, 2 * (4 << 20));
+
+    // Three 3 MiB images. The initial 4 MiB batch splits the second image.
+    let (frame, _, _) = image_restore_fixture([768, 512], true);
+    assert!(matches!(renderer.prepare(&frame), Err(GpuError::Preparing)));
+    renderer.release_idle();
+    renderer
+        .gpu
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    renderer.poll().unwrap();
+    // A repeated display report must preserve the estimate for the remaining 5 MiB.
+    renderer.set_image_upload_target(Some(std::time::Duration::MAX));
+    let prepared = renderer.prepare(&frame).unwrap();
+    assert_eq!(prepared.images.len(), 3);
+    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 3);
 }
 
 #[test]
@@ -504,7 +524,7 @@ fn image_upload_slices_share_one_prepare_quota_and_release_abandoned_work() {
     }
     drop(frame);
     renderer.poll().unwrap();
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 0);
     assert_eq!(renderer.usage().transient, 0);
 
@@ -528,16 +548,87 @@ fn image_upload_slices_share_one_prepare_quota_and_release_abandoned_work() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    renderer.images.clear_idle();
+    renderer.images.clear_staging_and_retired();
     assert_eq!(renderer.usage().resources, 0);
     assert_eq!(renderer.usage().transient, 0);
 }
 
 #[test]
 #[cfg(feature = "gpu-tests")]
-fn retired_image_cooling_keeps_source_leases_until_the_last_reader_retires() {
+fn window_and_capture_share_only_the_uploads_they_still_need() {
+    use reel_core::wake::WakeSignal;
+
+    fn drain(renderer: &mut Renderer) {
+        renderer
+            .gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        renderer.poll().unwrap();
+    }
+
+    let (window, _, _) = image_restore_fixture([64, 64], true);
+    let (screenshot, _, _) = image_restore_fixture([64, 64], true);
+    let mut renderer = renderer(crate::gpu::GpuLimits {
+        image_upload_bytes_per_prepare: 1024, // Two rows per turn.
+        ..Default::default()
+    });
+    let output = pool();
+    let capture = |renderer: &mut Renderer, frame: &RenderFrame| {
+        assert!(matches!(
+            renderer.capture(frame, [64, 64], &output, WakeSignal::new(|| {})),
+            Err(GpuError::Preparing)
+        ));
+    };
+    // Alternating two disjoint requests must advance both uploads.
+    assert!(matches!(
+        renderer.prepare(&window),
+        Err(GpuError::Preparing)
+    ));
+    drain(&mut renderer);
+    capture(&mut renderer, &screenshot);
+    drain(&mut renderer);
+    assert!(matches!(
+        renderer.prepare(&window),
+        Err(GpuError::Preparing)
+    ));
+    drain(&mut renderer);
+    capture(&mut renderer, &screenshot);
+    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 2);
+    let submitted = renderer.usage().resources;
+    renderer.cancel_capture_preparation(&screenshot);
+    assert_eq!(renderer.usage().resources, submitted);
+    drain(&mut renderer);
+    renderer.images.clear_staging_and_retired();
+    assert_eq!(renderer.usage().resources, 64 * 64 * 8);
+
+    // Both consumers now request identical pixels. A stale cancellation
+    // and the window giving up cannot revoke the screenshot's lease.
+    capture(&mut renderer, &window);
+    renderer.cancel_capture_preparation(&screenshot);
+    renderer.cancel_preparation(&window);
+    drain(&mut renderer);
+    capture(&mut renderer, &window);
+    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], 2);
+    renderer.cancel_capture_preparation(&window);
+    drain(&mut renderer);
+    renderer.images.clear_staging_and_retired();
+    assert_eq!(renderer.usage().resources, 0);
+    assert_eq!(renderer.usage().transient, 0);
+}
+
+#[test]
+#[cfg(feature = "gpu-tests")]
+fn retired_sources_keep_uploaded_pixels_for_old_frames_and_capture() {
+    use reel_core::wake::WakeSignal;
+
     let mut renderer = renderer(Default::default());
     let (source, mut registry, handles) = image_restore_fixture([8, 8], true);
+    let metadata = pool();
+    let weak = source.resources().leases()[0].downgrade();
+    for image in source.resources().leases() {
+        image.permit_pixel_reload(Some(&metadata));
+    }
     let prepared = renderer.prepare(&source).unwrap();
     renderer.submit(prepared).unwrap();
     renderer
@@ -546,18 +637,25 @@ fn retired_image_cooling_keeps_source_leases_until_the_last_reader_retires() {
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
     renderer.poll().unwrap();
-    let versions: Vec<_> = source
-        .resources()
-        .leases()
-        .iter()
-        .map(|l| l.version().clone())
-        .collect();
+    assert!(
+        source
+            .resources()
+            .leases()
+            .iter()
+            .all(|image| !image.pixels_resident())
+    );
+    assert!(
+        metadata.usage().bytes > 0,
+        "the device retained the uploaded sources"
+    );
     for handle in handles {
-        registry.retire(handle);
+        assert!(registry.retire(handle));
+        assert!(registry.acquire(handle).is_err());
     }
-    renderer.retire(&versions);
-    assert_eq!(renderer.usage().cached_images, 0);
-    assert_eq!(renderer.usage().retired_image_readers, 3 * 8 * 8 * 8);
+    renderer.poll().unwrap();
+    assert_eq!(metadata.usage().bytes, 0, "release the cache's own leases");
+    assert!(weak.upgrade().is_none());
+    assert!(!weak.is_released(), "the old frame owns its leases");
     let blank = frame(Scene::new(), &pool());
     for _ in 0..32 {
         let prepared = renderer.prepare(&blank).unwrap();
@@ -569,10 +667,34 @@ fn retired_image_cooling_keeps_source_leases_until_the_last_reader_retires() {
             .unwrap();
         renderer.poll().unwrap();
     }
-    assert_eq!(renderer.usage().retired_image_readers, 3 * 8 * 8 * 8);
+    assert_eq!(renderer.usage().cached_images, 3 * 8 * 8 * 8);
+    assert_eq!(renderer.usage().retired_images, 0);
+    let uploads = renderer.gpu.upload_creations.snapshot()[0];
+    let mut capture = renderer
+        .capture(&source, [64, 48], &pool(), WakeSignal::new(|| {}))
+        .expect("capture can read retired textures without fetching CPU pixels");
     drop(source);
     drop(registry);
+    assert!(!weak.is_released(), "the capture submission owns the frame");
+    renderer
+        .gpu
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
     renderer.poll().unwrap();
+    let pixels = renderer
+        .poll_capture(&mut capture, u64::MAX)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &pixels.rgba.as_slice()[4 * (24 * 64 + 8)..][..4],
+        &[255, 0, 0, 255]
+    );
+    assert_eq!(renderer.gpu.upload_creations.snapshot()[0], uploads);
+    assert!(weak.is_released());
+    assert_eq!(renderer.usage().cached_images, 0);
+    assert_eq!(renderer.usage().retired_images, 3 * 8 * 8 * 8);
+    renderer.release_idle();
     assert_eq!(renderer.usage().retired_images, 0);
     empty(&renderer);
 }
@@ -586,12 +708,12 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     };
     use reel_ui::{
         peniko::{ImageAlphaType, ImageFormat},
-        resources::{ColorEncoding, ResourceRegistry},
+        resources::{ColorEncoding, OwnedResource, ResourceLease, ResourceSnapshot},
     };
     fn prepare_full(
         renderer: &mut Renderer,
         frame: &RenderFrame,
-        source: &reel_ui::resources::ResourceLease,
+        source: &ResourceLease,
     ) -> Prepared {
         loop {
             match renderer.prepare(frame) {
@@ -613,29 +735,6 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         }
     }
     let pool = pool();
-    let mut registry = ResourceRegistry::new(1, 65536).unwrap();
-    let version = ResourceVersion {
-        key: AssetKey("reloadable-test".into()),
-        version: ContentVersion([9; 32]),
-    };
-    let create = |registry: &mut ResourceRegistry| {
-        registry
-            .register_image(
-                version.clone(),
-                OwnedBytes::new(
-                    vec![255; 4 * 1024 * 1024],
-                    pool.reserve(4 * 1024 * 1024).unwrap(),
-                )
-                .unwrap(),
-                [1024, 1024],
-                ImageFormat::Rgba8,
-                ImageAlphaType::Alpha,
-                ColorEncoding::Srgb,
-            )
-            .unwrap()
-    };
-    let handle = create(&mut registry);
-    let lease = registry.acquire(handle).unwrap();
     let metadata = BudgetPool::new(
         BudgetCategory::Metadata,
         QueueLimits {
@@ -643,6 +742,30 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
             max_bytes: 65536,
         },
     );
+    let version = ResourceVersion {
+        key: AssetKey("reloadable-test".into()),
+        version: ContentVersion([9; 32]),
+    };
+    let pixels = || {
+        OwnedResource::image(
+            &metadata,
+            OwnedBytes::new(
+                vec![255; 4 * 1024 * 1024],
+                pool.reserve(4 * 1024 * 1024).unwrap(),
+            )
+            .unwrap(),
+            [1024, 1024],
+            ImageFormat::Rgba8,
+            ImageAlphaType::Alpha,
+            ColorEncoding::Srgb,
+        )
+        .unwrap()
+    };
+    let lease = ResourceLease::from_owned(version.clone(), pixels()).unwrap();
+    let handle = lease.handle();
+    let descriptor = lease.descriptor_bytes();
+    let resident = descriptor + OwnedResource::PIXEL_METADATA_BYTES;
+    assert_eq!(metadata.usage().bytes, resident);
     lease.permit_pixel_reload(Some(&metadata));
     let mut widget = RecordWidget::new(Scene::new());
     widget.resource_draws.push((
@@ -651,11 +774,14 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         Affine::IDENTITY,
         Default::default(),
     ));
-    let frame = frame_from_widget(widget, registry.freeze(&[handle], &pool).unwrap(), &pool);
+    let snapshot = ResourceSnapshot::capture(std::iter::once(Ok(lease.clone())), &pool).unwrap();
+    let frame = frame_from_widget(widget, snapshot, &pool);
     let before = pool.usage().bytes;
     let mut renderer = renderer(Default::default());
     let prepared = prepare_full(&mut renderer, &frame, &lease);
+    renderer.release_idle();
     renderer.submit(prepared).unwrap();
+    renderer.release_idle();
     assert!(
         lease.pixels_resident(),
         "submitted work must retain pixels before completion"
@@ -670,15 +796,17 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
         !lease.pixels_resident(),
         "completed cached texture releases reloadable pixels"
     );
+    assert_eq!(metadata.usage().bytes, resident);
     let released = before - pool.usage().bytes;
     assert_eq!(released, 1024 * 1024 * 4);
     eprintln!(
         "completed 1024x1024 image: CPU bytes before={before}, after={}, released={released}",
         pool.usage().bytes
     );
+    renderer.release_idle();
     assert!(
         renderer.prepare(&frame).is_ok(),
-        "cached GPU image needs no CPU reload"
+        "a memory warning preserves a displayed texture without reloading its pixels"
     );
     renderer.images.retain_demand(&[]);
     let demand = match renderer.prepare(&frame) {
@@ -687,12 +815,10 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     };
     assert_eq!(demand.resources()[0].handle(), handle);
     drop(demand);
-    let mut replacement_registry = ResourceRegistry::new(1, 65536).unwrap();
-    let replacement_handle = create(&mut replacement_registry);
-    let replacement = replacement_registry.acquire(replacement_handle).unwrap();
-    lease.restore_pixels(&replacement).unwrap();
-    drop(replacement);
-    drop(replacement_registry);
+    lease.restore_owned_pixels(&version, pixels()).unwrap();
+    assert_eq!(lease.handle(), handle);
+    assert_eq!(pool.usage().bytes, before);
+    assert_eq!(metadata.usage().bytes, resident);
     let prepared = prepare_full(&mut renderer, &frame, &lease);
     renderer.submit(prepared).unwrap();
     renderer
@@ -705,10 +831,12 @@ fn submitted_cached_images_release_and_restore_before_reupload() {
     let weak = lease.downgrade();
     drop(frame);
     drop(lease);
-    drop(registry);
     assert!(weak.upgrade().is_some());
-    assert!(metadata.usage().bytes > 0);
-    renderer.images.retain_demand(&[]);
+    assert_eq!(metadata.usage().bytes, resident);
+    renderer.release_idle();
     assert!(weak.is_released());
+    assert_eq!(metadata.usage().bytes, descriptor);
+    drop(weak);
     assert_eq!(metadata.usage().bytes, 0);
+    assert_eq!(renderer.usage().cached_images, 0);
 }

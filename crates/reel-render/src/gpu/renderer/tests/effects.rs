@@ -262,6 +262,30 @@ fn renderer(limit: u64) -> Renderer {
         .unwrap(),
     )
 }
+fn physical_target_bytes(prepared: &Prepared) -> u64 {
+    let pins = prepared.effect_pins.iter().map(|pin| {
+        assert!(pin.is_effect_pinned());
+        pin.allocation
+            .as_ref()
+            .unwrap()
+            .upgrade()
+            .expect("a submitted reader keeps its physical target alive")
+    });
+    let mut physical = Vec::new();
+    for owner in prepared.targets.iter().cloned().chain(pins) {
+        if !physical.iter().any(|old| Arc::ptr_eq(old, &owner)) {
+            physical.push(owner);
+        }
+    }
+    physical
+        .iter()
+        .map(|owner| {
+            crate::gpu::targets::target_bytes(owner.target.storage_size(), prepared.quality())
+                .unwrap()
+        })
+        .sum()
+}
+
 fn same_pixels(expected: &[[f32; 4]], actual: &[[f32; 4]]) {
     assert_eq!(expected.len(), actual.len());
     for (a, b) in expected.iter().zip(actual) {
@@ -393,11 +417,7 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     let mut subject = renderer(64 << 20);
     let initial = subject.prepare(&frame).unwrap();
     let quality = initial.quality();
-    let first_pixels = initial.effect_pins.first().unwrap().clone();
-    let first = crate::gpu::retained::Output {
-        allocation: first_pixels.allocation.as_ref().unwrap().upgrade().unwrap(),
-        target: first_pixels,
-    };
+    let first = initial.effect_pins.first().unwrap().clone();
     let expected = subject.readback(initial).unwrap();
     let nodes: Vec<_> = frame
         .commands()
@@ -462,7 +482,7 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
         }
         preceding = Some(token);
     }
-    assert_eq!(first.target.effect_token(), first_token);
+    assert_eq!(first.effect_token(), first_token);
     let (tail_source, tail_push, tail_token, tail) = last_input.unwrap();
     subject.effect_results.release_outputs();
     let first_push = *nodes.last().unwrap();
@@ -568,12 +588,11 @@ fn prepared_effect_inputs_defer_ancestors_and_replace_exact_budget_scratch() {
     );
     assert!(prepared.budget_scope.targets.usage().bytes <= required);
     eprintln!(
-        "effect input exact required={required} local={} resident={} pins={} targets={} held={}",
+        "effect input exact required={required} local={} resident={} pins={} targets={}",
         prepared.budget_scope.targets.usage().bytes,
         subject.usage().targets,
         prepared.effect_pins.len(),
-        prepared.targets.len(),
-        prepared.retained_inputs.len()
+        prepared.targets.len()
     );
     assert!(
         subject.usage().targets <= required,
@@ -656,7 +675,12 @@ fn sealed_effect_tail_bootstraps_without_an_extra_physical_owner() {
     let (replacement, inputs) =
         crate::common::effect_inputs::testing::collect(|| subject.prepare(&next).unwrap());
     assert!(inputs.iter().all(|input| input.inputs == 0));
-    assert!(replacement.retained_inputs.is_empty());
+    assert!(replacement.effect_pins.iter().all(|pin| {
+        replacement
+            .targets
+            .iter()
+            .any(|owner| owner.target.same_allocation(pin))
+    }));
     assert_eq!(replacement.quality(), quality);
     assert!(replacement.targets.iter().all(|target| {
         owners
@@ -741,22 +765,7 @@ fn optional_effect_outputs_leave_the_original_scratch_peak_and_quality_available
             let local = prepared.budget_scope.targets.usage().bytes;
             assert!(local <= limit);
             assert!(bounded.usage().targets <= limit);
-            let mut physical = Vec::new();
-            for owner in prepared.targets.iter().chain(&prepared.retained_inputs) {
-                if !physical.iter().any(|old| Arc::ptr_eq(old, owner)) {
-                    physical.push(owner.clone());
-                }
-            }
-            let actual: u64 = physical
-                .iter()
-                .map(|owner| {
-                    crate::gpu::targets::target_bytes(
-                        owner.target.storage_size(),
-                        prepared.quality(),
-                    )
-                    .unwrap()
-                })
-                .sum();
+            let actual = physical_target_bytes(&prepared);
             assert_eq!(
                 local, actual,
                 "each admitted physical owner is charged once"
@@ -790,18 +799,7 @@ fn optional_effect_outputs_leave_the_original_scratch_peak_and_quality_available
         !owners.is_empty(),
         "the repeated reads must use the cached chain"
     );
-    let mut physical = Vec::new();
-    for allocation in prepared.targets.iter().chain(&prepared.retained_inputs) {
-        if !physical.iter().any(|old| Arc::ptr_eq(old, allocation)) {
-            physical.push(allocation.clone());
-        }
-    }
-    let bytes: u64 = physical
-        .iter()
-        .map(|allocation| {
-            crate::gpu::targets::target_bytes(allocation.target.storage_size(), quality).unwrap()
-        })
-        .sum();
+    let bytes = physical_target_bytes(&prepared);
     assert_eq!(prepared.budget_scope.targets.usage().bytes, bytes);
     eprintln!(
         "effect repeated reads physical_outputs={} local={bytes}",

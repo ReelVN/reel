@@ -184,7 +184,7 @@ impl Plan {
             selection,
             None,
             None,
-            |_, bytes| Ok((bytes, ())),
+            |_, bytes, _| Ok((bytes, ())),
             reserve,
         )?;
         Ok((plan, bytes, retained))
@@ -209,7 +209,7 @@ impl Plan {
         selection: &super::retained::Plan,
         groups: Option<std::sync::Arc<super::scopes::Cached>>,
         resident: Option<ResidentTargets<'_>>,
-        mut collect: impl FnMut(&Self, u64) -> Result<(u64, T), GpuError>,
+        mut collect: impl FnMut(&super::target_plan::Input<'_>, u64, u64) -> Result<(u64, T), GpuError>,
         mut reserve: impl FnMut(u64) -> Result<R, GpuError>,
     ) -> Result<(Self, u64, Vec<R>, T), GpuError> {
         let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::OffscreenPlan);
@@ -300,7 +300,7 @@ impl Plan {
                 // A submitted immutable prefix can fit even when reproducing
                 // its complete cold scratch chain cannot. Resolve it on this
                 // unchanged map before storage folding or batch/raster fallback.
-                let (selected_bytes, inputs) = collect(&plan, bytes)?;
+                let (selected_bytes, inputs) = collect(&input, bytes, byte_limit)?;
                 if selected_bytes <= byte_limit {
                     plan.sampled_backdrop = sampled_backdrop;
                     plan.coverage_requirements = coverage_requirements;
@@ -592,7 +592,23 @@ impl Plan {
                     bytes = measured.bytes;
                     plan.reused_sources = true;
                 }
-                let (bytes, inputs) = collect(&plan, bytes)?;
+                // Re-evaluate cache hits on the final storage map, under the
+                // same scratch limit that admitted the ordinary rendering.
+                let input = super::target_plan::Input {
+                    frame,
+                    second,
+                    size,
+                    capture,
+                    samples,
+                    max_dimension,
+                    glyphs,
+                    schedule: &plan,
+                    masks,
+                    selection,
+                    cost,
+                    coverage_cost,
+                };
+                let (bytes, inputs) = collect(&input, bytes, byte_limit)?;
                 return Ok((plan, bytes, retained, inputs));
             }
             plan.storage = super::target_storage::Plan::default();

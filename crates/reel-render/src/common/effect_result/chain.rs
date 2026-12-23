@@ -2,7 +2,6 @@
 use super::*;
 use crate::common::{effect_plan, scissor::Scissor, scopes::GroupPlan};
 use reel_ui::frame::FrameGroup;
-use reel_ui::stage::effect::EffectType;
 
 #[cfg(test)]
 mod tests;
@@ -84,24 +83,6 @@ fn sole_child(
     Some(child..end)
 }
 
-fn invocation(
-    drawing: &FrameDrawing,
-    at: usize,
-    effect: &FrameEffect,
-    grid: Grid,
-) -> Option<(Grid, Option<reel_ui::resources::EffectSourceFootprint>)> {
-    let shader =
-        effect_plan::shader(drawing, effect, drawing.commands().get(at)?.origin.at).ok()?;
-    Some((
-        if shader.descriptor.output == EffectType::Vec4 && grid.effect_context.is_none() {
-            grid.color_context(effect)
-        } else {
-            grid
-        },
-        shader.descriptor.source_footprint,
-    ))
-}
-
 /// Prove the root effect's source structure before looking up inner identities.
 ///
 /// The caller has already proved a forwarded source on its original coordinate
@@ -128,7 +109,8 @@ pub(crate) fn source<'a>(
     let result = loop {
         let parent = group(drawing, &range)?;
         let effect = parent.effect.as_ref()?;
-        let (invocation, footprint) = invocation(drawing, range.start, effect, grid)?;
+        let at = drawing.commands().get(range.start)?.origin.at;
+        let (invocation, footprint) = grid.shader_grid(drawing, effect, at).ok()?;
         grid = invocation;
         if let Some(raw) = Probe::new(drawing, range.clone(), effect, grid, true) {
             break raw.with_source_demand(footprint);
@@ -178,19 +160,11 @@ pub(crate) fn source<'a>(
             source.size,
             storage,
         );
-        let (source_transform, effect_transform) = Grid::transforms(transform, effect_transform);
-        let inner = Grid {
-            source_transform,
-            effect_transform,
-            source_size: source.size,
-            source_storage: storage,
-            source_scissor: [input.x, input.y, input.width, input.height],
-            output_size: grid.source_size,
-            output_storage: storage,
-            scissor: [output.x, output.y, output.width, output.height],
-            quality: grid.quality,
-            effect_context: None,
-        };
+        let inner = Grid::new(
+            Raster::new(transform, source.size, storage, input),
+            Raster::new(effect_transform, grid.source_size, storage, output),
+            grid.quality,
+        );
         layers.push(Layer {
             effect,
             grid,
@@ -225,13 +199,6 @@ impl<'a> SourceProof<'a> {
         }
         Some(self.result)
     }
-}
-
-/// A proved source can miss submitted content while retaining its reuse boundary.
-#[derive(Default)]
-pub(crate) struct Lookup {
-    pub hit: bool,
-    pub early_reusable: bool,
 }
 
 #[cfg(test)]

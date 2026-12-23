@@ -289,28 +289,30 @@ fn cached_prefix_admits_the_frozen_map_before_cold_scratch_fallback() {
         &selection,
         None,
         None,
-        |schedule, cold_bytes| {
+        |input, cold_bytes, capacity| {
             collects += 1;
+            assert_eq!(capacity, limit);
             assert!(cold_bytes > limit);
-            assert!((0..frame.commands().len()).all(|push| schedule.output_crop(push).is_none()));
+            assert!(
+                (0..frame.commands().len()).all(|push| input.schedule.output_crop(push).is_none())
+            );
             let mut owner = 0;
-            let selected = input(&frame, &glyphs, schedule, &selection, &cost)
-                .collect_effect_inputs(
-                    [0, 1],
-                    limit,
-                    &pool,
-                    &mut |proof| {
-                        let bytes = cost(proof.grid().output_storage).unwrap();
-                        let hit = effect_inputs::Hit {
-                            token: Token(owner + 1, owner + 1),
-                            owner,
-                            bytes,
-                        };
-                        owner += 1;
-                        Some(hit)
-                    },
-                    |_| Ok(()),
-                )?;
+            let selected = input.collect_effect_inputs(
+                [0, 1],
+                capacity,
+                &pool,
+                &mut |proof| {
+                    let bytes = cost(proof.grid().output_storage).unwrap();
+                    let hit = effect_inputs::Hit {
+                        token: Token(owner + 1, owner + 1),
+                        owner,
+                        bytes,
+                    };
+                    owner += 1;
+                    Some(hit)
+                },
+                |_| Ok(()),
+            )?;
             assert!(!selected.is_empty());
             Ok((selected.bytes(), selected))
         },

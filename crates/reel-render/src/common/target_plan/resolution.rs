@@ -7,9 +7,9 @@ impl Scratch {
         effect: Option<&reel_ui::frame::FrameEffect>,
         reserve: &mut impl FnMut(u64) -> Result<(), GpuError>,
     ) -> Result<Option<[u32; 2]>, GpuError> {
-        let reduced = effect
-            .map(|effect| super::super::effect_resolution::size(original, effect.resolution_scale))
-            .filter(|&size| size != original);
+        let reduced = effect.and_then(|effect| {
+            super::super::effect_resolution::reduced_size(original, effect.resolution_scale)
+        });
         if let Some(size) = reduced {
             self.acquire(size, reserve)?;
         }

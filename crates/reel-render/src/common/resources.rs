@@ -52,12 +52,15 @@ impl<T> CachedImages<T> {
         self.entries.insert(handle, (self.frame, image));
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ResourceHandle, &T) -> bool) {
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&ResourceHandle, &mut T) -> bool) {
         self.entries
             .retain(|handle, (_, image)| keep(handle, image));
     }
 
-    pub(crate) fn retire(&mut self, mut stale: impl FnMut(&T) -> bool) -> impl Iterator<Item = T> {
+    pub(crate) fn retire(
+        &mut self,
+        mut stale: impl FnMut(&mut T) -> bool,
+    ) -> impl Iterator<Item = T> {
         self.entries
             .extract_if(move |_, (_, image)| stale(image))
             .map(|(_, (_, image))| image)
@@ -92,6 +95,149 @@ impl<T> CachedImages<T> {
     }
 }
 
+/// One marker belongs to the storage shared by a capture's fence and reader.
+/// An observed fence frees a submission slot. The storage may outlive that
+/// event until the reader copies the final row or drops the capture.
+#[derive(Default)]
+pub(crate) struct Readbacks {
+    activity: std::sync::Arc<std::sync::Mutex<ReadbackActivity>>,
+    waiting: Option<reel_ui::bridge::CandidateKey>,
+}
+
+#[derive(Default)]
+struct ReadbackActivity {
+    live: usize,
+    notify: bool,
+}
+
+pub(crate) struct ReadbackLease {
+    activity: std::sync::Arc<std::sync::Mutex<ReadbackActivity>>,
+    wake: reel_core::wake::WakeSignal,
+}
+
+impl Drop for ReadbackLease {
+    fn drop(&mut self) {
+        let mut activity = self.activity.lock().unwrap();
+        activity.live -= 1;
+        let notify = std::mem::take(&mut activity.notify);
+        drop(activity);
+        if notify {
+            self.wake.wake();
+        }
+    }
+}
+
+impl Readbacks {
+    pub(crate) fn lease(&self, wake: &reel_core::wake::WakeSignal) -> ReadbackLease {
+        self.activity.lock().unwrap().live += 1;
+        ReadbackLease {
+            activity: self.activity.clone(),
+            wake: wake.clone(),
+        }
+    }
+
+    /// A window can block on the last reader when all fences are complete.
+    /// Screenshots are driven by their own capture service.
+    pub(crate) fn resolve_pressure(
+        &mut self,
+        error: GpuError,
+        request: FrameRequest<'_>,
+        submitted: bool,
+    ) -> GpuError {
+        if !error.is_memory_pressure() {
+            return error;
+        }
+        if submitted {
+            return error.after_reclamation(true);
+        }
+        let mut activity = self.activity.lock().unwrap();
+        if let FrameRequest::Window(frame) = request
+            && activity.live != 0
+        {
+            self.waiting = Some(frame.key());
+            activity.notify = true;
+        }
+        error.after_reclamation(activity.live != 0)
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    pub(crate) fn take_available(&mut self) -> bool {
+        self.waiting
+            .take_if(|_| !self.activity.lock().unwrap().notify)
+            .is_some()
+    }
+
+    pub(crate) fn cancel_window(&mut self, frame: Option<&reel_ui::frame::RenderFrame>) {
+        if self
+            .waiting
+            .take_if(|key| frame.is_none_or(|frame| frame.key() == *key))
+            .is_some()
+        {
+            self.activity.lock().unwrap().notify = false;
+        }
+    }
+}
+
+/// A screenshot can prepare the accepted frame while the window advances.
+/// Both users share one physical upload per image. Only their interest in
+/// unfinished rows is independent; submitted copies belong to their fences.
+#[derive(Clone, Copy)]
+pub(crate) enum FrameRequest<'a> {
+    Window(&'a reel_ui::frame::RenderFrame),
+    Capture(&'a reel_ui::frame::RenderFrame),
+}
+
+impl<'a> FrameRequest<'a> {
+    pub(crate) fn new(frame: &'a reel_ui::frame::RenderFrame, capture: bool) -> Self {
+        if capture {
+            Self::Capture(frame)
+        } else {
+            Self::Window(frame)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct UploadOwners {
+    window: Option<reel_ui::bridge::CandidateKey>,
+    capture: Option<reel_ui::bridge::CandidateKey>,
+}
+
+impl UploadOwners {
+    pub(crate) fn new(request: FrameRequest<'_>) -> Self {
+        let mut owners = Self::default();
+        owners.update(request, true);
+        owners
+    }
+
+    pub(crate) fn clear_window(&mut self) -> bool {
+        self.window = None;
+        self.capture.is_some()
+    }
+
+    /// A new plan replaces this user's previous demand, even across frames.
+    pub(crate) fn update(&mut self, request: FrameRequest<'_>, needed: bool) -> bool {
+        match request {
+            FrameRequest::Window(frame) => self.window = needed.then(|| frame.key()),
+            FrameRequest::Capture(frame) => self.capture = needed.then(|| frame.key()),
+        }
+        self.window.is_some() || self.capture.is_some()
+    }
+
+    /// Cancellation can arrive after a replacement has claimed this upload.
+    pub(crate) fn cancel(&mut self, request: FrameRequest<'_>) -> bool {
+        let (owner, frame) = match request {
+            FrameRequest::Window(frame) => (&mut self.window, frame),
+            FrameRequest::Capture(frame) => (&mut self.capture, frame),
+        };
+        owner.take_if(|key| *key == frame.key());
+        self.window.is_some() || self.capture.is_some()
+    }
+}
+
 /// A usable device cache entry can own the source identity after pixel release.
 pub(crate) struct ResidentImage<T> {
     pub(crate) image: T,
@@ -112,13 +258,12 @@ impl<T> ResidentImage<T> {
         }
     }
 
-    pub(crate) fn source_retired(&self) -> bool {
-        self.source
-            .as_ref()
-            .is_some_and(|source| source.is_retired())
+    /// Retirement prevents new leases. Drop only the cache's own lease here so
+    /// an older frame can keep using the resident pixels until its last reader exits.
+    pub(crate) fn release_retired_source(&mut self) {
+        self.source.take_if(|source| source.is_retired());
     }
 
-    #[cfg(all(feature = "gxm", target_os = "vita"))]
     pub(crate) fn owns_unused_source(&self) -> bool {
         self.source
             .as_ref()
@@ -394,24 +539,6 @@ impl TextureUploadLayout {
             .byte_len()
             .map_err(|_| GpuError::InvalidSize)?,
         })
-    }
-}
-/// Cached device storage borrows resource identity without owning its CPU payload.
-/// Retirement closes new leases; existing frames remain valid until their final
-/// lease is released, including while an upload is still progressing.
-pub(crate) struct ResourceSource {
-    pub(crate) version: reel_ui::resources::ResourceVersion,
-    pub(crate) lease: reel_ui::resources::ResourceWeak,
-}
-impl ResourceSource {
-    pub(crate) fn new(lease: &reel_ui::resources::ResourceLease) -> Self {
-        Self {
-            version: lease.version().clone(),
-            lease: lease.downgrade(),
-        }
-    }
-    pub(crate) fn retained(&self, evicted: &[reel_ui::resources::ResourceVersion]) -> bool {
-        !self.lease.is_released() && !evicted.contains(&self.version)
     }
 }
 pub fn upload_cost(size: [u32; 2]) -> Result<u64, GpuError> {

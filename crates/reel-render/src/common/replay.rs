@@ -8,15 +8,26 @@ use super::{
 };
 use reel_ui::{
     frame::{
-        BlendMode, FrameCommand, FrameDrawing, FrameEffect, FrameGroup, FrameImageMask, FrameOp,
-        InkBounds, MaskUse, RecordLocation, SceneTransition,
+        FrameCommand, FrameDrawing, FrameEffect, FrameGroup, FrameImageMask, FrameOp,
+        GroupComposite, InkBounds, MaskUse, RecordLocation, SceneTransition,
     },
     imaging::record::Clip,
     kurbo::Affine,
 };
 
+mod composition;
+pub(crate) use composition::{ChildOutput, GroupPaint};
+mod cursor;
+pub(crate) use cursor::{
+    Cursor, Pending, Previous, Step, StreamSource, Transition, TransitionPass,
+};
+mod effect;
+pub(crate) use effect::{EffectOutput, EffectPass, GroupEffects};
 pub(crate) mod effect_source;
-pub(crate) mod effect_tail;
+mod group;
+pub(crate) use group::{EffectRoute, GroupRaster, GroupStep};
+mod output;
+pub(crate) use output::{EffectOptions, FeedbackPass, GroupOutput};
 pub(crate) mod schedule;
 pub(crate) mod source_free;
 
@@ -24,7 +35,7 @@ pub(crate) struct Scope<'a, T> {
     pub(crate) feedback_checkpoint: usize,
     pub(crate) source_input: Option<(usize, Affine, Scissor)>,
     pub(crate) clip_child: Option<&'a FrameGroup>,
-    pub(crate) delayed: Option<(&'a FrameEffect, Affine, RecordLocation, f32)>,
+    pub(crate) delayed: Option<TerminalEffect<'a>>,
     pub(crate) group: Option<&'a FrameGroup>,
     pub(crate) source_effect_transform: Option<Affine>,
     pub(crate) scheduled: Option<bool>,
@@ -39,9 +50,8 @@ pub(crate) struct Scope<'a, T> {
     pub(crate) direct_mask_projection: bool,
     pub(crate) source_parent: Option<(Affine, [u32; 2], Scissor)>,
     pub(crate) source_view: Option<SourceView>,
-    pub(crate) opacity: f32,
+    pub(crate) composite: GroupComposite,
     pub(crate) invert: f32,
-    pub(crate) blend: BlendMode,
     pub(crate) scissor: Scissor,
     pub(crate) mesh_clip: Option<RectClip>,
     pub(crate) isolated: bool,
@@ -49,7 +59,7 @@ pub(crate) struct Scope<'a, T> {
     pub(crate) early_reusable: bool,
 }
 
-impl<T> Scope<'_, T> {
+impl<'a, T> Scope<'a, T> {
     fn new(target: Option<T>, scissor: Scissor) -> Self {
         Self {
             feedback_checkpoint: 0,
@@ -71,13 +81,20 @@ impl<T> Scope<'_, T> {
             source_parent: None,
             source_effect_transform: None,
             source_view: None,
-            opacity: 1.,
+            composite: GroupComposite::default(),
             invert: 0.,
-            blend: BlendMode::default(),
             scissor,
             isolated: true,
             forward_source: false,
             early_reusable: false,
+        }
+    }
+
+    pub(crate) fn paint(&self) -> GroupPaint<'a> {
+        GroupPaint {
+            composite: self.composite,
+            invert: self.invert,
+            image_mask: self.image_mask,
         }
     }
 
@@ -90,40 +107,50 @@ impl<T> Scope<'_, T> {
     }
 }
 
-pub(crate) struct MaskComposition<'a, T, O> {
-    pub(crate) terminal_effect: Option<(&'a FrameEffect, Affine, RecordLocation)>,
-    pub(crate) image_mask: Option<(&'a FrameImageMask, Affine)>,
-    pub(crate) source: T,
-    pub(crate) opacity: f32,
-    pub(crate) invert: f32,
-    pub(crate) blend: BlendMode,
-    pub(crate) operation: O,
-    pub(crate) scissor: Scissor,
+/// A delayed effect keeps the child group's opacity and source location
+/// even when its coverage is produced by a parent clip.
+#[derive(Clone, Copy)]
+pub(crate) struct TerminalEffect<'a> {
+    pub effect: &'a FrameEffect,
+    pub transform: Affine,
+    pub at: RecordLocation,
+    pub opacity: f32,
 }
 
-pub(crate) enum Pending<'a, T, O> {
-    Mask(MaskComposition<'a, T, O>),
-    Transition {
-        definition: &'a SceneTransition,
-        previous: Option<T>,
-        entry: Option<usize>,
-        cached: bool,
+enum MaskPaint<'a> {
+    Effect(TerminalEffect<'a>),
+    Group(GroupPaint<'a>, &'a reel_ui::imaging::MaskMode),
+}
+
+struct MaskComposition<'a, T> {
+    source: T,
+    scissor: Scissor,
+    paint: MaskPaint<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DeferredPaint<'a> {
+    View {
+        view: SourceView,
+        composite: GroupComposite,
+        invert: f32,
+    },
+    Effect(TerminalEffect<'a>),
+    #[cfg(all(feature = "gxm", target_os = "vita"))]
+    Full {
+        composite: GroupComposite,
+        invert: f32,
     },
 }
 
 #[derive(Clone)]
-pub(crate) struct DeferredComposite<'a, T, B> {
+pub(crate) struct DeferredComposite<'a, T> {
     pub(crate) push: usize,
     pub(crate) source: T,
-    pub(crate) view: Option<SourceView>,
-    pub(crate) effect: Option<(&'a FrameEffect, Affine, RecordLocation)>,
+    pub(crate) paint: DeferredPaint<'a>,
     pub(crate) size: [u32; 2],
     pub(crate) mesh_clip: Option<RectClip>,
-    pub(crate) opacity: f32,
-    pub(crate) invert: f32,
     pub(crate) scissor: Scissor,
-    #[cfg_attr(not(all(feature = "gxm", target_os = "vita")), allow(dead_code))]
-    pub(crate) blend: B,
 }
 
 /// Coordinates and writer chosen before the backend flushes the parent target.
@@ -134,38 +161,22 @@ pub(crate) struct GroupSource {
     pub(crate) deferred: bool,
 }
 
-pub(crate) struct Stream<'a, T, O, B> {
+pub(crate) struct Stream<'a, T> {
     pub(crate) feedback_checkpoint: usize,
     pub(crate) feedback_live: bool,
     pub(crate) feedback_depth: usize,
     pub(crate) source_crop: Option<super::source_crop::Planned>,
-    pub(crate) retained_context: usize,
     pub(crate) scheduled: bool,
-    pub(crate) deferred: Vec<DeferredComposite<'a, T, B>>,
-    pub(crate) drawing: &'a FrameDrawing,
-    // Masks have their own command space; frame exclusions apply to drawing ranges.
-    pub(crate) offset: Option<usize>,
-    pub(crate) transition_next: usize,
-    pub(crate) transitions_enabled: bool,
-    pub(crate) commands: &'a [FrameCommand],
+    pub(crate) deferred: Vec<DeferredComposite<'a, T>>,
+    pub(crate) cursor: Cursor<'a>,
     pub(crate) groups: Proof,
-    pub(crate) next: usize,
     pub(crate) size: [u32; 2],
     pub(crate) transform: Affine,
     pub(crate) scopes: Scopes<Scope<'a, T>>,
-    pub(crate) pending: Option<Pending<'a, T, O>>,
+    pending: Option<Pending<'a, T, MaskComposition<'a, T>>>,
 }
 
-pub(crate) struct StreamSource<'a> {
-    pub(crate) drawing: &'a FrameDrawing,
-    pub(crate) commands: &'a [FrameCommand],
-    pub(crate) offset: Option<usize>,
-    pub(crate) transitions_enabled: bool,
-    pub(crate) transform: Affine,
-    pub(crate) scissor: Scissor,
-}
-
-impl<'a, T, O, B> Stream<'a, T, O, B> {
+impl<'a, T> Stream<'a, T> {
     pub(crate) fn new(
         source: StreamSource<'a>,
         groups: Proof,
@@ -174,36 +185,40 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         feedback_checkpoint: usize,
         feedback_live: bool,
     ) -> Self {
-        let StreamSource {
-            drawing,
-            commands,
-            offset,
-            transitions_enabled,
-            transform,
-            scissor,
-        } = source;
         Self {
             feedback_checkpoint,
             feedback_live,
             feedback_depth: 0,
             source_crop: None,
-            retained_context: 0,
             scheduled: false,
             deferred: Vec::new(),
-            drawing,
-            offset,
-            transitions_enabled,
-            transition_next: drawing
-                .transitions()
-                .partition_point(|transition| transition.commands.start < offset.unwrap_or(0)),
-            commands,
+            cursor: source.cursor,
             groups,
-            next: 0,
             size,
-            transform,
-            scopes: Scopes::new(Scope::new(Some(target), scissor)),
+            transform: source.transform,
+            scopes: Scopes::new(Scope::new(Some(target), source.scissor)),
             pending: None,
         }
+    }
+
+    pub(crate) fn finish(
+        self,
+        provenance: &mut super::feedback::CaptureProvenance,
+    ) -> Result<(T, bool), GpuError> {
+        let excluded = provenance.source_excluded(
+            self.feedback_checkpoint,
+            self.cursor.drawing,
+            self.cursor
+                .offset()
+                .map(|start| (start, start + self.cursor.commands.len())),
+        );
+        provenance.mark(excluded);
+        let target = self
+            .scopes
+            .finish()?
+            .target
+            .expect("completed frame source");
+        Ok((target, excluded))
     }
 
     pub(crate) fn source_parent(
@@ -221,7 +236,8 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
                 parent.group.zip(parent.source_effect_transform),
                 self.transform,
             ),
-            accepts_forwarded_source: parent.isolated && self.groups.is_source_child(self.next - 1),
+            accepts_forwarded_source: parent.isolated
+                && self.groups.is_source_child(self.cursor.next - 1),
             shared_source: parent.shared_source,
         }
     }
@@ -235,8 +251,8 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         ink: InkBounds,
         max_dimension: u32,
     ) -> Scope<'a, T> {
-        let isolated = !self.groups.can_inline(self.next - 1);
-        let retained = self.transitions_enabled && !self.drawing.transitions().is_empty();
+        let isolated = !self.groups.can_inline(self.cursor.next - 1);
+        let retained = self.cursor.has_retained_transitions();
         let scissor = self.scopes.last().scissor;
         let output = Scissor::group_bounds(group, self.transform, parent.size, retained)
             .map_or(scissor, |bounds| scissor.intersect(bounds));
@@ -275,9 +291,8 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
                 .image_mask
                 .as_ref()
                 .map(|mask| (mask, effect_transform)),
-            opacity: group.composite.alpha,
+            composite: group.composite,
             invert: group.invert,
-            blend: group.composite.blend,
             isolated,
             ..Scope::new(None, output)
         }
@@ -292,7 +307,8 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         reserve: impl FnOnce(u64) -> Result<(), GpuError>,
     ) -> Result<(), GpuError> {
         scope.source_input = self
-            .offset
+            .cursor
+            .offset()
             .map(|offset| (offset + push, self.transform, scope.scissor));
         let feedback = scope.has_feedback();
         self.scopes.push(scopes::Kind::Group, at, scope, reserve)?;
@@ -339,18 +355,18 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
             return Ok(writer);
         }
 
-        let push = self.next - 1;
+        let push = self.cursor.next - 1;
         let group = scope.group.expect("group scope");
-        let at = self.commands[push].origin.at;
+        let at = self.cursor.commands[push].origin.at;
         let Some(source) = parent.layout(group, max_dimension, at)? else {
             return Ok(writer);
         };
         let output = scope.scissor;
-        let draw = demand(self.drawing, output, source.size);
+        let draw = demand(self.cursor.drawing, output, source.size);
         scope.forward_source = parent.forwards(group, &source);
         (writer.deferred, writer.crop) = super::source_crop::Request {
-            drawing: self.drawing,
-            commands: self.commands,
+            drawing: self.cursor.drawing,
+            commands: self.cursor.commands,
             root: push,
             groups: &self.groups,
             schedule,
@@ -402,27 +418,9 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         target: impl FnOnce(bool) -> Result<Option<T>, GpuError>,
     ) -> Result<Scope<'a, T>, GpuError> {
         let parent = self.scopes.last();
-        let plan = ClipPlan::new(clip, self.transform, size, samples, parent.scissor, || {
-            scopes::flat_clip(
-                self.drawing,
-                self.commands,
-                self.next,
-                self.offset,
-                self.transitions_enabled,
-                capture,
-            )
-        });
-        let clip_child = if plan.isolated {
-            super::effect_plan::clipped_effect(
-                self.drawing,
-                self.commands,
-                self.next,
-                samples,
-                capture || !self.drawing.transitions().is_empty(),
-            )
-        } else {
-            None
-        };
+        let (plan, clip_child) =
+            self.cursor
+                .clip(clip, self.transform, size, samples, parent.scissor, capture);
         Ok(Scope {
             clip_child,
             clip: plan.isolated.then_some(clip),
@@ -430,6 +428,33 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
             isolated: plan.isolated,
             ..Scope::new(target(plan.isolated)?, plan.scissor)
         })
+    }
+
+    pub(crate) fn delay_to_clip(&mut self, source: T, effect: TerminalEffect<'a>) -> T {
+        let parent = self.scopes.last_mut();
+        parent.delayed = Some(effect);
+        parent.target.replace(source).expect("clip source")
+    }
+
+    pub(crate) fn begin_mask(
+        &mut self,
+        mask: MaskUse,
+        group: &Scope<'a, T>,
+        output: GroupOutput<'a, T>,
+        scissor: Scissor,
+        at: RecordLocation,
+    ) -> Result<StreamSource<'a>, GpuError> {
+        let (child, mode) = self.cursor.mask(mask, self.transform, scissor, at)?;
+        let paint = match output.terminal {
+            Some(effect) => MaskPaint::Effect(effect),
+            None => MaskPaint::Group(group.paint(), mode),
+        };
+        self.pending = Some(Pending::Mask(MaskComposition {
+            source: output.source,
+            scissor,
+            paint,
+        }));
+        Ok(child)
     }
 
     /// Restore the parent raster after local mask processing. Only an isolated
@@ -464,7 +489,7 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         reuse_allowed: bool,
     ) -> Option<super::effect_result::SourceCommands> {
         let (push, transform, region) = scope.source_input?;
-        let offset = self.offset?;
+        let offset = self.cursor.offset()?;
         if !reuse_allowed
             || !scope.isolated
             || scope.shared_source
@@ -474,7 +499,7 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
             return None;
         }
         Some(super::effect_result::SourceCommands {
-            commands: push..offset + self.next,
+            commands: push..offset + self.cursor.next,
             transform,
             region,
             early_reusable: scope.early_reusable,
@@ -482,8 +507,9 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
     }
 
     pub(crate) fn draw_selected(&self, plan: &super::retained::Plan, index: usize) -> bool {
-        self.offset
-            .is_none_or(|offset| plan.selected(self.drawing, offset + index))
+        self.cursor
+            .offset()
+            .is_none_or(|offset| plan.selected(self.cursor.drawing, offset + index))
     }
 
     pub(crate) fn draw_batch_end(
@@ -492,6 +518,6 @@ impl<'a, T, O, B> Stream<'a, T, O, B> {
         start: usize,
         end: usize,
     ) -> usize {
-        plan.draw_batch_end(self.drawing, self.offset, start, end)
+        plan.draw_batch_end(self.cursor.drawing, self.cursor.offset(), start, end)
     }
 }

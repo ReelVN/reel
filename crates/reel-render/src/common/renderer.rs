@@ -26,6 +26,40 @@ impl Budgets {
             transient: pool(BudgetCategory::Temporary, limits.transient_bytes),
         }
     }
+    /// A cached physical target already owns a shared ticket. Charge this
+    /// preparation once for its independent use of that allocation.
+    pub(crate) fn borrow_target(&self, bytes: u64, limit: u64) -> Result<Reservation, GpuError> {
+        let local = self.targets.reserve(bytes).map_err(|_| GpuError::Budget {
+            domain: "offscreen targets",
+            category: Some(BudgetCategory::Offscreen),
+            requested: bytes,
+            available: limit.saturating_sub(self.targets.usage().bytes),
+        })?;
+        Ok(Reservation {
+            _shared: None,
+            _local: local,
+        })
+    }
+
+    /// Allow a recording to reserve metadata alongside the device work it
+    /// describes without borrowing the whole command encoder.
+    pub(crate) fn transient_reservations<'a>(
+        &'a self,
+        local: &'a Self,
+        limit: u64,
+        tickets: &'a mut Vec<Reservation>,
+    ) -> impl FnMut(u64) -> Result<(), GpuError> + 'a {
+        move |bytes| {
+            tickets.push(reserve(
+                &self.transient,
+                &local.transient,
+                bytes,
+                limit,
+                "transient",
+            )?);
+            Ok(())
+        }
+    }
 }
 pub(crate) fn reserve(
     pool: &BudgetPool,

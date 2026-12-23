@@ -88,7 +88,8 @@ fn rejected_frozen_input_owners_release_their_budget_before_the_next_attempt() {
         &Default::default(),
         None,
         None,
-        |_, bytes| {
+        |_, bytes, limit| {
+            assert_eq!(limit, 0);
             assert_eq!(pool.usage().bytes, 0);
             calls += 1;
             Ok((bytes, pool.reserve(128).unwrap()))

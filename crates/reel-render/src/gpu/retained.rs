@@ -5,12 +5,6 @@ use reel_ui::bridge::CandidateKey;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
-pub(super) struct Output {
-    pub allocation: Arc<Allocation>,
-    pub target: super::targets::Target,
-}
-
-#[derive(Clone)]
 pub(super) struct TransitionOutput {
     pub read: TransitionRead,
     pub target: super::targets::Target,

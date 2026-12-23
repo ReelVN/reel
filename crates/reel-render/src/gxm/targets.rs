@@ -4,7 +4,7 @@ use crate::common::renderer::Reservation;
 use reel_core::budget::BudgetCategory;
 #[path = "targets/warming.rs"]
 mod warming;
-pub(super) use warming::{Replacement, Replacements};
+pub(super) use warming::Replacements;
 
 pub(super) fn cost(
     gpu: &super::ownership::Device,
@@ -24,12 +24,8 @@ impl Context<'_> {
         &mut self,
         crop: crate::common::source_crop::Crop,
     ) -> Result<Target, GpuError> {
-        let size = self.size;
-        self.size = crop.size;
-        let result = self.target();
-        self.size = size;
-        let mut target = result?;
-        target.size = size;
+        let mut target = self.target_for(crop.size, false)?;
+        target.size = self.size;
         target.source_crop = Some(crop);
         #[cfg(feature = "profiling")]
         target.trace_event(crate::profiling::TraceKind::TargetAcquire, "cropped-view");
@@ -69,37 +65,10 @@ impl Context<'_> {
         Ok(())
     }
     pub fn target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(false)
+        self.target_for(self.size, false)
     }
     pub fn coverage_target(&mut self) -> Result<Target, GpuError> {
-        self.target_for(true)
-    }
-    /// Preserve the full prepared scratch set before extending an output's life.
-    /// An optional cache result can borrow a spare resident owner; it cannot
-    /// cause a new physical allocation after drawing has started.
-    pub(super) fn effect_replacement(&mut self, output: &Target) -> Option<Replacement> {
-        if let Some(replacement) = self.effect_replacements.take(output) {
-            return Some(replacement);
-        }
-        if !self.can_retain_effect(output.view.allocated_bytes() as u64) {
-            return None;
-        }
-        let size = output.view.size();
-        let storage = output
-            .view
-            .target_storage()
-            .expect("ordinary effect target");
-        let replacement = self.target_cache.get(size, storage, &self.targets)?;
-        let bytes = replacement.view.allocated_bytes() as u64;
-        let local = self.budget_scope.targets.reserve(bytes).ok()?;
-        Some(Replacement {
-            target: replacement,
-            ticket: Reservation {
-                _shared: None,
-                _local: local,
-            },
-            cache_new: false,
-        })
+        self.target_for(self.size, true)
     }
     pub(super) fn clip_target(
         &mut self,
@@ -114,7 +83,11 @@ impl Context<'_> {
             self.target()
         }
     }
-    fn target_for(&mut self, coverage: bool) -> Result<Target, GpuError> {
+    pub(super) fn target_for(
+        &mut self,
+        size: [u32; 2],
+        coverage: bool,
+    ) -> Result<Target, GpuError> {
         self.flush_draws()?;
         let texture_format = if coverage {
             native::TextureFormat::Coverage8
@@ -122,9 +95,9 @@ impl Context<'_> {
             native::TextureFormat::Rgba8
         };
         let storage_size = if coverage {
-            self.size
+            size
         } else {
-            self.offscreen.storage_size(self.size)
+            self.offscreen.storage_size(size)
         };
         let storage = self
             .target_storage
@@ -148,7 +121,7 @@ impl Context<'_> {
             reel_core::profile::count(reel_core::profile::Phase::TargetUnplanned);
             self.acquire_target(storage_size, coverage)?
         };
-        target.size = self.size;
+        target.size = size;
         target.set_encoding(self.gpu, native::SurfaceEncoding::Linear)?;
         target.source_crop = None;
         target.clear_effect_content();
@@ -274,7 +247,7 @@ impl Context<'_> {
                 {
                     // Actual physical pressure takes precedence over optional
                     // lifetimes admitted from aggregate free-byte estimates.
-                    self.effect_admission = Default::default();
+                    self.frame_effects.disable();
                     if cache.reclaim_for_target(requirements, self.effect_results, recent) {
                         // Dropping an optional effect pin can make a matching
                         // scratch allocation reusable without allocating again.

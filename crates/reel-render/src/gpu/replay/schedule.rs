@@ -2,44 +2,6 @@
 use super::*;
 
 impl Context<'_> {
-    pub(super) fn combine_view(
-        &mut self,
-        target: &Target,
-        source: &Target,
-        view: crate::common::source_view::SourceView,
-        alpha: f32,
-        invert: f32,
-    ) -> Result<(), GpuError> {
-        self.flush_draws()?;
-        if self.scissor.empty() {
-            return Ok(());
-        }
-        self.transient(super::super::pipeline::COMPOSITE_BYTES)?;
-        self.ensure_sampled(&source.view);
-        self.pipelines.composite(
-            self.gpu,
-            &mut self.encoder,
-            target,
-            super::super::pipeline::CompositeInputs {
-                source: &source.view,
-                mask: &source.view,
-                backdrop: &source.view,
-            },
-            super::super::pipeline::CompositeParams {
-                clear: self.target_writes.take(target.slot),
-                scissor: self.scissor,
-                opacity: alpha,
-                invert,
-                operation: CompositeOperation::SourceOver,
-                blend: 0,
-                source_origin: view.origin(),
-                backdrop_origin: [0; 2],
-            },
-        );
-        Ok(())
-    }
-}
-impl Context<'_> {
     fn combine_views(
         &mut self,
         drawing: &FrameDrawing,
@@ -50,26 +12,17 @@ impl Context<'_> {
         let mut next = 0;
         while next < pending.len() {
             let item = &pending[next];
-            if let Some((effect, transform, at)) = item.effect {
+            if let DeferredPaint::Effect(terminal) = item.paint {
                 self.size = item.size;
                 self.scissor = item.scissor;
                 self.mesh_clip = item.mesh_clip;
-                self.effect_into(
-                    drawing,
-                    effect,
-                    transform,
-                    &item.source,
-                    target,
-                    item.opacity,
-                    None,
-                    at,
-                )?;
+                self.terminal_effect(drawing, target, &item.source, terminal, None)?;
                 next += 1;
             } else {
                 let end = next
                     + pending[next..]
                         .iter()
-                        .position(|item| item.effect.is_some())
+                        .position(|item| matches!(item.paint, DeferredPaint::Effect(_)))
                         .unwrap_or(pending.len() - next);
                 self.combine_plain_views(target, &pending[next..end])?;
                 next = end;
@@ -94,6 +47,15 @@ impl Context<'_> {
             target,
             clear,
             pending.iter().map(|item| {
+                let DeferredPaint::View {
+                    view,
+                    composite,
+                    invert,
+                } = item.paint
+                else {
+                    unreachable!("ordinary scheduled source view")
+                };
+                debug_assert_eq!(composite.blend, Default::default());
                 (
                     super::super::pipeline::CompositeInputs {
                         source: &item.source.view,
@@ -103,11 +65,11 @@ impl Context<'_> {
                     super::super::pipeline::CompositeParams {
                         clear: false,
                         scissor: item.scissor,
-                        opacity: item.opacity,
-                        invert: item.invert,
+                        opacity: composite.alpha,
+                        invert,
                         operation: CompositeOperation::SourceOver,
                         blend: 0,
-                        source_origin: item.view.expect("ordinary scheduled source view").origin(),
+                        source_origin: view.origin(),
                         backdrop_origin: [0; 2],
                     },
                 )
@@ -119,8 +81,6 @@ impl Context<'_> {
 
 impl ParentReplay for Context<'_> {
     type Target = Target;
-    type Operation = CompositeOperation;
-    type Blend = ();
 
     fn plan(&self) -> &crate::common::offscreen::Plan {
         &self.offscreen
@@ -160,17 +120,20 @@ impl ParentReplay for Context<'_> {
     ) -> Result<usize, GpuError> {
         self.scissor = current.scopes.last().scissor;
         self.mesh_clip = current.scopes.last().mesh_clip;
-        let command = &current.commands[start];
+        let command = &current.cursor.commands[start];
         let FrameOp::Draw(draw) = &command.op else {
             unreachable!("planned parent draw")
         };
-        let consumed =
-            self.image_batch(target, &current.commands[start..end], current.transform)?;
+        let consumed = self.image_batch(
+            target,
+            &current.cursor.commands[start..end],
+            current.transform,
+        )?;
         if consumed > 0 {
             return Ok(consumed);
         }
         self.draw(
-            current.drawing,
+            current.cursor.drawing,
             target,
             draw,
             current.transform,

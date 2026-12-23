@@ -29,9 +29,8 @@ pub struct Prepared {
     glyphs: super::glyph_cache::FrameGlyphs,
     effects: Vec<Arc<super::effect::Compiled>>,
     targets: Vec<Arc<super::target_cache::Allocation>>,
-    retained_inputs: Vec<Arc<super::target_cache::Allocation>>,
     transition_reads: Vec<super::retained::TransitionRead>,
-    effect_pending: Vec<crate::common::effect_result::Pending<super::retained::Output>>,
+    effect_pending: Vec<crate::common::effect_result::Pending<super::targets::Target>>,
     feedback_pending: Vec<crate::common::feedback::Pending<super::targets::Target>>,
     effect_pins: Vec<super::targets::Target>,
     effect_uniform_slots: Vec<super::effect_uniform::Storage>,
@@ -63,7 +62,6 @@ pub(super) struct Inflight {
     _glyphs: super::glyph_cache::FrameGlyphs,
     _effects: Vec<Arc<super::effect::Compiled>>,
     targets: Vec<Arc<super::target_cache::Allocation>>,
-    _retained_inputs: Vec<Arc<super::target_cache::Allocation>>,
     _transition_reads: Vec<super::retained::TransitionRead>,
     _effect_pins: Vec<super::targets::Target>,
     effect_uniform_slots: Vec<super::effect_uniform::Storage>,
@@ -112,6 +110,7 @@ fn pressure_pool(cause: &GpuError) -> Option<BudgetCategory> {
 pub struct Renderer {
     pub(super) gpu: Gpu,
     pub(super) capture_output: Option<super::SurfacePass>,
+    pub(super) readbacks: crate::common::resources::Readbacks,
     inflight: Vec<Inflight>,
     next: u64,
     budgets: Budgets,
@@ -127,7 +126,7 @@ pub struct Renderer {
     #[cfg(test)]
     sprite_instances_enabled: bool,
     retained: super::retained::Cache,
-    pub(super) effect_results: crate::common::effect_result::Cache<super::retained::Output>,
+    pub(super) effect_results: crate::common::effect_result::Cache<super::targets::Target>,
     pub(super) effect_uniforms: super::effect_uniform::Cache,
     pub(super) feedback: crate::common::feedback::Cache<super::targets::Target>,
 }
@@ -149,6 +148,7 @@ impl Renderer {
         Self {
             gpu,
             capture_output: None,
+            readbacks: Default::default(),
             inflight: Vec::new(),
             next: 1,
             budgets,
@@ -234,7 +234,7 @@ impl Renderer {
             self.geometry.clear();
             self.effect_uniforms.clear();
             self.effect_results.clear();
-            self.images.clear_idle();
+            self.images.clear_staging_and_retired();
             return reserve(
                 &self.budgets.transient,
                 &prepared.budget_scope.transient,
@@ -245,6 +245,32 @@ impl Renderer {
         }
         result
     }
+    /// Set the CPU time target for image and texture conversion. Native hosts
+    /// can set this before viewport warmup and update it when the display
+    /// changes. Batches respect the device's byte limit, except for one full
+    /// row. Passing `None` or zero restores the fixed byte limit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_image_upload_target(&mut self, target: Option<std::time::Duration>) {
+        self.images
+            .set_upload_target(target, self.gpu.limits.image_upload_bytes_per_prepare);
+    }
+
+    /// Respond to a host memory warning without waiting for the device.
+    /// Keep live feedback, transition inputs and in-progress preparations.
+    pub fn release_idle(&mut self) {
+        self.feedback.prune();
+        self.geometry.clear();
+        self.effect_uniforms.clear();
+        self.effect_results.clear();
+        self.glyphs.prune_idle();
+        self.images.release_idle();
+        self.pipelines.prune_masks();
+        for targets in [&self.targets, &self.coverage_targets] {
+            targets.release_idle();
+            targets.groups.lock().unwrap().clear();
+        }
+    }
+
     /// Current renderer-owned residency across the shared accounting domains.
     pub fn usage(&self) -> Usage {
         let [cached_images, retired_images, retired_image_readers] = self.images.usage();
@@ -343,6 +369,8 @@ impl Renderer {
                         .last()
                         .expect("submission owns its output frame"),
                 );
+            } else {
+                resources_available = true;
             }
             self.images.discard_uploaded_pixels(&submission.images);
             self.geometry.recycle(&mut submission.geometry);
@@ -354,27 +382,13 @@ impl Renderer {
             false
         });
         // Collect cache entries after the last upload and frame leases can drop.
-        self.images.retire(&[]);
-        self.glyphs.retire(&[]);
+        self.images.prune();
+        self.glyphs.prune();
         self.pipelines.prune_masks();
+        if limit != 0 || resources_available {
+            resources_available |= self.readbacks.take_available();
+        }
         Ok(resources_available)
-    }
-    pub(super) fn retire(&self, resources: &[reel_core::identity::ResourceVersion]) {
-        self.images.retire(resources);
-        self.glyphs.retire(resources);
-        if resources.is_empty() {
-            return;
-        }
-        self.effect_uniforms.clear();
-        for submission in &self.inflight {
-            for frame in &submission.frames {
-                for lease in frame.resources().leases() {
-                    if resources.contains(lease.version()) {
-                        lease.prohibit_new_leases();
-                    }
-                }
-            }
-        }
     }
     /// Prepare an immutable candidate. `Preparing` means internal GPU dependencies
     /// were submitted; poll completions and retry this same candidate. Cancellation
@@ -384,13 +398,25 @@ impl Renderer {
     }
     /// Cancel exact-candidate continuation while submitted owners await their fence.
     pub fn cancel_preparation(&mut self, frame: &RenderFrame) {
+        self.readbacks.cancel_window(Some(frame));
+        self.images
+            .cancel(crate::common::resources::FrameRequest::Window(frame));
         self.retained.inputs.cancel(&frame.key());
         let mut ceiling = self.retained.ceiling.lock().unwrap();
         if ceiling.as_ref().is_some_and(|(key, _)| *key == frame.key()) {
             *ceiling = None;
         }
     }
+    /// Abandon unfinished screenshot uploads without affecting the window
+    /// or any device work that has already been submitted.
+    pub fn cancel_capture_preparation(&mut self, frame: &RenderFrame) {
+        self.images
+            .cancel(crate::common::resources::FrameRequest::Capture(frame));
+    }
+
     pub(super) fn cancel_preparations(&mut self) {
+        self.readbacks.cancel_window(None);
+        self.images.clear_window();
         self.retained.inputs.clear();
         *self.retained.ceiling.lock().unwrap() = None;
     }
@@ -497,8 +523,8 @@ impl Renderer {
             let metadata_pressure =
                 fallback || pressure_pool(&cause) == Some(BudgetCategory::Temporary);
             if metadata_pressure {
-                self.targets.1.lock().unwrap().disable();
-                self.coverage_targets.1.lock().unwrap().disable();
+                self.targets.groups.lock().unwrap().disable();
+                self.coverage_targets.groups.lock().unwrap().disable();
                 self.geometry.clear();
                 self.targets.release_idle();
                 self.coverage_targets.release_idle();
@@ -509,7 +535,7 @@ impl Renderer {
                     self.coverage_targets.release_idle();
                 }
                 Some(BudgetCategory::GpuResource) => {
-                    self.images.clear_idle();
+                    self.images.clear_staging_and_retired();
                     let mut white = self.white.lock().unwrap();
                     if white
                         .as_ref()
@@ -543,8 +569,8 @@ impl Renderer {
                 }),
             );
             if metadata_pressure {
-                self.targets.1.lock().unwrap().clear();
-                self.coverage_targets.1.lock().unwrap().clear();
+                self.targets.groups.lock().unwrap().clear();
+                self.coverage_targets.groups.lock().unwrap().clear();
             }
             return result;
         }
@@ -582,8 +608,8 @@ impl Renderer {
         let effect_results_enabled = retry.is_none();
         loop {
             self.gpu.check()?;
-            self.images.retire(&[]);
-            self.glyphs.retire(&[]);
+            self.images.prune();
+            self.glyphs.prune();
             let budget_scope = Budgets::new(self.gpu.limits);
             let mut tickets = Vec::new();
             let cached_quality = self.retained.inputs.quality();
@@ -609,9 +635,7 @@ impl Renderer {
                     Ok(())
                 },
             )?);
-            if !capture {
-                self.retained.inputs.retain(&selection);
-            }
+            self.retained.inputs.retain(&selection, capture);
             let preferred = cached_quality.filter(|_| selection.has_cached());
             let mut plan = super::image_plan::collect(
                 std::iter::once(frame).chain(second.map(|(frame, _)| frame)),
@@ -665,6 +689,7 @@ impl Renderer {
             // preparing glyphs so retries cannot discard and rerasterize their work.
             let mut images = self.images.prepare(
                 &self.gpu,
+                crate::common::resources::FrameRequest::new(frame, capture),
                 &mut plan.images,
                 &self.budgets,
                 &budget_scope,
@@ -724,7 +749,7 @@ impl Renderer {
                     images: &self.images,
                 },
             )?;
-            let groups = target_cache.1.lock().unwrap().get(
+            let groups = target_cache.groups.lock().unwrap().get(
                 frame.drawing(),
                 capture,
                 &self.budgets.transient,
@@ -753,6 +778,9 @@ impl Renderer {
                     )
                 },
             )?;
+            // History pixels occupy the same capacity during both quality
+            // selection and optional effect retention. They cannot be scratch.
+            let scratch_capacity = self.gpu.limits.target_bytes.saturating_sub(feedback_bytes);
             let mut target_plan = |quality: Quality| {
                 selected_effect_inputs = None;
                 offscreen = Default::default();
@@ -781,7 +809,7 @@ impl Renderer {
                         quality.samples,
                         self.gpu.device.limits().max_texture_dimension_2d,
                         &glyph_plan,
-                        self.gpu.limits.target_bytes.saturating_sub(feedback_bytes),
+                        scratch_capacity,
                         &|extent| super::targets::target_bytes(extent, quality),
                         coverage_quality
                             .map(|_| &coverage_cost as &dyn Fn([u32; 2]) -> Result<u64, GpuError>),
@@ -793,35 +821,16 @@ impl Renderer {
                             sampled: &resident,
                             borrow_viewport: true,
                         }),
-                        |schedule, bytes| {
+                        |input, bytes, limit| {
                             Context::collect_effect_inputs(
-                                &crate::common::target_plan::Input {
-                                    frame,
-                                    second: second.map(|(frame, _)| frame),
-                                    size,
-                                    capture,
-                                    samples: quality.samples,
-                                    max_dimension: self
-                                        .gpu
-                                        .device
-                                        .limits()
-                                        .max_texture_dimension_2d,
-                                    glyphs: &glyph_plan,
-                                    schedule,
-                                    masks: crate::common::target_plan::MaskExecution::Inline,
-                                    selection: &selection,
-                                    cost: &|extent| super::targets::target_bytes(extent, quality),
-                                    coverage_cost: coverage_quality.map(|_| {
-                                        &coverage_cost as &dyn Fn([u32; 2]) -> Result<u64, GpuError>
-                                    }),
-                                },
-                                &self.effect_results,
+                                input,
+                                bytes,
+                                limit,
+                                effect_results_enabled.then_some(&self.effect_results),
                                 quality,
                                 &self.budgets,
                                 &budget_scope,
-                                self.gpu.limits,
-                                effect_results_enabled,
-                                bytes,
+                                self.gpu.limits.transient_bytes,
                             )
                         },
                         |bytes| {
@@ -977,22 +986,16 @@ impl Renderer {
                 coverage_pipeline,
                 retained_cache: &self.retained.inputs,
                 effect_results: &self.effect_results,
-                effect_admission: crate::common::effect_result::Admission::new(
-                    required_target_bytes,
-                    self.gpu.limits.target_bytes,
+                frame_effects: crate::common::effect_result::FrameEffects::new(
                     effect_results_enabled && !capture,
                 ),
-                effect_pending: Vec::new(),
                 feedback: &self.feedback,
                 feedback_pending: Vec::new(),
                 feedback_provenance: Default::default(),
-                effect_pins: Vec::new(),
-                effect_tails: Vec::new(),
                 effect_inputs: Vec::new(),
                 effect_uniform_cache: &self.effect_uniforms,
                 effect_uniform_slots: Vec::new(),
                 selection,
-                retained_inputs: Vec::new(),
                 transition_reads: Vec::new(),
                 warm,
                 warmed: false,
@@ -1014,6 +1017,8 @@ impl Renderer {
                 f64::from(size[0]) / frame.info().logical_size[0],
                 f64::from(size[1]) / frame.info().logical_size[1],
             );
+            ctx.frame_effects
+                .plan(required_target_bytes, scratch_capacity);
             ctx.adopt_effect_inputs(
                 selected_effect_inputs.expect("selected target plan owns its resolved inputs"),
             )?;
@@ -1040,7 +1045,16 @@ impl Renderer {
                 }
                 frames.push(second.clone());
             }
-            ctx.seal_effect_tails();
+            ctx.frame_effects.seal(
+                &ctx.target_writes,
+                |target, token| target.pin_effect(token, &ctx.budgets.transient),
+                ctx.budgets.transient_reservations(
+                    &ctx.budget_scope,
+                    self.gpu.limits.transient_bytes,
+                    &mut ctx.tickets,
+                ),
+            );
+            let (effect_pending, effect_pins) = ctx.frame_effects.into_work();
             drop(ctx.offscreen);
             drop(offscreen_tickets);
             self.gpu.check()?;
@@ -1106,11 +1120,10 @@ impl Renderer {
                 glyphs: ctx.glyphs,
                 effects: ctx.effects,
                 targets: ctx.target_allocations,
-                retained_inputs: ctx.retained_inputs,
                 transition_reads: ctx.transition_reads,
-                effect_pending: ctx.effect_pending,
+                effect_pending,
                 feedback_pending: ctx.feedback_pending,
-                effect_pins: ctx.effect_pins,
+                effect_pins,
                 effect_uniform_slots: ctx.effect_uniform_slots,
                 geometry: ctx.geometry,
                 budget_scope: ctx.budget_scope,
@@ -1203,7 +1216,6 @@ impl Renderer {
             _glyphs: prepared.glyphs,
             _effects: prepared.effects,
             targets: prepared.targets,
-            _retained_inputs: prepared.retained_inputs,
             _transition_reads: prepared.transition_reads,
             _effect_pins: prepared.effect_pins,
             effect_uniform_slots: prepared.effect_uniform_slots,

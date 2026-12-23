@@ -73,16 +73,16 @@ pub(super) fn open(
 ) -> Result<Option<Open>, GpuError> {
     if !eligible
         || capture
-        || current.offset != Some(0)
-        || current.retained_context != 0
-        || !current.drawing.transitions().is_empty()
-        || !current.drawing.capture_exclusions().is_empty()
+        || current.cursor.offset() != Some(0)
+        || current.cursor.retained_context() != 0
+        || !current.cursor.drawing.transitions().is_empty()
+        || !current.cursor.drawing.capture_exclusions().is_empty()
         || !effect_plan::terminal_composite(group, samples, false)
     {
         return Ok(None);
     }
-    let root = current.next - 1;
-    let Some(chain) = effect_chain::plan(current.commands, root, &current.groups) else {
+    let root = current.cursor.next - 1;
+    let Some(chain) = effect_chain::plan(current.cursor.commands, root, &current.groups) else {
         return Ok(None);
     };
     let storage = schedule.storage_size(current.size);
@@ -90,12 +90,12 @@ pub(super) fn open(
         return Ok(None);
     };
     for &push in std::iter::once(&root).chain(chain.effects[..chain.count].iter()) {
-        let command = &current.commands[push];
+        let command = &current.cursor.commands[push];
         let FrameOp::PushGroup(group) = &command.op else {
             unreachable!("proved effect group")
         };
         let shader = effect_plan::shader(
-            current.drawing,
+            current.cursor.drawing,
             group.effect.as_ref().unwrap(),
             command.origin.at,
         )?;
@@ -114,7 +114,7 @@ pub(super) fn open(
             last_use: true,
             first_cell: 0,
             owner_cells: chain.count + 1,
-            key: Key::new(current.drawing, current.commands, root),
+            key: Key::new(current.cursor.drawing, current.cursor.commands, root),
             effects: chain.effects,
             count: chain.count,
             logical: current.size,

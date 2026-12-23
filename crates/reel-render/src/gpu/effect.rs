@@ -1,6 +1,10 @@
 //! Prepared WGSL products with the same source/parameter ABI as GXM.
 use super::{Gpu, GpuError, Quality, pipeline, replay::Context, targets::Target};
-use crate::common::{effect_cache, effect_plan};
+use crate::common::{
+    effect_cache, effect_plan, effect_resolution,
+    replay::{EffectOutput, EffectPass, GroupEffects},
+    scissor::Scissor,
+};
 use reel_core::budget::{BudgetPool, BudgetTicket};
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
@@ -244,7 +248,16 @@ fn shader_program(
     }))
 }
 impl Context<'_> {
-    pub(super) fn effect(
+    pub(super) fn effect_quality(&self) -> Option<[u32; 2]> {
+        if !self.frame_effects.enabled() {
+            return None;
+        }
+        self.quality.raster_key()
+    }
+}
+
+impl GroupEffects for Context<'_> {
+    fn effect(
         &mut self,
         drawing: &FrameDrawing,
         effect: &FrameEffect,
@@ -253,321 +266,127 @@ impl Context<'_> {
         source_commands: Option<crate::common::effect_result::SourceCommands>,
         at: RecordLocation,
     ) -> Result<Target, GpuError> {
-        use crate::common::effect_result::{Grid, Probe};
+        use crate::common::replay::effect_source;
         self.flush_draws()?;
-        let output_crop = source_commands
-            .as_ref()
-            .and_then(|source| self.offscreen.output_crop(source.commands.start));
-        let proof_transform = source_commands
-            .as_ref()
-            .map_or(Affine::IDENTITY, |source| source.transform);
-        let region = source_commands
-            .as_ref()
-            .map_or(super::targets::Scissor::full(source.size), |source| {
-                source.region
-            });
-        let canonical_source = source
-            .source_crop
-            .is_none_or(|crop| crop.original_coordinates());
-        let early_reusable = canonical_source
-            && source_commands
-                .as_ref()
-                .is_some_and(|source| source.early_reusable);
-        let (source_transform, effect_transform) = Grid::transforms(proof_transform, transform);
-        let mut grid = Grid {
-            source_transform,
-            effect_transform,
-            effect_context: None,
-            source_size: source.size,
-            source_storage: source.storage_size(),
-            source_scissor: [region.x, region.y, region.width, region.height],
-            output_size: self.size,
-            output_storage: self.offscreen.storage_size(self.size),
-            scissor: [
-                self.scissor.x,
-                self.scissor.y,
-                self.scissor.width,
-                self.scissor.height,
-            ],
-            quality: [
-                match self.quality.format {
-                    wgpu::TextureFormat::Rgba8Unorm => 0,
-                    wgpu::TextureFormat::Rgba16Float => 1,
-                    _ => {
-                        return self.effect_draw(
-                            drawing,
-                            effect,
-                            transform,
-                            effect_plan::Source::sampled(
-                                source,
-                                source.size,
-                                source.storage_size(),
-                            ),
-                            None,
-                            None,
-                            output_crop,
-                            at,
-                        );
-                    }
-                },
-                self.quality.samples,
-            ],
+        let view = effect_plan::Source::sampled(source, source.size, source.storage_size());
+        let pass = effect_source::Materialized {
+            drawing,
+            effect,
+            transform,
+            at,
+            commands: source_commands,
+            token: source.effect_token(),
+            crop: source.source_crop,
         };
-        if let Some(crop) = source.source_crop {
-            grid = crop.original_grid(grid);
-        }
-        let probe = if self.effect_admission.enabled()
-            && !self.capture
-            && !self.scissor.empty()
-            && effect_plan::context(effect, transform, self.size, source.size).is_some()
+        let probe = pass.probe(
+            &view,
+            self.size,
+            self.scissor,
+            &self.offscreen,
+            self.effect_quality(),
+        )?;
+        if let Some(probe) = &probe
+            && let Some(hit) = self.cached_effect(probe)?
         {
-            if canonical_source
-                && effect_plan::shader(drawing, effect, at)?.descriptor.output
-                    == reel_ui::stage::effect::EffectType::Vec4
-            {
-                grid = grid.color_context(effect);
-            }
-            if let Some(token) = source.effect_token() {
-                Some(Probe::from_output(token, effect, grid))
-            } else if let Some(source_commands) = source_commands {
-                Probe::new(
-                    drawing,
-                    source_commands.commands,
-                    effect,
-                    grid,
-                    canonical_source,
-                )
-            } else {
-                None
-            }
-        } else {
-            None
+            #[cfg(feature = "profiling")]
+            effect_source::record_hit(effect, false);
+            return Ok(hit);
+        }
+        let output = self.draw_effect(EffectPass {
+            drawing,
+            effect,
+            transform,
+            source: view.cropped(source.source_crop),
+            output: EffectOutput::Color(pass.output_crop(&self.offscreen)),
+            at,
+        })?;
+        let Some(probe) = probe else {
+            return Ok(output);
         };
-        if let Some(probe) = probe {
-            if let Some(hit) = self.cached_effect(&probe)? {
-                #[cfg(feature = "profiling")]
-                crate::profiling::record_effect(crate::profiling::EffectSample {
-                    definition: effect.definition,
-                    variant: 3,
-                    hits: 1,
-                    ..Default::default()
-                });
-                return Ok(hit);
-            }
-            let mut output = self.effect_draw(
-                drawing,
-                effect,
-                transform,
-                effect_plan::Source::sampled(source, source.size, source.storage_size())
-                    .cropped(source.source_crop),
-                None,
-                None,
-                output_crop,
-                at,
-            )?;
-            let bytes = super::targets::target_bytes(output.storage_size(), self.quality)?;
-            if let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) {
-                output = output.with_effect_content(candidate.token);
-                if !candidate.retain || !self.effect_admission.can_retain(bytes) {
-                    let tail = candidate.retain && early_reusable;
-                    let token = candidate.token;
-                    let index = self.effect_pending.len();
-                    let mut pending = std::mem::take(&mut self.effect_pending);
-                    let saved = crate::common::scopes::push_stack(
-                        &mut pending,
-                        candidate.observe(),
-                        |bytes| self.transient(bytes),
-                    );
-                    self.effect_pending = pending;
-                    if saved.is_ok() && tail {
-                        self.watch_effect_tail(index, &output, token);
-                    }
-                    return Ok(output);
-                }
-                let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient)
-                else {
-                    return Ok(output);
-                };
-                let mut pins = std::mem::take(&mut self.effect_pins);
-                let held = crate::common::scopes::push_stack(&mut pins, pinned.clone(), |bytes| {
-                    self.transient(bytes)
-                });
-                self.effect_pins = pins;
-                if held.is_ok() {
-                    let allocation = self.target_allocations[output.slot].clone();
-                    let stored = super::retained::Output {
-                        allocation,
-                        target: pinned.clone(),
-                    };
-                    let mut pending = std::mem::take(&mut self.effect_pending);
-                    let saved = crate::common::scopes::push_stack(
-                        &mut pending,
-                        if early_reusable {
-                            candidate.finish_replacing_source(stored)
-                        } else {
-                            candidate.finish(stored)
-                        },
-                        |bytes| self.transient(bytes),
-                    );
-                    self.effect_pending = pending;
-                    if saved.is_ok() {
-                        self.effect_admission.retain(bytes);
-                        return Ok(pinned);
-                    }
-                    self.effect_pins.pop();
-                }
-            }
+        let early_reusable = pass.early_reusable();
+        let bytes = super::targets::target_bytes(output.storage_size(), self.quality)?;
+        let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) else {
+            return Ok(output);
+        };
+        let output = output.with_effect_content(candidate.token);
+        let reserve = self.budgets.transient_reservations(
+            &self.budget_scope,
+            self.gpu.limits.transient_bytes,
+            &mut self.tickets,
+        );
+        if !candidate.retain || !self.frame_effects.can_retain(bytes) {
+            self.frame_effects.observe(
+                candidate.observe(),
+                early_reusable.then_some((output.slot, &output)),
+                &mut self.target_writes,
+                reserve,
+            );
             return Ok(output);
         }
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.storage_size())
-                .cropped(source.source_crop),
-            None,
-            None,
-            output_crop,
-            at,
-        )
+        let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
+            return Ok(output);
+        };
+        if !self
+            .frame_effects
+            .retain(candidate, early_reusable, &pinned, bytes, reserve)
+        {
+            return Ok(output);
+        }
+        Ok(pinned)
     }
-    /// Multiply the complete local source by scalar coverage in one pass.
-    pub(super) fn effect_mask(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        source_frame_to_pixels: Affine,
-        at: RecordLocation,
-    ) -> Result<Target, GpuError> {
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.storage_size())
-                .cropped(source.source_crop),
-            Some(source_frame_to_pixels),
-            None,
-            None,
-            at,
-        )
+
+    fn effect_source(source: &Target) -> effect_plan::Source<'_, Target> {
+        effect_plan::Source::sampled(source, source.size, source.storage_size())
+            .cropped(source.source_crop)
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "terminal effect retains its source and destination domains"
-    )]
-    pub(super) fn effect_into(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        target: &Target,
-        opacity: f32,
-        coverage: Option<(&Target, bool)>,
-        at: RecordLocation,
-    ) -> Result<(), GpuError> {
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.storage_size())
-                .cropped(source.source_crop),
-            None,
-            Some(effect_plan::Terminal {
-                target,
-                opacity,
-                coverage,
-            }),
-            None,
-            at,
-        )
-        .map(|_| ())
+
+    fn effect_raster(&self) -> ([u32; 2], Scissor) {
+        (self.size, self.scissor)
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one prepared effect and optional terminal composite"
-    )]
-    pub(super) fn effect_draw_full(
+
+    fn encode_effect(
         &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: effect_plan::Source<'_, Target>,
-        source_view: Option<Affine>,
-        terminal: Option<effect_plan::Terminal<'_, Target>>,
-        output_crop: Option<crate::common::source_crop::Crop>,
-        at: RecordLocation,
+        pass: EffectPass<'_, Target>,
+        size: [u32; 2],
+        scissor: Scissor,
     ) -> Result<Target, GpuError> {
         self.flush_draws()?;
-        let coverage = terminal.as_ref().and_then(|output| output.coverage);
-        let nested = coverage.is_some_and(|(_, nested)| nested);
-        let coverage = coverage.map(|(mask, _)| mask);
+        let effect = pass.effect;
+        let drawing = pass.drawing;
+        let source = &pass.source;
+        let at = pass.at;
+        let terminal = pass.terminal();
+        let coverage = terminal
+            .and_then(|output| output.coverage)
+            .map(|(mask, _)| mask);
         let shader = effect_plan::shader(drawing, effect, at)?;
-        let padded = shader.descriptor.output == reel_ui::stage::effect::EffectType::Float
-            && source.size != source.storage_size;
-        let output = if let Some(output) = &terminal {
+        let output = if let Some(output) = terminal {
             output.target.clone()
-        } else if let Some(crop) = output_crop {
-            self.cropped_target(crop)?
+        } else if let EffectOutput::Color(Some(crop)) = &pass.output {
+            self.cropped_target(*crop)?
         } else {
-            self.target()?
+            self.target_for(size, false)?
         };
-        let Some(mut context) = effect_plan::context(effect, transform, self.size, source.size)
-        else {
+        let Some(context) = pass.context(
+            size,
+            self.quality.format == wgpu::TextureFormat::Rgba16Float,
+            Target::storage_size,
+        ) else {
             return Ok(output);
         };
-        if let Some(view) = source_view {
-            context[0][3] = if effect.coverage_invert { 3.0 } else { 0.0 };
-            effect_plan::map_source(&mut context, effect, transform, view, source.size);
-        }
-        if let Some(effect_plan::Terminal { opacity, .. }) = terminal {
-            context[1][3] = if self.quality.format == wgpu::TextureFormat::Rgba16Float {
-                2.0
-            } else {
-                1.0
-            };
-            context[2][3] = opacity;
-            context[3][3] = f32::from(nested);
-        }
-        if let Some(crop) = source.crop {
-            crop.map(&mut context);
-        } else {
-            effect_plan::map_storage(&mut context, source.size, source.storage_size);
-        }
-        if let Some(mask) = coverage {
-            context[9] =
-                crate::common::source_view::uv_mapping(self.size, mask.storage_size(), [0; 2]);
-        }
-        if self.scissor.empty() {
+        if scissor.empty() {
             return Ok(output);
         }
         #[cfg(all(test, feature = "gpu-tests"))]
-        crate::common::effect_plan::roi::testing::observe(
-            effect.definition,
-            self.size,
-            self.scissor,
-        );
+        crate::common::effect_plan::roi::testing::observe(effect.definition, size, scissor);
         if let Some(mask) = coverage {
             self.ensure_sampled(&mask.view);
         }
         if shader.descriptor.source_sampler {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view);
         }
-        let overwrite = (!padded
-            && terminal.is_none()
-            && coverage.is_none()
-            && shader.descriptor.full_target_offset.is_some())
-        .then(|| {
-            crate::common::target_writes::FullOverwrite::composite(
-                self.size,
-                output.storage_size(),
-                self.scissor,
-                true,
-            )
-        })
-        .flatten();
+        let (padded, overwrite) =
+            pass.writes(shader.descriptor, size, output.storage_size(), scissor);
         let compiled = self.pipelines.effects.get(
             self.gpu,
             self.quality,
@@ -714,12 +533,7 @@ impl Context<'_> {
                 .group()
         });
         pass.set_bind_group(0, bindings, &[]);
-        pass.set_scissor_rect(
-            self.scissor.x,
-            self.scissor.y,
-            self.scissor.width,
-            self.scissor.height,
-        );
+        scissor.apply(&mut pass);
         if let Some(mesh) = mesh {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
@@ -754,15 +568,85 @@ impl Context<'_> {
                     .crop
                     .map_or(0, |crop| area(crop.canonical_storage())),
                 crop_source_storage_pixels: source.crop.map_or(0, |_| area(source.storage_size)),
-                output_pixels: area(self.size),
+                output_pixels: area(size),
                 output_storage_pixels: area(output.storage_size()),
-                scissor_pixels: area([self.scissor.width, self.scissor.height]),
+                scissor_pixels: area([scissor.width, scissor.height]),
                 max_source: source.storage_size,
                 max_output: output.storage_size(),
                 largest_owner: at.owner.to_raw(),
                 ..Default::default()
             });
         }
+        Ok(output)
+    }
+
+    fn reconstruct_effect(
+        &mut self,
+        low: &Target,
+        terminal: Option<effect_plan::Terminal<'_, Target>>,
+    ) -> Result<Target, GpuError> {
+        use crate::gpu::pipeline::{COMPOSITE_BYTES, COMPOSITE_WORDS, CompositeInputs};
+        let output = if let Some(terminal) = &terminal {
+            terminal.target.clone()
+        } else {
+            self.target()?
+        };
+        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
+        if self.scissor.empty() {
+            return Ok(output);
+        }
+        self.transient(COMPOSITE_BYTES)?;
+        self.ensure_sampled(&low.view);
+        let coverage = terminal.as_ref().and_then(|t| t.coverage);
+        let mask = coverage.map_or(low, |(mask, _)| mask);
+        if coverage.is_some() {
+            self.ensure_sampled(&mask.view);
+        }
+        let (uv, bounds) = effect_resolution::uv(low.size, low.storage_size());
+        let mut words = [0; COMPOSITE_WORDS];
+        words[0] = terminal.as_ref().map_or(1., |t| t.opacity).to_bits();
+        words[1] = u32::from(coverage.is_some());
+        words[5] = u32::from(
+            coverage.is_some_and(|(_, nested)| nested)
+                && self.quality.format != wgpu::TextureFormat::Rgba16Float,
+        );
+        words[6] = u32::from(matches!(
+            mask.view.texture().format(),
+            wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::R16Float
+        ));
+        words[8..12].copy_from_slice(&uv.map(f32::to_bits));
+        words[12..16].copy_from_slice(
+            &crate::common::source_view::uv_mapping(self.size, mask.storage_size(), [0; 2])
+                .map(f32::to_bits),
+        );
+        words[16..20].copy_from_slice(&bounds.map(f32::to_bits));
+        let pipeline = self
+            .pipelines
+            .effect_resample(self.gpu, terminal.is_some())?;
+        let group = self.pipelines.composite_group_words(
+            &self.gpu.device,
+            CompositeInputs {
+                source: &low.view,
+                mask: &mask.view,
+                backdrop: &low.view,
+            },
+            &words,
+        );
+        let clear = self.target_writes.take(output.slot);
+        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("effect reconstruction"),
+            color_attachments: &[Some(output.attachment(clear))],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+            occlusion_query_set: None,
+        });
+        pass.set_viewport(0., 0., self.size[0] as f32, self.size[1] as f32, 0., 1.);
+        pass.set_pipeline(pipeline);
+        self.scissor.apply(&mut pass);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
         Ok(output)
     }
 }

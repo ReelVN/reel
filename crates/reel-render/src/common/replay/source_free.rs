@@ -1,35 +1,74 @@
 //! Prepare an effect that reads no source pixels.
-use super::Stream;
+use super::{ChildOutput, EffectOutput, EffectPass, GroupEffects, GroupPaint, Stream};
 use crate::common::{GpuError, effect_plan, scissor::Scissor, source_plan::SourceFreeOutput};
 use reel_ui::{
-    frame::{FrameEffect, FrameGroup, RecordLocation},
+    frame::{FrameEffect, FrameGroup, GroupComposite, RecordLocation},
     kurbo::Affine,
 };
 
 pub(crate) struct Prepared<'a> {
-    pub(crate) effect: &'a FrameEffect,
-    pub(crate) transform: Affine,
-    pub(crate) source_size: [u32; 2],
-    pub(crate) output: SourceFreeOutput,
+    effect: &'a FrameEffect,
+    transform: Affine,
+    source_size: [u32; 2],
+    output: SourceFreeOutput,
     pub(crate) scissor: Scissor,
 }
 
 impl Prepared<'_> {
-    pub(crate) fn terminal<'a, T>(
-        &self,
-        target: &'a T,
-        opacity: f32,
-    ) -> Option<effect_plan::Terminal<'a, T>> {
-        (self.output == SourceFreeOutput::Direct).then_some(effect_plan::Terminal {
-            target,
-            opacity,
-            coverage: None,
-        })
+    pub(crate) fn draw<T>(
+        self,
+        current: &mut Stream<'_, T>,
+        composite: GroupComposite,
+        at: RecordLocation,
+        backend: &mut (impl GroupEffects<Target = T> + ChildOutput<Target = T>),
+    ) -> Result<(), GpuError> {
+        let target = current.scopes.last().target();
+        let destination = match self.output {
+            SourceFreeOutput::Direct => EffectOutput::Terminal(effect_plan::Terminal {
+                target,
+                opacity: composite.alpha,
+                coverage: None,
+            }),
+            SourceFreeOutput::Forward | SourceFreeOutput::Composite => EffectOutput::Color(None),
+        };
+        let output = backend.draw_effect(EffectPass {
+            drawing: current.cursor.drawing,
+            effect: self.effect,
+            transform: self.transform,
+            source: effect_plan::Source::unused(self.source_size),
+            output: destination,
+            at,
+        })?;
+        match self.output {
+            SourceFreeOutput::Direct => Ok(()),
+            SourceFreeOutput::Forward => {
+                let previous = current
+                    .scopes
+                    .last_mut()
+                    .target
+                    .replace(output)
+                    .expect("source-free parent target");
+                backend.recycle_source(previous)
+            }
+            SourceFreeOutput::Composite => {
+                backend.combine_group(
+                    target,
+                    &output,
+                    None,
+                    GroupPaint {
+                        composite,
+                        invert: 0.,
+                        image_mask: None,
+                    },
+                )?;
+                backend.recycle_source(output)
+            }
+        }
     }
 }
 
-pub(crate) fn prepare<'a, T, O, B>(
-    current: &Stream<'_, T, O, B>,
+pub(crate) fn prepare<'a, T>(
+    current: &Stream<'_, T>,
     group: &'a FrameGroup,
     size: [u32; 2],
     scissor: Scissor,

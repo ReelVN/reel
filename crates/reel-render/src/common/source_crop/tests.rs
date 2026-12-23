@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn crop_backing_restores_the_original_cache_content_grid() {
-    use crate::common::effect_result::Grid;
+    use crate::common::effect_result::{Grid, Raster};
     let crop = Crop {
         logical: [2048, 512],
         physical: None,
@@ -16,28 +16,27 @@ fn crop_backing_restores_the_original_cache_content_grid() {
         width: 640,
         height: 300,
     };
-    let (source_transform, effect_transform) = Grid::transforms(original, Affine::IDENTITY);
-    let original = Grid {
-        source_transform,
-        effect_transform,
-        effect_context: None,
-        source_size: crop.logical,
-        source_storage: crop.logical,
-        source_scissor: [region.x, region.y, region.width, region.height],
-        output_size: [640, 256],
-        output_storage: [640, 256],
-        scissor: [0, 0, 640, 256],
-        quality: [0, 1],
-    };
-    let mut physical = original;
-    physical.source_transform = crop
-        .transform(Affine::new(original.source_transform.map(f64::from_bits)))
-        .as_coeffs()
-        .map(f64::to_bits);
-    physical.source_size = crop.size;
-    physical.source_storage = crop.size;
-    let local = crop.scissor(region);
-    physical.source_scissor = [local.x, local.y, local.width, local.height];
+    let output = Raster::new(
+        Affine::IDENTITY,
+        [640, 256],
+        [640, 256],
+        Scissor::full([640, 256]),
+    );
+    let physical = Grid::new(
+        Raster::new(
+            crop.transform(original),
+            crop.size,
+            crop.size,
+            crop.scissor(region),
+        ),
+        output,
+        [0, 1],
+    );
+    let original = Grid::new(
+        Raster::new(original, crop.logical, crop.logical, region),
+        output,
+        [0, 1],
+    );
     assert!(crop.original_grid(physical) == original);
 }
 

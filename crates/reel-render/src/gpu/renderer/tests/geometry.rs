@@ -425,7 +425,7 @@ fn geometry_staging_yields_to_whole_frame_admission() {
     let baseline = renderer(Default::default());
     // The retry builds its own group proof inside the frame budget. Measure
     // that path and include the shared peak, which also owns resident metadata.
-    baseline.targets.1.lock().unwrap().disable();
+    baseline.targets.groups.lock().unwrap().disable();
     let original = baseline
         .prepare_cached(
             &frame,

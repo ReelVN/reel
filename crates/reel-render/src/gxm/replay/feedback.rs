@@ -2,62 +2,18 @@
 use super::*;
 
 impl Context<'_> {
-    /// Old-side and mask streams can still be inside an outer feedback group.
-    pub(super) fn has_feedback_capture(&self, streams: &[Stream<'_>]) -> bool {
-        self.capture && streams.iter().any(|stream| stream.feedback_depth != 0)
-    }
-
-    pub(super) fn check_capture_feedback(&self, inside_feedback: bool) -> Result<(), GpuError> {
-        if inside_feedback {
-            return Err(GpuError::Readback(
-                "capture exclusion inside feedback".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "completed feedback replay uses its source drawing and diagnostic location"
-    )]
     pub(super) fn apply_feedback(
         &mut self,
-        group: &reel_ui::frame::FrameGroup,
-        drawing: &FrameDrawing,
+        pass: replay::FeedbackPass<'_>,
         source: Target,
-        parent: Affine,
-        invert: f32,
-        live: bool,
-        source_excluded: bool,
-        at: RecordLocation,
     ) -> Result<Target, GpuError> {
-        let feedback = group.feedback.as_ref().expect("feedback group");
-        let grid = crate::common::feedback::Grid::new(
-            feedback,
-            self.size,
-            self.offscreen.storage_size(self.size),
+        let (grid, request, source_excluded) = pass.begin(
+            self.feedback_cache,
+            &self.offscreen,
             [8, 1],
-            parent,
-        );
-        use crate::common::feedback::Mode;
-        let mode = if self.capture {
-            Mode::Capture
-        } else if live {
-            Mode::Live
-        } else {
-            Mode::Retained
-        };
-        let request = self.feedback_cache.begin_frame(
-            group.owner,
-            feedback,
-            grid,
-            drawing,
-            mode,
             &self.budgets.transient,
+            &mut self.feedback_provenance,
         )?;
-        self.check_capture_feedback(self.capture && source_excluded)?;
-        self.feedback_provenance
-            .mark(source_excluded || request.capture_excluded);
         if let Some((completed, source_grid)) = &request.completed {
             let mut inputs = std::mem::take(&mut self.feedback_inputs);
             let result = push_stack(&mut inputs, completed.clone(), |bytes| {
@@ -73,7 +29,7 @@ impl Context<'_> {
                 completed,
                 grid.parent_to_source(*source_grid),
                 1.,
-                at,
+                pass.at,
             )?;
             self.scissor = scissor;
             self.recycle_target(source)?;
@@ -89,7 +45,7 @@ impl Context<'_> {
             self.feedback_inputs = inputs;
             result?;
         }
-        if live && !self.capture && self.warm.is_none() {
+        if pass.mode == crate::common::feedback::Mode::Live && self.warm.is_none() {
             let pinned = output.pin_feedback(&self.budgets.transient)?;
             let pending = request.finish(pinned, source_excluded);
             let mut entries = std::mem::take(&mut self.feedback_pending);
@@ -104,7 +60,7 @@ impl Context<'_> {
             &source,
             &source,
             1.,
-            invert,
+            pass.invert,
             CompositeOperation::SourceOver,
         )?;
         self.recycle_target(source)?;
@@ -113,7 +69,7 @@ impl Context<'_> {
                 &output,
                 baseline,
                 baseline,
-                feedback.alpha,
+                pass.feedback.alpha,
                 0.,
                 CompositeOperation::SourceOver,
             )?;

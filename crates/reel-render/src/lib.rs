@@ -1,8 +1,5 @@
 //! Rendering backend contracts and native GPU adapters.
-#![allow(
-    clippy::result_large_err,
-    reason = "upload refusal returns the intact owned batch and its budget tickets"
-)]
+
 /// Desktop retains shared source packing. Vita keeps independent source
 /// textures until shared placement preserves the hardware pixel oracle.
 #[cfg(any(feature = "wgpu", feature = "gxm", feature = "profiling"))]
@@ -25,19 +22,15 @@ pub mod gxm;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 use reel_core::{
-    budget::{BudgetTicket, OwnedBytes, QueueLimits},
-    identity::{FrameId, ResourceVersion, Scope, SurfaceEpoch},
-    result::{Rejected, Terminal},
+    budget::BudgetTicket,
+    identity::{FrameId, SurfaceEpoch},
 };
 use reel_ui::bridge::{PresentationNotice, PresentationOutcome};
 use reel_ui::frame::RenderFrame;
 use reel_ui::resources::{ColorEncoding, ResourceHandle, ResourceLease};
-use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{ConsumerLimits, NullBackend, RecordingBackend};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UploadId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubmissionId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +53,7 @@ pub enum ConsumerKind {
     Null,
     Device,
 }
+/// Formats, semantic records and surface limits supported by this consumer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RenderCaps {
     pub consumer: ConsumerKind,
@@ -69,7 +63,6 @@ pub struct RenderCaps {
     pub effects: &'static [RenderEffect],
     pub max_texture_size: u32,
     pub max_offscreen_size: u32,
-    pub upload_limits: QueueLimits,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderEffect {
@@ -84,46 +77,6 @@ pub enum RenderEffect {
     External,
 }
 pub use reel_core::texture::TextureFormat as PixelFormat;
-#[derive(Debug)]
-pub enum UploadPayload {
-    /// Whole prepared storage; compressed formats use block rows rather than pixel stride.
-    Texture {
-        descriptor: reel_core::texture::TextureDescriptor,
-        bytes: OwnedBytes,
-    },
-    Pixels {
-        size: [u32; 2],
-        stride: u64,
-        format: PixelFormat,
-        encoding: ColorEncoding,
-        alpha: AlphaMode,
-        bytes: OwnedBytes,
-    },
-    Font {
-        bytes: OwnedBytes,
-    },
-}
-#[cfg(any(test, feature = "test-support"))]
-impl UploadPayload {
-    fn bytes(&self) -> &OwnedBytes {
-        match self {
-            Self::Pixels { bytes, .. } | Self::Font { bytes } | Self::Texture { bytes, .. } => {
-                bytes
-            }
-        }
-    }
-}
-#[derive(Debug)]
-pub struct UploadItem {
-    pub resource: ResourceLease,
-    pub payload: UploadPayload,
-}
-#[derive(Debug)]
-pub struct UploadBatch {
-    pub items: Vec<UploadItem>,
-    pub scope: Scope,
-    pub storage: BudgetTicket,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
     InvalidSurface,
@@ -221,26 +174,19 @@ pub enum PresentOutcome {
 }
 #[derive(Debug)]
 pub enum RenderEvent<E = RenderError> {
-    /// Internal uploads completed and released temporary capacity. This wakes
+    /// Device work or a readback released temporary capacity. This wakes
     /// deferred presentation without accepting a frame or changing input geometry.
     ResourcesAvailable,
-    UploadFinished {
-        id: UploadId,
-        scope: Scope,
-        result: Terminal<(), E>,
-    },
     /// Submission completion, distinct from presentation acceptance.
     RenderFinished {
         id: SubmissionId,
         frame: FrameId,
     },
-    ResourcesRetired {
-        versions: Vec<ResourceVersion>,
-        storage: Arc<BudgetTicket>,
-    },
     DeviceLost(E),
 }
 pub mod capture;
+/// Prepares and presents immutable frames. Keep their leases alive through GPU
+/// completion. Resource producers control retirement and future lease grants.
 pub trait RenderBackend {
     /// Identity of the current device; a replacement device uses a new value.
     fn device_generation(&self) -> u64 {
@@ -257,7 +203,6 @@ pub trait RenderBackend {
     type Error: BackendError + 'static;
     fn capabilities(&self) -> RenderCaps;
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), Self::Error>;
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>>;
     /// Call before_present only after successful submission, immediately before present.
     fn render_present(
         &mut self,
@@ -267,7 +212,6 @@ pub trait RenderBackend {
     /// Cancel continuation of this exact candidate. Submitted GPU owners remain
     /// retained until completion; this never accepts a frame or changes input.
     fn cancel_preparation(&mut self, _frame: &RenderFrame) {}
-    fn retire(&mut self, resources: &[ResourceVersion]);
     fn poll(
         &mut self,
         out: &mut Vec<RenderEvent<Self::Error>>,
@@ -294,18 +238,12 @@ impl<B: RenderBackend + ?Sized> RenderBackend for &mut B {
     fn configure(&mut self, info: SurfaceInfo) -> Result<(), Self::Error> {
         (**self).configure(info)
     }
-    fn upload(&mut self, batch: UploadBatch) -> Result<UploadId, Rejected<UploadBatch>> {
-        (**self).upload(batch)
-    }
     fn render_present(
         &mut self,
         frame: &RenderFrame,
         before_present: impl FnOnce(),
     ) -> Result<PresentOutcome, Self::Error> {
         (**self).render_present(frame, before_present)
-    }
-    fn retire(&mut self, resources: &[ResourceVersion]) {
-        (**self).retire(resources);
     }
     fn cancel_preparation(&mut self, frame: &RenderFrame) {
         (**self).cancel_preparation(frame);

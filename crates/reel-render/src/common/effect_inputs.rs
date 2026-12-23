@@ -1,37 +1,12 @@
 //! Submitted effect pixels replacing proved source lifetimes of one preparation.
 use super::{
     GpuError,
-    effect_result::{Grid, Token},
-    scissor::Scissor,
+    effect_result::{Grid, Raster, Token},
     target_plan::Requirements,
     target_storage::Event,
 };
-use reel_ui::{frame::FrameDrawing, kurbo::Affine};
+use reel_ui::frame::FrameDrawing;
 use std::ops::Range;
-
-/// A source raster in one occurrence of an immutable drawing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Raster {
-    transform: [u64; 6],
-    size: [u32; 2],
-    storage: [u32; 2],
-    region: [u32; 4],
-}
-impl Raster {
-    pub(crate) fn new(
-        transform: Affine,
-        size: [u32; 2],
-        storage: [u32; 2],
-        region: Scissor,
-    ) -> Self {
-        Self {
-            transform: transform.as_coeffs().map(f64::to_bits),
-            size,
-            storage,
-            region: [region.x, region.y, region.width, region.height],
-        }
-    }
-}
 
 /// Command indices belong to their drawing; raster identity also distinguishes
 /// repeated consumers of that drawing under different frame contexts.

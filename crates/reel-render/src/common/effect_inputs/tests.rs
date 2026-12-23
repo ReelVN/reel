@@ -1,4 +1,6 @@
 use super::*;
+use crate::common::scissor::Scissor;
+use reel_ui::kurbo::Affine;
 
 fn candidate(
     start: usize,
@@ -21,18 +23,7 @@ fn candidate(
             resume: coverage,
             commands: 0..coverage,
             token: Token(owner + 1, owner + 1),
-            grid: Grid {
-                source_transform: Affine::IDENTITY.as_coeffs().map(f64::to_bits),
-                effect_transform: Affine::IDENTITY.as_coeffs().map(f64::to_bits),
-                effect_context: None,
-                source_size: [32; 2],
-                source_storage: [32; 2],
-                source_scissor: [0, 0, 32, 32],
-                output_size: [32; 2],
-                output_storage: [32; 2],
-                scissor: [0, 0, 32, 32],
-                quality: [0, 1],
-            },
+            grid: Grid::new(raster, raster, [0, 1]),
         },
         owner: Hit {
             token: Token(owner + 1, owner + 1),

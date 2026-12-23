@@ -370,7 +370,12 @@ impl<T: Clone, Q: Copy + PartialEq> Cache<T, Q> {
             .and_then(|entry| Some((entry.output.as_ref()?.clone(), entry.capture_excluded)))
             .expect("ready retained input remains active")
     }
-    pub(crate) fn retain(&self, plan: &Plan) {
+    pub(crate) fn retain(&self, plan: &Plan, capture: bool) {
+        // Capture replays both sides in its own grid. Its empty selection
+        // says nothing about the window's existing transition inputs.
+        if capture {
+            return;
+        }
         self.0
             .lock()
             .unwrap()

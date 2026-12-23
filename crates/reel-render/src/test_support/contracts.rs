@@ -4,9 +4,8 @@ use super::{fixture, r01_fixture};
 use crate::*;
 use r01_fixture::*;
 use reel_core::{
-    budget::{BudgetPool, OwnedBytes},
-    identity::{AssetKey, ContentVersion, FrameId, Scope, SurfaceEpoch},
-    result::{RejectCode, Terminal},
+    budget::OwnedBytes,
+    identity::{AssetKey, ContentVersion, FrameId, SurfaceEpoch},
 };
 use reel_ui::{bridge::*, frame::*, resources::*};
 use reel_ui::{
@@ -19,13 +18,8 @@ use reel_ui::{
 };
 fn limits() -> ConsumerLimits {
     ConsumerLimits {
-        max_uploads: 2,
-        max_resources: 4,
         max_frames: 2,
         max_events: 16,
-        max_upload_bytes: 1024,
-        max_retained_bytes: 4096,
-        max_metadata_bytes: 8192,
         max_fixed_bytes: 16384,
     }
 }
@@ -42,29 +36,6 @@ fn version(n: u8) -> ResourceVersion {
     ResourceVersion {
         key: AssetKey("image".into()),
         version: ContentVersion([n; 32]),
-    }
-}
-fn batch(resource: ResourceLease, pool: &BudgetPool, stride: u64) -> UploadBatch {
-    let data = vec![255, 0, 0, 255];
-    let bytes = OwnedBytes::new(data, pool.reserve(4).unwrap()).unwrap();
-    let items = vec![UploadItem {
-        resource,
-        payload: UploadPayload::Pixels {
-            size: [1, 1],
-            stride,
-            format: PixelFormat::Rgba8,
-            encoding: ColorEncoding::Srgb,
-            alpha: AlphaMode::Straight,
-            bytes,
-        },
-    }];
-    let storage = pool
-        .reserve((items.capacity() * size_of::<UploadItem>()) as u64)
-        .unwrap();
-    UploadBatch {
-        items,
-        scope: Scope::Process,
-        storage,
     }
 }
 fn image_scene(image: &reel_ui::peniko::ImageData) -> Scene {
@@ -121,7 +92,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     assert!(registry.acquire(h).is_err());
     assert_eq!(
         registry.register(
-            old.clone(),
+            old,
             ResourceData::Image {
                 image: image.clone(),
                 encoding: ColorEncoding::Srgb
@@ -133,12 +104,7 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     );
     let mut backend = RecordingBackend::new(limits()).unwrap();
     backend.configure(surface()).unwrap();
-    let upload = backend.upload(batch(lease, &pool, 4)).unwrap();
-    assert!(bridge.accepted_key().is_none());
-    assert_eq!(backend.pending_upload_count(), 1);
-    backend.retire(std::slice::from_ref(&old));
-    assert!(backend.complete_upload(upload, Terminal::Completed(())));
-    assert!(!backend.complete_upload(upload, Terminal::Completed(())));
+    drop(lease);
     while !build.step(step_budget()).unwrap().complete {}
     let frame = build.finish().unwrap();
     assert!(bridge.accepted_key().is_none());
@@ -187,20 +153,14 @@ fn borrowed_present_retains_old_versions_until_last_lease_and_completion() {
     );
     let mut events = vec![];
     backend.poll(&mut events, 16).unwrap();
-    assert!(events.iter().any(|e|matches!(e,RenderEvent::UploadFinished {id,result:Terminal::Completed(()),..} if *id==upload)));
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, RenderEvent::ResourcesRetired { .. }))
-    );
+    assert!(events.is_empty());
     assert!(backend.complete_render(submit));
     assert!(!backend.complete_render(submit));
     assert!(weak.is_released());
     backend.poll(&mut events, 1).unwrap();
     backend.poll(&mut events, 16).unwrap();
-    assert_eq!(backend.resident_count(), 0);
-    assert!(events.iter().any(
-        |e| matches!(e,RenderEvent::ResourcesRetired {versions,..} if versions==&vec![old.clone()])
+    assert!(matches!(events.as_slice(),
+        [RenderEvent::RenderFinished { id, frame: FrameId(1) }] if *id == submit
     ));
     let reused = registry
         .register(
@@ -249,42 +209,9 @@ fn owned_font_storage_follows_producer_blob_aliases_after_retirement() {
     assert_eq!(pool.usage().bytes, 0);
 }
 #[test]
-fn invalid_upload_returns_original_busy_terminal_capacity_and_null_skip() {
+fn null_consumer_skips_without_accepting_or_submitting_a_frame() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(3, 8192).unwrap();
-    let image = fixture::image_data([255, 0, 0, 255]);
-    let h = registry
-        .register(
-            version(1),
-            ResourceData::Image {
-                image: image.clone(),
-                encoding: ColorEncoding::Srgb,
-            },
-            pool.reserve(4).unwrap(),
-        )
-        .unwrap();
-    let mut backend = RecordingBackend::new(limits()).unwrap();
-    let rejected = backend
-        .upload(batch(registry.acquire(h).unwrap(), &pool, u64::MAX))
-        .unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
-    assert_eq!(rejected.request.items[0].resource.handle(), h);
-    assert_eq!(backend.pending_upload_count(), 0);
-    drop(rejected);
-    let baseline = pool.usage();
-    let upload = backend
-        .upload(batch(registry.acquire(h).unwrap(), &pool, 4))
-        .unwrap();
-    let rejected = backend
-        .upload(batch(registry.acquire(h).unwrap(), &pool, 4))
-        .unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::Busy);
-    drop(rejected);
-    assert!(backend.complete_upload(upload, Terminal::Cancelled));
-    assert!(!backend.complete_upload(upload, Terminal::Cancelled));
-    assert_eq!(pool.usage().tickets, baseline.tickets);
-    assert_eq!(pool.usage().bytes, baseline.bytes);
-    let mut null = NullBackend::new(limits()).unwrap();
+    let mut null = NullBackend;
     assert!(!null.capabilities().rasterizes);
     null.configure(surface()).unwrap();
     let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
@@ -293,20 +220,13 @@ fn invalid_upload_returns_original_busy_terminal_capacity_and_null_skip() {
         empty_snapshot(&pool),
         &pool,
     );
-    let result = null.render_present(&frame, || {});
+    let result = null.render_present(&frame, || panic!("a skipped frame cannot be presented"));
+    assert!(!null.has_pending());
     assert_eq!(
         bridge.resolve(presentation_notice(&frame, SurfaceEpoch(1), result).unwrap()),
         NoticeResult::NotPresented
     );
     assert!(bridge.accepted_key().is_none());
-    let mut tiny = limits();
-    tiny.max_events = 1;
-    let mut blocked = RecordingBackend::new(tiny).unwrap();
-    let err = blocked
-        .upload(batch(registry.acquire(h).unwrap(), &pool, 4))
-        .unwrap_err();
-    assert_eq!(err.reason.code, RejectCode::Busy);
-    assert_eq!(blocked.pending_upload_count(), 0);
 }
 #[test]
 fn linear_alpha_mask_group_and_crossfade_analytic_expectations() {
@@ -327,58 +247,37 @@ fn linear_alpha_mask_group_and_crossfade_analytic_expectations() {
 }
 
 #[test]
-fn queued_upload_bytes_are_cumulative_and_return_the_original_batch() {
+fn submitted_frames_reserve_completion_slots_until_polled() {
     let pool = pool();
-    let mut registry = ResourceRegistry::new(2, 8192).unwrap();
-    let handles: Vec<_> = (1..=2)
-        .map(|n| {
-            registry
-                .register(
-                    version(n),
-                    ResourceData::Image {
-                        image: fixture::image_data([n, 0, 0, 255]),
-                        encoding: ColorEncoding::Srgb,
-                    },
-                    pool.reserve(4).unwrap(),
-                )
-                .unwrap()
-        })
-        .collect();
-    for terminal in [
-        Terminal::Completed(()),
-        Terminal::Cancelled,
-        Terminal::Failed(RenderError::Busy),
-    ] {
-        let mut quota = limits();
-        quota.max_upload_bytes = 4;
-        quota.max_retained_bytes = 8;
-        let mut backend = RecordingBackend::new(quota).unwrap();
-        let first = backend
-            .upload(batch(registry.acquire(handles[0]).unwrap(), &pool, 4))
-            .unwrap();
-        let second = batch(registry.acquire(handles[1]).unwrap(), &pool, 4);
-        let original_items = second.items.as_ptr();
-        let original_storage = second.storage.bytes();
-        let usage = pool.usage();
-        let rejected = backend
-            .upload(second)
-            .expect_err("two 4-byte pending batches exceed a 4-byte queue");
-        assert_eq!(rejected.reason.code, RejectCode::Busy);
-        assert_eq!(rejected.request.items.as_ptr(), original_items);
-        assert_eq!(rejected.request.storage.bytes(), original_storage);
-        assert_eq!(rejected.request.items[0].resource.handle(), handles[1]);
-        assert_eq!(pool.usage(), usage);
-        assert_eq!(backend.retained_bytes(), 4);
-        assert_eq!(backend.queued_upload_bytes(), 4);
-        assert!(backend.complete_upload(first, terminal));
-        assert!(!backend.complete_upload(first, Terminal::Cancelled));
-        assert_eq!(backend.queued_upload_bytes(), 0);
-        let second = backend.upload(rejected.request).unwrap();
-        assert_eq!(backend.pending_upload_count(), 1);
-        assert_eq!(backend.queued_upload_bytes(), 4);
-        assert!(backend.complete_upload(second, Terminal::Cancelled));
-        assert_eq!(backend.queued_upload_bytes(), 0);
-    }
+    let mut bridge = widget_bridge(RecordWidget::new(Scene::new()), Affine::IDENTITY);
+    let frame = build(
+        bridge.record(FrameId(1)).unwrap(),
+        empty_snapshot(&pool),
+        &pool,
+    );
+    let mut backend = RecordingBackend::new(ConsumerLimits {
+        max_events: 1,
+        ..limits()
+    })
+    .unwrap();
+    backend.configure(surface()).unwrap();
+    backend.render_present(&frame, || {}).unwrap();
+    assert_eq!(
+        backend.render_present(&frame, || panic!()),
+        Err(RenderError::Busy)
+    );
+    assert!(backend.complete_render(backend.last_submission().unwrap()));
+    assert_eq!(
+        backend.render_present(&frame, || panic!()),
+        Err(RenderError::Busy)
+    );
+    let mut events = Vec::new();
+    backend.poll(&mut events, 1).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        backend.render_present(&frame, || {}),
+        Ok(PresentOutcome::PresentAccepted(FrameId(1)))
+    );
 }
 
 #[test]

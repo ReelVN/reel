@@ -64,9 +64,12 @@ pub(crate) fn readback_rows(row_bytes: usize, remaining: usize, max_bytes: u64) 
     remaining.min(usize::try_from(rows).unwrap_or(usize::MAX))
 }
 
+/// Offscreen capture can prepare independently of the displayed frame.
 pub trait CaptureBackend {
     type Error: BackendError + 'static;
     type Capture;
+    /// Keep the same frame while preparing. A successful submission returns
+    /// the readback owner, which can be dropped to abandon the result.
     fn capture(
         &mut self,
         frame: &RenderFrame,
@@ -74,6 +77,10 @@ pub trait CaptureBackend {
         output: &BudgetPool,
         wake: WakeSignal,
     ) -> Result<Self::Capture, Self::Error>;
+    /// Release only this frame's unfinished capture work on abandonment.
+    /// Display preparation and submissions awaiting the device stay live.
+    fn cancel_capture_preparation(&mut self, frame: &RenderFrame);
+
     /// Progress readback by at most `max_bytes`, except that one complete row
     /// is always copied. Incomplete work arranges a wake for a later poll.
     fn poll_capture(
@@ -95,6 +102,9 @@ impl<B: CaptureBackend + ?Sized> CaptureBackend for &mut B {
         wake: WakeSignal,
     ) -> Result<Self::Capture, Self::Error> {
         (**self).capture(frame, size, output, wake)
+    }
+    fn cancel_capture_preparation(&mut self, frame: &RenderFrame) {
+        (**self).cancel_capture_preparation(frame);
     }
     fn poll_capture(
         &mut self,

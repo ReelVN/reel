@@ -115,7 +115,6 @@ impl GpuError {
         }
     }
 
-    #[cfg(any(feature = "gxm", test))]
     pub(crate) fn is_memory_pressure(&self) -> bool {
         match self {
             Self::Shader { source, .. } => source.is_memory_pressure(),
@@ -133,7 +132,6 @@ impl GpuError {
         }
     }
 
-    #[cfg(any(feature = "gxm", test))]
     pub(crate) fn after_reclamation(self, pending: bool) -> Self {
         match self {
             Self::Shader { at, asset, source } => Self::Shader {

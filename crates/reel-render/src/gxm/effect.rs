@@ -1,9 +1,10 @@
 //! Prepared asset programs and shared effect execution.
 use super::{GpuError, native, programs, replay::Context, resources::Target};
-#[cfg(feature = "profiling")]
-use crate::common::scissor::Scissor;
-use crate::common::{effect_cache, effect_plan};
-use reel_core::budget::BudgetCategory;
+use crate::common::{
+    effect_cache, effect_plan, effect_resolution,
+    replay::{EffectOutput, EffectPass, GroupEffects},
+    scissor::Scissor,
+};
 use reel_core::budget::BudgetPool;
 use reel_ui::{
     frame::{FrameDrawing, FrameEffect, RecordLocation},
@@ -116,52 +117,15 @@ fn compile(
 }
 
 impl Context<'_> {
-    pub(super) fn cached_effect(
-        &mut self,
-        probe: &crate::common::effect_result::Probe<'_>,
-    ) -> Result<Option<Target>, GpuError> {
-        let Some((_, hit)) = self.effect_results.lookup(probe) else {
-            return Ok(None);
-        };
-        if self
-            .effect_pins
-            .iter()
-            .any(|held| held.same_allocation(&hit))
-        {
-            return Ok(Some(hit));
-        }
-        let bytes = hit.view.allocated_bytes() as u64;
-        if !self.admit_effect_hit(bytes) {
-            return Ok(None);
-        }
-        let local = self
-            .budget_scope
-            .targets
-            .reserve(bytes)
-            .map_err(|_| GpuError::Budget {
-                domain: "offscreen targets",
-                category: Some(BudgetCategory::Offscreen),
-                requested: bytes,
-                available: self
-                    .limits
-                    .target_bytes
-                    .saturating_sub(self.budget_scope.targets.usage().bytes),
-            })?;
-        self.tickets.push(crate::common::renderer::Reservation {
-            _shared: None,
-            _local: local,
-        });
-        let mut pins = std::mem::take(&mut self.effect_pins);
-        let held = crate::common::scopes::push_stack(&mut pins, hit.clone(), |bytes| {
-            self.transient(bytes)
-        });
-        self.effect_pins = pins;
-        held?;
-        self.effect_admission.retain(bytes);
-        Ok(Some(hit))
+    pub(super) fn effect_quality(&self) -> Option<[u32; 2]> {
+        self.frame_effects
+            .enabled()
+            .then_some(super::replay::EFFECT_QUALITY)
     }
+}
 
-    pub(super) fn effect(
+impl GroupEffects for Context<'_> {
+    fn effect(
         &mut self,
         drawing: &FrameDrawing,
         effect: &FrameEffect,
@@ -170,73 +134,25 @@ impl Context<'_> {
         source_commands: Option<crate::common::effect_result::SourceCommands>,
         at: RecordLocation,
     ) -> Result<Target, GpuError> {
-        use crate::common::effect_result::{Grid, Probe};
+        use crate::common::replay::effect_source;
         self.flush_draws()?;
-        let proof_transform = source_commands
-            .as_ref()
-            .map_or(Affine::IDENTITY, |source| source.transform);
-        let region = source_commands.as_ref().map_or(
-            crate::common::scissor::Scissor::full(source.size),
-            |source| source.region,
-        );
-        let output_crop = source_commands
-            .as_ref()
-            .and_then(|source| self.offscreen.output_crop(source.commands.start));
-        let canonical_source = source
-            .source_crop
-            .is_none_or(|crop| crop.original_coordinates());
-        let early_reusable = canonical_source
-            && source_commands
-                .as_ref()
-                .is_some_and(|source| source.early_reusable);
-        let (source_transform, effect_transform) = Grid::transforms(proof_transform, transform);
-        let mut grid = Grid {
-            source_transform,
-            effect_transform,
-            effect_context: None,
-            source_size: source.size,
-            source_storage: source.view.size(),
-            source_scissor: [region.x, region.y, region.width, region.height],
-            output_size: self.size,
-            output_storage: self.offscreen.storage_size(self.size),
-            scissor: [
-                self.scissor.x,
-                self.scissor.y,
-                self.scissor.width,
-                self.scissor.height,
-            ],
-            quality: [0, 1],
+        let view = effect_plan::Source::sampled(source, source.size, source.view.size());
+        let pass = effect_source::Materialized {
+            drawing,
+            effect,
+            transform,
+            at,
+            commands: source_commands,
+            token: source.effect_token(),
+            crop: source.source_crop,
         };
-        if let Some(crop) = source.source_crop {
-            grid = crop.original_grid(grid);
-        }
-        let probe = if self.effect_admission.enabled()
-            && !self.capture
-            && !self.scissor.empty()
-            && effect_plan::context(effect, transform, self.size, source.size).is_some()
-        {
-            if canonical_source
-                && effect_plan::shader(drawing, effect, at)?.descriptor.output
-                    == reel_ui::stage::effect::EffectType::Vec4
-            {
-                grid = grid.color_context(effect);
-            }
-            if let Some(token) = source.effect_token() {
-                Some(Probe::from_output(token, effect, grid))
-            } else if let Some(source_commands) = source_commands {
-                Probe::new(
-                    drawing,
-                    source_commands.commands,
-                    effect,
-                    grid,
-                    canonical_source,
-                )
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let probe = pass.probe(
+            &view,
+            self.size,
+            self.scissor,
+            &self.offscreen,
+            self.effect_quality(),
+        )?;
         #[cfg(feature = "profiling")]
         if probe.is_none() && !self.capture && !self.scissor.empty() {
             let mut cache_misses = [0; crate::profiling::CACHE_MISS_LABELS.len()];
@@ -248,253 +164,131 @@ impl Context<'_> {
                 ..Default::default()
             });
         }
-        if let Some(probe) = probe {
-            if let Some(hit) = self.cached_effect(&probe)? {
-                #[cfg(feature = "profiling")]
-                crate::profiling::record_effect(crate::profiling::EffectSample {
-                    definition: effect.definition,
-                    variant: 3,
-                    hits: 1,
-                    ..Default::default()
-                });
-                return Ok(hit);
-            }
-            let mut output = self.effect_draw(
-                drawing,
-                effect,
-                transform,
-                effect_plan::Source::sampled(source, source.size, source.view.size())
-                    .cropped(source.source_crop),
-                None,
-                None,
-                output_crop,
-                at,
-            )?;
-            let bytes = if output.macrotile_extent().is_some()
-                || self
-                    .effect_pins
-                    .iter()
-                    .any(|held| held.same_allocation(&output))
-            {
-                // All cells of this atlas were admitted together as scratch;
-                // pinning one never makes another cell reusable this frame.
-                0
+        if let Some(probe) = &probe
+            && let Some(hit) = self.cached_effect(probe)?
+        {
+            #[cfg(feature = "profiling")]
+            effect_source::record_hit(effect, false);
+            return Ok(hit);
+        }
+        let output = self.draw_effect(EffectPass {
+            drawing,
+            effect,
+            transform,
+            source: view.cropped(source.source_crop),
+            output: EffectOutput::Color(pass.output_crop(&self.offscreen)),
+            at,
+        })?;
+        let Some(probe) = probe else {
+            return Ok(output);
+        };
+        let early_reusable = pass.early_reusable();
+        let bytes = if output.macrotile_extent().is_some()
+            || self
+                .frame_effects
+                .holds(|held| held.same_allocation(&output))
+        {
+            // All cells of this atlas were admitted together as scratch;
+            // pinning one never makes another cell reusable this frame.
+            0
+        } else {
+            output.view.allocated_bytes() as u64
+        };
+        let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) else {
+            return Ok(output);
+        };
+        let output = output.with_effect_content(candidate.token);
+        // Retaining an ordinary output removes a writable scratch slot. Atlas
+        // cells were admitted together and never need individual replacements.
+        let retain =
+            candidate.retain && output.effect_cache_allowed && self.frame_effects.can_retain(bytes);
+        let replacement = (retain && bytes != 0)
+            .then(|| self.effect_replacement(&output))
+            .flatten();
+        let reserve = self.budgets.transient_reservations(
+            &self.budget_scope,
+            self.limits.transient_bytes,
+            &mut self.tickets,
+        );
+        if !retain || bytes != 0 && replacement.is_none() {
+            let tail = early_reusable
+                && output.effect_cache_allowed
+                && output
+                    .source_crop
+                    .is_none_or(|crop| crop.original_coordinates())
+                && output.macrotile_extent().is_none();
+            let pending = if retain && bytes != 0 {
+                candidate.observe_for_target(output.view.size())
             } else {
-                output.view.allocated_bytes() as u64
+                candidate.observe()
             };
-            if let Some(candidate) = self.effect_results.prepare(probe, &self.budgets.transient) {
-                output = output.with_effect_content(candidate.token);
-                // A pin takes its output away from scratch reuse. Replace that
-                // slot with an extra resident owner before keeping the result.
-                // Macrocell pins do not remove an ordinary scratch slot.
-                let retain = candidate.retain && self.effect_admission.can_retain(bytes);
-                let replacement = (retain && output.effect_cache_allowed && bytes != 0)
-                    .then(|| self.effect_replacement(&output))
-                    .flatten();
-                if !retain || !output.effect_cache_allowed || bytes != 0 && replacement.is_none() {
-                    let tail = candidate.retain
-                        && early_reusable
-                        && output.effect_cache_allowed
-                        && output
-                            .source_crop
-                            .is_none_or(|crop| crop.original_coordinates())
-                        && output.macrotile_extent().is_none();
-                    let token = candidate.token;
-                    let mut pending = std::mem::take(&mut self.effect_pending);
-                    let index = pending.len();
-                    let saved = crate::common::scopes::push_stack(
-                        &mut pending,
-                        if retain && output.effect_cache_allowed && bytes != 0 {
-                            candidate.observe_for_target(output.view.size())
-                        } else {
-                            candidate.observe()
-                        },
-                        |bytes| self.transient(bytes),
-                    );
-                    self.effect_pending = pending;
-                    if tail && saved.is_ok() {
-                        self.watch_effect_tail(&output, index, token);
-                    }
-                    return Ok(output);
-                }
-                let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient)
-                else {
-                    return Ok(output);
-                };
-                let mut pins = std::mem::take(&mut self.effect_pins);
-                let held = crate::common::scopes::push_stack(&mut pins, pinned.clone(), |bytes| {
-                    self.transient(bytes)
-                });
-                self.effect_pins = pins;
-                if held.is_ok() {
-                    let stored = pinned.clone();
-                    let mut pending = std::mem::take(&mut self.effect_pending);
-                    let saved = crate::common::scopes::push_stack(
-                        &mut pending,
-                        if early_reusable {
-                            candidate.finish_replacing_source(stored)
-                        } else {
-                            candidate.finish(stored)
-                        },
-                        |bytes| self.transient(bytes),
-                    );
-                    self.effect_pending = pending;
-                    if saved.is_ok() {
-                        if let Some(super::targets::Replacement {
-                            mut target,
-                            ticket,
-                            cache_new,
-                        }) = replacement
-                        {
-                            if cache_new {
-                                self.target_cache.insert(
-                                    &target,
-                                    &self.budgets.transient,
-                                    self.limits.transient_bytes,
-                                );
-                            }
-                            target.slot = self.targets.len();
-                            self.tickets.push(ticket);
-                            self.targets.push(target.clone());
-                            self.available_targets.push(target);
-                            if !cache_new {
-                                reel_core::profile::count(reel_core::profile::Phase::TargetReused);
-                            }
-                        }
-                        self.effect_admission.retain(bytes);
-                        return Ok(pinned);
-                    }
-                    self.effect_pins.pop();
-                }
-            }
+            self.frame_effects.observe(
+                pending,
+                tail.then_some((output.slot, &output)),
+                &mut self.target_writes,
+                reserve,
+            );
             return Ok(output);
         }
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.view.size())
-                .cropped(source.source_crop),
-            None,
-            None,
-            output_crop,
-            at,
-        )
+        let Some(pinned) = output.pin_effect(candidate.token, &self.budgets.transient) else {
+            return Ok(output);
+        };
+        if !self
+            .frame_effects
+            .retain(candidate, early_reusable, &pinned, bytes, reserve)
+        {
+            return Ok(output);
+        }
+        if let Some(replacement) = replacement {
+            self.adopt_effect_replacement(replacement);
+        }
+        Ok(pinned)
     }
-    /// Multiply the complete local source by scalar coverage in one pass.
-    pub(super) fn effect_mask(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        source_frame_to_pixels: Affine,
-        at: RecordLocation,
-    ) -> Result<Target, GpuError> {
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.view.size())
-                .cropped(source.source_crop),
-            Some(source_frame_to_pixels),
-            None,
-            None,
-            at,
-        )
+
+    fn effect_source(source: &Target) -> effect_plan::Source<'_, Target> {
+        effect_plan::Source::sampled(source, source.size, source.view.size())
+            .cropped(source.source_crop)
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "terminal effect retains its source and destination domains"
-    )]
-    pub(super) fn effect_into(
-        &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: &Target,
-        target: &Target,
-        opacity: f32,
-        coverage: Option<(&Target, bool)>,
-        at: RecordLocation,
-    ) -> Result<(), GpuError> {
-        self.effect_draw(
-            drawing,
-            effect,
-            transform,
-            effect_plan::Source::sampled(source, source.size, source.view.size())
-                .cropped(source.source_crop),
-            None,
-            Some(effect_plan::Terminal {
-                target,
-                opacity,
-                coverage,
-            }),
-            None,
-            at,
-        )
-        .map(|_| ())
+
+    fn effect_raster(&self) -> ([u32; 2], Scissor) {
+        (self.size, self.scissor)
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one prepared effect and optional terminal composite"
-    )]
-    pub(super) fn effect_draw_full(
+
+    fn encode_effect(
         &mut self,
-        drawing: &FrameDrawing,
-        effect: &FrameEffect,
-        transform: Affine,
-        source: effect_plan::Source<'_, Target>,
-        source_view: Option<Affine>,
-        terminal: Option<effect_plan::Terminal<'_, Target>>,
-        output_crop: Option<crate::common::source_crop::Crop>,
-        at: RecordLocation,
+        pass: EffectPass<'_, Target>,
+        size: [u32; 2],
+        scissor: Scissor,
     ) -> Result<Target, GpuError> {
         self.flush_draws()?;
-        let coverage = terminal.as_ref().and_then(|output| output.coverage);
-        let nested = coverage.is_some_and(|(_, nested)| nested);
-        let coverage = coverage.map(|(mask, _)| mask);
+        let effect = pass.effect;
+        let drawing = pass.drawing;
+        let source = &pass.source;
+        let at = pass.at;
+        let terminal = pass.terminal();
+        let coverage = terminal
+            .and_then(|output| output.coverage)
+            .map(|(mask, _)| mask);
         let shader = effect_plan::shader(drawing, effect, at)?;
         let effect_plan::Shader {
             lease, descriptor, ..
         } = shader;
-        let padded = descriptor.output == reel_ui::stage::effect::EffectType::Float
-            && source.size != source.storage_size;
-        let output = if let Some(output) = &terminal {
+        let output = if let Some(output) = terminal {
             output.target.clone()
         } else if let Some(output) = (effect.resolution_scale == 1.)
             .then(|| self.macrotile_output(effect))
             .flatten()
         {
             output
-        } else if let Some(crop) = output_crop {
-            self.cropped_target(crop)?
+        } else if let EffectOutput::Color(Some(crop)) = &pass.output {
+            self.cropped_target(*crop)?
         } else {
-            self.target()?
+            self.target_for(size, false)?
         };
-        let Some(mut context) = effect_plan::context(effect, transform, self.size, source.size)
-        else {
+        let Some(context) = pass.context(size, false, |target| target.view.size()) else {
             return Ok(output);
         };
-        if let Some(view) = source_view {
-            context[0][3] = if effect.coverage_invert { 3.0 } else { 0.0 };
-            effect_plan::map_source(&mut context, effect, transform, view, source.size);
-        }
-        if let Some(effect_plan::Terminal { opacity, .. }) = terminal {
-            context[1][3] = 1.0;
-            context[2][3] = opacity;
-            context[3][3] = f32::from(nested);
-        }
-        if let Some(crop) = source.crop {
-            crop.map(&mut context);
-        } else {
-            effect_plan::map_storage(&mut context, source.size, source.storage_size);
-        }
-        if let Some(mask) = coverage {
-            context[9] =
-                crate::common::source_view::uv_mapping(self.size, mask.view.size(), [0; 2]);
-        }
-        if self.scissor.empty() {
+        if scissor.empty() {
             return Ok(output);
         }
         if let Some(mask) = coverage {
@@ -503,19 +297,7 @@ impl Context<'_> {
         if descriptor.source_sampler {
             self.ensure_sampled(&source.pixels.expect("sampled effect source").view)?;
         }
-        let overwrite = (!padded
-            && terminal.is_none()
-            && coverage.is_none()
-            && descriptor.full_target_offset.is_some())
-        .then(|| {
-            crate::common::target_writes::FullOverwrite::composite(
-                self.size,
-                output.view.size(),
-                self.scissor,
-                true,
-            )
-        })
-        .flatten();
+        let (padded, overwrite) = pass.writes(descriptor, size, output.view.size(), scissor);
         // Inspect the final uploaded mapping, including crop and storage padding.
         // The offline variant hoists only a proved invariant source axis; output
         // transforms and the author's sampling/accumulation order stay intact.
@@ -686,8 +468,8 @@ impl Context<'_> {
             let mut data = output.trace_data();
             data.definition = effect.definition;
             data.owner = at.owner.to_raw();
-            data.logical = self.size;
-            let mut region = self.scissor.intersect(Scissor::full(output.view.size()));
+            data.logical = size;
+            let mut region = scissor.intersect(Scissor::full(output.view.size()));
             if output.macrotile_extent().is_none()
                 && data.known & crate::profiling::KNOWN_WRITE_REGION != 0
             {
@@ -736,7 +518,7 @@ impl Context<'_> {
         let submit_start = std::time::Instant::now();
         let result = self.gpu.draw(native::Draw {
             target: native::Target::Framebuffer(&output.framebuffer),
-            size: self.size,
+            size,
             program: &compiled.program,
             vertices: mesh.map_or(&self.programs.vertices, |mesh| &mesh.vertices),
             instances: None,
@@ -749,7 +531,7 @@ impl Context<'_> {
             } else {
                 native::Blend::Replace
             },
-            scissor: self.native_scissor(),
+            scissor: Some([scissor.x, scissor.y, scissor.width, scissor.height]),
         });
         if let Err(error) = result {
             #[cfg(feature = "profiling")]
@@ -794,9 +576,9 @@ impl Context<'_> {
                 } else {
                     0
                 },
-                output_pixels: area(self.size),
+                output_pixels: area(size),
                 output_storage_pixels: area(output.view.size()),
-                scissor_pixels: area([self.scissor.width, self.scissor.height]),
+                scissor_pixels: area([scissor.width, scissor.height]),
                 sampler_bindings: images.len() as u64,
                 submit_wall_us,
                 serial_draws: u64::from(serial),
@@ -817,6 +599,63 @@ impl Context<'_> {
         if let Some(trace) = trace {
             trace.finish(crate::profiling::TraceStatus::Ok, trace_data);
         }
+        Ok(output)
+    }
+
+    fn reconstruct_effect(
+        &mut self,
+        low: &Target,
+        terminal: Option<effect_plan::Terminal<'_, Target>>,
+    ) -> Result<Target, GpuError> {
+        let output = if let Some(terminal) = &terminal {
+            terminal.target.clone()
+        } else {
+            self.target()?
+        };
+        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SourceComposite);
+        if self.scissor.empty() {
+            return Ok(output);
+        }
+        self.ensure_sampled(&low.view)?;
+        let coverage = terminal.as_ref().and_then(|t| t.coverage);
+        let mask = coverage.map_or(low, |(mask, _)| mask);
+        if coverage.is_some() {
+            self.ensure_sampled(&mask.view)?;
+        }
+        self.initialize_target(&output, None)?;
+        let shader = &self.programs.effect_resample;
+        let (uv, bounds) = effect_resolution::uv(low.size, low.view.size());
+        let mut values = programs::Values::new();
+        values.extend(shader.int("u_source", 0));
+        values.extend(shader.int("u_mask", 1));
+        values.extend(shader.vec4("u_source_uv", uv));
+        values.extend(shader.vec4("u_backdrop_uv", bounds));
+        values.extend(shader.vec4("u_mask_uv", mask.frame_uv(self.size)));
+        values.extend(shader.vec4(
+            "u_params",
+            [
+                terminal.as_ref().map_or(1., |t| t.opacity),
+                f32::from(coverage.is_some()),
+                f32::from(coverage.is_some_and(|(_, nested)| nested)),
+                0.,
+            ],
+        ));
+        self.programs.quad(
+            self.gpu,
+            programs::Quad {
+                target: native::Target::Framebuffer(&output.framebuffer),
+                size: self.size,
+                shader,
+                textures: &[&low.view, &mask.view],
+                values: &values,
+                blend: if terminal.is_some() {
+                    native::Blend::Premultiplied
+                } else {
+                    native::Blend::Replace
+                },
+                scissor: self.native_scissor(),
+            },
+        )?;
         Ok(output)
     }
 }
