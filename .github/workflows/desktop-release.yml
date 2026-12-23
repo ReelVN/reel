@@ -89,9 +89,6 @@ jobs:
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             archive: reel-x86_64-unknown-linux-gnu.tar.gz
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            archive: reel-x86_64-apple-darwin.tar.gz
     defaults:
       run:
         shell: pwsh
@@ -189,7 +186,6 @@ jobs:
           archives=(
             reel-x86_64-pc-windows-msvc.zip
             reel-x86_64-unknown-linux-gnu.tar.gz
-            reel-x86_64-apple-darwin.tar.gz
           )
           sha256sum "${archives[@]}" > reel-checksums.txt
           options=()
