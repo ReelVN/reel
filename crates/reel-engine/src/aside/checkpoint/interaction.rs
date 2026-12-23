@@ -97,7 +97,7 @@ impl SessionVm {
         mut work: u32,
     ) -> Result<Option<RetainedKeys>, AdapterError> {
         let chunk = transfer_bytes(&self.vm);
-        let reader = self.handoff.reader();
+        let reader = self.scheduler.reader();
         if reader.is_none() {
             let array = self.vm.host_arguments(ticket)?[0];
             let keys = ChoiceKeys::new(self.vm.heap_mut(), array, self.root_owner)?;

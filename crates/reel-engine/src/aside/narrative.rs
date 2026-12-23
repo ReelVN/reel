@@ -1151,7 +1151,7 @@ impl SessionVm {
     /// Publish reading controls and accepted narrative input at the stable input boundary.
     pub fn sync_reading(&mut self, session: &Session) -> Result<(), AdapterError> {
         self.same_session(session)?;
-        if self.reactive_ready
+        if self.scheduler.batch_closed()
             && self.scheduler.derived().is_none()
             && self.narratives.current.is_some()
         {

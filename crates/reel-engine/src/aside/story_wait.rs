@@ -1,8 +1,8 @@
 //! A story wait owns either an observation or one terminal input. Only a
 //! selection needs an independent root once the native entry has returned.
 use super::{
-    AdapterError, HostResponse, HostTicket, SessionVm, TaskId, VmCompletion, WaitId,
-    choice::RetainedKeys, dialogue, stage,
+    AdapterError, HostResponse, HostTicket, SessionVm, TaskId, WaitId, choice::RetainedKeys,
+    dialogue, stage,
 };
 use crate::{
     CancellationReason, Completion, CompletionDelivery, CompletionOutcome, InteractionId,
@@ -57,21 +57,16 @@ impl PendingInteractionKind {
 pub(super) struct PendingInteraction {
     pub(super) kind: PendingInteractionKind,
     pub(super) interaction: InteractionId,
-    pub(super) task: TaskId,
     pub(super) wait: WaitId,
 }
 
 impl PendingInteraction {
-    fn poll(
+    pub(super) fn poll(
         &mut self,
         session: &mut Session,
         owner: OwnerHandle,
-        main: Option<TaskId>,
     ) -> Result<Option<Value>, AdapterError> {
         let PendingInteractionKind::Input { reply, claimed } = &mut self.kind else {
-            if main != Some(self.task) {
-                return Err(AdapterError::Input("speech reveal task mismatch"));
-            }
             let dialogue = session.open_dialogue(self.interaction)?;
             return Ok(dialogue::revealed(dialogue).then_some(Value::NULL));
         };
@@ -83,10 +78,7 @@ impl PendingInteraction {
         let Some(completion) = claimed else {
             return Ok(None);
         };
-        if completion.interaction_id() != self.interaction
-            || completion.owner() != owner
-            || main != Some(self.task)
-        {
+        if completion.interaction_id() != self.interaction || completion.owner() != owner {
             return Err(AdapterError::Input("completion identity mismatch"));
         }
         if completion.delivery() != CompletionDelivery::Resume {
@@ -95,7 +87,13 @@ impl PendingInteraction {
         reply.value(completion.outcome()).map(Some)
     }
 
-    fn release(self, heap: &mut Heap) -> Result<(), AdapterError> {
+    pub(super) fn cancel(self, session: &mut Session, heap: &mut Heap) -> Result<(), AdapterError> {
+        session.cancel_interaction(CancellationReason::OwnerRevoked);
+        session.take_completion();
+        self.release(heap)
+    }
+
+    pub(super) fn release(self, heap: &mut Heap) -> Result<(), AdapterError> {
         if let PendingInteractionKind::Input { reply, .. } = self.kind {
             reply.release(heap)?;
         }
@@ -126,12 +124,14 @@ impl SessionVm {
         interaction: InteractionId,
         kind: PendingInteractionKind,
     ) {
-        self.pending = Some(PendingInteraction {
-            kind,
-            interaction,
-            task: ticket.task,
-            wait: ticket.wait_id(),
-        });
+        self.scheduler.install_interaction(
+            ticket.task,
+            PendingInteraction {
+                kind,
+                interaction,
+                wait: ticket.wait_id(),
+            },
+        );
         self.stage.record_change(stage::ProjectionOrigin::Authored);
     }
 
@@ -140,8 +140,8 @@ impl SessionVm {
     pub fn completion_pending(&self, session: &Session) -> bool {
         session.completion_pending()
             || self
-                .pending
-                .as_ref()
+                .scheduler
+                .interaction()
                 .is_some_and(|pending| match &pending.kind {
                     PendingInteractionKind::Reveal => session
                         .open_dialogue(pending.interaction)
@@ -155,28 +155,13 @@ impl SessionVm {
                 })
     }
 
-    pub(super) fn deliver_completion(&mut self, session: &mut Session) -> Result<(), AdapterError> {
-        let main = self.task();
-        let Some(pending) = &mut self.pending else {
-            return Ok(());
-        };
-        let Some(value) = pending.poll(session, self.owner, main)? else {
-            return Ok(());
-        };
-        // Complete publishes into the native frame before independent roots go.
-        self.vm.complete(pending.wait, VmCompletion::Ready(value))?;
-        self.pending.take().unwrap().release(self.vm.heap_mut())
-    }
-
     pub(super) fn cancel_story_wait(
         &mut self,
         session: &mut Session,
         task: TaskId,
     ) -> Result<(), AdapterError> {
-        if let Some(pending) = self.pending.take_if(|pending| pending.task == task) {
-            session.cancel_interaction(CancellationReason::OwnerRevoked);
-            session.take_completion();
-            pending.release(self.vm.heap_mut())?;
+        if let Some(pending) = self.scheduler.take_interaction(task) {
+            pending.cancel(session, self.vm.heap_mut())?;
         }
         Ok(())
     }

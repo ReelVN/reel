@@ -155,7 +155,7 @@ fn next_row_boundary(vm: &mut SessionVm, session: &mut Session) {
             }
             _ => {}
         }
-        if vm.reactive_ready
+        if vm.scheduler.batch_closed()
             && vm.scheduler.derived().is_none()
             && vm.vm.heap().derived_pending()
             && vm.stage().nodes().count() > nodes
@@ -616,7 +616,7 @@ fn virtual_list_invalid_factory_retires_candidates_and_reports_queued_fault() {
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
     vm.advance_time(&session, 0., 64).unwrap();
     assert_eq!(vm.stage().node(list).unwrap().kind, before);
-    let delivery = vm.handoff.delivery().unwrap();
+    let delivery = vm.scheduler.delivery().unwrap();
     assert!(
         vm.step_reactive(&session, SessionBudget::Exact(instructions(1)), || 0)
             .is_err()

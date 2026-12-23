@@ -405,8 +405,8 @@ fn malformed_duplicate_choices_leave_no_publication_or_decoder_roots() {
         );
         assert!(s.view().interaction.is_none());
         assert!(s.view().history.is_empty());
-        assert!(vm.pending.is_none());
-        assert!(vm.handoff.reader().is_none());
+        assert!(vm.scheduler.interaction().is_none());
+        assert!(vm.scheduler.reader().is_none());
         assert_eq!(vm.vm.heap().stats().roots, before);
     }
 }
@@ -415,7 +415,7 @@ fn retained_choice_key(vm: &SessionVm, index: usize) -> Value {
     let PendingInteractionKind::Input {
         reply: StoryInput::Choice(keys),
         ..
-    } = &vm.pending.as_ref().unwrap().kind
+    } = &vm.scheduler.interaction().unwrap().kind
     else {
         panic!("expected a pending choice");
     };
@@ -450,7 +450,7 @@ fn choice_decode_yields_with_roots_and_returns_original_key_once() {
                         .unwrap(),
                     Some(SessionStep::Idle)
                 ));
-                assert_eq!(vm.handoff.ticket(), Some(ticket));
+                assert_eq!(vm.scheduler.ticket(), Some(ticket));
                 collect(&mut vm);
             }
             NativeDispatch::Published { work, .. } => {
@@ -527,9 +527,9 @@ fn narrator_wait_maps_exact_task_and_resumes_once_across_gc() {
         else {
             panic!("narrator publication");
         };
-        assert_eq!(vm.pending.as_ref().unwrap().task, ticket.task);
-        assert_eq!(vm.pending.as_ref().unwrap().wait, ticket.wait_id());
-        assert_eq!(vm.pending.as_ref().unwrap().interaction, id);
+        assert_eq!(vm.task(), Some(ticket.task));
+        assert_eq!(vm.scheduler.interaction().unwrap().wait, ticket.wait_id());
+        assert_eq!(vm.scheduler.interaction().unwrap().interaction, id);
         assert!(
             vm.dispatch_narrator(&mut s, ticket, "en", NativeBudget::Exact(32))
                 .is_err()
@@ -637,7 +637,7 @@ fn failed_pending_response_rolls_back_history_and_releases_new_key_roots() {
         .map(|()| staged.commit(&mut s))
         .is_err()
     );
-    assert!(vm.pending.is_none());
+    assert!(vm.scheduler.interaction().is_none());
     assert!(s.reading().skipping());
     assert!(s.view().interaction.is_none());
     assert!(s.view().history.is_empty());
@@ -684,7 +684,7 @@ fn cancellation_cleans_host_roots_with_no_task_and_counts_holes() {
     assert!(matches!(next(&mut vm, &mut s), RunOutcome::Returned(_)));
     vm.retain_return(&s).unwrap();
     assert!(vm.task().is_none());
-    let root = vm.result_root.unwrap();
+    let root = vm.scheduler.result_root().unwrap();
     let hole = vm
         .vm
         .heap_mut()

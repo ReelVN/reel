@@ -24,7 +24,8 @@ impl SessionVm {
         let task = self.results.create_task(&mut self.vm, root)?;
         let request = self.vm.heap_mut().alloc_array(&[root, e, task])?;
         let closure = self.vm.bind_native(request, function)?;
-        self.start_owned_task(
+        self.scheduler.start_callback(
+            &mut self.vm,
             session,
             CallbackTarget::Result(task),
             closure,
@@ -112,7 +113,8 @@ impl SessionVm {
             .heap_mut()
             .alloc_array(&[root, key, serial, producer])?;
         let closure = self.vm.bind_native(request, commit)?;
-        self.start_owned_task(
+        self.scheduler.start_callback(
+            &mut self.vm,
             session,
             CallbackTarget::Result(task),
             closure,

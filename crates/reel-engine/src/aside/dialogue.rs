@@ -610,7 +610,7 @@ impl SessionVm {
         let wait = args[2]
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
-        let mut reader = match self.handoff.reader().take() {
+        let mut reader = match self.scheduler.reader().take() {
             Some(CallReader::Dialogue(reader)) => reader,
             Some(_) => unreachable!("the issued ticket cannot change routes"),
             None => {
@@ -620,7 +620,7 @@ impl SessionVm {
         };
         match reader.step(self.vm.heap_mut(), budget - identity_work) {
             Ok((false, work)) => {
-                *self.handoff.reader() = Some(CallReader::Dialogue(reader));
+                *self.scheduler.reader() = Some(CallReader::Dialogue(reader));
                 Ok(NativeDispatch::Decoding { work })
             }
             Ok((true, work)) => {

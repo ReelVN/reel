@@ -386,7 +386,7 @@ impl SessionVm {
         }
         self.cancel_task_transitions(task, Some(frame))?;
         self.activities.cancel_native(self.vm.heap_mut(), task)?;
-        self.cancel_issued(task)?;
+        self.scheduler.retire_issued(self.vm.heap_mut(), task)?;
         self.cancel_story_wait(session, task)?;
         self.close_task_scopes(session, task, Some(frame))
     }

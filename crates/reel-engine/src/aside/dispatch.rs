@@ -27,11 +27,7 @@ impl SessionVm {
         let work = budget.with_minimum(1);
         let argument_count = self.check_ticket(session, ticket)?.len() as u32;
         let route = self.natives.route(ticket);
-        let mut call = NativeCall {
-            vm: &mut self.vm,
-            ticket,
-            handoff: &mut self.handoff,
-        };
+        let mut call = self.scheduler.native_call(&mut self.vm, ticket);
         let (kind, symbol) = match route {
             Route::Native(kind, contract) => (kind, contract.symbol.as_str()),
             Route::Configure(schema) => {
@@ -120,7 +116,7 @@ impl SessionVm {
                 source::validate_entry(self.vm.program(), entry)
                     .map_err(|_| AdapterError::Input("game.start requires an ordinary function with no captures or required parameters"))?;
                 self.respond_ready(ticket, Value::NULL)?;
-                self.start_requested = Some(entry);
+                self.scheduler.command = Some(scheduler::Command::Start(entry));
             }
             Capture => self.dispatch_capture(ticket)?,
             Transition => self.dispatch_transition(session, ticket)?,
@@ -132,7 +128,7 @@ impl SessionVm {
             Persistent => return self.dispatch_persistent(ticket, symbol, work),
             GameExit => {
                 self.respond_ready(ticket, Value::NULL)?;
-                self.exit_requested = true;
+                self.scheduler.command = Some(scheduler::Command::Exit);
             }
             LinearGradient => {
                 let (args, heap) = self.vm.host_arguments_and_heap(ticket)?;
@@ -335,11 +331,7 @@ impl SessionVm {
                 }
             }
         }
-        let call = NativeCall {
-            vm: &mut self.vm,
-            ticket,
-            handoff: &mut self.handoff,
-        };
+        let call = self.scheduler.native_call(&mut self.vm, ticket);
         self.activities
             .advance_native(call, &self.stage, self.root_owner, work)
     }

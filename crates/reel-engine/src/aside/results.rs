@@ -877,7 +877,8 @@ impl SessionVm {
                     self.activity_owner(ticket.task, requested)?
                 };
                 let result = self.results.create_task(&mut self.vm, owner)?;
-                self.start_owned_task(
+                self.scheduler.start_callback(
+                    &mut self.vm,
                     session,
                     CallbackTarget::Result(result),
                     callback,

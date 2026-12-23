@@ -30,6 +30,25 @@ fn settle_once(vm: &mut SessionVm, session: &mut Session) {
 }
 
 #[test]
+fn restart_halts_ordinary_and_derived_execution_until_host_replacement() {
+    let (mut session, mut vm) = prepared(
+        r#"fn opening() { game.start(next); throw "ran old story"; }
+           fn next() { 42 }"#,
+        false,
+    );
+    drive(&mut vm, &mut session, false);
+    assert!(vm.start_requested().is_some());
+    assert!(!vm.exit_requested());
+    assert!(!vm.main_task_runnable());
+    assert!(!vm.has_runnable_tasks());
+    let budget = SessionBudget::Exact(SliceBudget::default());
+    assert!(matches!(
+        vm.step_reactive(&session, budget, || 0).unwrap(),
+        Some(SessionStep::Idle)
+    ));
+}
+
+#[test]
 fn unchanged_waits_reuse_checks_and_clock_completion_releases_every_scope() {
     let (mut session, mut vm) = waiting_tasks(16);
     settle_once(&mut vm, &mut session);

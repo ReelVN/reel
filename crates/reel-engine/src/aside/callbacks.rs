@@ -136,7 +136,7 @@ impl SessionVm {
         self.live(session)?;
         let origin = self.stage.feedback_origin(
             self.vm.heap(),
-            self.reactive_ready && self.reactive_settled(),
+            self.scheduler.batch_closed() && self.reactive_settled(),
         );
         let mut changed = false;
         let mut callbacks = Vec::new();
@@ -425,7 +425,8 @@ impl SessionVm {
         } else {
             None
         };
-        self.start_owned_task(
+        self.scheduler.start_callback(
+            &mut self.vm,
             session,
             target,
             closure,

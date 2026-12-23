@@ -251,7 +251,7 @@ fn form_and_child_game_return_values_without_story_interactions() {
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
         click(&mut vm, &mut session, "确认");
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
         click(&mut vm, &mut session, "加一分");
         click(&mut vm, &mut session, "加一分");
         collect(&mut vm);

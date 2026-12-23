@@ -425,7 +425,9 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
         if matches!(pause, Pause::Dirty) && vm.vm.heap().derived_pending() {
             return;
         }
-        if matches!(pause, Pause::Scheduled) && vm.reactive_ready && vm.vm.heap().derived_pending()
+        if matches!(pause, Pause::Scheduled)
+            && vm.scheduler.batch_closed()
+            && vm.vm.heap().derived_pending()
         {
             vm.step(
                 session,
@@ -439,7 +441,7 @@ fn pause_source_update(vm: &mut SessionVm, session: &mut Session, action: &str, 
             )
             .unwrap();
             assert!(vm.scheduler.derived().is_some());
-            assert!(vm.handoff.ticket().is_none());
+            assert!(vm.scheduler.ticket().is_none());
             return;
         }
     }

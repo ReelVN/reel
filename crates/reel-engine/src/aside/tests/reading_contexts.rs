@@ -273,7 +273,7 @@ fn reading_rejects_non_story_tasks_and_releases_contexts_on_session_revocation()
         vm.revoke(&mut session).unwrap();
         assert!(session.parked_readings.is_empty());
         assert!(vm.narratives.frames.is_empty());
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
     }
 }
 

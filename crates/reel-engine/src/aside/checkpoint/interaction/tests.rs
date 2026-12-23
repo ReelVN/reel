@@ -260,7 +260,7 @@ fn current_root_keeps_old_page_pruned_history_and_partial_reveal_source_asb() {
         assert_ne!(dialogue(&session).id().epoch(), old_id.epoch());
         assert_eq!(dialogue(&session).id().generation(), old_id.generation());
         assert_eq!(
-            vm.pending.as_ref().unwrap().interaction,
+            vm.scheduler.interaction().unwrap().interaction,
             dialogue(&session).id()
         );
         session.pause_reading(false);
@@ -373,14 +373,17 @@ fn interrupted_and_rejected_choice_loads_release_the_decoder_and_retained_keys()
                     !scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 1)
                         .unwrap()
                 );
-                let ticket = vm.handoff.ticket()?;
-                matches!(vm.handoff.reader(), Some(CallReader::RestoredChoice(_))).then_some(ticket)
+                let ticket = vm.scheduler.ticket()?;
+                matches!(vm.scheduler.reader(), Some(CallReader::RestoredChoice(_)))
+                    .then_some(ticket)
             })
             .expect("key matching must keep the ticket across one-unit grants");
         let roots = vm.vm.heap().stats().roots;
         if interrupt {
-            vm.cancel_issued(ticket.task).unwrap();
-            assert!(vm.handoff.ticket().is_none());
+            vm.scheduler
+                .retire_issued(vm.vm.heap_mut(), ticket.task)
+                .unwrap();
+            assert!(vm.scheduler.ticket().is_none());
         } else {
             let error =
                 scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000)
@@ -389,10 +392,10 @@ fn interrupted_and_rejected_choice_loads_release_the_decoder_and_retained_keys()
                 error.to_string().contains("saved choice key is absent"),
                 "{error}"
             );
-            assert!(vm.handoff.reader().is_none());
+            assert!(vm.scheduler.reader().is_none());
         }
         assert_eq!(vm.vm.heap().stats().roots + 2, roots);
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
     }
 }
 

@@ -221,7 +221,8 @@ impl SessionVm {
         self.vm.heap_mut().set_host_payload(row, 0, output)?;
         let closure = self.vm.bind_native(output, function)?;
         let node = self.stage.id(self.vm.heap(), root)?;
-        self.start_owned_task(
+        self.scheduler.start_callback(
+            &mut self.vm,
             session,
             CallbackTarget::Node(node),
             closure,

@@ -84,7 +84,7 @@ fn enter(vm: &mut SessionVm, session: &mut Session, ticket: HostTicket) -> usize
             NativeDispatch::Ready { .. } => break,
             other => panic!("unexpected flow entry preparation: {other:?}"),
         }
-        assert_eq!(vm.handoff.ticket(), Some(ticket));
+        assert_eq!(vm.scheduler.ticket(), Some(ticket));
         assert!(vm.flow.active.is_none());
         assert!(slices < 10_000);
     }
@@ -284,6 +284,8 @@ fn native_callback_cancellation_releases_state_and_invalidates_the_old_wait() {
     );
     assert!(vm.flow_boundary().is_none());
     assert!(vm.vm.heap().root_value(root).is_err());
+    assert!(vm.scheduler.interaction().is_none());
+    assert!(!vm.completion_pending(&session));
     vm.discard_delivery(&mut session).unwrap();
 }
 
@@ -319,7 +321,7 @@ fn flow_checks_declared_entry_and_root_state_and_cancels_registry_preparation() 
             }
         }
         assert!(vm.flow_boundary().is_none());
-        assert_eq!(vm.handoff.ticket(), Some(ticket));
+        assert_eq!(vm.scheduler.ticket(), Some(ticket));
         vm.revoke(&mut session).unwrap();
         assert!(vm.flow.registry.is_none());
     }

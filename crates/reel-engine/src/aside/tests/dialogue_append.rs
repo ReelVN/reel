@@ -350,7 +350,7 @@ fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
         let (mut session, mut vm) = models::prepared(&code, encoded);
         models::drive(&mut vm, &mut session, false);
         let id = session.view().interaction.unwrap().id();
-        let pending = vm.pending.as_ref().unwrap().wait;
+        let pending = vm.scheduler.interaction().unwrap().wait;
         session
             .handle_local_input(session.root_owner(), InputAction::Advance(id))
             .unwrap();
@@ -367,7 +367,7 @@ fn dialogue_clear_active_wait_preserves_advance_and_cleared_snapshot() {
             .unwrap();
         assert!(vm.click(&mut session, clear).unwrap());
         models::drive(&mut vm, &mut session, true);
-        assert_eq!(vm.pending.as_ref().unwrap().wait, pending);
+        assert_eq!(vm.scheduler.interaction().unwrap().wait, pending);
         assert_eq!(session.view().interaction.unwrap().id(), id);
         assert!(
             matches!(session.view().interaction, Some(InteractionView::Dialogue(d))

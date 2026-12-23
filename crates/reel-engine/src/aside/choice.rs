@@ -178,7 +178,7 @@ impl SessionVm {
         budget: u32,
     ) -> Result<NativeDispatch, AdapterError> {
         self.check_story_wait_context(ticket)?;
-        let mut reader = match self.handoff.reader().take() {
+        let mut reader = match self.scheduler.reader().take() {
             Some(CallReader::Choice(reader)) => reader,
             Some(_) => {
                 unreachable!("the issued ticket cannot change routes")
@@ -193,7 +193,7 @@ impl SessionVm {
         };
         let result = match reader.step(self.vm.heap_mut(), budget) {
             Ok((false, work)) => {
-                *self.handoff.reader() = Some(CallReader::Choice(reader));
+                *self.scheduler.reader() = Some(CallReader::Choice(reader));
                 return Ok(NativeDispatch::Decoding { work });
             }
             Ok((true, work)) => self

@@ -13,7 +13,7 @@ mod cadence;
 mod callbacks;
 mod scheduler;
 pub use budget::{CollectionRetry, NativeBudget, SessionBudget};
-use scheduler::CallbackTarget;
+use scheduler::{CallReader, CallbackTarget, NativeCall};
 pub mod capture;
 pub mod checkpoint;
 mod game;
@@ -78,105 +78,6 @@ use aside_vm::{
 
 mod error;
 pub use error::AdapterError;
-
-// Ordinary and derived tasks share this single host boundary. Keeping progress
-// inline avoids allocating a wrapper each time a native call crosses a slice.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "One reusable slot per session, never queued or cloned"
-)]
-enum HostHandoff {
-    Vacant,
-    Call {
-        ticket: HostTicket,
-        reader: Option<CallReader>,
-    },
-    Delivery(DeliveryId),
-}
-
-enum CallReader {
-    Choice(choice::ChoiceReader),
-    RestoredChoice(checkpoint::ChoiceKeys),
-    Dialogue(dialogue::DialogueReader),
-    Capture(data::Capture),
-}
-
-impl HostHandoff {
-    fn ticket(&self) -> Option<HostTicket> {
-        match self {
-            Self::Call { ticket, .. } => Some(*ticket),
-            _ => None,
-        }
-    }
-
-    fn delivery(&self) -> Option<DeliveryId> {
-        match self {
-            Self::Delivery(delivery) => Some(*delivery),
-            _ => None,
-        }
-    }
-
-    fn reader(&mut self) -> &mut Option<CallReader> {
-        let Self::Call { reader, .. } = self else {
-            unreachable!("only a checked host call can decode arguments");
-        };
-        reader
-    }
-
-    fn publish(&mut self, outcome: RunOutcome) -> SessionStep {
-        debug_assert!(matches!(self, Self::Vacant));
-        match outcome {
-            RunOutcome::HostCall(ticket) => {
-                *self = Self::Call {
-                    ticket,
-                    reader: None,
-                }
-            }
-            RunOutcome::Returned(id) | RunOutcome::Fault(id) => *self = Self::Delivery(id),
-            _ => {}
-        }
-        SessionStep::Vm(outcome)
-    }
-
-    // Only a successful VM response or cancellation transfers ownership.
-    // A rejected decoder can still own temporary roots at this boundary.
-    fn retire_call(&mut self, heap: &mut aside_vm::Heap) -> Result<(), AdapterError> {
-        let reader = self.reader().take();
-        *self = Self::Vacant;
-        match reader {
-            Some(CallReader::Choice(reader)) => reader.release(heap),
-            Some(CallReader::RestoredChoice(keys)) => keys.cancel(heap),
-            Some(CallReader::Dialogue(reader)) => reader.release(heap),
-            Some(CallReader::Capture(_)) | None => Ok(()),
-        }
-    }
-}
-
-// A domain can advance a call without answering it. Only a successful VM
-// response retires the scheduler's ticket, including for delegated handlers.
-struct NativeCall<'a> {
-    vm: &'a mut Vm,
-    ticket: HostTicket,
-    handoff: &'a mut HostHandoff,
-}
-
-impl NativeCall<'_> {
-    fn deliver<T, E>(
-        &mut self,
-        send: impl FnOnce(&mut Vm, HostTicket) -> Result<T, E>,
-    ) -> Result<T, AdapterError>
-    where
-        AdapterError: From<E>,
-    {
-        let result = send(self.vm, self.ticket)?;
-        self.handoff.retire_call(self.vm.heap_mut())?;
-        Ok(result)
-    }
-
-    fn respond(mut self, response: HostResponse<'_>) -> Result<(), AdapterError> {
-        self.deliver(|vm, ticket| vm.respond(ticket, response))
-    }
-}
 
 // Reel continuations keep the active fault chain across script calls and work slices.
 fn native_continuation(stage: u64, values: &[Value]) -> Continuation<'_> {
@@ -248,14 +149,9 @@ pub struct SessionVm {
     scheduler: scheduler::Scheduler,
     scopes: scopes::Scopes,
     transitions: transitions::Transitions,
-    reactive_ready: bool,
-    ordinary_step_executed: bool,
-    handoff: HostHandoff,
-    pending: Option<story_wait::PendingInteraction>,
     // Constructed speech handles and their VM objects, without production counters.
     #[cfg(test)]
     speech_costs: [usize; 2],
-    result_root: Option<RootToken>,
     stage: stage::StageBinding,
     activities: activity::Activities,
     results: results::Results,
@@ -268,8 +164,6 @@ pub struct SessionVm {
     translations: localization::Translations,
     game: std::sync::Arc<GameSettings>,
     narratives: narrative::Contexts,
-    exit_requested: bool,
-    start_requested: Option<source::StoryFunction>,
 }
 
 // Every pending producer keeps the session alive after main returns, and
@@ -382,13 +276,8 @@ impl SessionVm {
             scheduler: scheduler::Scheduler::default(),
             scopes: scopes::Scopes::default(),
             transitions: transitions::Transitions::default(),
-            reactive_ready: true,
-            ordinary_step_executed: false,
-            handoff: HostHandoff::Vacant,
-            pending: None,
             #[cfg(test)]
             speech_costs: [0; 2],
-            result_root: None,
             stage,
             activities: activity::Activities::default(),
             results: results::Results::default(),
@@ -400,8 +289,6 @@ impl SessionVm {
             translations: localization::Translations::new(catalogs),
             game: std::sync::Arc::new(GameSettings::default()),
             narratives: narrative::Contexts::default(),
-            exit_requested: false,
-            start_requested: None,
         })
     }
 
@@ -410,17 +297,6 @@ impl SessionVm {
     }
     pub fn logical_time(&self) -> f64 {
         self.activities.time()
-    }
-
-    /// The work requested shutdown; the embedding host owns cleanup and its window.
-    pub fn exit_requested(&self) -> bool {
-        self.exit_requested
-    }
-
-    /// A validated entry in this program. The host replaces the session before
-    /// executing any more script and reruns the module initializer first.
-    pub fn start_requested(&self) -> Option<source::StoryFunction> {
-        self.start_requested
     }
 
     /// Format a still-rooted fault's author value without traversing object graphs.
@@ -470,7 +346,7 @@ impl SessionVm {
     /// A whole virtual row has returned and ordinary observers have settled.
     /// The host may now synchronize mounted properties before recording feedback.
     pub fn virtual_feedback_boundary(&self) -> bool {
-        if !self.reactive_ready
+        if !self.scheduler.batch_closed()
             || self.scheduler.derived().is_some()
             || self.activities.pending()
             || self.transitions.pending(self.activities.time())
@@ -506,19 +382,12 @@ impl SessionVm {
     /// activity/reactive batch has settled. Synchronous construction and writes
     /// retain their transaction until await, return or another ordinary boundary.
     pub fn stage_ready(&self) -> bool {
-        self.reactive_ready
+        self.scheduler.batch_closed()
             && self.reactive_settled()
             && !self.activities.pending()
             && !self.transitions.pending(self.activities.time())
             && !self.particles.needs_work(self.stage.retirement_revision)
             && self.stage.pages_ready(self.vm.heap())
-    }
-    /// Whether the latest scheduler step executed ordinary task VM instructions.
-    /// Reactive evaluation, maintenance and host-only continuation dispatch return
-    /// false. Both [`Self::step`] and [`Self::step_reactive`] clear this transient
-    /// result on entry; restoration starts false.
-    pub fn ordinary_step_executed(&self) -> bool {
-        self.ordinary_step_executed
     }
     /// Advance the session's monotonic logical clock, independently of VM slice
     /// timing. Work counts graph nodes, transitions and cleanup steps, each with
@@ -556,7 +425,7 @@ impl SessionVm {
             progress.pending |= transition.pending;
         }
         progress.pending |= self.particles.needs_work(self.stage.retirement_revision);
-        if self.reactive_ready && sample {
+        if self.scheduler.batch_closed() && sample {
             self.sync_narrative(session)?;
         }
         progress.woke |= self.vm.heap().derived_pending() || self.scheduler.derived().is_some();
@@ -620,33 +489,13 @@ impl SessionVm {
             .flatten()
     }
 
-    /// Preserve BudgetYield and ResourceBlocked verbatim; neither is terminal.
-    /// Pending input is routed before the next slice, never to vm.task_id().
-    /// The host polls media, localization and asset reads through their explicit
-    /// maintenance methods at each host turn and after external wakeups. Native
-    /// and derived reentry within that turn only advances local execution work.
-    pub fn step(
-        &mut self,
-        session: &mut Session,
-        budget: SessionBudget,
-        now: impl FnMut() -> u64,
-    ) -> Result<SessionStep, AdapterError> {
-        let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::SessionSchedule);
-        self.ordinary_step_executed = false;
-        if self.exit_requested || self.start_requested.is_some() {
-            self.live(session)?;
-            return Ok(SessionStep::Idle);
-        }
-        self.step_tasks(session, budget, now)
-    }
-
     fn check_ticket(
         &self,
         session: &Session,
         ticket: HostTicket,
     ) -> Result<&[Value], AdapterError> {
         self.live(session)?;
-        if self.handoff.ticket() != Some(ticket)
+        if self.scheduler.ticket() != Some(ticket)
             || self.task_owner(session, ticket.task) != Some(ticket.owner)
         {
             return Err(AdapterError::Input("foreign or consumed native ticket"));
@@ -656,11 +505,7 @@ impl SessionVm {
     }
 
     fn native_call(&mut self, ticket: HostTicket) -> NativeCall<'_> {
-        NativeCall {
-            vm: &mut self.vm,
-            ticket,
-            handoff: &mut self.handoff,
-        }
+        self.scheduler.native_call(&mut self.vm, ticket)
     }
 
     fn respond(
@@ -771,7 +616,7 @@ impl SessionVm {
         if self.task() != Some(ticket.task) {
             return Err(AdapterError::Vm(VmError::Effect));
         }
-        if self.pending.is_some() {
+        if self.scheduler.interaction().is_some() {
             return Err(AdapterError::Input("wait already occupied"));
         }
         Ok(())
@@ -796,17 +641,6 @@ impl SessionVm {
         self.reject_transition(ticket)?;
         self.activities
             .cancel_native(self.vm.heap_mut(), ticket.task)
-    }
-
-    fn cancel_issued(&mut self, task: TaskId) -> Result<(), AdapterError> {
-        if self
-            .handoff
-            .ticket()
-            .is_some_and(|ticket| ticket.task == task)
-        {
-            self.handoff.retire_call(self.vm.heap_mut())?;
-        }
-        Ok(())
     }
 
     /// Publish a narrator line using its complete logical caller path as the

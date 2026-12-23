@@ -259,7 +259,7 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
     reach_wait(&mut vm, &mut session);
     scene_driver::advance_twice_and_sync(&mut vm, &mut session);
     reach_wait(&mut vm, &mut session);
-    let old_wait = vm.pending.as_ref().unwrap().wait;
+    let old_wait = vm.scheduler.interaction().unwrap().wait;
     let history = session.view().history.len();
     session
         .reveal_more(
@@ -372,7 +372,7 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
         assert!(complete, "load exceeded bounded turns with {policy:?}");
         assert_eq!(load.required_work(), 1);
     }
-    assert_ne!(vm.pending.as_ref().unwrap().wait, old_wait);
+    assert_ne!(vm.scheduler.interaction().unwrap().wait, old_wait);
     assert_eq!(session.view().history.len(), history);
     let crate::InteractionView::Dialogue(dialogue) = session.view().interaction.unwrap() else {
         panic!("expected dialogue")
@@ -500,7 +500,7 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             matches!(failure, CheckpointError::Contract(_)),
             "{operation}: {failure}"
         );
-        let delivery = candidate.handoff.delivery().expect(operation);
+        let delivery = candidate.scheduler.delivery().expect(operation);
         let fault = candidate
             .vm
             .delivery_fault(delivery)
@@ -518,7 +518,7 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             "{operation}"
         );
         assert!(!candidate.requests.captures.active(), "{operation}");
-        assert!(candidate.handoff.ticket().is_none(), "{operation}");
+        assert!(candidate.scheduler.ticket().is_none(), "{operation}");
     }
 
     let (mut session, mut candidate) = fresh(source, 2);

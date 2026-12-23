@@ -414,7 +414,8 @@ impl SessionVm {
         if queue.active.is_some() || (replay.is_none() && !queue.entries.is_empty()) {
             return Ok(false);
         }
-        let task = self.start_owned_task(
+        let task = self.scheduler.start_callback(
+            &mut self.vm,
             session,
             CallbackTarget::Node(input.node),
             method,

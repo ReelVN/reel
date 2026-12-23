@@ -316,7 +316,7 @@ impl CheckpointLoad {
                 }
                 RestoreStep::InstallReading => {
                     *step = if let Some(reading) = graph.record.take_reading() {
-                        if candidate.pending.is_some() {
+                        if candidate.scheduler.interaction().is_some() {
                             return Err(CheckpointError::Contract(
                                 "reading restoration is already prepared",
                             ));
@@ -535,7 +535,7 @@ impl OperationProof {
         candidate
             .scheduler
             .reconnect_main_wait(&candidate.vm, ticket);
-        if !candidate.reactive_ready {
+        if !candidate.scheduler.batch_closed() {
             candidate.finish_script_batch(session, ticket.task, true)?;
         }
         Ok(Reconnection::Connected)

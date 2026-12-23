@@ -76,7 +76,7 @@ fn speech_chain_keeps_receiver_playback_and_each_advancement_checkpoint_source_a
         models::drive(&mut vm, &mut session, true);
         let id = session.view().interaction.unwrap().id();
         assert!(matches!(
-            vm.pending.as_ref().unwrap().kind,
+            vm.scheduler.interaction().unwrap().kind,
             PendingInteractionKind::Reveal
         ));
         assert_eq!(advance(&mut session), InputOutcome::Pending);
@@ -179,17 +179,17 @@ fn speech_entry_continuations_yield_before_reveal_or_advance_is_armed_source_asb
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         dispatch_entry(&mut vm, &mut session, "reel::speech::revealed");
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if !d.awaiting_advance()));
         models::drive(&mut vm, &mut session, true);
         assert!(matches!(
-            vm.pending.as_ref().unwrap().kind,
+            vm.scheduler.interaction().unwrap().kind,
             PendingInteractionKind::Reveal
         ));
         reveal(&mut session, 1.);
         dispatch_entry(&mut vm, &mut session, "reel::speech::append");
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
         assert!(matches!(session.view().interaction,
             Some(InteractionView::Dialogue(d)) if d.text()=="AB" && !d.awaiting_advance()));
         assert!(session.read_progress().ids().next().is_none());
@@ -225,7 +225,7 @@ fn speech_reveal_scope_cancellation_releases_the_wait_source_asb() {
     for encoded in [false, true] {
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
-        let wait = vm.pending.as_ref().unwrap().wait;
+        let wait = vm.scheduler.interaction().unwrap().wait;
         let cancel = vm
             .stage()
             .nodes()
@@ -239,7 +239,7 @@ fn speech_reveal_scope_cancellation_releases_the_wait_source_asb() {
         assert!(vm.click(&mut session, cancel).unwrap());
         models::drive(&mut vm, &mut session, true);
         assert!(!vm.vm.wait_is_pending(wait));
-        assert!(vm.pending.is_none());
+        assert!(vm.scheduler.interaction().is_none());
         assert!(has_text(&vm, "cancelled"));
         assert!(session.read_progress().ids().next().is_none());
         vm.finish(&mut session).unwrap();
@@ -278,7 +278,7 @@ fn speech_component_composes_playback_and_visual_activity_waits_source_asb() {
         models::drive(&mut vm, &mut session, true);
         assert!(has_text(&vm, "playing"));
         assert!(
-            vm.pending.is_none(),
+            vm.scheduler.interaction().is_none(),
             "text playback ended before the author's visual activity"
         );
         assert!(matches!(session.view().interaction,

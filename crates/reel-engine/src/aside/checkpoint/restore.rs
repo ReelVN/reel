@@ -92,7 +92,7 @@ impl SessionVm {
         &mut self,
         record: Box<CheckpointRecord>,
     ) -> Result<CheckpointDataRestore, CheckpointError> {
-        if self.main_occupied() {
+        if self.scheduler.main_occupied() {
             return Err(CheckpointError::Contract(
                 "restore checkpoint data before starting the current Root",
             ));
@@ -263,7 +263,7 @@ impl SessionVm {
         restored: &RestoredCheckpoint,
         frames: FramePlan,
     ) -> Result<CheckpointResumeCursor, CheckpointError> {
-        if self.handoff.ticket() != Some(ticket)
+        if self.scheduler.ticket() != Some(ticket)
             || self.flow_boundary() != Some((ticket.task, ticket.frame))
         {
             return Err(CheckpointError::Contract(
@@ -316,7 +316,7 @@ impl CheckpointResumeCursor {
         budget: SessionBudget,
         now: impl FnMut() -> u64,
     ) -> Result<ResumeProgress, CheckpointError> {
-        if candidate.handoff.ticket() != Some(self.ticket) {
+        if candidate.scheduler.ticket() != Some(self.ticket) {
             return Err(CheckpointError::Contract(
                 "checkpoint frame ticket is no longer current",
             ));
@@ -330,7 +330,9 @@ impl CheckpointResumeCursor {
             let _ = candidate.vm.cancel_task(self.ticket.task);
         }
         self.phase = FramePhase::Retired;
-        candidate.handoff.retire_call(candidate.vm.heap_mut())?;
+        candidate
+            .scheduler
+            .retire_issued(candidate.vm.heap_mut(), self.ticket.task)?;
         for root in std::mem::take(&mut self.roots) {
             candidate.vm.heap_mut().release_root(root)?;
         }

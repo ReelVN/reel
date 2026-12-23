@@ -1,6 +1,6 @@
 //! Close publication before stopping tasks. The session's owner record is
 //! the sole cursor for the bounded heap scan and tracks physical release.
-use super::{AdapterError, HostHandoff, OwnerRetirementRequirements, SessionBudget, SessionVm};
+use super::{AdapterError, OwnerRetirementRequirements, SessionBudget, SessionVm};
 use crate::{OwnerLifecycle, Session, SessionError, SessionStatus};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl SessionVm {
     /// declared cleanup obligations. A successful result must be claimed first.
     pub fn finish(&mut self, session: &mut Session) -> Result<(), AdapterError> {
         self.live(session)?;
-        if self.main_occupied() || self.scheduler.has_tasks() || self.vm.heap().derived_pending() {
+        if self.scheduler.has_tasks() || self.vm.heap().derived_pending() {
             return Err(AdapterError::Input("main task has not finished"));
         }
         self.revoke(session)?;
@@ -71,13 +71,11 @@ impl SessionVm {
 
             let requirements = self.close_resources()?;
             session.revoke_owner_with_retirement(self.owner, requirements)?;
-            // The owner scan invalidates these tokens, never release them twice.
-            self.handoff = HostHandoff::Vacant;
-            self.pending = None;
-            self.result_root = None;
+            self.scheduler.close_publication();
             self.phase = Phase::Cancelling;
         }
-        self.cancel_root_tasks()?;
+        self.scheduler
+            .cancel_root_tasks(&mut self.vm, self.root_owner)?;
         self.update_retirement(session);
         Ok(())
     }

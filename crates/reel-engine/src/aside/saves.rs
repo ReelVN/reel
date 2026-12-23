@@ -449,7 +449,7 @@ impl SessionVm {
                             return Err(AdapterError::Input("save thumbnail requires PNG Bytes"));
                         }
                         let (captured, spent) =
-                            capture_argument(self.handoff.reader(), &self.vm, args[2], work)?;
+                            capture_argument(self.scheduler.reader(), &self.vm, args[2], work)?;
                         used = spent;
                         let Some(captured) = captured else {
                             return Ok(NativeDispatch::Decoding { work: spent });
@@ -517,7 +517,7 @@ impl SessionVm {
             "reel::persistent::delete" => (SaveOperation::DeleteData { key }, None, None),
             "reel::persistent::write" => {
                 let (captured, spent) =
-                    capture_argument(self.handoff.reader(), &self.vm, args[1], work)?;
+                    capture_argument(self.scheduler.reader(), &self.vm, args[1], work)?;
                 used = spent;
                 let Some(Captured { data, charge }) = captured else {
                     return Ok(NativeDispatch::Decoding { work: spent });
