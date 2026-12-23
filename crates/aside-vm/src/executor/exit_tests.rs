@@ -521,3 +521,208 @@ fn ordinary_exit_application_precharges_no_hypothetical_root_release() {
     collect(&mut vm);
     assert_eq!(vm.heap.stats().live_objects, 0);
 }
+
+#[test]
+fn fast_script_return_handles_normal_budget_clock_type_fault_and_regions() {
+    let build = |with_region: bool, bad_return: bool| {
+        let mut p = fixtures::helper_native();
+        p.natives.clear();
+        p.capabilities.clear();
+        p.signatures.truncate(1);
+        p.signatures[0].parameters.clear();
+        p.signatures[0].return_type = TypeId(0);
+        let int_sig = SignatureId(p.signatures.len() as u32);
+        let bool_ty = TypeId(p.types.len() as u32);
+        p.types.push(TypeDef::Builtin(BuiltinType::Bool));
+        p.signatures.push(Signature {
+            parameters: vec![],
+            rest: None,
+            property_bag_tail: None,
+            return_type: if bad_return { bool_ty } else { TypeId(0) },
+            effects: Effects::ALL,
+        });
+        let span = SourceSpan {
+            file: SourceId(0),
+            start: 0,
+            end: 1,
+        };
+        let i = Instruction::new;
+        let callee_code = if with_region {
+            vec![
+                i(Opcode::LoadConst, 0, 0, 0),
+                i(Opcode::Return, 0, 0, 0),
+                i(Opcode::EndFinally, 0, 0, 0),
+                i(Opcode::Return, 0, 0, 0),
+            ]
+        } else {
+            vec![i(Opcode::LoadConst, 0, 0, 0), i(Opcode::Return, 0, 0, 0)]
+        };
+        let callee_regions = if with_region {
+            vec![ExceptionRegion {
+                protected: PcRange {
+                    start: Pc(0),
+                    end: Pc(2),
+                },
+                catch: None,
+                finally: Some(PcRange {
+                    start: Pc(2),
+                    end: Pc(3),
+                }),
+            }]
+        } else {
+            vec![]
+        };
+        p.constants = vec![Const::Int(77)];
+        p.functions = vec![
+            FunctionDef {
+                module: ModuleId(0),
+                name: SymbolId(0),
+                kind: FunctionKind::Plain,
+                signature: SignatureId(0),
+                context: Context::Ordinary,
+                captures: vec![],
+                register_count: 1,
+                bindings: vec![],
+                descriptors: vec![Descriptor::Call(CallDesc {
+                    target: CallTarget::Function(FunctionId(1)),
+                    contract: None,
+                    arguments: Arguments::Window(RegWindow {
+                        start: Reg(0),
+                        len: 0,
+                    }),
+                    names: vec![],
+                })],
+                code: vec![i(Opcode::Call, 0, 0, 0), i(Opcode::Return, 0, 0, 0)],
+                regions: vec![],
+                source_map: vec![
+                    SourceMapEntry { pc: Pc(0), span },
+                    SourceMapEntry { pc: Pc(1), span },
+                ],
+            },
+            FunctionDef {
+                module: ModuleId(0),
+                name: SymbolId(1),
+                kind: FunctionKind::Plain,
+                signature: int_sig,
+                context: Context::Ordinary,
+                captures: vec![],
+                register_count: 1,
+                bindings: vec![],
+                descriptors: vec![],
+                source_map: (0..callee_code.len())
+                    .map(|pc| SourceMapEntry {
+                        pc: Pc(pc as u32),
+                        span,
+                    })
+                    .collect(),
+                code: callee_code,
+                regions: callee_regions,
+            },
+        ];
+        Vm::load(
+            verify(p, Limits::default()).unwrap(),
+            RuntimeSupport::default(),
+            VmLimits::default(),
+            SessionEpoch(9),
+        )
+        .unwrap()
+    };
+
+    // Normal fast return completes in a single slice and delivers the value.
+    let mut vm = build(false, false);
+    let baseline_ranges = vm.slots.stats().active_ranges;
+    let task = vm
+        .start(FunctionId(0), &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let RunOutcome::Returned(delivery) = vm
+        .run_slice(task, SliceBudget::default(), || 0)
+        .unwrap()
+    else {
+        panic!("expected fast return to complete");
+    };
+    assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(77));
+    assert_eq!(vm.slots.stats().active_ranges, baseline_ranges);
+
+    // Tight budget falls back cleanly to single-step Return with required_work = 1.
+    let mut vm = build(false, false);
+    let task = vm
+        .start(FunctionId(0), &[], OWNER, Context::Ordinary)
+        .unwrap();
+    reach(&mut vm, task, |v| {
+        v.active.frames.data.len() == 2
+            && matches!(v.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::Body) && s.pc == Pc(1))
+    });
+    vm.program.package().functions[1]
+        .code
+        .fetch_budgeted(1, &mut vm.code_window, &mut |_, _| true)
+        .unwrap()
+        .unwrap();
+    let RunOutcome::BudgetYield(usage) = vm
+        .run_slice(
+            task,
+            SliceBudget {
+                instructions: 1,
+                work: 0,
+                allocation_bytes: u64::MAX,
+                deadline_ns: None,
+            },
+            || 0,
+        )
+        .unwrap()
+    else {
+        panic!("expected budget yield");
+    };
+    assert_eq!(usage.required_work, 1);
+    let (d, failed) = finish(&mut vm, task);
+    assert!(!failed);
+    assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(77));
+
+    // Clock-step boundary (deadline_ns: Some, clock_steps = 0) falls back cleanly.
+    let mut vm = build(false, false);
+    let task = vm
+        .start(FunctionId(0), &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let mut now = 0u64;
+    loop {
+        match vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    instructions: 1,
+                    work: 1024,
+                    allocation_bytes: u64::MAX,
+                    deadline_ns: Some(1000),
+                },
+                || {
+                    now += 1;
+                    now
+                },
+            )
+            .unwrap()
+        {
+            RunOutcome::BudgetYield(_) => {}
+            RunOutcome::Returned(d) => {
+                assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(77));
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // Return type fault and functions with regions still use ordinary Return.
+    let mut vm = build(true, false);
+    let task = vm
+        .start(FunctionId(0), &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let (d, failed) = finish(&mut vm, task);
+    assert!(!failed);
+    assert_eq!(vm.delivery_value(d).unwrap().as_int(), Some(77));
+
+    let mut vm = build(false, true);
+    let task = vm
+        .start(FunctionId(0), &[], OWNER, Context::Ordinary)
+        .unwrap();
+    let (d, failed) = finish(&mut vm, task);
+    assert!(failed);
+    assert_eq!(vm.delivery_fault(d).unwrap().unwrap().kind, FaultKind::Type);
+}

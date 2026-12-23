@@ -142,6 +142,11 @@ impl Vm {
             }
         }
         let mut plan = InstructionPlan::None;
+        if op == Opcode::Return
+            && step_cost!(self, Execute, self.fast_script_return(s, Reg(a), m))?
+        {
+            return Ok(true);
+        }
         let (work, allocation) = if op == Opcode::Is
             && let Some((branch, accepted, work)) = self.indexed_text_test(s, Reg(b), m)
         {
@@ -343,6 +348,86 @@ impl Vm {
             }
         }
         self.publish_body_frame(top, s);
+        Ok(true)
+    }
+
+    #[inline(never)]
+    fn fast_script_return(
+        &mut self,
+        s: &mut ScriptFrame,
+        reg: Reg,
+        m: &mut Meter,
+    ) -> Result<bool, VmError> {
+        let f = &self.program.package().functions[s.code.function.index()];
+        if !f.regions.is_empty()
+            || s.generator
+            || s.derived_bridge.is_some()
+            || s.dict_work.is_some()
+            || !self.active.caught.data.is_empty()
+            || !self.active.unwinds.data.is_empty()
+        {
+            return Ok(false);
+        }
+        let ReturnTo::Register {
+            frame: caller_id,
+            reg: dest_reg,
+            ..
+        } = s.ret
+        else {
+            return Ok(false);
+        };
+        let return_type = self.program.package().signatures[f.signature.index()].return_type;
+        let return_work = 1 + self.type_checks.extra(return_type);
+        if return_work >= 32 {
+            return Ok(false);
+        }
+        let total_work = return_work + 1 + 12 + self.release_cost(4) + 2;
+        if !m.admits_short_steps(3) || !m.admits(1, total_work, 0) {
+            return Ok(false);
+        }
+        let Ok(caller_index) = self.index(caller_id) else {
+            return Ok(false);
+        };
+        let Frame::Script(parent) = &self.active.frames.data[caller_index] else {
+            return Ok(false);
+        };
+        let parent_regs = parent.regs;
+        if self.slots.read_vm(at(s.env, 3)).is_ok() {
+            return Ok(false);
+        }
+        let Ok(value) = self.read(s.regs, reg) else {
+            return Ok(false);
+        };
+        if self.check_type(return_type, value).is_err() {
+            return Ok(false);
+        }
+        assert!(m.take(1, total_work, 0));
+        instruction_admitted!(self, Opcode::Return);
+        execution_count!(self, BytecodeExecutions, 1);
+        #[cfg(feature = "execution-counts")]
+        {
+            self.execution_counts.step(&ScriptPhase::Exit {
+                origin: s.pc,
+                reason: ExitReason::Return,
+                skip: None,
+            });
+            self.execution_counts.step(&ScriptPhase::ExitApply {
+                origin: s.pc,
+                reason: ExitReason::Return,
+                handler: None,
+            });
+            self.execution_counts.step(&ScriptPhase::Release {
+                reason: ExitReason::Return,
+            });
+        }
+        self.put(parent_regs, dest_reg.0, value)?;
+        part_cost!(
+            self.step_costs,
+            RootRelease,
+            self.slots
+                .release_windows_vm(&mut self.heap, [s.regs, s.env, s.args, s.bound])
+        )?;
+        self.active.frames.data.pop();
         Ok(true)
     }
 

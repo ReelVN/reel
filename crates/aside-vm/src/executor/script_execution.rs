@@ -36,7 +36,7 @@ impl Vm {
         &mut self,
         working: &mut ScriptFrame,
         meter: &mut Meter,
-        depth: usize,
+        mut depth: usize,
         now: &mut impl FnMut() -> u64,
         first_checked: bool,
     ) -> Result<bool, VmError> {
@@ -54,7 +54,18 @@ impl Vm {
                 // A changed activation, a fault/control transition or terminal
                 // result returns to the driver before its ordinary preflight.
                 if self.script_execution_boundary(working, depth) {
-                    break;
+                    if self.active.frames.data.len() != depth
+                        && self.active.blocked.is_none()
+                        && self.active.terminal.is_none()
+                        && !self.has_unbuilt_script_fault()
+                        && let Some(Frame::Script(top)) = self.active.frames.data.last()
+                    {
+                        *working = self.script_working_copy(top);
+                        depth = self.active.frames.data.len();
+                        preparation = None;
+                    } else {
+                        break;
+                    }
                 }
                 // Every prior driver/short-step boundary retains its original
                 // supplied-clock observation. The canonical roots/PC are current.
