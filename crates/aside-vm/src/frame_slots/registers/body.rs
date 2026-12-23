@@ -17,43 +17,61 @@ impl EnvironmentWindow<'_> {
 }
 
 impl FrameSlots {
+    #[cfg(test)]
     pub(crate) fn body_registers_vm<'a>(
         &'a mut self,
         heap: &'a mut Heap,
         registers: RootRangeToken,
         environment: RootRangeToken,
     ) -> Result<(RegisterWindow<'a>, EnvironmentWindow<'a>), HeapError> {
+        let (regs, env, _) = self.body_windows_vm(heap, registers, Some(environment), None)?;
+        Ok((regs, env))
+    }
+
+    pub(crate) fn body_windows_vm<'a>(
+        &'a mut self,
+        heap: &'a mut Heap,
+        registers: RootRangeToken,
+        environment: Option<RootRangeToken>,
+        globals: Option<RootRangeToken>,
+    ) -> Result<(RegisterWindow<'a>, EnvironmentWindow<'a>, EnvironmentWindow<'a>), HeapError> {
         self.check_heap_in::<true>(heap)?;
         let registers = self.window_in::<true>(registers)?;
-        let environment = self.window_in::<true>(environment)?;
+        let environment = environment.map(|token| self.window_in::<true>(token)).transpose()?;
+        let globals = globals.map(|token| self.window_in::<true>(token)).transpose()?;
         let start = registers.base as usize;
         let end = start + registers.len as usize;
-        let env_start = environment.base as usize;
-        let env_end = env_start + environment.len as usize;
         let values = &mut self.values.as_mut().unwrap().data[..];
-        // Prove actual physical extents, including empty windows. Token identity
-        // alone does not prove disjoint storage after pool relocation/reuse.
-        let (values, env_values): (&mut [Value], &[Value]) = if start == end {
-            let (empty, all) = values.split_at_mut(0);
-            (empty, &all[env_start..env_end])
-        } else if env_start == env_end {
-            (&mut values[start..end], &[])
-        } else if end <= env_start {
-            let (left, right) = values.split_at_mut(env_start);
-            (&mut left[start..end], &right[..environment.len as usize])
-        } else if env_end <= start {
-            let (left, right) = values.split_at_mut(start);
-            (
-                &mut right[..registers.len as usize],
-                &left[env_start..env_end],
-            )
-        } else {
-            return Err(HeapError::InvalidRootRange);
+        // Prove disjoint physical extents for both immutable windows relative
+        // to the exclusive register slice.
+        let (before_and_regs, after) = values.split_at_mut(end);
+        let (before, reg_values) = before_and_regs.split_at_mut(start);
+        let borrow_disjoint = |window: Option<Window>| -> Result<EnvironmentWindow<'a>, HeapError> {
+            let Some(window) = window else {
+                return Ok(EnvironmentWindow::empty());
+            };
+            let w_start = window.base as usize;
+            let w_end = w_start + window.len as usize;
+            let slice = if w_start == w_end {
+                &[]
+            } else if w_end <= start {
+                &before[w_start..w_end]
+            } else if w_start >= end {
+                &after[w_start - end..w_end - end]
+            } else {
+                return Err(HeapError::InvalidRootRange);
+            };
+            Ok(EnvironmentWindow {
+                values: slice,
+                first_bit: w_start,
+            })
         };
+        let env_window = borrow_disjoint(environment)?;
+        let globals_window = borrow_disjoint(globals)?;
         Ok((
             RegisterWindow {
-                values,
-                // Both windows may occupy the same 64-slot word. Retain one
+                values: reg_values,
+                // Windows may occupy the same 64-slot bitmap word. Retain one
                 // exclusive bitmap borrow; every read tests its own source bit.
                 bitmap: &mut self.bitmap.as_mut().unwrap().data,
                 first_bit: start,
@@ -61,22 +79,18 @@ impl FrameSlots {
                 #[cfg(feature = "execution-counts")]
                 counts: &self.execution_counts,
             },
-            EnvironmentWindow {
-                values: env_values,
-                first_bit: env_start,
-            },
+            env_window,
+            globals_window,
         ))
     }
 }
 
 impl RegisterWindow<'_> {
-    pub(crate) fn read_environment(
+    pub(crate) fn peek_environment(
         &self,
         environment: &EnvironmentWindow<'_>,
         index: u32,
     ) -> Result<Value, HeapError> {
-        #[cfg(feature = "execution-counts")]
-        self.counts.add(SlotCounter::Reads, 1);
         let index = index as usize;
         let value = environment
             .values
@@ -87,6 +101,15 @@ impl RegisterWindow<'_> {
             return Err(HeapError::UninitializedSlot);
         }
         Ok(*value)
+    }
+    pub(crate) fn read_environment(
+        &self,
+        environment: &EnvironmentWindow<'_>,
+        index: u32,
+    ) -> Result<Value, HeapError> {
+        #[cfg(feature = "execution-counts")]
+        self.counts.add(SlotCounter::Reads, 1);
+        self.peek_environment(environment, index)
     }
     pub(crate) fn peek(&self, index: u32) -> Result<Value, HeapError> {
         self.read_value(index)

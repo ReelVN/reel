@@ -118,6 +118,7 @@ struct Block<'a> {
     registers: RegisterWindow<'a>,
     cursor: &'a mut Cursor,
     environment: Option<EnvironmentWindow<'a>>,
+    globals: EnvironmentWindow<'a>,
     header: Header,
     types: &'a crate::type_checks::TypeChecks,
     class_hints: &'a member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
@@ -254,19 +255,21 @@ impl Vm {
         let header = Header::capture(frame);
         let range = frame.regs;
         let environment_range = frame.env;
-        let (registers, environment) = if synchronous && header.closure {
-            let Ok((registers, environment)) =
-                self.slots
-                    .body_registers_vm(&mut self.heap, range, environment_range)
-            else {
+        let (registers, environment, globals) = if synchronous {
+            let Ok((registers, environment, globals)) = self.slots.body_windows_vm(
+                &mut self.heap,
+                range,
+                header.closure.then_some(environment_range),
+                Some(self.globals),
+            ) else {
                 return Ok(Exit::General(instruction.opcode));
             };
-            (registers, Some(environment))
+            (registers, Some(environment), globals)
         } else {
             let Ok(registers) = self.slots.registers_vm(&mut self.heap, range) else {
                 return Ok(Exit::General(instruction.opcode));
             };
-            (registers, synchronous.then(EnvironmentWindow::empty))
+            (registers, None, EnvironmentWindow::empty())
         };
         let mut block = Block {
             program: &self.program,
@@ -274,6 +277,7 @@ impl Vm {
             registers,
             cursor,
             environment,
+            globals,
             header,
             types: &self.type_checks,
             class_hints: &self.class_member_hints,
@@ -544,6 +548,9 @@ fn synchronous_opcode(op: Opcode) -> bool {
             | Opcode::Ne
             | Opcode::MemberGet
             | Opcode::MemberSet
+            | Opcode::GlobalRead
+            | Opcode::IndexGet
+            | Opcode::IndexSet
     )
 }
 

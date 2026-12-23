@@ -108,6 +108,21 @@ impl RegisterWindow<'_> {
     ) -> Result<(), HeapError> {
         self.heap.set_field(iterator, field, value)
     }
+    pub(crate) fn observe_write(
+        &mut self,
+        object: Value,
+        field: Option<u32>,
+    ) -> Result<(), HeapError> {
+        self.heap.observe_write(object, field)
+    }
+    pub(crate) fn set_field(
+        &mut self,
+        object: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<(), HeapError> {
+        self.heap.set_field(object, index, value)
+    }
     pub(crate) fn observed_cell_value(&mut self, cell: Value) -> Result<Option<Value>, HeapError> {
         self.heap.observed_cell_value(cell)
     }

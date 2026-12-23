@@ -662,3 +662,140 @@ fn published_block_cursor_restores_and_observes_cancellation() {
         }
     }
 }
+
+#[test]
+fn synchronous_object_eq_global_read_and_sequence_indexing_preserve_semantics_and_budgets() {
+    let mut p = fixtures::helper_native();
+    p.natives.clear();
+    p.capabilities.clear();
+    p.signatures.truncate(1);
+    p.signatures[0].parameters.clear();
+    p.signatures[0].return_type = TypeId(0);
+    p.functions.truncate(1);
+    p.modules[0].globals.push(GlobalDef {
+        name: SymbolId(0),
+        ty: TypeId(0),
+        mutable: false,
+        linked_function: None,
+    });
+    p.constants = vec![
+        Const::Int(0),
+        Const::Int(1),
+        Const::Int(99),
+        Const::Utf8("red".into()),
+        Const::Utf8("red".into()),
+        Const::Utf8("blue".into()),
+        Const::Utf8("".into()),
+        Const::Bytes(vec![7, 8, 9]),
+    ];
+    let code = vec![
+        // r0 = global[0] (array [10, 20])
+        op(Opcode::GlobalRead, 0, 0, 0),
+        // r1 = r0[0] == 10
+        op(Opcode::LoadConst, 2, 0, 0),
+        op(Opcode::IndexGet, 1, 0, 2),
+        // r0[1] = 99
+        op(Opcode::LoadConst, 3, 1, 0),
+        op(Opcode::LoadConst, 4, 2, 0),
+        op(Opcode::IndexSet, 0, 3, 4),
+        // r5 = r0[1] == 99
+        op(Opcode::IndexGet, 5, 0, 3),
+        // r6 = bytes[1] == 8
+        op(Opcode::LoadConst, 7, 7, 0),
+        op(Opcode::IndexGet, 6, 7, 3),
+        // Short string equality: equal, diff-same-len, diff-len, empty, object-vs-int
+        op(Opcode::LoadConst, 8, 3, 0),
+        op(Opcode::LoadConst, 9, 4, 0),
+        op(Opcode::Eq, 10, 8, 9),
+        op(Opcode::LoadConst, 11, 5, 0),
+        op(Opcode::Ne, 12, 8, 11),
+        op(Opcode::LoadConst, 13, 6, 0),
+        op(Opcode::Eq, 14, 13, 13),
+        op(Opcode::Eq, 15, 8, 13),
+        op(Opcode::Ne, 16, 8, 2),
+        op(Opcode::Eq, 17, 0, 0),
+        op(Opcode::Add, 1, 1, 5),
+        op(Opcode::Add, 1, 1, 6),
+        op(Opcode::BranchBool, 10, 22, 29),
+        op(Opcode::BranchBool, 12, 23, 29),
+        op(Opcode::BranchBool, 14, 24, 29),
+        op(Opcode::BranchBool, 15, 29, 25),
+        op(Opcode::BranchBool, 16, 26, 29),
+        op(Opcode::BranchBool, 17, 27, 29),
+        op(Opcode::Return, 1, 0, 0),
+        op(Opcode::LoadConst, 1, 0, 0),
+        op(Opcode::Return, 1, 0, 0),
+    ];
+    let span = SourceSpan {
+        file: SourceId(0),
+        start: 0,
+        end: 1,
+    };
+    p.functions[0].signature = SignatureId(0);
+    p.functions[0].register_count = 18;
+    p.functions[0].bindings.clear();
+    p.functions[0].descriptors = vec![Descriptor::Global {
+        module: ModuleId(0),
+        global: GlobalId(0),
+    }];
+    p.functions[0].regions.clear();
+    p.functions[0].source_map = (0..code.len())
+        .map(|pc| SourceMapEntry {
+            pc: Pc(pc as u32),
+            span,
+        })
+        .collect();
+    p.functions[0].code = code;
+    let program = verify(p, Limits::default()).unwrap();
+    let mut vm = Vm::load(
+        program,
+        RuntimeSupport::default(),
+        VmLimits::default(),
+        SessionEpoch(12),
+    )
+    .unwrap();
+    let array = vm
+        .heap
+        .alloc_array(&[Value::int(10), Value::int(20)])
+        .unwrap();
+    let global_cell = vm.slots.read(at(vm.globals, 0)).unwrap();
+    vm.heap.cell_initialize(global_cell, array).unwrap();
+    let task = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    // Tight deadline exercises clock-step fallback on fused string Eq/Ne.
+    let mut now = 0u64;
+    let mut work = 256u64;
+    let mut delivery = None;
+    for _ in 0..1000 {
+        let deadline = now + 500;
+        match vm
+            .run_slice(
+                task,
+                SliceBudget {
+                    instructions: 5,
+                    work,
+                    allocation_bytes: 64 << 10,
+                    deadline_ns: Some(deadline),
+                },
+                || {
+                    now += 1;
+                    now
+                },
+            )
+            .unwrap()
+        {
+            RunOutcome::BudgetYield(usage) => {
+                work = work.max(usage.required_work);
+            }
+            RunOutcome::Returned(result) => {
+                delivery = Some(result);
+                break;
+            }
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    }
+    let delivery = delivery.expect("scalar test did not complete within bounded retries");
+    assert_eq!(vm.delivery_value(delivery).unwrap().as_int(), Some(117));
+    assert_eq!(vm.heap.get_field(array, 1).unwrap().as_int(), Some(99));
+}
