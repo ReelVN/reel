@@ -4,6 +4,8 @@ English · [简体中文](CHANGELOG.zh.md)
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-23
+
 ### Before upgrading
 
 - **Re-export every 0.4.20 ASB package when upgrading the player.** These packages include all native declarations, even in games without video. The `reel::video::play` ABI is now version 2. Released games can continue using their bundled player.

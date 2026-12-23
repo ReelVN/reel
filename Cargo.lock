@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "aside-compiler"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-syntax",
  "aside-vm",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "aside-host"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-compiler",
  "aside-host-macros",
@@ -267,14 +267,14 @@ dependencies = [
 
 [[package]]
 name = "aside-host-macros"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "moxy",
 ]
 
 [[package]]
 name = "aside-lsp"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-compiler",
  "lru",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "aside-std"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-host",
  "fastrand",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "aside-syntax"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "hashbrown 0.17.2",
  "rustc-hash 2.1.4",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "aside-vm"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "allocation-counter",
  "aside-vm",
@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "reel-android"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "jni",
  "reel-player",
@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "reel-audio"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "atomic-arena",
  "pastey",
@@ -3347,7 +3347,7 @@ dependencies = [
 
 [[package]]
 name = "reel-cli"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-compiler",
  "aside-lsp",
@@ -3389,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "reel-core"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "hashbrown 0.17.2",
  "serde",
@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "reel-dev"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3416,7 +3416,7 @@ dependencies = [
 
 [[package]]
 name = "reel-editor"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-compiler",
  "aside-host",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "reel-engine"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "arrayvec",
  "aside-compiler",
@@ -3451,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "reel-media"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "atomic_refcell",
  "cpal",
@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "reel-package"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "allocation-counter",
  "aside-vm",
@@ -3489,7 +3489,7 @@ dependencies = [
 
 [[package]]
 name = "reel-player"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "allocation-counter",
  "arboard",
@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "reel-render"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "guillotiere",
@@ -3552,7 +3552,7 @@ dependencies = [
 
 [[package]]
 name = "reel-storage"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "tempfile",
  "vita-native",
@@ -3560,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "reel-text"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "accesskit",
  "arrayvec",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "reel-ui"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "accesskit",
  "anymap3",
@@ -3608,7 +3608,7 @@ dependencies = [
 
 [[package]]
 name = "reel-web"
-version = "0.4.20"
+version = "0.5.0"
 dependencies = [
  "aside-compiler",
  "aside-lsp",
