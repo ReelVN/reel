@@ -395,11 +395,11 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
             .unwrap()
             .lock()
             .unwrap()
-            .weak_storage
+            .allocation
             .as_ref()
             .unwrap()
             .bytes(),
-        (size_of::<AccountedBlob>() + 2 * size_of::<usize>()) as u64,
+        OwnedResource::PIXEL_METADATA_BYTES,
         "the dropped producer object stays allocated with its weak identity"
     );
     assert!(image.read_pixels().is_none());
@@ -424,7 +424,9 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     drop(wrong);
     let replacement_handle = register(&mut second, 7);
     let replacement = second.acquire(replacement_handle).unwrap();
+    let unshared = second.usage();
     image.restore_pixels(&replacement).unwrap();
+    assert_eq!(second.usage().tickets, unshared.tickets + 1);
     let restored = image.read_pixels().unwrap();
     assert_eq!(restored.bytes(), &[7; 16]);
     assert_eq!(restored.blob().id(), id);
@@ -437,14 +439,49 @@ fn reloadable_pixels_release_only_after_readers_and_restore_identity() {
     drop(replacement);
     assert!(second.release(replacement_handle));
     assert!(image.discard_uploaded_pixels());
+    assert_eq!(second.usage().bytes, unshared.bytes);
+    assert_eq!(p.usage().bytes, 0);
+
+    // A refill only needs a new backing. There is no spare descriptor ticket.
+    let refill = BudgetPool::new(
+        BudgetCategory::Metadata,
+        QueueLimits {
+            max_requests: 1,
+            max_bytes: OwnedResource::PIXEL_METADATA_BYTES,
+        },
+    );
+    let pixels = OwnedResource::image(
+        &refill,
+        OwnedBytes::new(vec![7; 16], p.reserve(16).unwrap()).unwrap(),
+        [2, 2],
+        ImageFormat::Rgba8,
+        ImageAlphaType::Alpha,
+        ColorEncoding::Srgb,
+    )
+    .unwrap();
+    assert_eq!(refill.available_bytes(), 0);
+    image.restore_owned_pixels(&version(42), pixels).unwrap();
+    assert_eq!(
+        second.usage().bytes,
+        unshared.bytes - OwnedResource::PIXEL_METADATA_BYTES,
+        "the new backing supersedes the last weak identity of the shared pixels"
+    );
+    assert_eq!(image.read_pixels().unwrap().blob().id(), id);
+    assert!(image.discard_uploaded_pixels());
 
     let cached = image.retain_uploaded_image().unwrap();
+    assert_eq!(
+        cache_metadata.usage().bytes,
+        image.descriptor_bytes() + OwnedResource::PIXEL_METADATA_BYTES,
+        "an independent device cache owns its own retention allowance"
+    );
     let weak = image.downgrade();
     assert!(first.release(handle));
     assert!(!cached.is_only_owner());
     drop(image);
     assert!(cached.is_only_owner());
     drop(cached);
+    assert_eq!(cache_metadata.usage().bytes, 0);
     assert!(weak.is_released());
 }
 

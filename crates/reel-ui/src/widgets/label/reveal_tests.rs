@@ -681,8 +681,9 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
         .text_caret()
         .unwrap();
     assert!(final_caret.p1.y > final_caret.p0.y);
-    let (point, baseline) = {
+    let (point, baseline, ruby_end) = {
         let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+        assert!(label.text_carets().unwrap().revealed.is_none());
         let layout = &label.layouts[label.active_layout].layout;
         let line = layout.get(0).unwrap();
         let p = line
@@ -699,7 +700,7 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
             None,
             "hidden text must not be clickable"
         );
-        (point, line.metrics().baseline)
+        (point, line.metrics().baseline, f64::from(p.x + p.width))
     };
     assert!(baseline > 24., "ruby reserves ascent");
     for end in [1, 3, 4, 10, source.len()] {
@@ -720,6 +721,13 @@ fn styled_ruby_layout_reveal_and_link_hit_geometry_share_one_cached_paragraph() 
             "reveal preserves final line geometry"
         );
         assert_eq!(label.text_end(), Some(final_caret.p1));
+        let revealed = label.text_carets().unwrap().revealed.unwrap();
+        match end {
+            1 | 3 => assert!(revealed.p0.x > 0. && revealed.p0.x < ruby_end),
+            4 => assert_eq!(revealed.p0.x, ruby_end),
+            n if n == source.len() => assert_eq!(revealed, final_caret),
+            _ => {}
+        }
     }
     root.edit_widget(id, |mut w| {
         Label::set_rich_text(

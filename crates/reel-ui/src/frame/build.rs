@@ -1,7 +1,104 @@
 //! Budgeted frame construction and copying.
 use super::*;
 
+/// One build owns one ticket. Its byte count is authoritative both while
+/// copying and after the immutable drawing is published.
+pub(super) struct DrawingBudget {
+    limit: u64,
+    ticket: BudgetTicket,
+}
+
+impl DrawingBudget {
+    pub(super) fn reserve(
+        pool: &BudgetPool,
+        limits: BuildLimits,
+        bytes: u64,
+    ) -> Result<Self, BuildErrorKind> {
+        if bytes > limits.max_bytes {
+            return Err(BuildErrorKind::Bytes);
+        }
+        let ticket = pool.reserve(bytes).map_err(|_| BuildErrorKind::Bytes)?;
+        Ok(Self {
+            limit: limits.max_bytes,
+            ticket,
+        })
+    }
+
+    fn total(&self, release: u64, additional: u64) -> Result<u64, BuildErrorKind> {
+        self.ticket
+            .bytes()
+            .checked_sub(release)
+            .and_then(|bytes| bytes.checked_add(additional))
+            .filter(|bytes| *bytes <= self.limit)
+            .ok_or(BuildErrorKind::Bytes)
+    }
+
+    pub(super) fn charge(&mut self, bytes: u64) -> Result<(), BuildErrorKind> {
+        let next = self.total(0, bytes)?;
+        self.ticket.resize(next).map_err(|_| BuildErrorKind::Bytes)
+    }
+
+    pub(super) fn release(&mut self, bytes: u64) {
+        self.ticket
+            .resize(self.ticket.bytes() - bytes)
+            .expect("shrinking drawing storage");
+    }
+
+    /// Grow a vector after admitting the entire replacement buffer. Both the
+    /// old and new allocations are charged until the allocator returns.
+    pub(super) fn reserve_slot<T>(&mut self, values: &mut Vec<T>) -> Result<(), BuildErrorKind> {
+        if values.len() == values.capacity() {
+            let old = values.capacity();
+            values
+                .try_reserve_exact(old.max(1))
+                .map_err(|_| BuildErrorKind::Bytes)?;
+            self.release((old * size_of::<T>()) as u64);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        mut self,
+        scratch: u64,
+        additional: u64,
+    ) -> Result<BudgetTicket, BuildErrorKind> {
+        let retained = self.total(scratch, additional)?;
+        self.ticket
+            .resize(retained)
+            .map_err(|_| BuildErrorKind::Bytes)?;
+        Ok(self.ticket)
+    }
+}
+
+/// Replacement capacity charged before calling `DrawingBudget::reserve_slot`.
+pub(super) fn growth_bytes<T>(values: &Vec<T>) -> Option<usize> {
+    if values.len() < values.capacity() {
+        Some(0)
+    } else {
+        let old = values.capacity();
+        old.checked_add(old.max(1))?.checked_mul(size_of::<T>())
+    }
+}
+
 impl StepBudget {
+    /// Admit one indivisible retention or restore step. The caller checks the
+    /// command limit before inspecting its next operation.
+    pub(super) fn admit_command(
+        &self,
+        progress: &mut BuildProgress,
+        units: u64,
+        bytes: u64,
+    ) -> bool {
+        debug_assert!(progress.commands < self.max_commands);
+        if !self.spend(progress, units, bytes) {
+            progress.minimum_units = units;
+            progress.minimum_bytes = bytes;
+            return false;
+        }
+        progress.commands += 1;
+        true
+    }
+
     fn spend(&self, progress: &mut BuildProgress, units: u64, bytes: u64) -> bool {
         if units > self.max_units - progress.units || bytes > self.max_bytes - progress.bytes {
             return false;
@@ -25,18 +122,6 @@ impl Building {
                 owner: c.owner,
             },
         }
-    }
-    pub(super) fn charge(&mut self, bytes: usize) -> Result<(), BuildError> {
-        let next = self
-            .bytes
-            .checked_add(bytes as u64)
-            .filter(|n| *n <= self.limits.max_bytes)
-            .ok_or_else(|| self.error(BuildErrorKind::Bytes))?;
-        self.ticket
-            .resize(next)
-            .map_err(|_| self.error(BuildErrorKind::Bytes))?;
-        self.bytes = next;
-        Ok(())
     }
     pub(super) fn scene<'a>(source: &'a RecordedSource, c: &Cursor) -> Option<&'a Scene> {
         let VisualLayerKind::Scene(scene) = &source.plan.layers.get(c.layer)?.kind else {
@@ -216,11 +301,9 @@ impl Building {
                             return Err(self.error(BuildErrorKind::InvalidRecord));
                         }
                         let cursor = self.cursors.pop().unwrap();
-                        self.bytes -= cursor.storage_bytes() as u64;
+                        let bytes = cursor.storage_bytes();
                         drop(cursor);
-                        self.ticket
-                            .resize(self.bytes)
-                            .expect("shrinking cursor storage");
+                        self.budget.release(bytes as u64);
                     } else {
                         self.cursors
                             .last_mut()
@@ -408,31 +491,40 @@ impl Building {
                 }
             }
         }
-        if (bytes as u64)
-            .checked_add(self.bytes)
-            .is_none_or(|n| n > self.limits.max_bytes)
-        {
-            return Err(self.error(BuildErrorKind::Bytes));
-        }
+        self.budget
+            .total(0, bytes as u64)
+            .map_err(|kind| self.error(kind))?;
         Ok(bytes as u64)
     }
     pub(super) fn start(&mut self, allocation: u64) -> Result<(), BuildError> {
-        self.charge(allocation as usize)?;
+        self.budget
+            .charge(allocation)
+            .map_err(|kind| self.error(kind))?;
         let allocation_error = self.error(BuildErrorKind::Bytes);
         let cursor = self.cursors.last().unwrap();
         let command = &Self::scene(&self.source, cursor).unwrap().commands()[cursor.position];
         let cursor = self.cursors.last_mut().unwrap();
         match command {
             Command::PushClip(_) => {
-                reserve_slot(&mut cursor.scopes).map_err(|()| allocation_error)?;
-                reserve_slot(&mut cursor.clips).map_err(|()| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut cursor.scopes)
+                    .map_err(|_| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut cursor.clips)
+                    .map_err(|_| allocation_error)?;
             }
             Command::PushGroup(_) => {
-                reserve_slot(&mut cursor.scopes).map_err(|()| allocation_error)?;
-                reserve_slot(&mut cursor.groups).map_err(|()| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut cursor.scopes)
+                    .map_err(|_| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut cursor.groups)
+                    .map_err(|_| allocation_error)?;
             }
             Command::PushContext(_) => {
-                reserve_slot(&mut cursor.contexts).map_err(|()| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut cursor.contexts)
+                    .map_err(|_| allocation_error)?;
             }
             _ => {}
         }
@@ -486,10 +578,18 @@ impl Building {
                 let mut mask_path = Vec::with_capacity(c.path.len() + 1);
                 mask_path.extend_from_slice(&c.path);
                 mask_path.push(local);
-                reserve_slot(&mut self.masks).map_err(|()| allocation_error)?;
-                reserve_slot(&mut self.mappings).map_err(|()| allocation_error)?;
-                reserve_slot(&mut self.cursors).map_err(|()| allocation_error)?;
-                reserve_slot(&mut self.recordings).map_err(|()| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut self.masks)
+                    .map_err(|_| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut self.mappings)
+                    .map_err(|_| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut self.cursors)
+                    .map_err(|_| allocation_error)?;
+                self.budget
+                    .reserve_slot(&mut self.recordings)
+                    .map_err(|_| allocation_error)?;
                 self.recordings
                     .push(Some(RecordingSource { root, mask_path }));
                 self.masks.push(FrameMask {

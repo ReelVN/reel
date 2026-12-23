@@ -401,8 +401,7 @@ pub struct FrameDrawing {
     transitions: Vec<SceneTransition>,
     feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>>,
     _feedback_capture: Option<FeedbackCapture>,
-    accounted_bytes: u64,
-    _ticket: BudgetTicket,
+    ticket: BudgetTicket,
 }
 type FrameSubtree = crate::app::SubtreePaint;
 impl FrameDrawing {
@@ -459,8 +458,9 @@ impl FrameDrawing {
     pub fn transitions(&self) -> &[SceneTransition] {
         &self.transitions
     }
+    /// Storage charged to this drawing, excluding separate resource and nested drawing tickets.
     pub fn accounted_bytes(&self) -> u64 {
-        self.accounted_bytes
+        self.ticket.bytes()
     }
 }
 impl RenderFrame {
@@ -500,11 +500,9 @@ impl RenderFrame {
     pub fn resources(&self) -> &ResourceSnapshot {
         &self.inner.drawing.resources
     }
+    /// Storage charged to this frame's own drawing, shared by all frame clones.
     pub fn accounted_bytes(&self) -> u64 {
-        self.inner.drawing.accounted_bytes
-    }
-    pub fn reserved_bytes(&self) -> u64 {
-        self.inner.drawing._ticket.bytes()
+        self.inner.drawing.accounted_bytes()
     }
 }
 
@@ -630,13 +628,11 @@ struct Building {
     cursors: Vec<Cursor>,
     mappings: Vec<MaskMapping>,
     job: Option<CopyJob>,
-    limits: BuildLimits,
-    bytes: u64,
+    budget: DrawingBudget,
     complete: bool,
     start_credit: u64,
     allocation_need: Option<u64>,
     allocation_credit: u64,
-    ticket: BudgetTicket,
 }
 pub struct FrameBuild {
     state: Option<Building>,
@@ -725,12 +721,7 @@ impl FrameBuild {
             })
             .and_then(|n| n.checked_add(size_of::<Cursor>()))
             .ok_or_else(|| error(BuildErrorKind::Bytes))?;
-        if initial as u64 > limits.max_bytes {
-            return Err(error(BuildErrorKind::Bytes));
-        }
-        let ticket = pool
-            .reserve(initial as u64)
-            .map_err(|_| error(BuildErrorKind::Bytes))?;
+        let budget = DrawingBudget::reserve(pool, limits, initial as u64).map_err(error)?;
         let recordings = source
             .plan
             .layers
@@ -768,13 +759,11 @@ impl FrameBuild {
                 cursors,
                 mappings: Vec::new(),
                 job: None,
-                limits,
-                bytes: initial as u64,
+                budget,
                 complete: false,
                 start_credit: 0,
                 allocation_need: None,
                 allocation_credit: 0,
-                ticket,
             }),
             error: None,
         })
@@ -800,7 +789,10 @@ impl FrameBuild {
                 },
             )
             .ok_or_else(|| state.error(BuildErrorKind::Bytes))?;
-        state.charge(bytes)?;
+        state
+            .budget
+            .charge(bytes as u64)
+            .map_err(|kind| state.error(kind))?;
         state.transitions = transitions;
         Ok(())
     }
@@ -837,11 +829,9 @@ impl FrameBuild {
             commands,
             recordings,
             masks,
-            bytes,
-            mut ticket,
+            budget,
             cursors,
             mappings,
-            limits,
             ..
         } = state;
         let scratch = size_of::<Building>()
@@ -881,15 +871,9 @@ impl FrameBuild {
             count * (size_of::<FeedbackSnapshot>() + 4 * size_of::<usize>() + size_of::<WidgetId>())
                 + 2 * size_of::<usize>()
         };
-        let bytes = (bytes - scratch as u64)
-            .checked_add(feedback_bytes as u64)
-            .ok_or_else(|| retained::error(BuildErrorKind::Bytes))?;
-        if bytes > limits.max_bytes {
-            return Err(retained::error(BuildErrorKind::Bytes));
-        }
-        ticket
-            .resize(bytes)
-            .map_err(|_| retained::error(BuildErrorKind::Bytes))?;
+        let ticket = budget
+            .finish(scratch as u64, feedback_bytes as u64)
+            .map_err(retained::error)?;
         let feedback_snapshots = if count == 0 {
             None
         } else {
@@ -925,8 +909,7 @@ impl FrameBuild {
                     transitions: compiled,
                     feedback_snapshots,
                     _feedback_capture: None,
-                    accounted_bytes: bytes,
-                    _ticket: ticket,
+                    ticket,
                 }),
                 subtrees,
                 body_end,
@@ -937,27 +920,7 @@ impl FrameBuild {
     }
 }
 mod build;
-
-impl Building {}
-
-// Amortized growth is charged before reserving; no scene-wide count ceiling or
-// worst-case nesting allocation is needed. Calls occur only before a push.
-fn growth_bytes<T>(values: &Vec<T>) -> Option<usize> {
-    if values.len() < values.capacity() {
-        Some(0)
-    } else {
-        values.capacity().max(1).checked_mul(size_of::<T>())
-    }
-}
-
-fn reserve_slot<T>(values: &mut Vec<T>) -> Result<(), ()> {
-    if values.len() == values.capacity() {
-        values
-            .try_reserve_exact(values.capacity().max(1))
-            .map_err(|_| ())?;
-    }
-    Ok(())
-}
+use build::{DrawingBudget, growth_bytes};
 
 mod validation;
 use validation::{

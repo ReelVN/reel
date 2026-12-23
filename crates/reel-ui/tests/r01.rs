@@ -192,13 +192,12 @@ fn small_frames_share_a_pool_below_the_per_frame_ceiling() {
     for id in 1..=3 {
         let snapshot = ResourceSnapshot::capture(std::iter::empty(), &pool).unwrap();
         let frame = build(bridge.record(FrameId(id)).unwrap(), snapshot, &pool);
-        assert_eq!(frame.reserved_bytes(), frame.accounted_bytes());
-        assert!(frame.reserved_bytes() < 64 << 10);
+        assert!(frame.accounted_bytes() < 64 << 10);
         frames.push(frame);
     }
     assert_eq!(
         pool.usage().bytes,
-        frames.iter().map(RenderFrame::reserved_bytes).sum()
+        frames.iter().map(RenderFrame::accounted_bytes).sum()
     );
     drop(frames);
     assert_eq!(pool.usage().bytes, 0);
@@ -1395,7 +1394,8 @@ fn large_scene_and_nested_masks_use_growing_stacks_and_small_work_slices() {
         frame.masks().last_key_value().unwrap().1.commands.len(),
         4097
     );
-    assert!(frame.accounted_bytes() <= frame.reserved_bytes());
+    assert_eq!(pool.usage().bytes, frame.accounted_bytes());
+    assert!(pool.usage().peak_bytes > frame.accounted_bytes());
     drop(frame);
     assert_eq!(bridge.pending_count(), 0);
     assert_eq!(pool.usage().bytes, 0);

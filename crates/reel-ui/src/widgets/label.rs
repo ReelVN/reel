@@ -31,6 +31,15 @@ use crate::reel_text::{FontContext, LayoutAccessibility, LayoutContext};
 use crate::theme::default_text_styles;
 use crate::{TextAlign, TextAlignOptions, theme};
 
+/// Insertion caret segments in label coordinates for the active text layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextCarets {
+    /// End of the complete paragraph, independently of reveal progress.
+    pub full: crate::kurbo::Line,
+    /// End of the last revealed cluster, or `None` before the first cluster.
+    pub revealed: Option<crate::kurbo::Line>,
+}
+
 /// A text paragraph with optional inline links.
 ///
 /// This is useful for creating interactive widgets which internally
@@ -547,6 +556,23 @@ impl Label {
             .layout
             .text_caret()
             .map(|caret| self.axes() * caret)
+    }
+
+    /// Return both carets from the active layout. The visible byte range
+    /// selects complete clusters independently of fade opacity. Empty or
+    /// unlaid text has no carets.
+    pub fn text_carets(&self) -> Option<TextCarets> {
+        let full = self.text_caret()?;
+        let revealed = match &self.visible_bytes {
+            Some(range) if range.is_empty() => None,
+            Some(range) if range.start != 0 || range.end < self.text.len() => self.layouts
+                [self.active_layout]
+                .layout
+                .caret_after(range.clone())
+                .map(|caret| self.axes() * caret),
+            _ => Some(full),
+        };
+        Some(TextCarets { full, revealed })
     }
 }
 

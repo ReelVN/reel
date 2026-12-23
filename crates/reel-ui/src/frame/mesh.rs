@@ -64,12 +64,20 @@ impl PartialEq for ImageWarp {
 }
 
 impl ImageWarp {
+    /// Number of vertices in a row-major grid, or `None` if either axis is
+    /// outside the supported range of 1 to 32 cells.
+    pub fn vertex_count(columns: u8, rows: u8) -> Option<u32> {
+        if !(1..=32).contains(&columns) || !(1..=32).contains(&rows) {
+            return None;
+        }
+        Some((u32::from(columns) + 1) * (u32::from(rows) + 1))
+    }
+
     /// Whether this grid has the exact vertex count and bounded, finite offsets.
     pub fn is_valid(&self) -> bool {
-        (1..=32).contains(&self.columns)
-            && (1..=32).contains(&self.rows)
+        Self::vertex_count(self.columns, self.rows)
+            .is_some_and(|count| self.offsets.len() == count as usize)
             && self.weight.abs() <= 1.
-            && self.offsets.len() == (usize::from(self.columns) + 1) * (usize::from(self.rows) + 1)
             && self
                 .offsets
                 .iter()

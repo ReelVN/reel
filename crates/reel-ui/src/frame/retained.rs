@@ -19,7 +19,7 @@ impl RetainedScene {
         self.to_parent
     }
     pub fn accounted_bytes(&self) -> u64 {
-        self.drawing.accounted_bytes
+        self.drawing.accounted_bytes()
     }
 }
 #[derive(Clone, Debug)]
@@ -145,13 +145,86 @@ pub(super) fn compile_transitions(
         .unzip())
 }
 
+/// Commands in a retained drawing and each of its masks must close their own
+/// scopes. Both live retention and archive restore use the same nesting rules.
+#[derive(Default)]
+pub(super) struct Balance {
+    scopes: Vec<ScopeKind>,
+    contexts: usize,
+}
+impl Balance {
+    pub(super) fn command(&mut self, op: &FrameOp) -> Result<(), RetainError> {
+        let invalid = || error(BuildErrorKind::InvalidRecord);
+        match op {
+            FrameOp::PushClip(_) => self.scopes.push(ScopeKind::Clip),
+            FrameOp::PushGroup(_) => self.scopes.push(ScopeKind::Group),
+            FrameOp::PopClip => self.pop(ScopeKind::Clip)?,
+            FrameOp::PopGroup => self.pop(ScopeKind::Group)?,
+            FrameOp::PushContext(_) => self.contexts += 1,
+            FrameOp::PopContext => {
+                self.contexts = self.contexts.checked_sub(1).ok_or_else(invalid)?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn pop(&mut self, expected: ScopeKind) -> Result<(), RetainError> {
+        if self.scopes.pop() == Some(expected) {
+            Ok(())
+        } else {
+            Err(error(BuildErrorKind::InvalidRecord))
+        }
+    }
+    pub(super) fn finish(&self) -> Result<(), RetainError> {
+        if self.scopes.is_empty() && self.contexts == 0 {
+            Ok(())
+        } else {
+            Err(error(BuildErrorKind::InvalidRecord))
+        }
+    }
+}
+
+/// Incrementally copy an accepted drawing. Dropping the build cancels the copy.
 pub struct RetainBuild {
+    state: Result<Retaining, BuildError>,
+}
+
+impl RetainBuild {
+    /// Reserve the selected drawing's initial storage, then grow within both
+    /// the per-drawing limit and the shared pool as each step is admitted.
+    pub fn new(
+        frame: &RenderFrame,
+        root: Option<WidgetId>,
+        limits: BuildLimits,
+        pool: &BudgetPool,
+    ) -> Result<Self, BuildError> {
+        let state = Retaining::new(frame, root, limits, pool)?;
+        Ok(Self { state: Ok(state) })
+    }
+
+    /// Resume the copy. An error releases the partial drawing immediately and
+    /// remains the result of subsequent calls to `step` and `finish`.
+    pub fn step(&mut self, budget: StepBudget) -> Result<BuildProgress, BuildError> {
+        let work = self.state.as_mut().map_err(|error| *error)?;
+        let result = work.step(budget);
+        if let Err(error) = result {
+            self.state = Err(error);
+        }
+        result
+    }
+
+    /// Publish the completed drawing and discard its temporary storage.
+    pub fn finish(self) -> Result<RetainedScene, BuildError> {
+        self.state?.finish()
+    }
+}
+
+struct Retaining {
     source: Arc<FrameDrawing>,
     feedback_snapshots: Option<Arc<[Arc<FeedbackSnapshot>]>>,
     feedback_capture: Option<FeedbackCapture>,
     range: Range<usize>,
     to_parent: Affine,
-    next: usize,
     commands: Vec<FrameCommand>,
     recordings: Vec<Option<RecordingSource>>,
     capture_exclusions: Vec<Range<usize>>,
@@ -164,16 +237,16 @@ pub struct RetainBuild {
     transitions: Vec<SceneTransition>,
     transition_selection: Vec<bool>,
     transition_next: usize,
-    scopes: Vec<ScopeKind>,
-    contexts: usize,
+    balance: Balance,
     main_checked: bool,
     pool: BudgetPool,
-    ticket: BudgetTicket,
-    bytes: u64,
+    budget: DrawingBudget,
+    handle_bytes: u64,
     complete: bool,
 }
-impl RetainBuild {
-    pub fn new(
+
+impl Retaining {
+    fn new(
         frame: &RenderFrame,
         root: Option<WidgetId>,
         limits: BuildLimits,
@@ -199,9 +272,6 @@ impl RetainBuild {
             range.end = range.start;
             Affine::IDENTITY
         };
-        let ticket = pool
-            .reserve(limits.max_bytes)
-            .map_err(|_| error(BuildErrorKind::Bytes))?;
         let exclusion_count = frame
             .drawing()
             .capture_exclusions
@@ -211,7 +281,7 @@ impl RetainBuild {
         let feedback_count = frame.commands()[range.clone()].iter()
             .filter(|command| matches!(&command.op, FrameOp::PushGroup(group) if group.feedback.is_some()))
             .count();
-        let bytes = size_of::<Self>() as u64
+        let bytes = size_of::<RetainBuild>() as u64
             + size_of::<FrameDrawing>() as u64
             + 2 * size_of::<usize>() as u64
             + (range.len() * size_of::<FrameCommand>()) as u64
@@ -231,9 +301,7 @@ impl RetainBuild {
                 (feedback_count * 2 * size_of::<Arc<FeedbackSnapshot>>() + 2 * size_of::<usize>())
                     as u64
             };
-        if bytes > limits.max_bytes {
-            return Err(error(BuildErrorKind::Bytes));
-        }
+        let mut budget = DrawingBudget::reserve(pool, limits, bytes).map_err(error)?;
         let mut capture_exclusions = Vec::with_capacity(exclusion_count);
         for excluded in &frame.drawing().capture_exclusions {
             let start = excluded.start.max(range.start);
@@ -256,7 +324,12 @@ impl RetainBuild {
                     selected.push(snapshot.clone());
                 }
             }
-            Some(Arc::from(selected))
+            let samples: Arc<[Arc<FeedbackSnapshot>]> = Arc::from(selected);
+            // The temporary vector is gone. Only distinct snapshots remain.
+            let released =
+                (2 * feedback_count - samples.len()) * size_of::<Arc<FeedbackSnapshot>>();
+            budget.release(released as u64);
+            Some(samples)
         };
         let feedback_capture = feedback_snapshots
             .as_ref()
@@ -282,7 +355,6 @@ impl RetainBuild {
             source: frame.inner.drawing.clone(),
             feedback_snapshots,
             feedback_capture,
-            next: range.start,
             range,
             to_parent,
             commands,
@@ -297,90 +369,93 @@ impl RetainBuild {
             transitions: Vec::new(),
             transition_selection,
             transition_next: 0,
-            scopes: Vec::new(),
-            contexts: 0,
+            balance: Balance::default(),
             main_checked: false,
             pool: pool.clone(),
-            ticket,
-            bytes,
+            budget,
+            handle_bytes: 0,
             complete: false,
         })
     }
-    fn charge(&mut self, bytes: u64) -> Result<(), BuildError> {
-        self.bytes = self
-            .bytes
-            .checked_add(bytes)
-            .ok_or_else(|| error(BuildErrorKind::Bytes))?;
-        if self.bytes > self.ticket.bytes() {
-            return Err(error(BuildErrorKind::Bytes));
-        }
-        Ok(())
-    }
     fn inspect(&mut self, command: &FrameCommand) -> Result<(), BuildError> {
         command_resources(command, &mut self.handles, &mut self.mask_queue);
-        match command.op {
-            FrameOp::PushClip(_) => self.scopes.push(ScopeKind::Clip),
-            FrameOp::PushGroup(_) => self.scopes.push(ScopeKind::Group),
-            FrameOp::PopClip | FrameOp::PopGroup => {
-                let expected = if matches!(command.op, FrameOp::PopClip) {
-                    ScopeKind::Clip
-                } else {
-                    ScopeKind::Group
-                };
-                if self.scopes.pop() != Some(expected) {
-                    return Err(BuildError {
-                        at: command.origin.at,
-                        kind: BuildErrorKind::InvalidRecord,
-                    });
+        self.balance
+            .command(&command.op)
+            .map_err(|error| BuildError {
+                at: command.origin.at,
+                ..error
+            })
+    }
+    fn cost(&self, action: &RetainAction) -> Result<RetainCost, BuildError> {
+        let overflow = || error(BuildErrorKind::Bytes);
+        let mut cost = RetainCost {
+            units: 1,
+            bytes: 0,
+            handle_bytes: 0,
+        };
+        let lookup = u64::from(usize::BITS - self.handles.len().leading_zeros());
+        match action {
+            RetainAction::Command(mask) => {
+                let command = self.source_command(*mask);
+                cost.units += command_bytes(command).div_ceil(8);
+                cost.bytes = command_payload_bytes(command);
+                for handle in resource_handles(command) {
+                    cost.units += 1 + lookup;
+                    if !self.handles.contains(&handle) {
+                        cost.handle_bytes += HANDLE_BYTES;
+                    }
+                }
+                if let FrameOp::PushGroup(group) = &command.op
+                    && group.mask.is_some()
+                {
+                    cost.bytes += growth_bytes(&self.mask_queue).ok_or_else(overflow)? as u64;
+                }
+                if matches!(command.op, FrameOp::PushClip(_) | FrameOp::PushGroup(_)) {
+                    cost.bytes += growth_bytes(&self.balance.scopes).ok_or_else(overflow)? as u64;
                 }
             }
-            FrameOp::PushContext(_) => self.contexts += 1,
-            FrameOp::PopContext => {
-                self.contexts = self
-                    .contexts
-                    .checked_sub(1)
-                    .ok_or_else(|| error(BuildErrorKind::InvalidRecord))?
+            RetainAction::Mask(_, mask) => {
+                cost.bytes = 1024
+                    + (size_of::<FrameMask>()
+                        + 2 * size_of::<usize>()
+                        + std::mem::size_of_val(mask.commands.as_slice()))
+                        as u64;
             }
-            _ => {}
+            RetainAction::Transition if self.transition_selection[self.transition_next] => {
+                let transition = &self.source.transitions[self.transition_next];
+                cost.bytes = growth_bytes(&self.transitions).ok_or_else(overflow)? as u64;
+                if let Some(mask) = &transition.mask {
+                    let count = mask.images.len() as u64;
+                    cost.units += count * (2 + lookup);
+                    cost.handle_bytes = count * HANDLE_BYTES;
+                    cost.bytes += std::mem::size_of_val(mask.images.as_slice()) as u64
+                        + mask.program.storage_bytes() as u64;
+                }
+            }
+            RetainAction::Lease => {
+                cost.units += lookup;
+                let lease = &self.source.resources.leases()[self.lease_next];
+                if self.handles.contains(&lease.handle()) {
+                    cost.bytes = growth_bytes(&self.leases).ok_or_else(overflow)? as u64;
+                }
+            }
+            RetainAction::Transition
+            | RetainAction::CheckMain
+            | RetainAction::NextMask
+            | RetainAction::Done => {}
         }
-        Ok(())
-    }
-    fn balanced(&self) -> Result<(), BuildError> {
-        if !self.scopes.is_empty() || self.contexts != 0 {
-            return Err(error(BuildErrorKind::InvalidRecord));
-        }
-        Ok(())
-    }
-    fn reference_cost(&self, command: &FrameCommand) -> (u64, u64) {
-        let references = resource_handles(command);
-        let mut units = 1 + command_bytes(command).div_ceil(8);
-        let mut bytes = command_payload_bytes(command);
-        for handle in references {
-            units += 1 + u64::from(usize::BITS - self.handles.len().leading_zeros());
-            if !self.handles.contains(&handle) {
-                bytes += 512;
-            } // Conservative B-tree node allowance.
-        }
-        if let FrameOp::PushGroup(group) = &command.op
-            && group.mask.is_some()
-        {
-            bytes += growth_bytes(&self.mask_queue).unwrap_or(usize::MAX) as u64;
-        }
-        if matches!(command.op, FrameOp::PushClip(_) | FrameOp::PushGroup(_)) {
-            bytes += growth_bytes(&self.scopes).unwrap_or(usize::MAX) as u64;
-        }
-        (units, bytes)
+        Ok(cost)
     }
     fn source_command(&self, mask: Option<u32>) -> &FrameCommand {
         match mask {
-            None => &self.source.commands[self.next],
+            None => &self.source.commands[self.range.start + self.commands.len()],
             Some(id) => &self.source.masks[&id].commands[self.masks[&id].commands.len()],
         }
     }
-    pub fn step(&mut self, b: StepBudget) -> Result<BuildProgress, BuildError> {
+    fn step(&mut self, b: StepBudget) -> Result<BuildProgress, BuildError> {
         let mut p = BuildProgress::default();
         while !self.complete && p.commands < b.max_commands {
-            let action = if self.next < self.range.end {
+            let action = if self.commands.len() < self.range.len() {
                 RetainAction::Command(None)
             } else if !self.main_checked {
                 RetainAction::CheckMain
@@ -405,57 +480,16 @@ impl RetainBuild {
             } else {
                 RetainAction::Done
             };
-            let (units, allocation) = match &action {
-                RetainAction::Command(mask) => self.reference_cost(self.source_command(*mask)),
-                RetainAction::Mask(_, mask) => (
-                    1,
-                    1024 + (size_of::<FrameMask>()
-                        + 2 * size_of::<usize>()
-                        + mask.commands.len() * size_of::<FrameCommand>())
-                        as u64,
-                ),
-                RetainAction::Transition => {
-                    if !self.transition_selection[self.transition_next] {
-                        (1, 0)
-                    } else {
-                        let transition = &self.source.transitions[self.transition_next];
-                        let count = transition.mask.as_ref().map_or(0, |mask| mask.images.len());
-                        (
-                            1 + count as u64
-                                * (2 + u64::from(usize::BITS - self.handles.len().leading_zeros())),
-                            growth_bytes(&self.transitions)
-                                .ok_or_else(|| error(BuildErrorKind::Bytes))?
-                                as u64
-                                + count as u64 * (512 + size_of::<ResourceHandle>() as u64),
-                        )
-                    }
-                }
-                RetainAction::Lease => {
-                    let allocation = if self
-                        .handles
-                        .contains(&self.source.resources.leases()[self.lease_next].handle())
-                    {
-                        growth_bytes(&self.leases).ok_or_else(|| error(BuildErrorKind::Bytes))?
-                            as u64
-                    } else {
-                        0
-                    };
-                    (
-                        1 + u64::from(usize::BITS - self.handles.len().leading_zeros()),
-                        allocation,
-                    )
-                }
-                _ => (1, 0),
-            };
-            if units > b.max_units - p.units || allocation > b.max_bytes - p.bytes {
-                p.minimum_units = units;
-                p.minimum_bytes = allocation;
+            let cost = self.cost(&action)?;
+            let allocation = cost
+                .bytes
+                .checked_add(cost.handle_bytes)
+                .ok_or_else(|| error(BuildErrorKind::Bytes))?;
+            if !b.admit_command(&mut p, cost.units, allocation) {
                 break;
             }
-            p.units += units;
-            p.bytes += allocation;
-            p.commands += 1;
-            self.charge(allocation)?;
+            self.budget.charge(allocation).map_err(error)?;
+            self.handle_bytes += cost.handle_bytes;
             match action {
                 RetainAction::Command(mask) => {
                     // Copy only after the payload and its work have been admitted.
@@ -464,18 +498,18 @@ impl RetainBuild {
                     if let FrameOp::PushGroup(group) = &command.op
                         && group.mask.is_some()
                     {
-                        reserve_slot(&mut self.mask_queue)
-                            .map_err(|_| error(BuildErrorKind::Bytes))?;
+                        self.budget
+                            .reserve_slot(&mut self.mask_queue)
+                            .map_err(error)?;
                     }
                     if matches!(command.op, FrameOp::PushClip(_) | FrameOp::PushGroup(_)) {
-                        reserve_slot(&mut self.scopes).map_err(|_| error(BuildErrorKind::Bytes))?;
+                        self.budget
+                            .reserve_slot(&mut self.balance.scopes)
+                            .map_err(error)?;
                     }
                     self.inspect(&command)?;
                     match mask {
-                        None => {
-                            self.commands.push(command);
-                            self.next += 1;
-                        }
+                        None => self.commands.push(command),
                         Some(id) => Arc::get_mut(self.masks.get_mut(&id).unwrap())
                             .unwrap()
                             .commands
@@ -492,11 +526,11 @@ impl RetainBuild {
                     );
                 }
                 RetainAction::NextMask => {
-                    self.balanced()?;
+                    self.balance.finish()?;
                     self.mask_next += 1;
                 }
                 RetainAction::CheckMain => {
-                    self.balanced()?;
+                    self.balance.finish()?;
                     self.main_checked = true;
                 }
                 RetainAction::Transition => {
@@ -507,10 +541,10 @@ impl RetainBuild {
                         transition.commands.end -= self.range.start;
                         if let Some(mask) = &transition.mask {
                             self.handles.extend(mask.images.iter().copied());
-                            self.charge(mask.program.storage_bytes() as u64)?;
                         }
-                        reserve_slot(&mut self.transitions)
-                            .map_err(|_| error(BuildErrorKind::Bytes))?;
+                        self.budget
+                            .reserve_slot(&mut self.transitions)
+                            .map_err(error)?;
                         self.transitions.push(transition);
                     }
                     self.transition_next += 1;
@@ -519,7 +553,7 @@ impl RetainBuild {
                     let lease = &self.source.resources.leases()[self.lease_next];
                     if self.handles.remove(&lease.handle()) {
                         let lease = lease.clone();
-                        reserve_slot(&mut self.leases).map_err(|_| error(BuildErrorKind::Bytes))?;
+                        self.budget.reserve_slot(&mut self.leases).map_err(error)?;
                         self.leases.push(lease);
                     }
                     self.lease_next += 1;
@@ -535,14 +569,23 @@ impl RetainBuild {
         p.complete = self.complete;
         Ok(p)
     }
-    pub fn finish(mut self) -> Result<RetainedScene, BuildError> {
+    fn finish(self) -> Result<RetainedScene, BuildError> {
         if !self.complete {
             return Err(error(BuildErrorKind::Incomplete));
         }
-        self.ticket
-            .resize(self.bytes)
-            .map_err(|_| error(BuildErrorKind::Bytes))?;
-        let resources = ResourceSnapshot::retain(self.leases, &self.pool)
+        let scratch = size_of::<RetainBuild>() as u64
+            + self.handle_bytes
+            + self.transition_selection.len() as u64
+            + (self.mask_queue.capacity() * size_of::<u32>()) as u64
+            + (self.balance.scopes.capacity() * size_of::<ScopeKind>()) as u64;
+        drop((
+            self.handles,
+            self.transition_selection,
+            self.mask_queue,
+            self.balance,
+        ));
+        let ticket = self.budget.finish(scratch, 0).map_err(error)?;
+        let resources = ResourceSnapshot::retain_in_drawing(self.leases, &self.pool)
             .map_err(|_| error(BuildErrorKind::Bytes))?;
         Ok(RetainedScene {
             to_parent: self.to_parent,
@@ -556,12 +599,20 @@ impl RetainBuild {
                 transitions: self.transitions,
                 feedback_snapshots: self.feedback_snapshots,
                 _feedback_capture: self.feedback_capture,
-                accounted_bytes: self.bytes,
-                _ticket: self.ticket,
+                ticket,
             }),
         })
     }
 }
+// Conservative temporary B-tree storage per potential handle insertion.
+const HANDLE_BYTES: u64 = 512;
+
+struct RetainCost {
+    units: u64,
+    bytes: u64,
+    handle_bytes: u64,
+}
+
 enum RetainAction {
     Command(Option<u32>),
     Mask(u32, Arc<FrameMask>),

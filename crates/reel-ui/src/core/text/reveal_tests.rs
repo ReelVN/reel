@@ -329,6 +329,9 @@ fn arbitrary_ranges_never_paint_a_partial_ltr_or_rtl_ligature() {
                 continuations,
                 "real single/multiple continuation fixture: {text} styled={styled}"
             );
+            for cluster in run.clusters() {
+                assert_eq!(reveal_cluster_range(&cluster), 0..text.len());
+            }
             let original = glyphs(&painted(&layout, None));
             assert!(!original.is_empty());
             let boundaries: Vec<_> = text

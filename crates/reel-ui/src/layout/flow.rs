@@ -3,6 +3,7 @@
 
 //! Flex and grid algorithms over borrowed children and the existing widget measurements.
 
+use crate::core::{LayoutCtx, MeasureCtx, WidgetPod};
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{LayoutSize, LenDef, LenReq, Length, SizeDef};
 use crate::stage::{FlowOptions, GridOptions, Justify, NodeKind, NodeProps};
@@ -10,15 +11,57 @@ use taffy::style::*;
 use taffy::style_helpers::{TaffyAuto, fr, length, minmax};
 use taffy::{Layout, LayoutInput, LayoutOutput, NodeId, RunMode, SizingMode};
 
-/// Immediate children of a layout container. Measurements use the host's existing cache.
+/// Borrow a flow container's mounted children in their stable layout order.
 pub trait FlowChildren {
+    /// Widget type stored in each pod.
+    type Widget: crate::core::Widget + ?Sized;
+
+    /// Number of children, including hidden items and overlays.
     fn len(&self) -> usize;
+
+    /// Whether the container has no children.
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Borrow the stage style paired with this child's pod.
     fn node(&self, index: usize) -> (&NodeKind, &NodeProps);
-    fn measure(&mut self, index: usize, size: SizeDef, context: LayoutSize) -> Size;
-    fn place(&mut self, index: usize, size: Size, origin: Point);
+
+    /// Access the mounted pod for both cached measurement and placement.
+    fn pod(&mut self, index: usize) -> &mut WidgetPod<Self::Widget>;
+
+    /// Lay out a visible cursor or main-axis overlay outside the track sequence.
+    /// The inner size excludes the container's padding on both sides.
+    fn layout_overlay(&mut self, index: usize, ctx: &mut LayoutCtx<'_>, inner: Size, padding: f64);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Hidden,
+    Cursor,
+    Stretch,
+    Track,
+}
+
+fn role(parent: &NodeKind, (kind, props): (&NodeKind, &NodeProps)) -> Role {
+    if !props.visible {
+        return Role::Hidden;
+    }
+    if matches!(kind, NodeKind::Cursor) {
+        return Role::Cursor;
+    }
+    match parent {
+        NodeKind::Row(_) if props.stretch.axis(Axis::Horizontal) => Role::Stretch,
+        NodeKind::Column(_) if props.stretch.axis(Axis::Vertical) => Role::Stretch,
+        _ => Role::Track,
+    }
+}
+
+fn inner_size(size: Size, padding: f64) -> Size {
+    Size::new(
+        (size.width - padding * 2.).max(0.),
+        (size.height - padding * 2.).max(0.),
+    )
 }
 
 /// Whether this node owns a flex/grid layout.
@@ -34,6 +77,7 @@ pub fn measure_flow(
     kind: &NodeKind,
     props: &NodeProps,
     children: &mut impl FlowChildren,
+    ctx: &mut MeasureCtx<'_>,
     axis: Axis,
     request: LenReq,
     cross: Option<Length>,
@@ -51,10 +95,7 @@ pub fn measure_flow(
         } else {
             grid.row_height.map(|height| {
                 let cells = (0..children.len())
-                    .filter(|&index| {
-                        let (kind, props) = children.node(index);
-                        props.visible && !matches!(kind, NodeKind::Cursor)
-                    })
+                    .filter(|&index| role(kind, children.node(index)) == Role::Track)
                     .count();
                 (
                     cells.div_ceil(usize::from(grid.columns)),
@@ -101,20 +142,7 @@ pub fn measure_flow(
             },
         )
     };
-    let output = calculate(
-        kind,
-        props,
-        children,
-        LayoutInput {
-            known_dimensions: known,
-            available_space: space,
-            parent_size: known,
-            run_mode: RunMode::ComputeSize,
-            sizing_mode: SizingMode::InherentSize,
-            axis: taffy::RequestedAxis::Both,
-            ..LayoutInput::HIDDEN
-        },
-    );
+    let output = calculate(kind, props, children, Pass::Measure(ctx), known, space);
     Length::px(f64::from(if axis == Axis::Horizontal {
         output.width
     } else {
@@ -122,46 +150,188 @@ pub fn measure_flow(
     }))
 }
 
-/// Place children using the same measured boxes later consumed by input and drawing.
+/// Lay out the mounted children using their measured boxes for alignment and input.
+/// Hidden pods are stashed. Visible overlays are placed by the host after the tracks.
 pub fn layout_flow(
     kind: &NodeKind,
     props: &NodeProps,
     children: &mut impl FlowChildren,
+    ctx: &mut LayoutCtx<'_>,
     size: Size,
 ) {
-    let known = taffy::Size {
-        width: Some(size.width as f32),
-        height: Some(size.height as f32),
-    };
+    let mut has_overlays = false;
+    let mut needs_alignment = false;
+    for index in 0..children.len() {
+        let node = children.node(index);
+        let item = role(kind, node);
+        match item {
+            Role::Hidden => {}
+            Role::Cursor | Role::Stretch => has_overlays = true,
+            Role::Track => {
+                needs_alignment |= match kind {
+                    NodeKind::Row(_) => node.1.align_y != 0.,
+                    NodeKind::Column(_) => node.1.align_x != 0.,
+                    _ => node.1.align_x != 0. || node.1.align_y != 0.,
+                };
+            }
+        }
+        ctx.set_stashed(children.pod(index), item == Role::Hidden);
+    }
+
     calculate(
         kind,
         props,
         children,
-        LayoutInput {
-            known_dimensions: known,
-            parent_size: known,
-            available_space: taffy::Size {
-                width: AvailableSpace::Definite(size.width as f32),
-                height: AvailableSpace::Definite(size.height as f32),
-            },
-            run_mode: RunMode::PerformLayout,
-            sizing_mode: SizingMode::InherentSize,
-            axis: taffy::RequestedAxis::Both,
-            ..LayoutInput::HIDDEN
+        Pass::Layout(ctx),
+        taffy::Size {
+            width: Some(size.width as f32),
+            height: Some(size.height as f32),
+        },
+        taffy::Size {
+            width: AvailableSpace::Definite(size.width as f32),
+            height: AvailableSpace::Definite(size.height as f32),
         },
     );
+
+    let inner = inner_size(size, props.padding);
+    if needs_alignment {
+        align_tracks(kind, props, children, ctx, inner);
+    }
+    if has_overlays {
+        for index in 0..children.len() {
+            if matches!(
+                role(kind, children.node(index)),
+                Role::Cursor | Role::Stretch
+            ) {
+                children.layout_overlay(index, ctx, inner, props.padding);
+            }
+        }
+    }
+}
+
+// Taffy places each track at its start. Fractional alignment uses the final widget
+// boxes rather than approximating the authored value with start/center/end.
+fn align_tracks(
+    kind: &NodeKind,
+    props: &NodeProps,
+    children: &mut impl FlowChildren,
+    ctx: &mut LayoutCtx<'_>,
+    inner: Size,
+) {
+    let (axis, fixed_extent, column_width) = match kind {
+        NodeKind::Row(flow) => (Axis::Vertical, (!flow.wrap).then_some(inner.height), None),
+        NodeKind::Column(flow) => (Axis::Horizontal, (!flow.wrap).then_some(inner.width), None),
+        NodeKind::Grid(grid) => {
+            let width = grid.column_width.map_or_else(
+                || {
+                    let gap = grid.column_gap.map_or(props.gap, f64::from);
+                    (inner.width - gap * f64::from(grid.columns - 1)).max(0.)
+                        / f64::from(grid.columns)
+                },
+                f64::from,
+            );
+            (Axis::Vertical, grid.row_height.map(f64::from), Some(width))
+        }
+        _ => unreachable!("flow container"),
+    };
+
+    let mut start = 0;
+    while start < children.len() {
+        let (end, extent) = match fixed_extent {
+            Some(extent) => (children.len(), extent),
+            None => measured_line(kind, children, ctx, axis, start),
+        };
+        for index in start..end {
+            let node = children.node(index);
+            if role(kind, node) != Role::Track {
+                continue;
+            }
+            let (align_x, align_y) = (node.1.align_x, node.1.align_y);
+            let child = children.pod(index);
+            let chosen = ctx.child_size(child);
+            let origin = ctx.child_origin(child);
+            let mut aligned = origin;
+            if let Some(width) = column_width {
+                aligned.x += (width - chosen.width).max(0.) * align_x;
+            }
+            if axis == Axis::Vertical {
+                aligned.y += (extent - chosen.height).max(0.) * align_y;
+            } else {
+                aligned.x += (extent - chosen.width).max(0.) * align_x;
+            }
+            if aligned != origin {
+                ctx.place_child(child, aligned);
+            }
+        }
+        start = end;
+    }
+}
+
+// Wrapped flex lines use Taffy's unadjusted cross-axis starts. Grid cells fill
+// each row in order, even when two rows share a start after a zero-height row.
+fn measured_line(
+    kind: &NodeKind,
+    children: &mut impl FlowChildren,
+    ctx: &LayoutCtx<'_>,
+    axis: Axis,
+    start: usize,
+) -> (usize, f64) {
+    let mut line_origin = None;
+    let mut cells = 0;
+    let mut extent: f64 = 0.;
+    for index in start..children.len() {
+        if role(kind, children.node(index)) != Role::Track {
+            continue;
+        }
+        let child = children.pod(index);
+        if !matches!(kind, NodeKind::Grid(_)) {
+            let origin = ctx.child_origin(child).get_coord(axis);
+            if line_origin.is_some_and(|previous| previous != origin) {
+                return (index, extent);
+            }
+            line_origin = Some(origin);
+        }
+        extent = extent.max(ctx.child_size(child).get_coord(axis));
+        if let NodeKind::Grid(grid) = kind {
+            cells += 1;
+            if cells == usize::from(grid.columns) {
+                return (index + 1, extent);
+            }
+        }
+    }
+    (children.len(), extent)
+}
+
+enum Pass<'a, 'ctx> {
+    Measure(&'a mut MeasureCtx<'ctx>),
+    Layout(&'a mut LayoutCtx<'ctx>),
 }
 
 fn calculate(
     kind: &NodeKind,
     props: &NodeProps,
     children: &mut impl FlowChildren,
-    input: LayoutInput,
+    pass: Pass<'_, '_>,
+    known: taffy::Size<Option<f32>>,
+    space: taffy::Size<AvailableSpace>,
 ) -> taffy::Size<f32> {
+    let input = LayoutInput {
+        known_dimensions: known,
+        parent_size: known,
+        available_space: space,
+        run_mode: match pass {
+            Pass::Measure(_) => RunMode::ComputeSize,
+            Pass::Layout(_) => RunMode::PerformLayout,
+        },
+        sizing_mode: SizingMode::InherentSize,
+        axis: taffy::RequestedAxis::Both,
+        ..LayoutInput::HIDDEN
+    };
     let mut tree = Tree {
         kind,
         props,
         children,
+        pass,
     };
     let mut size = match kind {
         NodeKind::Row(_) | NodeKind::Column(_) => {
@@ -185,17 +355,13 @@ fn calculate(
         } else {
             Axis::Vertical
         };
-        let inner = Size::new(
-            (f64::from(size.width) - props.padding * 2.).max(0.),
-            (f64::from(size.height) - props.padding * 2.).max(0.),
+        let inner = inner_size(
+            Size::new(size.width.into(), size.height.into()),
+            props.padding,
         );
         for index in 0..tree.children.len() {
-            let (child_kind, child_props) = tree.children.node(index);
-            if !child_props.visible
-                || matches!(child_kind, NodeKind::Cursor)
-                || !child_props.stretch.axis(flow_axis)
-                || child_props.stretch.axis(flow_axis.cross())
-            {
+            let child = tree.children.node(index);
+            if role(kind, child) != Role::Stretch || child.1.stretch.axis(flow_axis.cross()) {
                 continue;
             }
             let fixed = LenDef::Fixed(Length::px(inner.get_coord(flow_axis)));
@@ -204,7 +370,7 @@ fn calculate(
             } else {
                 SizeDef::new(LenDef::MaxContent, fixed)
             };
-            let measured = tree.children.measure(index, definition, inner.into());
+            let measured = tree.measure(index, definition, inner.into());
             let cross = (measured.get_coord(flow_axis.cross()) + 2. * props.padding) as f32;
             if row {
                 size.height = size.height.max(cross);
@@ -238,23 +404,18 @@ impl StyleRef<'_> {
             _ => GridOptions::default(),
         }
     }
-    fn overlay(&self) -> bool {
-        self.parent
-            .is_some_and(|p| matches!(p, NodeKind::Row(_) | NodeKind::Column(_)))
-            && self.props.stretch.axis(if self.row() {
-                Axis::Horizontal
-            } else {
-                Axis::Vertical
-            })
-    }
 }
 impl CoreStyle for StyleRef<'_> {
     type CustomIdent = String;
     fn box_generation_mode(&self) -> BoxGenerationMode {
-        if !self.props.visible || matches!(self.kind, NodeKind::Cursor) || self.overlay() {
-            BoxGenerationMode::None
-        } else {
+        let visible = match self.parent {
+            Some(parent) => role(parent, (self.kind, self.props)) == Role::Track,
+            None => self.props.visible,
+        };
+        if visible {
             BoxGenerationMode::Normal
+        } else {
+            BoxGenerationMode::None
         }
     }
     fn size(&self) -> taffy::Size<Dimension> {
@@ -474,12 +635,21 @@ impl GridItemStyle for StyleRef<'_> {
     }
 }
 
-struct Tree<'a, C> {
+struct Tree<'a, 'ctx, C> {
     kind: &'a NodeKind,
     props: &'a NodeProps,
     children: &'a mut C,
+    pass: Pass<'a, 'ctx>,
 }
-impl<C: FlowChildren> Tree<'_, C> {
+impl<C: FlowChildren> Tree<'_, '_, C> {
+    fn measure(&mut self, index: usize, size: SizeDef, context: LayoutSize) -> Size {
+        let child = self.children.pod(index);
+        match &mut self.pass {
+            Pass::Measure(ctx) => ctx.compute_size(child, size, context),
+            Pass::Layout(ctx) => ctx.compute_size(child, size, context),
+        }
+    }
+
     fn style(&self, id: NodeId) -> StyleRef<'_> {
         let index = usize::from(id);
         if index == 0 {
@@ -498,7 +668,7 @@ impl<C: FlowChildren> Tree<'_, C> {
         }
     }
 }
-impl<C: FlowChildren> taffy::TraversePartialTree for Tree<'_, C> {
+impl<C: FlowChildren> taffy::TraversePartialTree for Tree<'_, '_, C> {
     type ChildIter<'a>
         = std::iter::Map<std::ops::Range<usize>, fn(usize) -> NodeId>
     where
@@ -517,7 +687,7 @@ impl<C: FlowChildren> taffy::TraversePartialTree for Tree<'_, C> {
         NodeId::from(index + 1)
     }
 }
-impl<C: FlowChildren> taffy::LayoutPartialTree for Tree<'_, C> {
+impl<C: FlowChildren> taffy::LayoutPartialTree for Tree<'_, '_, C> {
     type CustomIdent = String;
     type CoreContainerStyle<'a>
         = StyleRef<'a>
@@ -530,11 +700,13 @@ impl<C: FlowChildren> taffy::LayoutPartialTree for Tree<'_, C> {
         if self.style(id).box_generation_mode() == BoxGenerationMode::None {
             return;
         }
-        self.children.place(
-            usize::from(id) - 1,
-            Size::new(layout.size.width.into(), layout.size.height.into()),
-            Point::new(layout.location.x.into(), layout.location.y.into()),
-        );
+        if let Pass::Layout(ctx) = &mut self.pass {
+            let child = self.children.pod(usize::from(id) - 1);
+            let size = Size::new(layout.size.width.into(), layout.size.height.into());
+            let origin = Point::new(layout.location.x.into(), layout.location.y.into());
+            ctx.run_layout(child, size);
+            ctx.place_child(child, origin);
+        }
     }
     fn compute_child_layout(&mut self, id: NodeId, input: LayoutInput) -> LayoutOutput {
         if self.style(id).box_generation_mode() == BoxGenerationMode::None {
@@ -548,7 +720,7 @@ impl<C: FlowChildren> taffy::LayoutPartialTree for Tree<'_, C> {
             (_, AvailableSpace::MinContent) => LenDef::MinContent,
             (_, AvailableSpace::MaxContent) => LenDef::MaxContent,
         };
-        let size = self.children.measure(
+        let size = self.measure(
             usize::from(id) - 1,
             SizeDef::new(
                 dimension(
@@ -580,7 +752,7 @@ impl<C: FlowChildren> taffy::LayoutPartialTree for Tree<'_, C> {
         })
     }
 }
-impl<C: FlowChildren> taffy::LayoutFlexboxContainer for Tree<'_, C> {
+impl<C: FlowChildren> taffy::LayoutFlexboxContainer for Tree<'_, '_, C> {
     type FlexboxContainerStyle<'a>
         = StyleRef<'a>
     where
@@ -596,7 +768,7 @@ impl<C: FlowChildren> taffy::LayoutFlexboxContainer for Tree<'_, C> {
         self.style(id)
     }
 }
-impl<C: FlowChildren> taffy::LayoutGridContainer for Tree<'_, C> {
+impl<C: FlowChildren> taffy::LayoutGridContainer for Tree<'_, '_, C> {
     type GridContainerStyle<'a>
         = StyleRef<'a>
     where

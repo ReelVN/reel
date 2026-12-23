@@ -1,38 +1,6 @@
 //! Validation at the saved drawing boundary, before publication to a renderer.
 use super::*;
 
-#[derive(Default)]
-pub(super) struct Balance {
-    scopes: Vec<ScopeKind>,
-    contexts: usize,
-}
-impl Balance {
-    pub fn command(&mut self, op: &FrameOp) -> Result<(), RetainError> {
-        let invalid = || retained::error(BuildErrorKind::InvalidRecord);
-        match op {
-            FrameOp::PushClip(_) => self.scopes.push(ScopeKind::Clip),
-            FrameOp::PushGroup(_) => self.scopes.push(ScopeKind::Group),
-            FrameOp::PopClip if self.scopes.pop() != Some(ScopeKind::Clip) => return Err(invalid()),
-            FrameOp::PopGroup if self.scopes.pop() != Some(ScopeKind::Group) => {
-                return Err(invalid());
-            }
-            FrameOp::PushContext(_) => self.contexts += 1,
-            FrameOp::PopContext => {
-                self.contexts = self.contexts.checked_sub(1).ok_or_else(invalid)?
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    pub fn finish(&self) -> Result<(), RetainError> {
-        if self.scopes.is_empty() && self.contexts == 0 {
-            Ok(())
-        } else {
-            Err(retained::error(BuildErrorKind::InvalidRecord))
-        }
-    }
-}
-
 // The shallow fields have already been checked by validate_op.
 fn path_elements(value: &Geometry) -> bool {
     match value {

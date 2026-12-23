@@ -701,18 +701,14 @@ pub(crate) fn revealed_clusters(
     cluster_visibility(run, visible, false, |_| true)
 }
 
-/// Linear visibility map indexed by logical cluster. Parley's ligature start
-/// precedes its continuations in visual order, including RTL runs where those
-/// continuations precede the start in logical order.
-fn cluster_visibility<T: Copy>(
-    run: &reel_text::Run<'_, BrushIndex>,
-    visible: &std::ops::Range<usize>,
-    hidden: T,
-    shown: impl Fn(std::ops::Range<usize>) -> T,
-) -> SmallVec<[T; 64]> {
-    let mut masks = SmallVec::new();
+// Ligature continuations follow the start in visual order, even when the
+// logical order is reversed. Paint and caret queries reveal the same groups.
+fn reveal_groups<'a>(
+    run: &'a reel_text::Run<'a, BrushIndex>,
+) -> impl Iterator<Item = (std::ops::Range<usize>, usize)> + 'a {
     let mut clusters = run.visual_clusters().peekable();
-    while let Some(cluster) = clusters.next() {
+    std::iter::from_fn(move || {
+        let cluster = clusters.next()?;
         let mut range = cluster.text_range();
         let mut count = 1;
         if cluster.is_ligature_start() {
@@ -726,6 +722,32 @@ fn cluster_visibility<T: Copy>(
                 count += 1;
             }
         }
+        Some((range, count))
+    })
+}
+
+pub(crate) fn reveal_cluster_range(
+    cluster: &reel_text::Cluster<'_, BrushIndex>,
+) -> std::ops::Range<usize> {
+    let range = cluster.text_range();
+    if !cluster.is_ligature_start() && !cluster.is_ligature_continuation() {
+        return range;
+    }
+    let run = cluster.run();
+    reveal_groups(&run)
+        .find(|(group, _)| group.contains(&range.start))
+        .map_or(range, |(group, _)| group)
+}
+
+/// Linear visibility map indexed by logical cluster.
+fn cluster_visibility<T: Copy>(
+    run: &reel_text::Run<'_, BrushIndex>,
+    visible: &std::ops::Range<usize>,
+    hidden: T,
+    shown: impl Fn(std::ops::Range<usize>) -> T,
+) -> SmallVec<[T; 64]> {
+    let mut masks = SmallVec::new();
+    for (range, count) in reveal_groups(run) {
         let value = if visible.start <= range.start && range.end <= visible.end {
             shown(range)
         } else {

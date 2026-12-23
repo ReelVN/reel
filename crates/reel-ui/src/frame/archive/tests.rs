@@ -222,6 +222,25 @@ fn saved_drawing_charges_large_clip_payload_before_copying_and_empty_masks_per_s
     assert!(!progress.build.complete);
     assert_eq!(work.building.as_ref().unwrap().masks.len(), 1);
     assert_eq!(progress.build.commands, 2);
+    let mask_bytes = size_of::<FrameMask>() as u64 + 128;
+    let remaining = StepBudget {
+        max_commands: 100,
+        max_units: 100,
+        max_bytes: 99 * mask_bytes,
+    };
+    let paused = work
+        .step(StepBudget {
+            max_bytes: 0,
+            ..remaining
+        })
+        .unwrap();
+    assert_eq!(paused.build.commands, 0);
+    assert_eq!(paused.build.minimum_bytes, mask_bytes);
+    let resumed = work.step(remaining).unwrap();
+    assert!(resumed.build.complete);
+    assert_eq!(resumed.build.commands, 100); // 99 empty masks and publication.
+    assert_eq!(resumed.build.bytes, remaining.max_bytes);
+    assert_eq!(work.finish().unwrap().drawing().masks().len(), 100);
 }
 
 #[test]
@@ -312,12 +331,68 @@ fn retained(
             transitions,
             feedback_snapshots: None,
             _feedback_capture: None,
-            accounted_bytes: bytes,
-            _ticket: pool.reserve(bytes).unwrap(),
+            ticket: pool.reserve(bytes).unwrap(),
         }),
         to_parent: Affine::IDENTITY,
         pool: pool.clone(),
     }
+}
+
+#[test]
+fn accepting_an_asset_pins_its_registry_and_generation() {
+    use reel_core::identity::{AssetKey, ContentVersion};
+    let pool = pool();
+    let font = || {
+        let mut registry = ResourceRegistry::new(1, 4096).unwrap();
+        let version = ResourceVersion {
+            key: AssetKey("caption".into()),
+            version: ContentVersion([7; 32]),
+        };
+        let data = ResourceData::Font(peniko::Blob::new(Arc::new(vec![1])));
+        let handle = registry
+            .register(version, data, pool.reserve(1).unwrap())
+            .unwrap();
+        registry.acquire(handle).unwrap()
+    };
+    let old = font();
+    let current = font();
+    let scene = retained(&pool, vec![old.clone()], vec![]);
+    let saved = scene
+        .snapshot(|lease| {
+            Some(RetainedAsset {
+                version: lease.version().clone(),
+                kind: RetainedAssetKind::Font,
+            })
+        })
+        .unwrap();
+    let mut work = saved
+        .restore_begin(
+            BuildLimits {
+                max_bytes: 64 << 10,
+            },
+            &pool,
+        )
+        .unwrap();
+    let step = StepBudget {
+        max_commands: 1,
+        max_units: 1,
+        max_bytes: 4096,
+    };
+    assert_eq!(work.step(step).unwrap().missing_asset, Some(0));
+    work.bind_asset(0, old.clone()).unwrap();
+    work.bind_asset(0, current.clone()).unwrap();
+    assert_eq!(work.step(step).unwrap().build.commands, 1);
+    work.bind_asset(0, current.clone()).unwrap();
+    assert_eq!(
+        work.bind_asset(0, old).unwrap_err().kind,
+        BuildErrorKind::InvalidRecord
+    );
+    while !work.step(step).unwrap().build.complete {}
+    let restored = work.finish().unwrap();
+    assert_eq!(
+        restored.drawing.resources.leases()[0].handle(),
+        current.handle()
+    );
 }
 
 #[test]
@@ -571,13 +646,12 @@ fn image_color_appearance_restores_with_one_shared_resource() {
                 &pool,
             )
             .unwrap(),
-            accounted_bytes: bytes,
-            _ticket: pool.reserve(bytes).unwrap(),
+            ticket: pool.reserve(bytes).unwrap(),
         }),
         to_parent: Affine::IDENTITY,
         pool: pool.clone(),
     };
-    let saved = scene.snapshot(|_| None).unwrap();
+    let mut saved = scene.snapshot(|_| None).unwrap();
     assert_eq!(saved.0.resources.len(), 1);
     let restored = restore(&saved).unwrap();
     assert_eq!(restored.drawing().resources().leases().len(), 1);
@@ -601,6 +675,14 @@ fn image_color_appearance_restores_with_one_shared_resource() {
         assert_eq!(image.image.appearance, expected);
         assert_eq!(image.image.source_rect, Some(Rect::new(16., 8., 32., 24.)));
     }
+    // Archive membership alone does not authorize a drawing to use the image.
+    Arc::get_mut(&mut saved.0).unwrap().nodes[0]
+        .resources
+        .clear();
+    assert_eq!(
+        restore(&saved).unwrap_err().kind,
+        BuildErrorKind::InvalidRecord
+    );
 }
 
 #[test]
@@ -701,7 +783,7 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
     };
     let before = pool.usage().bytes;
     let mut described_backing = false;
-    let asset_backing = scene
+    let mut asset_backing = scene
         .snapshot(|lease| {
             if lease.handle() != page.handle() {
                 return None;
@@ -726,6 +808,33 @@ fn atlas_views_archive_one_page_and_restore_distinct_origins() {
         metadata(&asset_backing) as u64
     );
     assert_eq!(pool.usage().bytes - before, metadata(&asset_backing) as u64);
+    // A supplied future page cannot be used before its own slot is accepted.
+    {
+        let resources = &mut Arc::get_mut(&mut asset_backing.0).unwrap().resources;
+        resources.swap(0, 1);
+        let SavedResourceKind::InlineView { backing, .. } = &mut resources[0].kind else {
+            panic!("expected the first atlas view");
+        };
+        *backing = 1;
+        let mut work = asset_backing
+            .restore_begin(
+                BuildLimits {
+                    max_bytes: 64 << 10,
+                },
+                &pool,
+            )
+            .unwrap();
+        work.bind_asset(1, page.clone()).unwrap();
+        let step = StepBudget {
+            max_commands: 1,
+            max_units: 1,
+            max_bytes: 128,
+        };
+        assert_eq!(
+            work.step(step).unwrap_err().kind,
+            BuildErrorKind::InvalidRecord
+        );
+    }
     drop(asset_backing);
     assert_eq!(pool.usage().bytes, before);
     let saved = scene.snapshot(|_| None).unwrap();

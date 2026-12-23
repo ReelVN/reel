@@ -151,7 +151,7 @@ fn record_paused_finish_cancel_and_source_drop_cost() {
         let finish_alloc = region.change();
         let full_build_time = setup_time + first_step_time + export_time + finish_time;
         phase("immutable_frame_source_released", initial);
-        assert!(frame.accounted_bytes() <= frame.reserved_bytes());
+        assert_eq!(pool.usage().bytes, frame.accounted_bytes());
         let frame_accounted = frame.accounted_bytes();
         drop(frame);
         assert_eq!(bridge.pending_count(), 0);

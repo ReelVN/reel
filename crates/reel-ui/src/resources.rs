@@ -3,12 +3,14 @@
 
 //! Prepared resource identities. Blob IDs act as lookup keys for uploaded data.
 mod effect;
+mod owned;
 use crate::peniko::{Blob, FontData, ImageAlphaType, ImageData, ImageFormat};
 pub use effect::{
     EFFECT_SHADER_ABI, EffectShaderDescriptor, EffectShaderFormat, EffectShaderPayloadError,
     EffectSourceFootprint,
 };
 use hashbrown::HashTable;
+pub use owned::{OwnedResource, PixelReservation, PreparedResource};
 use reel_core::budget::{
     BudgetCategory, BudgetPool, BudgetTicket, BudgetUsage, OwnedBytes, QueueLimits,
 };
@@ -18,7 +20,7 @@ use reel_core::texture::{ImageView, TextureDescriptor, TextureFormat, TexturePay
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 fn version_hash(version: &ResourceVersion) -> u64 {
@@ -172,40 +174,82 @@ fn lookup_same_source(a: &ResourceData, b: &ResourceData) -> bool {
     }
 }
 #[derive(Debug)]
-struct AccountedBlob {
+struct AccountedBlob<T> {
     bytes: OwnedBytes,
     // Every producer/cache Blob alias also retains the backing allocation reservation.
-    _storage: BudgetTicket,
+    _storage: T,
 }
-impl AsRef<[u8]> for AccountedBlob {
+impl<T> AsRef<[u8]> for AccountedBlob<T> {
     fn as_ref(&self) -> &[u8] {
         self.bytes.as_slice()
     }
 }
 type PixelStorage = dyn AsRef<[u8]> + Send + Sync;
 
+// Multiple resource identities can hold the same restored pixels. They
+// share one producer Blob so its strong count still detects outside readers.
+#[derive(Debug)]
+struct SharedPixels {
+    blob: Blob<u8>,
+    _storage: BudgetTicket,
+}
+
+#[derive(Debug)]
+enum ResidentPixels {
+    Direct(Blob<u8>),
+    Shared(Arc<SharedPixels>),
+}
+
+impl ResidentPixels {
+    fn blob(&self) -> &Blob<u8> {
+        match self {
+            Self::Direct(blob) => blob,
+            Self::Shared(shared) => &shared.blob,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PixelState {
     // A weak reference preserves producer identity without retaining its bytes.
     storage: Weak<PixelStorage>,
-    resident: Option<Blob<u8>>,
+    resident: Option<ResidentPixels>,
     metadata: BudgetPool,
-    weak_storage: Option<BudgetTicket>,
+    // Share the producer allocation charge while pixels are resident or weakly addressable.
+    allocation: Option<Arc<BudgetTicket>>,
     reloadable: bool,
     cache_metadata: Option<BudgetPool>,
 }
 impl PixelState {
-    fn new(blob: Blob<u8>, metadata: BudgetPool) -> Self {
+    fn new(blob: Blob<u8>, metadata: BudgetPool, allocation: Option<Arc<BudgetTicket>>) -> Self {
         let (storage, _) = blob.clone().into_raw_parts();
         Self {
             storage: Arc::downgrade(&storage),
-            resident: Some(blob),
+            resident: Some(ResidentPixels::Direct(blob)),
             metadata,
-            weak_storage: None,
+            allocation,
             reloadable: false,
             cache_metadata: None,
         }
     }
+    fn share(&mut self) -> Result<ResidentPixels, ResourceError> {
+        let pixels = self.resident.as_mut().ok_or(ResourceError::InvalidData)?;
+        if let ResidentPixels::Shared(shared) = pixels {
+            return Ok(ResidentPixels::Shared(shared.clone()));
+        }
+        let bytes = size_of::<SharedPixels>() + 2 * size_of::<usize>();
+        let storage = self
+            .metadata
+            .reserve(bytes as u64)
+            .map_err(|_| ResourceError::Bytes)?;
+        let shared = Arc::new(SharedPixels {
+            blob: pixels.blob().clone(),
+            _storage: storage,
+        });
+        *pixels = ResidentPixels::Shared(shared.clone());
+        Ok(ResidentPixels::Shared(shared))
+    }
+
     fn matches(&self, blob: &Blob<u8>) -> bool {
         let (storage, _) = blob.clone().into_raw_parts();
         Weak::ptr_eq(&self.storage, &Arc::downgrade(&storage))
@@ -242,7 +286,7 @@ pub struct ResourceLease(Arc<Resource>);
 /// Keeps a reloadable source addressable while its uploaded texture is cached.
 pub struct UploadedImageSource {
     lease: ResourceLease,
-    _metadata: BudgetTicket,
+    _cache_charge: Option<BudgetTicket>,
 }
 
 impl UploadedImageSource {
@@ -439,14 +483,17 @@ impl ResourceLease {
     /// Acquire an owning CPU reader for decoded image or texture pixels.
     /// Other resource kinds have their own data and return `None`.
     pub fn read_pixels(&self) -> Option<ResourcePixels> {
-        self.0
+        let state = self
+            .0
             .pixels
             .as_ref()?
             .lock()
-            .expect("image pixels poisoned")
-            .resident
-            .clone()
-            .map(ResourcePixels)
+            .expect("image pixels poisoned");
+        let (storage, _) = state.resident.as_ref()?.blob().clone().into_raw_parts();
+        Some(ResourcePixels(Blob::from_raw_parts(
+            storage,
+            self.source_blob_id().expect("pixel identity"),
+        )))
     }
     /// Whether a decoded image or texture currently has CPU pixels.
     pub fn pixels_resident(&self) -> bool {
@@ -558,7 +605,8 @@ impl ResourceLease {
         self.0.descriptor_ticket.bytes()
     }
     /// Admit the identity of a completely uploaded image to the device cache.
-    /// Each cache owner releases its metadata ticket on eviction.
+    /// A separate cache allowance covers the descriptor only if the source
+    /// does not already hold the reservation in that same pool.
     pub fn retain_uploaded_image(&self) -> Option<UploadedImageSource> {
         let pixels = self
             .0
@@ -570,10 +618,22 @@ impl ResourceLease {
             return None;
         }
         let metadata = pixels.cache_metadata.as_ref()?;
-        let bytes = self.descriptor_bytes() + pixels.weak_storage.as_ref()?.bytes();
+        let bytes: u64 = [
+            self.0.descriptor_ticket.as_ref(),
+            pixels.allocation.as_deref()?,
+        ]
+        .into_iter()
+        .filter(|ticket| !ticket.charged_to(metadata))
+        .map(BudgetTicket::bytes)
+        .sum();
+        let cache_charge = if bytes == 0 {
+            None
+        } else {
+            Some(metadata.reserve(bytes).ok()?)
+        };
         Some(UploadedImageSource {
             lease: self.clone(),
-            _metadata: metadata.reserve(bytes).ok()?,
+            _cache_charge: cache_charge,
         })
     }
     /// Whether a completed consumer should attempt to release these pixels.
@@ -591,52 +651,96 @@ impl ResourceLease {
             || pixels
                 .resident
                 .as_ref()
-                .is_none_or(|blob| blob.strong_count() != 1)
+                .is_none_or(|pixels| pixels.blob().strong_count() != 1)
         {
             return false;
         }
-        // Weak references retain the entire Arc allocation, including the
-        // dropped producer object. Separately owned pixel buffers are released.
-        let (backing, _) = pixels.resident.as_ref().unwrap().clone().into_raw_parts();
-        let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
-            .extend(std::alloc::Layout::for_value(backing.as_ref()))
-            .expect("existing Arc allocation");
-        let retained_bytes = layout.pad_to_align().size();
-        drop(backing);
-        let Ok(storage) = pixels.metadata.reserve(retained_bytes as u64) else {
-            return false;
-        };
-        pixels.weak_storage = Some(storage);
+        if pixels.allocation.is_none() {
+            // Imported blobs have no engine-owned allocation ticket. The weak
+            // producer identity retains the erased Arc allocation after the
+            // producer's final strong reference releases its own payload.
+            let (backing, _) = pixels
+                .resident
+                .as_ref()
+                .unwrap()
+                .blob()
+                .clone()
+                .into_raw_parts();
+            let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
+                .extend(std::alloc::Layout::for_value(backing.as_ref()))
+                .expect("existing Arc allocation");
+            let retained =
+                layout.pad_to_align().size() + size_of::<BudgetTicket>() + 2 * size_of::<usize>();
+            let Ok(storage) = pixels.metadata.reserve(retained as u64) else {
+                return false;
+            };
+            pixels.allocation = Some(Arc::new(storage));
+        }
         pixels.resident = None;
         self.0.pixel_discard_pending.store(false, Ordering::Release);
         true
     }
+    fn check_pixel_source(
+        &self,
+        version: &ResourceVersion,
+        data: &StoredResource,
+        bytes: Option<usize>,
+    ) -> Result<(), ResourceError> {
+        if self.version() != version || self.pixel_byte_len() != bytes {
+            return Err(ResourceError::ConflictingVersion);
+        }
+        match (&self.0.data, data) {
+            (StoredResource::Image(a), StoredResource::Image(b)) if a == b => Ok(()),
+            (StoredResource::Texture(a), StoredResource::Texture(b)) if a == b => Ok(()),
+            (StoredResource::Other(_), StoredResource::Other(_)) => Err(ResourceError::InvalidData),
+            _ => Err(ResourceError::ConflictingVersion),
+        }
+    }
+
     /// Restore the same fixed version and descriptor into this resource identity.
     /// Existing readers keep their own backing until they are dropped.
     pub fn restore_pixels(&self, source: &ResourceLease) -> Result<(), ResourceError> {
-        if self.version() != source.version()
-            || self.image_descriptor() != source.image_descriptor()
-            || self.texture_descriptor() != source.texture_descriptor()
-            || self.pixel_byte_len() != source.pixel_byte_len()
-        {
-            return Err(ResourceError::ConflictingVersion);
+        self.check_pixel_source(source.version(), &source.0.data, source.pixel_byte_len())?;
+        // Never hold two resource locks. An already resident destination
+        // needs no shared allocation, including a self-restore.
+        if self.reload_target()?.resident.is_some() {
+            return Ok(());
         }
-        let replacement = source.read_pixels().ok_or(ResourceError::InvalidData)?;
+        let (replacement, allocation) = {
+            let mut source = source
+                .0
+                .pixels
+                .as_ref()
+                .ok_or(ResourceError::InvalidData)?
+                .lock()
+                .expect("image pixels poisoned");
+            (source.share()?, source.allocation.clone())
+        };
+        self.install_pixels(replacement, allocation)
+    }
+
+    fn reload_target(&self) -> Result<std::sync::MutexGuard<'_, PixelState>, ResourceError> {
         let Some(state) = &self.0.pixels else {
             return Err(ResourceError::InvalidData);
         };
-        let mut state = state.lock().expect("image pixels poisoned");
+        let state = state.lock().expect("image pixels poisoned");
         if !state.reloadable {
             return Err(ResourceError::InvalidData);
         }
+        Ok(state)
+    }
+
+    fn install_pixels(
+        &self,
+        replacement: ResidentPixels,
+        allocation: Option<Arc<BudgetTicket>>,
+    ) -> Result<(), ResourceError> {
+        let mut state = self.reload_target()?;
         if state.resident.is_none() {
-            let (backing, _) = replacement.0.into_raw_parts();
-            let blob =
-                Blob::from_raw_parts(backing, self.source_blob_id().expect("pixel identity"));
-            let (backing, _) = blob.clone().into_raw_parts();
+            let (backing, _) = replacement.blob().clone().into_raw_parts();
             state.storage = Arc::downgrade(&backing);
-            state.resident = Some(blob);
-            state.weak_storage = None;
+            state.resident = Some(replacement);
+            state.allocation = allocation;
             self.0.pixel_discard_pending.store(true, Ordering::Release);
         }
         Ok(())
@@ -656,7 +760,7 @@ impl ResourceLease {
     pub fn is_retired(&self) -> bool {
         self.0.retired.load(Ordering::Acquire)
     }
-    /// Coordinate backend retirement with the registry; existing leases remain valid.
+    /// Close the producer's resource to new leases. Existing frames keep their leases.
     pub fn prohibit_new_leases(&self) {
         self.0.retired.store(true, Ordering::Release);
     }
@@ -706,7 +810,14 @@ pub struct ResourceRegistry {
     descriptors: BudgetPool,
     _storage: BudgetTicket,
 }
-static NEXT_REGISTRY: Mutex<u64> = Mutex::new(1);
+
+fn next_registry_id() -> Result<u64, ResourceError> {
+    static NEXT_REGISTRY: AtomicU64 = AtomicU64::new(1);
+    NEXT_REGISTRY
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| ResourceError::IdentityExhausted)
+}
+
 impl ResourceRegistry {
     pub fn new(max_resources: u32, max_bytes: u64) -> Result<Self, ResourceError> {
         let descriptors = BudgetPool::new(
@@ -732,13 +843,7 @@ impl ResourceRegistry {
             |entry: &(u64, u32)| entry.0,
         )
         .map_err(|_| ResourceError::Bytes)?;
-        let mut next = NEXT_REGISTRY
-            .lock()
-            .expect("resource registry identity poisoned");
-        let id = *next;
-        *next = next
-            .checked_add(1)
-            .ok_or(ResourceError::IdentityExhausted)?;
+        let id = next_registry_id()?;
         let slots = (0..max_resources)
             .map(|_| Slot {
                 generation: 0,
@@ -774,7 +879,8 @@ impl ResourceRegistry {
         data: ResourceData,
         ticket: BudgetTicket,
     ) -> Result<ResourceHandle, ResourceError> {
-        self.register_inner(version, data, Some(ticket))
+        let resource = OwnedResource::imported(&self.descriptors, data, ticket)?;
+        self.register_inner(version, resource)
     }
     /// Prepare immutable image bytes. The full vector capacity remains charged through
     /// every cloned Blob, including producer caches after registry/frame retirement.
@@ -787,14 +893,15 @@ impl ResourceRegistry {
         alpha_type: ImageAlphaType,
         encoding: ColorEncoding,
     ) -> Result<ResourceHandle, ResourceError> {
-        let image = ImageData {
-            data: self.owned_blob(pixels)?,
+        let resource = OwnedResource::image(
+            &self.descriptors,
+            pixels,
+            size,
             format,
             alpha_type,
-            width: size[0],
-            height: size[1],
-        };
-        self.register_inner(version, ResourceData::Image { image, encoding }, None)
+            encoding,
+        )?;
+        self.register_inner(version, resource)
     }
     /// Transfer validated prepared texture bytes into the existing image allocation ledger.
     pub fn register_texture(
@@ -802,9 +909,8 @@ impl ResourceRegistry {
         version: ResourceVersion,
         payload: TexturePayload,
     ) -> Result<ResourceHandle, ResourceError> {
-        let (descriptor, bytes) = payload.into_parts();
-        let bytes = self.owned_blob(bytes)?;
-        self.register_inner(version, ResourceData::Texture { descriptor, bytes }, None)
+        let resource = OwnedResource::texture(&self.descriptors, payload)?;
+        self.register_inner(version, resource)
     }
     /// Register a logical atlas view that retains its exact physical texture lease.
     /// The page and view remain independently identified and budgeted.
@@ -827,42 +933,13 @@ impl ResourceRegistry {
         backing: ResourceLease,
         repacked: Option<RepackedImage>,
     ) -> Result<ResourceHandle, ResourceError> {
-        if backing.is_retired() {
-            return Err(ResourceError::RetiredOrForeign);
-        }
-        let ResourceView::Texture { descriptor } = backing.view() else {
-            return Err(ResourceError::InvalidData);
+        let data = ResourceData::AtlasView {
+            image,
+            encoding,
+            backing,
+            repacked,
         };
-        let origin = descriptor.storage_layout.content_origin();
-        let available =
-            std::array::from_fn(|axis| descriptor.layout.storage_size[axis] - origin[axis]);
-        image
-            .validate(available)
-            .map_err(|_| ResourceError::InvalidData)?;
-        if let Some(layout) = &repacked {
-            layout
-                .validate(image)
-                .map_err(|_| ResourceError::InvalidData)?;
-            if !matches!(
-                descriptor.format,
-                TextureFormat::Rgba8 | TextureFormat::SrgbRgba8
-            ) || descriptor.mip_count != 1
-                || image.content_size != descriptor.layout.content_size
-                || descriptor.layout.logical_size != image.content_size
-            {
-                return Err(ResourceError::InvalidData);
-            }
-        }
-        self.register_inner(
-            version,
-            ResourceData::AtlasView {
-                image,
-                encoding,
-                backing,
-                repacked,
-            },
-            None,
-        )
+        self.register_inner(version, OwnedResource::new(&self.descriptors, data))
     }
     /// Transfer a complete platform shader into the ordinary immutable resource
     /// ledger. Every lease and cloned blob retains its original byte reservation.
@@ -872,12 +949,8 @@ impl ResourceRegistry {
         descriptor: EffectShaderDescriptor,
         bytes: OwnedBytes,
     ) -> Result<ResourceHandle, ResourceError> {
-        let bytes = self.owned_blob(bytes)?;
-        self.register_inner(
-            version,
-            ResourceData::EffectShader { descriptor, bytes },
-            None,
-        )
+        let resource = OwnedResource::effect_shader(&self.descriptors, descriptor, bytes)?;
+        self.register_inner(version, resource)
     }
     /// Import producer-accounted planar pixels. The storage Arc retains the
     /// producer's budget reservation; the registry charges its own descriptors.
@@ -886,7 +959,7 @@ impl ResourceRegistry {
         version: ResourceVersion,
         image: reel_core::image::Yuv420Image,
     ) -> Result<ResourceHandle, ResourceError> {
-        self.register_inner(version, ResourceData::Yuv420(image), None)
+        self.register_inner(version, OwnedResource::yuv420(&self.descriptors, image))
     }
     /// Prepare a complete immutable font file or collection. Glyph runs select
     /// their face independently, sharing these bytes and their allocation ticket.
@@ -895,50 +968,16 @@ impl ResourceRegistry {
         version: ResourceVersion,
         bytes: OwnedBytes,
     ) -> Result<ResourceHandle, ResourceError> {
-        let font = self.owned_blob(bytes)?;
-        self.register_inner(version, ResourceData::Font(font), None)
+        let resource = OwnedResource::font(&self.descriptors, bytes)?;
+        self.register_inner(version, resource)
     }
-    fn owned_blob(&self, bytes: OwnedBytes) -> Result<Blob<u8>, ResourceError> {
-        let storage = self
-            .descriptors
-            .reserve((size_of::<AccountedBlob>() + 2 * size_of::<usize>()) as u64)
-            .map_err(|_| ResourceError::Bytes)?;
-        Ok(Blob::new(Arc::new(AccountedBlob {
-            bytes,
-            _storage: storage,
-        })))
-    }
+
     fn register_inner(
         &mut self,
         version: ResourceVersion,
-        data: ResourceData,
-        ticket: Option<BudgetTicket>,
+        resource: OwnedResource,
     ) -> Result<ResourceHandle, ResourceError> {
-        if let ResourceData::EffectShader { descriptor, bytes } = &data
-            && (!descriptor.matches_bytes(bytes.data())
-                || (descriptor.format == EffectShaderFormat::Wgsl
-                    && std::str::from_utf8(bytes.data()).is_err()))
-        {
-            return Err(ResourceError::InvalidData);
-        }
-        if let ResourceData::Texture { descriptor, bytes } = &data {
-            descriptor
-                .validate(bytes.len())
-                .map_err(|_| ResourceError::InvalidData)?;
-        }
-        if ticket
-            .as_ref()
-            .is_some_and(|t| data.bytes() as u64 > t.bytes())
-        {
-            return Err(ResourceError::Bytes);
-        }
-        if let ResourceData::Image { image, .. } = &data
-            && (image.width == 0
-                || image.height == 0
-                || image.format.size_in_bytes(image.width, image.height) != Some(image.data.len()))
-        {
-            return Err(ResourceError::InvalidData);
-        }
+        resource.data.validate()?;
         let hash = version_hash(&version);
         for existing in self
             .versions
@@ -950,7 +989,7 @@ impl ResourceRegistry {
                 if existing.retired.load(Ordering::Acquire) {
                     return Err(ResourceError::RetiredOrForeign);
                 }
-                return if ResourceLease(existing.clone()).same_input_source(&data) {
+                return if ResourceLease(existing.clone()).same_input_source(&resource.data) {
                     Ok(existing.handle)
                 } else {
                     Err(ResourceError::ConflictingVersion)
@@ -992,82 +1031,12 @@ impl ResourceRegistry {
             weak: Weak::new(),
             _descriptor: None,
         };
-        let bytes = size_of::<Resource>()
-            + size_of::<BudgetTicket>()
-            + 4 * size_of::<usize>()
-            + version.key.0.capacity()
-            + match &data {
-                ResourceData::EffectShader { descriptor, .. } => {
-                    descriptor.parameters.capacity() * size_of::<crate::stage::effect::EffectType>()
-                }
-                ResourceData::AtlasView {
-                    repacked: Some(layout),
-                    ..
-                } => {
-                    layout.pieces.capacity() * size_of::<reel_core::prepared_atlas::RepackedPiece>()
-                }
-                _ => 0,
-            };
-        let descriptor = self
-            .descriptors
-            .reserve(bytes as u64)
-            .map_err(|_| ResourceError::Bytes)?;
         let handle = ResourceHandle {
             registry: self.id,
             slot: index,
             generation,
         };
-        let image_coverage = match &data {
-            ResourceData::Image { image, .. } if image.format == ImageFormat::Rgba8 => {
-                reel_core::image_coverage::ImageCoverage::rgba8(
-                    [image.width, image.height],
-                    image.data.data(),
-                )
-            }
-            ResourceData::Texture { descriptor, bytes } => {
-                reel_core::image_coverage::ImageCoverage::texture(*descriptor, bytes.data())
-            }
-            _ => None,
-        };
-        let source_blob_id = data.blob().map(Blob::id);
-        let pixel_bytes = match &data {
-            ResourceData::Image { image, .. } => Some(image.data.len()),
-            ResourceData::Texture { bytes, .. } => Some(bytes.len()),
-            _ => None,
-        };
-        let (data, pixels) = match data {
-            ResourceData::Image { image, encoding } => (
-                StoredResource::Image(ImageDescriptor {
-                    width: image.width,
-                    height: image.height,
-                    format: image.format,
-                    alpha_type: image.alpha_type,
-                    encoding,
-                }),
-                Some(Mutex::new(PixelState::new(
-                    image.data,
-                    self.descriptors.clone(),
-                ))),
-            ),
-            ResourceData::Texture { descriptor, bytes } => (
-                StoredResource::Texture(descriptor),
-                Some(Mutex::new(PixelState::new(bytes, self.descriptors.clone()))),
-            ),
-            other => (StoredResource::Other(other), None),
-        };
-        let lease = ResourceLease(Arc::new(Resource {
-            handle,
-            version,
-            data,
-            pixels,
-            source_blob_id,
-            pixel_bytes,
-            image_coverage,
-            retired: AtomicBool::new(false),
-            pixel_discard_pending: AtomicBool::new(false),
-            _reference_ticket: ticket,
-            descriptor_ticket: Arc::new(descriptor),
-        }));
+        let lease = ResourceLease::from_validated(handle, version, resource.prepare())?;
         slot.generation = generation;
         slot.version_hash = hash;
         slot.last = lease.downgrade();
@@ -1143,14 +1112,14 @@ pub struct ResourceSnapshot {
     _ticket: BudgetTicket,
 }
 impl ResourceSnapshot {
-    /// Transfer existing accepted leases; retirement only forbids new admissions.
-    pub(crate) fn retain(
+    /// Transfer accepted leases into an immutable drawing. Its ticket already
+    /// covers the vector's capacity. This snapshot keeps its own request slot
+    /// and only needs extra storage if sorting builds a handle index.
+    pub(crate) fn retain_in_drawing(
         leases: Vec<ResourceLease>,
         pool: &BudgetPool,
     ) -> Result<Self, ResourceError> {
-        let ticket = pool
-            .reserve((leases.capacity() * size_of::<ResourceLease>()) as u64)
-            .map_err(|_| ResourceError::Bytes)?;
+        let ticket = pool.reserve(0).map_err(|_| ResourceError::Bytes)?;
         Ok(Self::sort(leases, ticket))
     }
 

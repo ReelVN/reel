@@ -43,12 +43,19 @@ struct Mapping {
 struct Annotation {
     range: Range<usize>,
     index: usize,
+    line: usize,
     base: Paragraph,
     note: Paragraph,
     width: f32,
     baseline: f32,
     height: f32,
 }
+enum RubyCaret {
+    Leading,
+    Base(f64),
+    Trailing,
+}
+
 impl Annotation {
     fn base_offset(&self, mode: reel_text::WritingMode) -> f32 {
         if mode == reel_text::WritingMode::VerticalLr {
@@ -85,39 +92,94 @@ impl Paragraph {
     }
 
     pub fn text_caret(&self) -> Option<Line> {
-        if self.plain.is_empty() {
-            return None;
-        }
-        if let Some(annotation) = self
-            .boxes
-            .last()
-            .filter(|item| item.range.end == self.plain.end)
-        {
-            let line = self.layout.get(self.layout.len().checked_sub(1)?)?;
-            let id = (self.boxes.len() - 1) as u64;
-            for item in line.items() {
-                if let PositionedLayoutItem::InlineBox(position) = item
-                    && position.id == id
+        self.caret_after(self.plain.clone())
+    }
+
+    /// The visible range uses plain-text byte indices, including ruby bases.
+    /// The main layout replaces those bases with inline boxes.
+    pub(super) fn caret_after(&self, visible: Range<usize>) -> Option<Line> {
+        let start = self.plain.start.max(visible.start);
+        let mut end = self.plain.end.min(visible.end);
+        while start < end {
+            let next = if end == self.plain.end {
+                self.boxes.len()
+            } else {
+                self.boxes.partition_point(|item| item.range.start < end)
+            };
+            if let Some(index) = next.checked_sub(1)
+                && end <= self.boxes[index].range.end
+            {
+                let item = &self.boxes[index];
+                if end == item.range.end && start <= item.range.start {
+                    return self.ruby_caret(index, RubyCaret::Trailing);
+                }
+                if let Some(caret) = item.base.caret_after(start..end) {
+                    return self.ruby_caret(index, RubyCaret::Base(caret.p0.x));
+                }
+                // The prefix ends inside the first cluster of a ruby base.
+                end = item.range.start;
+                continue;
+            }
+
+            let offset = self.position(end);
+            if start != self.plain.start || end != self.plain.end {
+                let cluster =
+                    reel_text::Cluster::from_byte_index(&self.layout, offset.checked_sub(1)?)?;
+                let group = crate::core::reveal_cluster_range(&cluster);
+                let group_start = self.plain_position(group.start)?;
+                if group_start < start {
+                    return None;
+                }
+                if group.end > offset {
+                    // A partly revealed glyph group has no painted advance.
+                    end = group_start;
+                    continue;
+                }
+                if cluster.is_hard_line_break()
+                    && self
+                        .boxes
+                        .get(next)
+                        .is_some_and(|item| item.range.start == end)
                 {
-                    let x = if annotation.base.is_rtl() {
-                        position.x
-                    } else {
-                        position.x + position.width
-                    };
-                    return Some(Line::new(
-                        (x as f64, line.metrics().min_coord as f64),
-                        (x as f64, line.metrics().max_coord as f64),
-                    ));
+                    return self.ruby_caret(next, RubyCaret::Leading);
                 }
             }
+            let caret = reel_text::Cursor::from_byte_index(
+                &self.layout,
+                offset,
+                reel_text::Affinity::Upstream,
+            )
+            .geometry(&self.layout, 0.);
+            return Some(Line::new((caret.x0, caret.y0), (caret.x0, caret.y1)));
         }
-        let caret = reel_text::Cursor::from_byte_index(
-            &self.layout,
-            self.shaped_len,
-            reel_text::Affinity::Upstream,
-        )
-        .geometry(&self.layout, 0.);
-        Some(Line::new((caret.x0, caret.y0), (caret.x0, caret.y1)))
+        None
+    }
+
+    fn ruby_caret(&self, index: usize, edge: RubyCaret) -> Option<Line> {
+        let item = &self.boxes[index];
+        let line = self.layout.get(item.line)?;
+        let position = line.items().find_map(|part| match part {
+            PositionedLayoutItem::InlineBox(position) if position.id == index as u64 => {
+                Some(position)
+            }
+            _ => None,
+        })?;
+        let x = match edge {
+            RubyCaret::Base(x) => f64::from(position.x + (item.width - item.base.width()) / 2.) + x,
+            RubyCaret::Leading | RubyCaret::Trailing => {
+                let right = matches!(edge, RubyCaret::Trailing) != item.base.is_rtl();
+                f64::from(if right {
+                    position.x + position.width
+                } else {
+                    position.x
+                })
+            }
+        };
+        let metrics = line.metrics();
+        Some(Line::new(
+            (x, f64::from(metrics.min_coord)),
+            (x, f64::from(metrics.max_coord)),
+        ))
     }
 
     #[expect(
@@ -256,6 +318,7 @@ impl Paragraph {
             out.boxes.push(Annotation {
                 range: unit.clone(),
                 index: shaped_text.len(),
+                line: 0,
                 base,
                 note,
                 width,
@@ -439,7 +502,10 @@ impl Paragraph {
                         }
                     }
                     PositionedLayoutItem::InlineBox(position) => {
-                        let annotation = &self.boxes[position.id as usize];
+                        let annotation = &mut self.boxes[position.id as usize];
+                        // Reuse the existing scan after a wrap. Alignment may
+                        // shift the box later, so retain only its line index.
+                        annotation.line = self.paint_lines.len();
                         for (paragraph, y) in [
                             (
                                 &annotation.note,

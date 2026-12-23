@@ -359,12 +359,28 @@ fn wrap_shrink_uses_logical_axes_and_keeps_the_full_paragraph_during_reveal() {
         let small = snapshot(&root);
         assert!(small.0 < 1.);
         assert_eq!(small.1.last().unwrap().end, 60 * "星".len());
-        for count in [1, 22, 23, 44, 60] {
+        let first_break = small.1[0].end / "星".len();
+        for count in [1, first_break, first_break + 1, 44, 60] {
             root.edit_widget(id, |mut widget| {
                 Label::set_visible_bytes(&mut widget.downcast::<Label>(), 0..count * "星".len())
             });
             root.redraw();
             assert_eq!(snapshot(&root), small);
+            let label = root.get_widget(id).unwrap().downcast::<Label>().unwrap();
+            let carets = label.text_carets().unwrap();
+            let revealed = carets.revealed.unwrap();
+            assert_eq!(revealed.p0.y == revealed.p1.y, mode.is_vertical());
+            let logical = label.axes().inverse() * revealed;
+            let paragraph = &label.layouts[label.active_layout].layout;
+            let line = paragraph
+                .lines()
+                .find(|line| line.text_range().end >= count * "星".len())
+                .unwrap();
+            assert_eq!(logical.p0.y, f64::from(line.metrics().min_coord));
+            assert_eq!(logical.p1.y, f64::from(line.metrics().max_coord));
+            if count == 60 {
+                assert_eq!(revealed, carets.full);
+            }
         }
         root.handle_window_event(crate::core::WindowEvent::Resize(size(144)));
         root.redraw();
