@@ -22,15 +22,11 @@ impl Evaluator<'_, '_> {
         if !matches!(self.m.hir().node(node).kind, H::Name | H::Member) {
             return Ok(None);
         }
-        self.b.work(1 + usize::BITS as u64)?;
+        self.b
+            .work(1 + 2 * ExternalTarget::lookup_work(self.m.external_bindings().len()) as u64)?;
         let Some(value) = self
             .m
-            .external_binding(None, Some(node))
-            .or_else(|| {
-                self.m.facts()[node.0 as usize]
-                    .symbol
-                    .and_then(|symbol| self.m.external_binding(Some(symbol), None))
-            })
+            .bound_external(node)
             .filter(|binding| {
                 binding.kind == h::ExternalBindingKind::Reference
                     || (binding.descriptor.intrinsic == Some(crate::semantic::Intrinsic::EnumCase)

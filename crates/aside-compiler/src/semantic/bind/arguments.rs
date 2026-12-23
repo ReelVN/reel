@@ -1,4 +1,4 @@
-//! Calls expand sequences positionally and own table entries by name.
+//! Calls expand sequences positionally and own dictionary entries by name.
 use super::*;
 
 // Compare Unicode scalars without allocating a distance matrix. After the
@@ -28,7 +28,7 @@ fn one_edit_apart(typed: &str, expected: &str) -> bool {
 }
 
 impl Binder<'_> {
-    pub(super) fn suggest_argument_names(
+    fn suggest_argument_names(
         &mut self,
         signature: &CheckedSignature,
         used: &mut HashSet<usize>,
@@ -104,14 +104,8 @@ impl Binder<'_> {
             Form::Single { child } => self.source_constant(child),
             Form::Literal { token } if token.kind == K::Null => Some(Const::Null),
             Form::Literal { token } if token.kind == K::Number => {
-                let text = self.out.hir.text(token.span).replace('_', "");
-                let (radix, digits) = match text.get(..2) {
-                    Some("0x" | "0X") => (16, &text[2..]),
-                    Some("0o" | "0O") => (8, &text[2..]),
-                    Some("0b" | "0B") => (2, &text[2..]),
-                    _ => (10, text.as_str()),
-                };
-                i64::from_str_radix(digits, radix).ok().map(Const::Int)
+                crate::semantic::forms::integer_literal(self.out.hir.text(token.span))
+                    .map(Const::Int)
             }
             _ => None,
         }
@@ -154,7 +148,7 @@ impl Binder<'_> {
             );
             return;
         }
-        // An ordinary table alias can be adopted by a model later.
+        // An ordinary dictionary alias can be adopted by a model later.
         // Observable identity is therefore checked at execution time.
         self.check(value, RuntimeChecks::PROPERTY);
         if args.len() > 1
@@ -184,12 +178,14 @@ impl Binder<'_> {
         }
         let signature = self.checked_signature(call, callee)?;
         let mut values = HashMap::new();
-        let mut position = 0;
+        let mut slots = ArgumentSlots::default();
         for part in arguments.into_iter().chain(trailing) {
             if self.kind(part) == HirKind::Children {
                 let name = self.intern_name("children");
-                if let Some(&index) = signature.named.get(&name) {
-                    values.insert(index, part);
+                if let Some(&index) = signature.named.get(&name)
+                    && values.insert(index, part).is_some()
+                {
+                    return None;
                 }
                 continue;
             }
@@ -197,17 +193,16 @@ impl Binder<'_> {
                 if !self.budget(argument) {
                     return None;
                 }
-                let Form::Argument { name, value } = self.out.hir.node(argument).form else {
-                    return None;
+                let (index, value) = match self.out.hir.node(argument).form {
+                    Form::Argument { name, value } => {
+                        (signature.index(slots.argument(name))?, value)
+                    }
+                    Form::Spread { .. } => {
+                        let _ = slots.spread(&self.out.types[self.ty(argument).0 as usize])?;
+                        continue;
+                    }
+                    _ => return None,
                 };
-                let index = if let Some(name) = name {
-                    signature.named.get(&name.name?).copied()
-                } else {
-                    let index = position;
-                    position += 1;
-                    (index < signature.parameters.len()).then_some(index)
-                };
-                let index = index?;
                 if values.insert(index, value).is_some() {
                     return None;
                 }
@@ -225,6 +220,9 @@ impl Binder<'_> {
                         return Some(self.hint(&case.result));
                     }
                 }
+                // A tuple element occupies this slot but has no individual source
+                // argument from which to prove a constant.
+                None if index < slots.next_position()? => return None,
                 None if case.when_omitted => return Some(self.hint(&case.result)),
                 _ => {}
             }
@@ -271,14 +269,14 @@ impl Binder<'_> {
         &mut self,
         node: NodeId,
         ty: TypeId,
-        allow_table: bool,
+        allow_dict: bool,
     ) -> bool {
         if !self.budget(node) {
             return true;
         }
         match &self.out.types[ty.0 as usize] {
             Type::Any | Type::Named(_) | Type::Array | Type::TypedArray(_) | Type::Tuple(_) => true,
-            Type::Table => allow_table,
+            Type::Dict => allow_dict,
             Type::Union(types) => {
                 let count = types.len();
                 if !self.charge_work(node, count) {
@@ -289,7 +287,7 @@ impl Binder<'_> {
                         unreachable!()
                     };
                     let child = types[i];
-                    if self.spread_type_possible(node, child, allow_table) {
+                    if self.spread_type_possible(node, child, allow_dict) {
                         return true;
                     }
                 }
@@ -297,6 +295,303 @@ impl Binder<'_> {
             }
             _ => false,
         }
+    }
+
+    /// A tuple owns one expression but supplies multiple values. Check each
+    /// value as it is encountered, without copying the expanded argument list.
+    fn check_supplied(
+        &mut self,
+        arguments: Option<NodeId>,
+        trailing: Option<NodeId>,
+        mut check: impl FnMut(&mut Self, NodeId, ArgumentSlot, TypeId),
+    ) -> Option<ArgumentSlots> {
+        let mut slots = ArgumentSlots::default();
+        if let Some(arguments) = arguments {
+            for arg in self.children(arguments) {
+                let ty = self.ty(arg);
+                match self.out.hir.node(arg).form {
+                    Form::Argument { name, .. } => {
+                        if !self.budget(arg) {
+                            return None;
+                        }
+                        check(self, arg, slots.argument(name), ty);
+                    }
+                    Form::Spread { .. } => {
+                        let Some(elements) = slots.spread(&self.out.types[ty.0 as usize]) else {
+                            if !self.budget(arg) {
+                                return None;
+                            }
+                            continue;
+                        };
+                        if !self.charge_work(arg, elements.len()) {
+                            return None;
+                        }
+                        for (offset, slot) in elements.enumerate() {
+                            if !self.budget(arg) {
+                                return None;
+                            }
+                            let Type::Tuple(types) = &self.out.types[ty.0 as usize] else {
+                                unreachable!()
+                            };
+                            let element = types[offset];
+                            check(self, arg, slot, element);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(children) = trailing {
+            if !self.budget(children) {
+                return None;
+            }
+            let slot = ArgumentSlot::Named(self.intern_name("children"));
+            check(self, children, slot, ARRAY);
+        }
+        (!self.exhausted).then_some(slots)
+    }
+
+    /// Function types have no names, defaults, or rest parameters. An unknown
+    /// spread hides exact positions but cannot reduce the known arity.
+    fn validate_positional_call(
+        &mut self,
+        call: NodeId,
+        callable: TypeId,
+        arguments: Option<NodeId>,
+        trailing: Option<NodeId>,
+    ) {
+        let mut supplied = 0usize;
+        let Some(slots) = self.check_supplied(arguments, trailing, |binder, arg, slot, actual| {
+            if matches!(slot, ArgumentSlot::Named(_)) {
+                binder.error(
+                    D::InvalidCall,
+                    binder.span(arg),
+                    "function types take positional arguments",
+                );
+                return;
+            }
+            supplied += 1;
+            let Type::Callable(parameters, _) = &binder.out.types[callable.0 as usize] else {
+                unreachable!()
+            };
+            if let ArgumentSlot::Positional(index) = slot
+                && let Some(&expected) = parameters.get(index)
+            {
+                binder.require(arg, actual, expected, "call argument");
+            }
+        }) else {
+            return;
+        };
+        let Type::Callable(parameters, _) = &self.out.types[callable.0 as usize] else {
+            unreachable!()
+        };
+        if supplied > parameters.len() {
+            self.error(
+                D::InvalidCall,
+                self.span(call),
+                "too many positional arguments",
+            );
+        } else if slots.next_position().is_some() && supplied < parameters.len() {
+            self.error(
+                D::InvalidCall,
+                self.span(call),
+                "missing required positional argument",
+            );
+        }
+    }
+
+    pub(super) fn validate_call(&mut self, call: &CallSite) {
+        let Form::Call {
+            callee,
+            arguments,
+            children: trailing,
+            ..
+        } = self.out.hir.node(call.node).form
+        else {
+            return;
+        };
+        if let Some(callable) = self.callable_type(self.ty(callee)) {
+            return self.validate_positional_call(call.node, callable, arguments, trailing);
+        }
+        let Some(signature) = self.checked_signature(call, callee) else {
+            if let Some(arguments) = arguments {
+                self.admit_named_tail(arguments, trailing.is_some(), None);
+            }
+            return;
+        };
+        let mut used = HashSet::new();
+        let mut unknown = Vec::new();
+        let mut required_supplied = 0;
+        let Some(slots) = self.check_supplied(arguments, trailing, |binder, arg, slot, actual| {
+            if let Some(index) = signature.index(slot) {
+                let parameter = &signature.parameters[index];
+                if parameter.rest {
+                    return;
+                }
+                if !used.insert(index) {
+                    binder.error(
+                        D::InvalidCall,
+                        binder.span(arg),
+                        "parameter supplied more than once",
+                    );
+                } else if parameter.required {
+                    required_supplied += 1;
+                }
+                binder.require(arg, actual, parameter.ty, "call argument");
+            } else if let ArgumentSlot::Named(name) = slot {
+                if binder.diagnostics.len() >= binder.options.limits.max_diagnostics.max(1) {
+                    return;
+                }
+                let range = match binder.out.hir.node(arg).form {
+                    Form::Argument {
+                        name: Some(token), ..
+                    } => {
+                        unknown.push(binder.diagnostics.len());
+                        token.span
+                    }
+                    // A trailing block supplies children without a name to edit.
+                    _ => binder.span(arg),
+                };
+                binder.error(
+                    D::InvalidCall,
+                    range,
+                    format!("unknown named argument `{}`", binder.out.hir.name(name)),
+                );
+            } else if let ArgumentSlot::Positional(_) = slot {
+                binder.error(
+                    D::InvalidCall,
+                    binder.span(arg),
+                    "too many positional arguments",
+                );
+            }
+        }) else {
+            return;
+        };
+        if slots.next_position().is_none() {
+            if let Some(arguments) = arguments {
+                self.admit_named_tail(arguments, trailing.is_some(), Some((&signature, used)));
+            }
+            return;
+        }
+        // Only now do we know which parameters later arguments have supplied.
+        if !unknown.is_empty() {
+            self.suggest_argument_names(&signature, &mut used, &unknown);
+        }
+        if required_supplied < signature.required.len() {
+            if !self.charge_work(call.node, signature.required.len()) {
+                return;
+            }
+            for &i in &signature.required {
+                if !used.contains(&i) {
+                    self.error(
+                        D::InvalidCall,
+                        self.span(call.node),
+                        format!(
+                            "missing required argument {}",
+                            self.out.hir.name(signature.parameters[i].name)
+                        ),
+                    );
+                    if self.diagnostics.len() >= self.options.limits.max_diagnostics.max(1) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A failed proof keeps runtime binding, including any catchable fault
+    /// after the arguments and trailing children have run.
+    fn admit_named_tail(
+        &mut self,
+        arguments: NodeId,
+        trailing_children: bool,
+        mut checked: Option<(&CheckedSignature, HashSet<usize>)>,
+    ) {
+        let hir = &self.out.hir;
+        if !matches!(
+            hir.node(arguments).form,
+            Form::Arguments(ArgumentLayout::Dynamic)
+        ) {
+            return;
+        }
+        let Some(tail) = hir.children(arguments).next_back() else {
+            return;
+        };
+        let Form::Spread { value: object } = hir.node(tail).form else {
+            return;
+        };
+        if hir.node(object).kind != HirKind::Object {
+            return;
+        }
+        let work = hir
+            .elements(arguments)
+            .len()
+            .saturating_add(hir.elements(object).len())
+            .saturating_add(
+                checked
+                    .as_ref()
+                    .map_or(0, |(signature, _)| signature.required.len()),
+            );
+        if !self.charge_work(arguments, work) {
+            return;
+        }
+        // A resolved signature already has the occupied slots. Only dynamic
+        // callees need a separate set of source names.
+        let mut names = HashSet::new();
+        let mut count = 0u32;
+        let hir = &self.out.hir;
+        for argument in hir.children(arguments).take_while(|&id| id != tail) {
+            let Form::Argument { name, value } = hir.node(argument).form else {
+                return;
+            };
+            if hir.node(value).kind == HirKind::Error {
+                return;
+            }
+            if checked.is_none()
+                && let Some(token) = name
+                && token.name.is_none_or(|id| !names.insert(id))
+            {
+                return;
+            }
+            count += 1;
+        }
+        for field in hir.children(object) {
+            let Form::Field {
+                key: FieldKey::Name(key),
+                value,
+            } = hir.node(field).form
+            else {
+                return;
+            };
+            let Some(name) = key.name else {
+                return;
+            };
+            if hir.node(value).kind == HirKind::Error
+                || (trailing_children && hir.name(name) == "children")
+            {
+                return;
+            }
+            let unique = match &mut checked {
+                Some((signature, used)) => signature
+                    .named
+                    .get(&name)
+                    .is_some_and(|&slot| used.insert(slot)),
+                None => names.insert(name),
+            };
+            if !unique {
+                return;
+            }
+            count += 1;
+        }
+        if let Some((signature, used)) = checked
+            && !signature.required.iter().all(|slot| used.contains(slot))
+        {
+            return;
+        }
+        self.out.hir.nodes[arguments.0 as usize].form = Form::Arguments(ArgumentLayout::Direct {
+            count,
+            named_tail: Some(object),
+        });
     }
 
     pub(super) fn check_argument_spread(&mut self, node: NodeId) {
@@ -312,7 +607,7 @@ impl Binder<'_> {
             self.error(
                 D::TypeMismatch,
                 self.span(node),
-                "call spread requires array, tuple or table",
+                "call spread requires array, tuple or dict",
             );
         } else if !matches!(
             self.out.types[ty.0 as usize],

@@ -161,7 +161,7 @@ impl FunctionBuilder<'_, '_> {
             (H::Literal, Form::Literal { token }) => self.literal_value(n, token),
             (H::String, _) => self.string_value(n, depth),
             (H::Tuple | H::Array, Form::Sequence) => self.sequence(n, depth),
-            (H::Object, Form::Sequence) => self.table(n, depth),
+            (H::Object, Form::Sequence) => self.dict(n, depth),
             (H::Index | H::Member, _) => self.flat_chain(n, depth),
             (H::Prefix, Form::Unary { operator, value }) => {
                 self.prefix_value(n, operator, value, depth)

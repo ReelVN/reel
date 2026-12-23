@@ -43,7 +43,6 @@ fn form(hir: &Hir, n: NodeId) -> Option<Form> {
         | H::Object
         | H::String
         | H::Parameters
-        | H::Arguments
         | H::Children
         | H::ImportGroup
         | H::Enum
@@ -55,6 +54,7 @@ fn form(hir: &Hir, n: NodeId) -> Option<Form> {
         | H::TuplePattern
         | H::ArrayPattern
         | H::ObjectPattern => Form::Sequence,
+        H::Arguments => Form::Arguments(ArgumentLayout::Dynamic),
         H::EnumPattern => Form::EnumCase {
             ty: annotation()?,
             variant: name()?,
@@ -347,6 +347,26 @@ pub(super) fn is_type(k: HirKind) -> bool {
             | HirKind::FunctionType
     )
 }
+
+/// An unsigned integer token used by source analysis. Signs are separate HIR
+/// operations; the parser and lowering handle the magnitude of i64::MIN.
+pub(super) fn integer_literal(text: &str) -> Option<i64> {
+    let cleaned;
+    let text = if text.contains('_') {
+        cleaned = text.replace('_', "");
+        cleaned.as_str()
+    } else {
+        text
+    };
+    let (radix, digits) = match text.get(..2) {
+        Some("0x" | "0X") => (16, &text[2..]),
+        Some("0o" | "0O") => (8, &text[2..]),
+        Some("0b" | "0B") => (2, &text[2..]),
+        _ => (10, text),
+    };
+    i64::from_str_radix(digits, radix).ok()
+}
+
 pub(super) fn constant_bool(hir: &crate::hir::Hir, node: NodeId) -> Option<bool> {
     match hir.node(node).form {
         Form::Literal { token } => match token.kind {

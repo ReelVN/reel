@@ -66,9 +66,9 @@ impl Binder<'_> {
                 };
             }
             if let Some(group) = super::super::builtin_members(&self.out.hir, &self.out.types, object)
-                // A table's own named entry wins over a builtin method. Its
+                // A dictionary's own named entry wins over a builtin method. Its
                 // dynamic shape cannot promise this fallback's call contract.
-                && (group.receiver != TypeHint::Table || record.is_some())
+                && (group.receiver != TypeHint::Dict || record.is_some())
             {
                 let Some(ty) = self.bind_typed_member(n, object, ident, |binder| {
                     let key = binder.out.hir.name(ident);
@@ -158,18 +158,12 @@ impl Binder<'_> {
                 .get(&base)
                 .and_then(|e| e.namespace.clone())
             {
-                let mut path = namespace
-                    .module
-                    .split("::")
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
-                path.push(self.out.hir.name(ident).to_owned());
-                let request = ImportRequest {
-                    from: self.options.module.clone(),
-                    path,
-                    kind: ImportKind::Symbol,
-                };
-                match self.resolve(&request) {
+                let request = CanonicalImport::member(
+                    &self.options.module,
+                    &namespace.module,
+                    self.out.hir.name(ident),
+                );
+                match self.resolve_canonical(&request) {
                     Ok(mut result) if result.version == namespace.version => {
                         if let Some(symbol) = result.bindings.pop() {
                             if symbol.type_only
@@ -319,7 +313,7 @@ impl Binder<'_> {
             && let Some(args) = arguments
         {
             for arg in self.out.hir.children(args) {
-                let mut value = self.out.hir.children(arg).last().unwrap_or(arg);
+                let mut value = self.out.hir.children(arg).next_back().unwrap_or(arg);
                 while let Form::Single { child } = self.out.hir.node(value).form {
                     value = child;
                 }
@@ -371,14 +365,7 @@ impl Binder<'_> {
             conditional: call.conditional,
             ..*ctx
         };
-        self.contextual_arguments(&call, ty, &actual_ctx);
-        if let Some(arguments) = arguments {
-            for arg in self.children(arguments) {
-                if self.kind(arg) == HirKind::Spread {
-                    self.check_argument_spread(arg);
-                }
-            }
-        }
+        self.bind_arguments(&call, ty, &actual_ctx);
         if let Some(intrinsic) = intrinsic {
             self.out.facts[n.0 as usize].intrinsic = Some(intrinsic);
             if intrinsic == Intrinsic::Bind {

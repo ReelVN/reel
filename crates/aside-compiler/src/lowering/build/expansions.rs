@@ -1,4 +1,4 @@
-//! Host call plans use the ordinary value, table, interpolation and call opcodes.
+//! Host call plans use the ordinary value, dictionary, interpolation and call opcodes.
 use super::*;
 use crate::lowering::{CallExpansion, ExpandedValue};
 
@@ -231,9 +231,9 @@ impl<'a> FunctionBuilder<'_, 'a> {
             self.release(value)?;
             self.l.b.push(&mut pairs, [key_slot, value_slot])?;
         }
-        let descriptor = self.descriptor(bc::Descriptor::Table(pairs))?;
+        let descriptor = self.descriptor(bc::Descriptor::Dict(pairs))?;
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeTable, out.0, descriptor.0, 0, source)?;
+        self.op(bc::Opcode::MakeDict, out.0, descriptor.0, 0, source)?;
         self.release_window(window, source)?;
         Ok(Some(out))
     }

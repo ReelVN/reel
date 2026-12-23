@@ -1,4 +1,5 @@
 //! Versioned, injectable module interfaces. No IO or path policy lives here.
+use crate::type_names;
 pub use aside_vm::bytecode::Const;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ pub enum TypeHint {
     String,
     Array,
     TypedArray(Box<TypeHint>),
-    Table,
+    Dict,
     Future,
     Generator,
     Tuple(Vec<TypeHint>),
@@ -32,18 +33,18 @@ pub enum TypeHint {
 impl std::fmt::Display for TypeHint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Any => f.write_str("any"),
-            Self::Closure => f.write_str("closure"),
-            Self::Null => f.write_str("null"),
-            Self::Bool => f.write_str("bool"),
-            Self::Int => f.write_str("int"),
-            Self::Float => f.write_str("float"),
-            Self::String => f.write_str("string"),
-            Self::Array => f.write_str("array"),
-            Self::TypedArray(item) => write!(f, "array<{item}>"),
-            Self::Table => f.write_str("table"),
-            Self::Future => f.write_str("Future"),
-            Self::Generator => f.write_str("generator"),
+            Self::Any => f.write_str(type_names::ANY),
+            Self::Closure => f.write_str(type_names::CLOSURE),
+            Self::Null => f.write_str(type_names::NULL),
+            Self::Bool => f.write_str(type_names::BOOL),
+            Self::Int => f.write_str(type_names::INT),
+            Self::Float => f.write_str(type_names::FLOAT),
+            Self::String => f.write_str(type_names::STRING),
+            Self::Array => f.write_str(type_names::ARRAY),
+            Self::TypedArray(item) => write!(f, "{}<{item}>", type_names::ARRAY),
+            Self::Dict => f.write_str(type_names::DICT),
+            Self::Future => f.write_str(type_names::FUTURE),
+            Self::Generator => f.write_str(type_names::GENERATOR),
             Self::Named(name) => f.write_str(name),
             Self::StringLiteral(text) => write!(f, "{text:?}"),
             Self::Enum { name, .. } => f.write_str(name),
@@ -404,6 +405,87 @@ pub struct ImportRequest {
     pub path: Vec<String>,
     pub kind: ImportKind,
 }
+
+/// One textual import after the host has applied its alias policy. Each viable
+/// module path is rewritten independently. A bound namespace skips that step.
+#[derive(Debug, Clone)]
+pub struct CanonicalImport {
+    /// Canonical identity of the importing module.
+    pub from: String,
+    /// Original path, including the export name, for binding and diagnostics.
+    pub spelling: String,
+    /// The syntax of the request selects which candidates are eligible.
+    pub kind: ImportKind,
+    namespace_alias: Option<String>,
+    symbol_alias: Option<String>,
+}
+
+impl CanonicalImport {
+    /// Access a member of a namespace whose module identity is already known.
+    pub fn member(from: &str, namespace: &str, name: &str) -> Self {
+        Self {
+            from: from.into(),
+            spelling: format!("{namespace}::{name}"),
+            kind: ImportKind::Symbol,
+            namespace_alias: None,
+            symbol_alias: None,
+        }
+    }
+
+    /// The candidate for an ungrouped import or a wildcard.
+    pub fn namespace(&self) -> Option<&str> {
+        (self.kind != ImportKind::Symbol)
+            .then_some(self.namespace_alias.as_deref().unwrap_or(&self.spelling))
+    }
+
+    /// The candidate owner and original name of an explicitly requested or
+    /// ungrouped symbol. A wildcard never selects a single export.
+    pub fn symbol(&self) -> Option<(&str, &str)> {
+        if self.kind == ImportKind::Wildcard {
+            return None;
+        }
+        let (parent, name) = self.spelling.rsplit_once("::")?;
+        Some((self.symbol_alias.as_deref().unwrap_or(parent), name))
+    }
+
+    /// Discover the namespace first, followed by the possible symbol owner.
+    pub fn module_candidates(&self) -> impl Iterator<Item = &str> {
+        self.namespace()
+            .into_iter()
+            .chain(self.symbol().map(|(module, _)| module))
+    }
+}
+
+/// Replace the longest matching module prefix once for each candidate. An
+/// explicit symbol's final name never participates in module alias lookup.
+pub fn canonical_import(
+    request: &ImportRequest,
+    aliases: &BTreeMap<String, String>,
+) -> CanonicalImport {
+    let mut import = CanonicalImport {
+        from: request.from.clone(),
+        spelling: request.path.join("::"),
+        kind: request.kind,
+        namespace_alias: None,
+        symbol_alias: None,
+    };
+    if aliases.is_empty() {
+        return import;
+    }
+    let expand = |path: &str| {
+        let mut prefix = path;
+        loop {
+            if let Some(target) = aliases.get(prefix) {
+                return (target != prefix).then(|| format!("{target}{}", &path[prefix.len()..]));
+            }
+            prefix = prefix.rsplit_once("::")?.0;
+        }
+    };
+    import.namespace_alias = import.namespace().and_then(expand);
+    import.symbol_alias = import.symbol().and_then(|(owner, _)| expand(owner));
+    import
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedImport {
     pub module: String,
@@ -472,23 +554,27 @@ pub trait ModuleResolver {
     fn resolve_type_await(&mut self, _name: &str) -> Option<TypeHint> {
         None
     }
-    fn canonical_request<'a>(
-        &self,
-        request: &'a ImportRequest,
-    ) -> std::borrow::Cow<'a, ImportRequest> {
-        std::borrow::Cow::Borrowed(request)
+    /// Interpret a source path once before resolving imports or re-exports.
+    fn canonical_request(&self, request: &ImportRequest) -> CanonicalImport {
+        canonical_import(request, &BTreeMap::new())
     }
-    /// Resolver owns manifest/version/path/capability policy. A Symbol request
-    /// (explicit grouped import) never silently becomes a namespace.
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError>;
+    /// Resolve the supplied candidates under the host's manifest, version
+    /// and capability policy. A grouped symbol never becomes a namespace.
+    fn resolve_canonical(
+        &mut self,
+        request: &CanonicalImport,
+    ) -> Result<ResolvedImport, ResolveError>;
 }
 #[derive(Debug, Default)]
 pub struct NoModules;
 impl ModuleResolver for NoModules {
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
+    fn resolve_canonical(
+        &mut self,
+        request: &CanonicalImport,
+    ) -> Result<ResolvedImport, ResolveError> {
         Err(ResolveError(format!(
             "no resolver for {}",
-            request.path.join("::")
+            request.spelling
         )))
     }
 }
@@ -506,78 +592,52 @@ impl MemoryResolver {
         }
         self.modules.insert(module.canonical_path.clone(), module);
     }
-    fn candidates(
-        &self,
-        request: &ImportRequest,
-    ) -> (Option<&ModuleInterface>, Option<&ModuleInterface>) {
-        let namespace = (request.kind != ImportKind::Symbol)
-            .then(|| self.modules.get(&request.path.join("::")))
-            .flatten();
-        let symbol_module = (request.kind != ImportKind::Wildcard)
-            .then(|| {
-                request
-                    .path
-                    .split_last()
-                    .and_then(|(_, prefix)| self.modules.get(&prefix.join("::")))
-            })
-            .flatten();
-        (namespace, symbol_module)
-    }
-    #[cfg(feature = "frontend")]
-    pub(super) fn dependency_modules(&self, request: &ImportRequest) -> Vec<String> {
-        let (namespace, symbol_module) = self.candidates(request);
-        namespace
-            .into_iter()
-            .chain(symbol_module)
-            .map(|module| module.canonical_path.clone())
-            .collect()
-    }
-}
-/// Resolve the longest matching module alias and preserve the remaining path.
-pub fn canonical_module_path<'a>(
-    path: &'a [String],
-    aliases: &BTreeMap<String, String>,
-) -> std::borrow::Cow<'a, [String]> {
-    if aliases.is_empty() {
-        return std::borrow::Cow::Borrowed(path);
-    }
-    let full = path.join("::");
-    let mut end = full.len();
-    loop {
-        if let Some(canonical) = aliases
-            .get(&full[..end])
-            .filter(|canonical| *canonical != &full[..end])
-        {
-            let prefix = full[..end].split("::").count();
-            let normalized = canonical
-                .split("::")
-                .map(str::to_owned)
-                .chain(path[prefix..].iter().cloned())
-                .collect();
-            return std::borrow::Cow::Owned(normalized);
-        }
-        let Some(prefix) = full[..end].rfind("::") else {
-            break;
+
+    pub(super) fn lookup(&self, request: &CanonicalImport) -> Result<ResolvedImport, ResolveError> {
+        let namespace = request.namespace().and_then(|path| self.modules.get(path));
+        let symbol = request.symbol().and_then(|(path, name)| {
+            let module = self.modules.get(path)?;
+            let export = module.exports.iter().find(|export| export.name == name)?;
+            Some((module, export))
+        });
+        let (module, bindings) = match (namespace, symbol) {
+            (Some(_), Some(_)) => {
+                return Err(ResolveError(format!(
+                    "{} names both a module and symbol; select symbol with a grouped import",
+                    request.spelling
+                )));
+            }
+            (Some(module), None) if request.kind == ImportKind::Wildcard => {
+                (module, module.exports.clone())
+            }
+            (Some(module), None) => {
+                let name = request.spelling.rsplit("::").next().unwrap();
+                let binding = ExternalSymbol {
+                    namespace: Some(NamespaceRef {
+                        module: module.canonical_path.clone(),
+                        version: module.version.clone(),
+                    }),
+                    ..ExternalSymbol::value(name, TypeHint::Dict)
+                };
+                (module, vec![binding])
+            }
+            (None, Some((module, export))) => (module, vec![export.clone()]),
+            (None, None) => {
+                return Err(ResolveError(format!(
+                    "module or public symbol {} was not found",
+                    request.spelling
+                )));
+            }
         };
-        end = prefix;
+        Ok(ResolvedImport {
+            module: module.canonical_path.clone(),
+            version: module.version.clone(),
+            bindings,
+        }
+        .retain_references())
     }
-    std::borrow::Cow::Borrowed(path)
 }
 
-/// Apply module aliases to an import while retaining its origin and import kind.
-pub fn canonical_import<'a>(
-    request: &'a ImportRequest,
-    aliases: &BTreeMap<String, String>,
-) -> std::borrow::Cow<'a, ImportRequest> {
-    match canonical_module_path(&request.path, aliases) {
-        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(request),
-        std::borrow::Cow::Owned(path) => std::borrow::Cow::Owned(ImportRequest {
-            from: request.from.clone(),
-            kind: request.kind,
-            path,
-        }),
-    }
-}
 impl ModuleResolver for MemoryResolver {
     fn enum_type(&self, canonical_name: &str) -> Option<TypeHint> {
         let (module, name) = canonical_name.rsplit_once("::")?;
@@ -589,79 +649,14 @@ impl ModuleResolver for MemoryResolver {
             .find(|symbol| symbol.name == name)?;
         matches!(symbol.ty, TypeHint::Enum { .. }).then(|| symbol.ty.clone())
     }
-    fn canonical_request<'a>(
-        &self,
-        request: &'a ImportRequest,
-    ) -> std::borrow::Cow<'a, ImportRequest> {
+    fn canonical_request(&self, request: &ImportRequest) -> CanonicalImport {
         canonical_import(request, &self.aliases)
     }
-    fn resolve(&mut self, r: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        self.resolve_import(r)
-    }
-}
-impl MemoryResolver {
-    /// Resolve against immutable module registrations using the same import and
-    /// alias rules as `ModuleResolver`, without copying the registered interfaces.
-    pub fn resolve_import(&self, r: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        let r = self.canonical_request(r);
-        let full = r.path.join("::");
-        let (namespace, symbol_module) = self.candidates(&r);
-        let symbol = r.path.last().and_then(|last| {
-            let module = symbol_module?;
-            module
-                .exports
-                .iter()
-                .find(|e| &e.name == last)
-                .map(|e| (module, e))
-        });
-        if r.kind == ImportKind::NamespaceOrSymbol && namespace.is_some() && symbol.is_some() {
-            return Err(ResolveError(format!(
-                "{full} names both a module and symbol; select symbol with a grouped import"
-            )));
-        }
-        match r.kind {
-            ImportKind::Wildcard => namespace.map(|m| ResolvedImport {
-                module: m.canonical_path.clone(),
-                version: m.version.clone(),
-                bindings: m.exports.clone(),
-            }),
-            ImportKind::Symbol => symbol.map(|(m, s)| ResolvedImport {
-                module: m.canonical_path.clone(),
-                version: m.version.clone(),
-                bindings: vec![s.clone()],
-            }),
-            ImportKind::NamespaceOrSymbol => namespace
-                .map(|m| ResolvedImport {
-                    module: m.canonical_path.clone(),
-                    version: m.version.clone(),
-                    bindings: vec![ExternalSymbol {
-                        constant: None,
-                        source_type: None,
-                        sequence_callbacks: None,
-                        name: r.path.last().cloned().unwrap_or_default(),
-                        reference: None,
-                        resolved_from: None,
-                        ty: TypeHint::Table,
-                        signature: None,
-                        class: None,
-                        type_only: false,
-                        intrinsic: None,
-                        must_use_result: false,
-                        namespace: Some(NamespaceRef {
-                            module: m.canonical_path.clone(),
-                            version: m.version.clone(),
-                        }),
-                    }],
-                })
-                .or_else(|| {
-                    symbol.map(|(m, s)| ResolvedImport {
-                        module: m.canonical_path.clone(),
-                        version: m.version.clone(),
-                        bindings: vec![s.clone()],
-                    })
-                }),
-        }
-        .map(ResolvedImport::retain_references)
-        .ok_or_else(|| ResolveError(format!("module or public symbol {full} was not found")))
+
+    fn resolve_canonical(
+        &mut self,
+        request: &CanonicalImport,
+    ) -> Result<ResolvedImport, ResolveError> {
+        self.lookup(request)
     }
 }

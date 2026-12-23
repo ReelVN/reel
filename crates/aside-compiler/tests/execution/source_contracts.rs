@@ -117,7 +117,7 @@ fn sequence_search_mapping_and_records() {
                 if flag { {accept: [40]} } else { {back: [2]} }
             }
             fn empty_block() { {} }
-            fn empty_table() { ({}) }
+            fn empty_dict() { ({}) }
             fn main() {
                 let mut calls=0;
                 fn key() { calls+=1; "answer" }
@@ -132,8 +132,8 @@ fn sequence_search_mapping_and_records() {
                 { outer: loop { visits+=1; break outer; } }
                 { outer: while true { visits+=1; break outer; } }
                 { outer: for item in [1] { visits+=1; break outer; } }
-                if calls!=1 || visits!=3 || empty_block()!=null || empty_table().len()!=0 {
-                    throw "table/block selection changed execution";
+                if calls!=1 || visits!=3 || empty_block()!=null || empty_dict().len()!=0 {
+                    throw "dict/block selection changed execution";
                 }
                 result.answer
             }"#,
@@ -270,7 +270,7 @@ fn patterns_guards_and_enum_payloads() {
                 let id = 40;
                 let absent = if let {id, missing: _, ..} = data { id } else { id + value };
                 if match data { {kind: "card", id} => true, _ => false } { throw "exact record"; }
-                if let {..} = 0 { throw "table required"; }
+                if let {..} = 0 { throw "dict required"; }
                 if let false = true { throw "literal test"; }
                 let callbacks = [];
                 for row in [data, {id: 4}] {
@@ -308,7 +308,7 @@ fn named_spreads_and_builtin_argument_binding() {
                 if forward(render,[19],{b:22,children:[0]})!=42 {throw "forward";}
                 let with_children=render(...{b:40,a:2}) {null;};
                 if with_children!=42 {throw "children";}
-                if render(a:20,...{b:22})!=42 {throw "named then table";}
+                if render(a:20,...{b:22})!=42 {throw "named then dict";}
                 fn defaults(a, b=a+1) {a+b}
                 if defaults(...{a:20})!=41 {throw "default prefix";}
                 fn values(a=7,...rest) {rest}
@@ -357,7 +357,7 @@ fn named_spreads_and_builtin_argument_binding() {
                 a.insert(index:1,...{value:3});
                 if a.remove(...{index:1})!=3 {throw "builtin names";}
                 if !"中文🙂".starts_with(...{prefix:"中文"}) {throw "string builtin";}
-                if !({key:1}).has_own(...{key:"key"}) {throw "table builtin";}
+                if !({key:1}).has_own(...{key:"key"}) {throw "dict builtin";}
                 let mut caught=0;
                 try {dynamic.resize(...{length:6},...{length:8});} catch e {caught+=1;}
                 try {dynamic.insert(...{value:1},0);} catch e {caught+=1;}
@@ -482,7 +482,7 @@ fn collection_mutation_spreads_and_tuple_contracts() {
             if (1,2,3).slice(1..3)!=(2,3) || ().slice(0..0)!=() {throw "tuple slice";}
             let t={x:shared,y:2}; let keys=t.keys(); let values=t.values(); let entries=t.entries();
             if keys[0]!="x" || keys[1]!="y" || values[0]!=shared || entries[0]!=("x",shared) {throw "own fields";}
-            if t.clear()!=t || t.len()!=0 || entries.len()!=2 {throw "table clear";}
+            if t.clear()!=t || t.len()!=0 || entries.len()!=2 {throw "dict clear";}
             42
         }"#,
             42,
@@ -545,7 +545,7 @@ fn collection_mutation_spreads_and_tuple_contracts() {
 }
 
 #[test]
-fn ranges_tables_and_control_flow() {
+fn ranges_dicts_and_control_flow() {
     for (source, expected) in [
         (
             "fn main() { let mut total=0; for i in 9223372036854775806..=9223372036854775807 { total+=1; } total }",
@@ -728,9 +728,9 @@ fn trailing_children_collect_composable_hosts_in_order() {
     ] {
         with_source_vm(source, |vm, entry, tiny| {
             let heap = vm.heap_mut();
-            let fields = heap.alloc_table().unwrap();
+            let fields = heap.alloc_dict().unwrap();
             let name = heap.alloc_string("x").unwrap();
-            heap.table_store(fields, 0, name, Value::int(0)).unwrap();
+            heap.dict_store(fields, 0, name, Value::int(0)).unwrap();
             let node = heap.alloc_composable_host(fields, &[], None).unwrap();
             let task = vm
                 .start(entry, &[node], RootOwner(1), bc::Context::Ordinary)

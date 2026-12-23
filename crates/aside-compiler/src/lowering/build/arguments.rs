@@ -155,28 +155,27 @@ impl FunctionBuilder<'_, '_> {
         if let Some(expansion) = self.expansion(n)? {
             return self.expanded_call(n, expansion, target, depth);
         }
-        self.l
-            .b
-            .work(arguments.map_or(0, |args| self.l.m.hir().elements(args).len()) as u64)?;
-        let mut count = arguments.map_or(0, |args| self.l.m.hir().children(args).count())
-            + usize::from(children.is_some());
-        self.l.b.work(count as u64)?;
-        let mut named_tail = None;
-        if arguments.is_some_and(|args| {
-            self.l
-                .m
-                .hir()
-                .children(args)
-                .any(|arg| self.l.m.hir().node(arg).kind == H::Spread)
-        }) {
-            let arguments = arguments.expect("spread argument list");
-            named_tail = self.static_named_tail(arguments, children.is_some())?;
-            if let Some((_, fields)) = named_tail {
-                count = count - 1 + fields;
-            } else {
+        let (count, named_tail) = if let Some(arguments) = arguments {
+            let hir = self.l.m.hir();
+            let Form::Arguments(layout) = hir.node(arguments).form else {
+                return Err(self
+                    .l
+                    .b
+                    .error(ErrorKind::InvalidIr, "invalid analyzed argument list"));
+            };
+            let h::ArgumentLayout::Direct { count, named_tail } = layout else {
                 return self.packed_call(n, arguments, children, target, depth);
+            };
+            self.l.b.work(hir.elements(arguments).len() as u64)?;
+            if let Some(object) = named_tail {
+                self.l.b.work(hir.elements(object).len() as u64)?;
             }
-        }
+            (count as usize, named_tail)
+        } else {
+            (0, None)
+        };
+        let count = count + usize::from(children.is_some());
+        self.l.b.work(count as u64)?;
         let window = self.registers.get(
             u32::try_from(count).map_err(|_| {
                 self.l
@@ -190,10 +189,10 @@ impl FunctionBuilder<'_, '_> {
             let hir = self.l.m.hir();
             let ordinary = hir
                 .children(arguments)
-                .filter(|&arg| hir.node(arg).kind != H::Spread);
+                .take_while(|&arg| hir.node(arg).kind != H::Spread);
             let fields = named_tail
                 .into_iter()
-                .flat_map(|(table, _)| hir.children(table));
+                .flat_map(|object| hir.children(object));
             for (offset, arg) in ordinary.chain(fields).enumerate() {
                 let (name, value) = match hir.node(arg).form {
                     Form::Argument { name, value } => (name, value),
@@ -260,50 +259,6 @@ impl FunctionBuilder<'_, '_> {
         Ok(Some(out))
     }
 
-    fn static_named_tail(
-        &mut self,
-        arguments: h::NodeId,
-        trailing_children: bool,
-    ) -> Result<Option<(h::NodeId, usize)>, Box<Error>> {
-        let hir = self.l.m.hir();
-        let Some(tail) = hir.children(arguments).last() else {
-            return Ok(None);
-        };
-        let Form::Spread { value: table } = hir.node(tail).form else {
-            return Ok(None);
-        };
-        if hir.node(table).kind != H::Object {
-            return Ok(None);
-        }
-        let mut keys = std::collections::BTreeSet::new();
-        for arg in hir.children(arguments).take_while(|&arg| arg != tail) {
-            let Form::Argument { name, .. } = hir.node(arg).form else {
-                return Ok(None);
-            };
-            if let Some(name) = name
-                && !keys.insert(name.name.expect("argument name"))
-            {
-                return Ok(None);
-            }
-        }
-        self.l.b.work(hir.elements(table).len() as u64)?;
-        let mut count = 0;
-        for field in hir.children(table) {
-            let Form::Field {
-                key: h::FieldKey::Name(key),
-                ..
-            } = hir.node(field).form
-            else {
-                return Ok(None);
-            };
-            let name = key.name.expect("field name");
-            if (trailing_children && hir.name(name) == "children") || !keys.insert(name) {
-                return Ok(None);
-            }
-            count += 1;
-        }
-        Ok(Some((table, count)))
-    }
     fn packed_call(
         &mut self,
         n: h::NodeId,

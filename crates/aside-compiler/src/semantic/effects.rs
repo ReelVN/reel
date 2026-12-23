@@ -375,7 +375,7 @@ impl Analysis<'_> {
             | Form::Name { .. }
             | Form::Function { .. }
             | Form::TypeAlias { .. } => Paths::pure(),
-            Form::Block { .. } | Form::Sequence
+            Form::Block { .. } | Form::Sequence | Form::Arguments(_)
                 if matches!(
                     kind,
                     HirKind::Block

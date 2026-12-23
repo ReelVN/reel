@@ -14,7 +14,10 @@ pub use project::{
 };
 pub(crate) use resume::check_source as check_resume_source;
 
-use crate::{TextRange, hir};
+use crate::{
+    TextRange,
+    hir::{self, ExternalTarget},
+};
 use aside_vm::bytecode as bc;
 pub use ir::{BlockId, IrModule};
 
@@ -76,15 +79,12 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// An exact L03 binding/node identity, never an inferred native name match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExternalTarget {
-    Symbol(hir::SymbolId),
-    Node(hir::NodeId),
-}
+/// A trusted native implementation for one analyzed external reference.
 #[derive(Debug, Clone, Copy)]
 pub struct NativeLink<'a> {
+    /// Copy the target from the corresponding [`hir::ExternalBinding`].
     pub target: ExternalTarget,
+    /// Registration in the supplied verified package.
     pub native: bc::NativeId,
     /// Canonical registration identity supplied independently by the trusted linker.
     pub reference: &'a crate::semantic::SymbolReference,
@@ -116,7 +116,7 @@ pub struct ExpandedArgument {
 pub enum ExpandedValue {
     Expression(hir::NodeId),
     Constant(bc::Const),
-    /// Evaluate each expression once in entry order and construct one table.
+    /// Evaluate each expression once in entry order and construct one dictionary.
     Record(Vec<(String, hir::NodeId)>),
     /// Like `Record`, using the language's normal interpolation conversion for
     /// each value. No host-specific scalar formatting is introduced.
@@ -128,7 +128,10 @@ pub enum ExpandedValue {
 /// embedder's responsibility. Borrowed input storage is outside lowering's ledger.
 #[derive(Debug, Default)]
 pub struct Linkage<'a> {
+    /// The trusted native seed shared by all links.
     pub package: Option<&'a bc::VerifiedProgram>,
+    /// Keep the order of [`hir::AnalyzedModule::external_bindings`] and
+    /// supply each target at most once. Aliases can share a native ID.
     pub natives: &'a [NativeLink<'a>],
     /// Sorted by call NodeId, with no duplicates. Exact canonical identity is
     /// checked against analysis before an expansion can suppress source syntax.

@@ -28,10 +28,12 @@ unicode-ident = { version = "=1.0.27", optional = true }
 codespan-reporting = { version = "=0.13.1", optional = true }
 
 [dev-dependencies]
+aside-vm = { path = "../aside-vm", features = ["test-support"] }
 stats_alloc = "=0.1.10"
 serde_json = "=1.0.157"
 
 [target.'cfg(windows)'.dev-dependencies]
+# tests/deep_process.rs imports reel-dev/src/process.rs via #[path].
 tempfile = "=3.27.0"
 
 [lints]

@@ -150,7 +150,7 @@ fn next(vm: &mut Vm, task: TaskId, tiny: bool) -> RunOutcome {
 }
 
 fn request(vm: &mut Vm) -> (Value, aside_vm::RootToken) {
-    let fields = vm.heap_mut().alloc_table().unwrap();
+    let fields = vm.heap_mut().alloc_dict().unwrap();
     let object = vm.heap_mut().alloc_host(fields, &[], None).unwrap();
     vm.bind_awaitable(object, bc::NativeId(0)).unwrap();
     let root = vm
@@ -441,7 +441,7 @@ fn snapshot_restores_shared_graph_cells_classes_faults_waits_and_rejects_stale_c
         aside_vm::HostPropertyValidator::new("test.readonly", 1, readonly);
     static READONLY_V2: aside_vm::HostPropertyValidator =
         aside_vm::HostPropertyValidator::new("test.readonly", 2, readonly);
-    let fields = vm.heap_mut().alloc_table().unwrap();
+    let fields = vm.heap_mut().alloc_dict().unwrap();
     let host = vm
         .heap_mut()
         .alloc_host(fields, &[], Some(&READONLY))

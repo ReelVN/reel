@@ -1,5 +1,5 @@
 //! Ordered collection construction. Spreads capture before later expressions;
-//! table key validation waits until every expression has been evaluated.
+//! dictionary key validation waits until every expression has been evaluated.
 use super::*;
 
 impl FunctionBuilder<'_, '_> {
@@ -48,7 +48,7 @@ impl FunctionBuilder<'_, '_> {
         Ok(Some(out))
     }
 
-    pub(super) fn table(
+    pub(super) fn dict(
         &mut self,
         n: h::NodeId,
         depth: usize,
@@ -69,7 +69,7 @@ impl FunctionBuilder<'_, '_> {
             .ok_or_else(|| {
                 self.l
                     .b
-                    .error(ErrorKind::Limit, "table window length overflow")
+                    .error(ErrorKind::Limit, "dict window length overflow")
             })?;
         let window = self.registers.get(len, &mut self.l.b)?;
         let mut pairs = Vec::new();
@@ -90,17 +90,17 @@ impl FunctionBuilder<'_, '_> {
                     self.release_window(window, n)?;
                     return Ok(None);
                 };
-                let empty = self.descriptor(bc::Descriptor::Table(Vec::new()))?;
-                self.op(bc::Opcode::MakeTable, key_slot.0, empty.0, 0, field)?;
-                self.op(bc::Opcode::TableSpread, key_slot.0, source.0, 0, field)?;
+                let empty = self.descriptor(bc::Descriptor::Dict(Vec::new()))?;
+                self.op(bc::Opcode::MakeDict, key_slot.0, empty.0, 0, field)?;
+                self.op(bc::Opcode::DictSpread, key_slot.0, source.0, 0, field)?;
                 self.release(source)?;
                 self.l
                     .b
-                    .push(&mut sources, bc::TableSource::Spread(key_slot))?;
+                    .push(&mut sources, bc::DictSource::Spread(key_slot))?;
                 continue;
             }
             let Form::Field { key, value } = self.l.m.hir().node(field).form else {
-                unreachable!("table entry");
+                unreachable!("dict entry");
             };
             self.l.b.span = self.span(field);
             let key = match key {
@@ -132,7 +132,7 @@ impl FunctionBuilder<'_, '_> {
             if spread {
                 self.l
                     .b
-                    .push(&mut sources, bc::TableSource::Pair([key_slot, value_slot]))?;
+                    .push(&mut sources, bc::DictSource::Pair([key_slot, value_slot]))?;
             } else {
                 self.l.b.push(&mut pairs, [key_slot, value_slot])?;
             }
@@ -141,12 +141,12 @@ impl FunctionBuilder<'_, '_> {
         // hash errors) starts only after every key and value has been evaluated.
         self.l.b.span = self.span(n);
         let descriptor = if spread {
-            self.descriptor(bc::Descriptor::TableSources(sources))?
+            self.descriptor(bc::Descriptor::DictSources(sources))?
         } else {
-            self.descriptor(bc::Descriptor::Table(pairs))?
+            self.descriptor(bc::Descriptor::Dict(pairs))?
         };
         let out = self.temp()?;
-        self.op(bc::Opcode::MakeTable, out.0, descriptor.0, 0, n)?;
+        self.op(bc::Opcode::MakeDict, out.0, descriptor.0, 0, n)?;
         self.release_window(window, n)?;
         Ok(Some(out))
     }

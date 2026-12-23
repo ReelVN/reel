@@ -6,10 +6,9 @@ use super::*;
 #[derive(Default)]
 pub struct PreparedProjectSources {
     pub(super) limits: AnalysisLimits,
-    pub(super) sources: Vec<SourceModule>,
-    pub(super) syntax: Vec<PreparedSyntax>,
+    pub(super) sources: Vec<SourceModule<PreparedSyntax>>,
     projected_paths: BTreeSet<String>,
-    pub(super) source_bytes: usize,
+    source_bytes: usize,
     nodes: usize,
     pub(super) budget_exhausted: bool,
 }
@@ -104,8 +103,7 @@ impl PreparedProjectSources {
                 )
             }
         };
-        self.sources.push(input.clone());
-        self.syntax.push(syntax);
+        self.sources.push(input.with_source(syntax));
         self.source_bytes = source_bytes;
         Ok(discovery)
     }

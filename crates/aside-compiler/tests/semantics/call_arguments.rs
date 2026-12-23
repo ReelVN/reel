@@ -115,7 +115,7 @@ fn rest_annotation_describes_array_binding_and_names_cannot_supply_rest() {
     ] {
         valid(source);
     }
-    for annotation in ["int", "bool", "table", "(int,)", "int|string"] {
+    for annotation in ["int", "bool", "dict", "(int,)", "int|string"] {
         let source = format!("fn f(...r:{annotation}){{r}}");
         let a = analyze_code(&source);
         let d = a
@@ -136,7 +136,7 @@ fn rest_annotation_describes_array_binding_and_names_cannot_supply_rest() {
 }
 
 #[test]
-fn sequences_tables_or_uncertain_types_can_spread_into_calls() {
+fn sequences_dicts_or_uncertain_types_can_spread_into_calls() {
     for value in ["1", "true", "null", "\"text\"", "||1"] {
         let source = format!("fn f(g){{g(...{value})}}");
         let a = analyze_code(&source);
@@ -145,7 +145,7 @@ fn sequences_tables_or_uncertain_types_can_spread_into_calls() {
             .iter()
             .find(|d| d.code == DiagnosticCode::TypeMismatch)
             .unwrap();
-        assert!(d.message.contains("array, tuple or table"));
+        assert!(d.message.contains("array, tuple or dict"));
         assert_eq!(&source[byte_range(d.range)], format!("...{value}"));
     }
     rejects(
@@ -156,7 +156,7 @@ fn sequences_tables_or_uncertain_types_can_spread_into_calls() {
         "fn f(g){g(...[],...(),...(1,2));}",
         "fn f(g,x){g(...x);}",
         "fn f(g){g(...{x:1});g(x:1,...{y:2});}",
-        "fn f(g,x:table|null){g(...x);}",
+        "fn f(g,x:dict|null){g(...x);}",
         "fn f(g,x:array|null){g(...x);}",
         "fn f(g,x:any){g?(...x);}",
     ] {
@@ -207,7 +207,7 @@ fn spread_checks_apply_only_when_its_source_can_continue_with_a_value() {
             .iter()
             .find(|d| d.code == DiagnosticCode::TypeMismatch)
             .unwrap();
-        assert!(d.message.contains("array, tuple or table"));
+        assert!(d.message.contains("array, tuple or dict"));
         assert_eq!(&source[byte_range(d.range)], format!("...{expression}"));
         assert!(a.module().is_none());
     }
@@ -234,7 +234,7 @@ fn external_rest_names_follow_the_same_positional_only_rule() {
         },
     );
     let options = AnalysisOptions {
-        hosts: vec![host],
+        hosts: [host].into(),
         ..Default::default()
     };
     assert!(

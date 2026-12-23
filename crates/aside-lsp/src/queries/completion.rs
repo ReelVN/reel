@@ -2,27 +2,6 @@
 use super::*;
 use crate::workspace::uri_path;
 
-pub(super) fn argument_offset(source: &Source, offset: usize) -> usize {
-    let Some(colon) = previous_completion_token(source, offset).filter(|token| {
-        token.kind() == K::Colon
-            && token
-                .parent()
-                .is_some_and(|node| node.kind() == K::NamedArg)
-    }) else {
-        return offset;
-    };
-    let end = u32::from(colon.text_range().end()) as usize;
-    if end <= offset
-        && source.text.as_bytes()[end..offset]
-            .iter()
-            .all(u8::is_ascii_whitespace)
-    {
-        // Recovery can leave trivia outside an incomplete inner call's span.
-        return u32::from(colon.text_range().start()) as usize;
-    }
-    offset
-}
-
 pub(super) fn type_completion_context(source: &Source, offset: usize) -> bool {
     let Some(mut token) = completion_token(source, offset) else {
         return false;
@@ -60,45 +39,71 @@ pub(super) fn type_completion_context(source: &Source, offset: usize) -> bool {
 }
 
 fn literal_argument_items(
-    signature: &Signature,
-    active: usize,
+    choices: &[String],
     replacement: Option<Range>,
 ) -> impl Iterator<Item = CompletionItem> + '_ {
-    signature
-        .literal_parameters
-        .iter()
-        .find(|(index, _)| *index == active)
-        .into_iter()
-        .flat_map(|(_, values)| values)
-        .map(move |value| CompletionItem {
-            label: value.clone(),
-            kind: Some(CompletionItemKind::VALUE),
-            sort_text: Some(format!("0{value}")),
-            text_edit: replacement.map(|range| {
-                CompletionTextEdit::Edit(TextEdit {
-                    range,
-                    new_text: value.clone(),
-                })
-            }),
-            ..Default::default()
-        })
+    choices.iter().map(move |value| CompletionItem {
+        label: value.clone(),
+        kind: Some(CompletionItemKind::VALUE),
+        sort_text: Some(format!("0{value}")),
+        text_edit: replacement.map(|range| {
+            CompletionTextEdit::Edit(TextEdit {
+                range,
+                new_text: value.clone(),
+            })
+        }),
+        ..Default::default()
+    })
 }
 
-fn quoted_argument_range(
-    module: EditorModule<'_>,
-    arguments: NodeId,
-    offset: usize,
-) -> Option<TextRange> {
-    module.hir().children(arguments).find_map(|arg| {
-        let Form::Argument { value, .. } = module.hir().node(arg).form else {
-            return None;
-        };
-        let literal = module.hir().node(value);
-        (literal.kind == HirKind::String
-            && contains(literal.span, offset)
-            && module.hir().children(value).next().is_none())
-        .then_some(literal.span)
-    })
+fn named_instance_completions(
+    snapshot: &Snapshot,
+    host: &HostIndex,
+    name: &str,
+) -> Option<Vec<CompletionItem>> {
+    if let Some(ty) = host.environment.named_type(name) {
+        return Some(
+            ty.members
+                .iter()
+                .map(|member| {
+                    let mut item = completion(&member.symbol, &member.symbol.name, snapshot, host);
+                    if member.symbol.signature.is_some() {
+                        item.kind = Some(CompletionItemKind::METHOD);
+                    }
+                    item
+                })
+                .collect(),
+        );
+    }
+    let (module, source, class) = source_class(snapshot, name)?;
+    Some(class_completion(snapshot, module, source, class, true))
+}
+
+fn namespace_completions(
+    snapshot: &Snapshot,
+    host: &HostIndex,
+    path: &str,
+) -> Option<Vec<CompletionItem>> {
+    if let Some(interface) = host.environment.modules().get(path) {
+        return Some(
+            interface
+                .exports
+                .iter()
+                .map(|symbol| completion(symbol, &symbol.name, snapshot, host))
+                .collect(),
+        );
+    }
+    snapshot
+        .project
+        .module(path)
+        .zip(snapshot.sources.get(path))
+        .map(|(module, source)| {
+            module
+                .exports()
+                .iter()
+                .map(|&id| source_completion(module, source, id, snapshot, host))
+                .collect()
+        })
 }
 
 impl Workspace {
@@ -140,14 +145,11 @@ impl Workspace {
                     .collect());
             }
             if let Some(module) = snapshot.module()
-                && let Some((callee, Some(arguments))) = call_at(module, offset)
-                && let Some(span) = quoted_argument_range(module, arguments, offset)
-                && let Some(signature) =
-                    signature_for(&snapshot, module, source, &self.host, callee)
+                && let Some(call) = call_at(&snapshot, module, source, &self.host, offset)
+                && let Some(span) = call.quoted
             {
-                let active = active_parameter(module, Some(arguments), offset, &signature);
                 let range = source.lines.range(&source.text, span, encoding);
-                return Ok(literal_argument_items(&signature, active, Some(range)).collect());
+                return Ok(literal_argument_items(call.choices(), Some(range)).collect());
             }
             return Ok(Vec::new());
         }
@@ -187,12 +189,19 @@ impl Workspace {
                     },
                 );
             }
-            for name in self.host.modules.modules.keys().map(String::as_str).chain(
-                snapshot
-                    .project
-                    .modules()
-                    .map(|module| module.canonical_path()),
-            ) {
+            for name in self
+                .host
+                .environment
+                .modules()
+                .keys()
+                .map(String::as_str)
+                .chain(
+                    snapshot
+                        .project
+                        .modules()
+                        .map(|module| module.canonical_path()),
+                )
+            {
                 let suffix = if path.is_empty() {
                     Some(name)
                 } else {
@@ -209,11 +218,11 @@ impl Workspace {
                     });
                 }
             }
-            if let Some(interface) = self.host.modules.modules.get(&path) {
+            if let Some(interface) = self.host.environment.modules().get(&path) {
                 for symbol in &interface.exports {
                     items.insert(
                         symbol.name.clone(),
-                        completion(symbol, &snapshot, &self.host),
+                        completion(symbol, &symbol.name, &snapshot, &self.host),
                     );
                 }
             }
@@ -280,6 +289,7 @@ impl Workspace {
                         path.push_str(part.text());
                     }
                     return Ok(namespace_completions(&snapshot, &self.host, &path)
+                        .unwrap_or_default()
                         .into_iter()
                         .filter(|item| {
                             matches!(
@@ -353,27 +363,15 @@ impl Workspace {
                 return Ok(class
                     .static_members
                     .iter()
-                    .map(|member| completion(&member.symbol, &snapshot, &self.host))
-                    .collect());
-            }
-            if let Some(name) = named_type(module, module.facts()[base.0 as usize].ty)
-                && let Some(members) = self.host.types.get(name)
-            {
-                return Ok(members
-                    .values()
                     .map(|member| {
-                        let mut item = completion(&member.symbol, &snapshot, &self.host);
-                        if member.symbol.signature.is_some() {
-                            item.kind = Some(CompletionItemKind::METHOD);
-                        }
-                        item
+                        completion(&member.symbol, &member.symbol.name, &snapshot, &self.host)
                     })
                     .collect());
             }
             if let Some(name) = named_type(module, module.facts()[base.0 as usize].ty)
-                && let Some((module, source, class)) = source_class(&snapshot, name)
+                && let Some(items) = named_instance_completions(&snapshot, &self.host, name)
             {
-                return Ok(class_completion(&snapshot, module, source, class, true));
+                return Ok(items);
             }
             let ty = module.facts()[base.0 as usize].ty;
             if matches!(
@@ -390,29 +388,9 @@ impl Workspace {
             if let Some(namespace) =
                 external(module, Some(base), module.facts()[base.0 as usize].symbol)
                     .and_then(|symbol| symbol.namespace.as_ref())
+                && let Some(items) = namespace_completions(&snapshot, &self.host, &namespace.module)
             {
-                if let Some(interface) = self.host.modules.modules.get(&namespace.module) {
-                    return Ok(interface
-                        .exports
-                        .iter()
-                        .map(|symbol| completion(symbol, &snapshot, &self.host))
-                        .collect());
-                }
-                if let Some(module) = snapshot.project.module(&namespace.module) {
-                    return Ok(module
-                        .exports()
-                        .iter()
-                        .map(|&id| {
-                            source_completion(
-                                module,
-                                &snapshot.sources[module.canonical_path()],
-                                id,
-                                &snapshot,
-                                &self.host,
-                            )
-                        })
-                        .collect());
-                }
+                return Ok(items);
             }
             let inferred = module.source_types().value(base);
             if let Some(group) = builtin_members(
@@ -426,12 +404,13 @@ impl Workspace {
                     .members
                     .iter()
                     .map(|member| {
-                        let mut item = completion(&member.symbol, &snapshot, &self.host);
+                        let mut item =
+                            completion(&member.symbol, &member.symbol.name, &snapshot, &self.host);
                         item.kind = Some(CompletionItemKind::METHOD);
                         (item.label.clone(), item)
                     })
                     .collect();
-                if group.receiver == TypeHint::Table
+                if group.receiver == TypeHint::Dict
                     && let Some(SourceShape::Record(fields)) =
                         inferred.and_then(|info| info.shape.as_ref())
                 {
@@ -451,22 +430,9 @@ impl Workspace {
             }
             if let Some(info) = inferred
                 && let TypeHint::Named(name) = &info.ty
+                && let Some(items) = named_instance_completions(&snapshot, &self.host, name)
             {
-                if let Some(members) = self.host.types.get(name) {
-                    return Ok(members
-                        .values()
-                        .map(|member| {
-                            let mut item = completion(&member.symbol, &snapshot, &self.host);
-                            if member.symbol.signature.is_some() {
-                                item.kind = Some(CompletionItemKind::METHOD);
-                            }
-                            item
-                        })
-                        .collect());
-                }
-                if let Some((module, source, class)) = source_class(&snapshot, name) {
-                    return Ok(class_completion(&snapshot, module, source, class, true));
-                }
+                return Ok(items);
             }
         }
         let mut items: Vec<_> = visible(module, offset)
@@ -478,59 +444,20 @@ impl Workspace {
             .map(|id| source_completion(module, source, id, &snapshot, &self.host))
             .collect();
         items.extend(keywords);
-        let call_offset = argument_offset(source, offset);
-        if let Some((callee, arguments)) = call_at(module, call_offset)
-            && let Some(signature) = signature_for(&snapshot, module, source, &self.host, callee)
-        {
-            if !signature.literal_parameters.is_empty() {
-                let active = active_parameter(module, arguments, call_offset, &signature);
-                items.extend(literal_argument_items(&signature, active, None));
-            }
-            let mut supplied = BTreeSet::new();
-            let mut positional = 0;
-            for arg in arguments
-                .into_iter()
-                .flat_map(|args| module.hir().children(args))
-            {
-                match module.hir().node(arg).form {
-                    Form::Argument {
-                        name: Some(name), ..
-                    } => {
-                        supplied.insert(module.hir().text(name.span).to_owned());
-                    }
-                    Form::Argument { name: None, value }
-                        if module.hir().node(value).kind == HirKind::Name
-                            && contains(module.hir().node(value).span, offset) => {}
-                    Form::Argument { name: None, .. } => {
-                        if let Some((name, _)) = signature.parameters.get(positional) {
-                            supplied.insert(name.clone());
-                        }
-                        positional += 1;
-                    }
-                    _ => {}
-                }
-            }
-            if positional < signature.positional_prefix {
-                return Ok(items);
-            }
+        if let Some(call) = call_at(&snapshot, module, source, &self.host, offset) {
+            items.extend(literal_argument_items(call.choices(), None));
             items.extend(
-                signature
-                    .parameters
-                    .into_iter()
-                    .skip(signature.positional_prefix)
-                    .filter(|(name, label)| {
-                        !name.is_empty() && !supplied.contains(name) && !label.starts_with("...")
-                    })
-                    .map(|(name, label)| CompletionItem {
+                call.remaining_named()
+                    .map(|(name, parameter)| CompletionItem {
                         label: format!("{name}:"),
                         kind: Some(CompletionItemKind::FIELD),
-                        detail: Some(label),
+                        detail: Some(parameter.label()),
                         insert_text: Some(format!("{name}: ")),
                         sort_text: Some(format!("0{name}")),
-                        documentation: signature.parameter_documentation.get(&name).map(|doc| {
+                        documentation: parameter.documentation.as_deref().map(|doc| {
                             Documentation::MarkupContent(MarkupContent {
                                 kind: MarkupKind::Markdown,
-                                value: doc.to_string(),
+                                value: doc.to_owned(),
                             })
                         }),
                         ..Default::default()

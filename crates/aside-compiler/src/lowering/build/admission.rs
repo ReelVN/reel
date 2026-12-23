@@ -117,7 +117,7 @@ pub(super) fn source_constant_matches(
 pub(super) fn hint_matches(
     hint: &crate::semantic::TypeHint,
     id: bc::TypeId,
-    p: &bc::BytecodePackage,
+    p: &bc::RuntimePackage,
     b: &mut Budget,
     depth: usize,
 ) -> Result<bool, Box<Error>> {
@@ -139,7 +139,7 @@ pub(super) fn hint_matches(
         T::Float => Some(B::Float),
         T::String => Some(B::String),
         T::Array => Some(B::Array),
-        T::Table => Some(B::Table),
+        T::Dict => Some(B::Dict),
         T::Future => Some(B::Future),
         T::Generator => Some(B::Generator),
         T::Named(name) if name == "Bytes" => Some(B::Bytes),
@@ -241,7 +241,8 @@ pub(super) fn preflight(
             ));
         }
     }
-    b.work(m.hir().nodes.len() as u64)?;
+    b.work(m.hir().nodes.len() as u64 + links.natives.len() as u64)?;
+    let mut natives = links.natives.iter().peekable();
     for (i, node) in m.hir().nodes.iter().enumerate() {
         b.span = node.span;
         if node.kind == H::ArrayPattern
@@ -303,31 +304,25 @@ pub(super) fn preflight(
             return Err(b.error(ErrorKind::Unsupported, "while let is not supported"));
         }
         if node.kind == H::Member {
-            let count = m.external_bindings().len();
-            if count != 0 {
-                b.work(1 + (usize::BITS - (count - 1).leading_zeros()) as u64)?;
-            }
-            if m.external_binding(None, Some(h::NodeId(i as u32)))
-                .is_some_and(|binding| {
-                    binding.kind == h::ExternalBindingKind::Reference
-                        && binding.descriptor.reference.is_some()
-                })
+            let id = h::NodeId(i as u32);
+            if let Some(binding) = linking::external(m, ExternalTarget::Node(id), b)?
+                && binding.kind == h::ExternalBindingKind::Reference
+                && binding.descriptor.reference.is_some()
             {
-                b.work(links.natives.len() as u64)?;
-                if m.external_binding(None, Some(h::NodeId(i as u32)))
-                    .is_none_or(|binding| binding.descriptor.constant.is_none())
-                    && project.is_none_or(|p| p.node(h::NodeId(i as u32)).is_none())
-                    && !links
-                        .natives
-                        .iter()
-                        .any(|link| link.target == ExternalTarget::Node(h::NodeId(i as u32)))
+                let target = ExternalTarget::Node(id);
+                while natives.peek().is_some_and(|link| link.target < target) {
+                    natives.next();
+                }
+                if binding.descriptor.constant.is_none()
+                    && project.is_none_or(|p| p.node(id).is_none())
+                    && natives.peek().is_none_or(|link| link.target != target)
                 {
                     return Err(b.error(
                         ErrorKind::MissingLink,
                         "qualified value has no source or native linkage",
                     ));
                 }
-                let mut target = h::NodeId(i as u32);
+                let mut target = id;
                 let mut depth = 1;
                 while let Some(parent) = m.hir().node(target).parent {
                     b.work(1)?;

@@ -87,7 +87,7 @@ fn completion_regions(
     site: &TranslationSite,
     output: &mut Vec<SourceCompletions>,
 ) {
-    let Some(table) = site.table_node else {
+    let Some(dict) = site.dict_node else {
         return;
     };
     let hir = module.hir();
@@ -118,9 +118,9 @@ fn completion_regions(
     if items.is_empty() {
         return;
     }
-    let span = hir.node(table).span;
+    let span = hir.node(dict).span;
     let mut cursor = span.start() + TextSize::from(1);
-    for field in hir.children(table) {
+    for field in hir.children(dict) {
         let node = hir.node(field);
         let key_end = match node.form {
             Form::Field {

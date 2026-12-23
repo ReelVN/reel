@@ -1,16 +1,25 @@
 use super::*;
-use aside_compiler::semantic::{CompileConstant, ExternalSymbol, MemoryResolver, ModuleInterface};
+use aside_compiler::semantic::{
+    CompileConstant, ExternalSymbol, HostEnvironment, HostResolver, ModuleInterface,
+};
 
-fn target(source: &str, target: &str) -> lowering::Compilation {
-    let mut resolver = MemoryResolver::default();
-    resolver.insert(ModuleInterface {
+fn platform(target: &str) -> HostEnvironment {
+    let module = ModuleInterface {
         canonical_path: "platform".into(),
         version: "1".into(),
         exports: vec![ExternalSymbol::constant(
             "target",
             CompileConstant::Utf8(target.into()),
         )],
-    });
+    };
+    HostEnvironment::new(Default::default(), [module], Vec::new())
+}
+
+fn target(source: &str, target: &str) -> lowering::Compilation {
+    compile_with(source, platform(target).resolver(&Default::default()))
+}
+
+fn compile_with(source: &str, mut resolver: HostResolver<'_>) -> lowering::Compilation {
     let analysis = analyze_module(source, &AnalysisOptions::default(), &mut resolver).unwrap();
     assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
     lowering::compile(
@@ -36,8 +45,28 @@ fn imported_constants_select_branches_and_preserve_shadowing_and_dynamic_conditi
             if platform.target == "vita" { 557 } else { 661 }
         }
     "#;
-    for (name, present, absent) in [("vita", 117, 229), ("desktop", 229, 117)] {
-        let compiled = target(source, name);
+    let environment = platform("desktop");
+    let aliases = Default::default();
+    let mut selected = environment.resolver(&aliases);
+    let vita = CompileConstant::Utf8("vita".into());
+    assert!(
+        selected
+            .override_constant("platform", "unknown", vita.clone())
+            .is_err()
+    );
+    assert!(
+        selected
+            .override_constant("platform", "target", CompileConstant::Int(1))
+            .is_err()
+    );
+    selected
+        .override_constant("platform", "target", vita)
+        .unwrap();
+    for (resolver, present, absent) in [
+        (selected, 117, 229),
+        (environment.resolver(&aliases), 229, 117),
+    ] {
+        let compiled = compile_with(source, resolver);
         let constants = &compiled.program.package().constants;
         assert!(constants.contains(&bc::Const::Int(present)));
         assert!(!constants.contains(&bc::Const::Int(absent)));

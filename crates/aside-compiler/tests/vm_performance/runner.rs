@@ -301,7 +301,7 @@ impl Fixture {
                     }
                     4 => {
                         let fields = vm.host_arguments(ticket).unwrap()[0];
-                        let count = vm.heap().table_len(fields).unwrap();
+                        let count = vm.heap().dict_len(fields).unwrap();
                         let host = vm.heap_mut().alloc_host(fields, &[], None).unwrap();
                         let ty = vm.heap().host_type("benchmark::Host").unwrap();
                         vm.heap_mut().set_host_type(host, ty).unwrap();

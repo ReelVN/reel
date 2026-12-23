@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use aside_compiler::{
     SyntaxKind, TextRange, TextSize,
     editor::EditorModule,
-    hir::{Form, NodeId, SymbolId, SymbolKind},
+    hir::{ExternalTarget, Form, NodeId, SymbolId, SymbolKind},
     semantic::{ExternalSymbol, SymbolReference},
 };
 use lsp_types::{Location, Position, Uri};
@@ -47,21 +47,17 @@ fn occurrences<'a>(module: EditorModule<'a>, mut visit: impl FnMut(Identity<'a>,
             });
         }
     }
-    let mut nodes = HashMap::new();
     for binding in module.external_bindings() {
         let Some(identity) = binding.descriptor.reference.as_deref().and_then(export) else {
             continue;
         };
-        if let Some(id) = binding.symbol
+        if let ExternalTarget::Symbol(id) = binding.target
             && matches!(
                 module.symbols()[id.0 as usize].kind,
                 SymbolKind::Import | SymbolKind::Host
             )
         {
             symbols[id.0 as usize] = Some(identity);
-        }
-        if let Some(id) = binding.node {
-            nodes.insert(id, identity);
         }
     }
     let mut imports = HashMap::new();
@@ -83,7 +79,10 @@ fn occurrences<'a>(module: EditorModule<'a>, mut visit: impl FnMut(Identity<'a>,
             .external(id)
             .and_then(|symbol: &ExternalSymbol| symbol.reference.as_deref())
             .and_then(export)
-            .or_else(|| nodes.get(&id).copied())
+            .or_else(|| {
+                let binding = module.external_binding(ExternalTarget::Node(id))?;
+                export(binding.descriptor.reference.as_deref()?)
+            })
     };
     for (index, (node, facts)) in hir.nodes.iter().zip(module.facts()).enumerate() {
         let id = NodeId(index as u32);

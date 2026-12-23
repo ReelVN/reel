@@ -314,7 +314,7 @@ fn native_comparators_share_call_binding_and_cannot_wait() {
             .start(compiled.entry, &[], RootOwner(1), bc::Context::Init)
             .unwrap();
         finish(&mut vm, init, true);
-        let fields = vm.heap_mut().alloc_table().unwrap();
+        let fields = vm.heap_mut().alloc_dict().unwrap();
         let host = vm.heap_mut().alloc_host(fields, &[], None).unwrap();
         let callable = vm.bind_native(host, functions[0]).unwrap();
         vm.bind_awaitable(host, bc::NativeId(1)).unwrap();

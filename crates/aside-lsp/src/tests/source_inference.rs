@@ -4,7 +4,7 @@ use super::*;
 fn component_parts_keep_types_members_and_original_definitions_across_modules() {
     let (_project, root) = project_sources();
     let factory = r#"pub class Label {fn text(self)->string{"Title"} static fn zero()->int{0}}
-pub fn parts()->table { {body:Label(), names:["one","two"]} }
+pub fn parts()->dict { {body:Label(), names:["one","two"]} }
 pub fn inferred(flag:bool){if flag{return 7;}11}
 pub fn labels(){["one","two"]}
 pub fn heading(){"Ready"}
@@ -96,7 +96,7 @@ fn main(){let panel=parts();let title=panel.body.text();let name=panel.names[0];
 
 #[test]
 fn record_completion_and_hover_follow_writes_and_remove_escaped_precision() {
-    let source = r#"fn opaque(value:table){}
+    let source = r#"fn opaque(value:dict){}
 fn inspect(key:string){let parts={name:"first",count:1,len:4};let alias=parts;alias.name=12;
 let updated=parts.name;parts[key]=false;let dynamic=parts.count;
 let data={label:"value"};opaque(data);let escaped=data.label;updated;dynamic;escaped;parts. }

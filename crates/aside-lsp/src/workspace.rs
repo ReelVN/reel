@@ -1,12 +1,12 @@
 //! Versioned document overlays and cached compiler project analysis.
 use crate::{
-    HostContext, HostDeclaration, HostDocument, HostMember, NamedType, ServerOptions,
-    SourceAnalysis, SourceCompletion, SourceFeatures, SourceRootQuery,
+    HostContext, HostDeclaration, HostDocument, ServerOptions, SourceAnalysis, SourceCompletion,
+    SourceFeatures, SourceRootQuery,
     position::{Encoding, LineIndex},
 };
 use aside_compiler::{
     Parse,
-    editor::{self, EditorProjectAnalysis, EditorSource},
+    editor::{self, EditorProjectAnalysis},
     semantic::*,
 };
 use lsp_types::{
@@ -32,13 +32,8 @@ const MAX_CACHED_DISK_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct HostIndex {
-    pub globals: Vec<ExternalSymbol>,
-    pub modules: MemoryResolver,
-    pub types: BTreeMap<String, BTreeMap<String, Arc<HostMember>>>,
-    pub members: BTreeMap<Arc<SymbolReference>, Arc<HostMember>>,
-    pub bases: BTreeMap<String, Vec<String>>,
-    pub calls: BTreeMap<String, ExternalSymbol>,
-    pub awaits: BTreeMap<String, TypeHint>,
+    pub environment: HostEnvironment,
+    pub member_writes: BTreeMap<Arc<SymbolReference>, Option<TypeHint>>,
     pub declarations: BTreeMap<SymbolReference, Vec<HostDeclaration>>,
     pub documents: BTreeMap<String, IndexedHostDocument>,
 }
@@ -91,51 +86,15 @@ impl From<HostContext> for HostIndex {
                 });
             }
         }
-        let bases = host
-            .named_types
-            .iter()
-            .map(|ty| (ty.name.clone(), ty.bases.clone()))
-            .collect();
-        let calls = host
-            .named_types
-            .iter()
-            .filter_map(|ty| ty.call.clone().map(|call| (ty.name.clone(), call)))
-            .collect();
-        let awaits = host
-            .named_types
-            .iter()
-            .filter_map(|ty| {
-                ty.await_result
-                    .clone()
-                    .map(|result| (ty.name.clone(), result))
-            })
-            .collect();
-        let mut members = BTreeMap::new();
-        let mut types = BTreeMap::new();
-        for NamedType {
-            name,
-            members: fields,
-            ..
-        } in host.named_types
-        {
-            let fields = fields
-                .into_iter()
-                .map(|member| {
-                    let name = member.symbol.name.clone();
-                    let member = Arc::new(member);
-                    if let Some(reference) = &member.symbol.reference {
-                        members
-                            .entry(reference.clone())
-                            .or_insert_with(|| member.clone());
-                    }
-                    (name, member)
-                })
-                .collect();
-            types.insert(name, fields);
-        }
-        let mut modules = MemoryResolver::default();
-        for module in host.modules {
-            modules.insert(module);
+        let mut member_writes = BTreeMap::new();
+        for ty in host.environment.types() {
+            for member in &ty.members {
+                if let Some(reference) = &member.symbol.reference {
+                    member_writes
+                        .entry(Arc::clone(reference))
+                        .or_insert_with(|| member.write_type.clone());
+                }
+            }
         }
         let mut declarations: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for declaration in host.declarations {
@@ -145,13 +104,8 @@ impl From<HostContext> for HostIndex {
                 .push(declaration);
         }
         Self {
-            globals: host.globals,
-            modules,
-            bases,
-            calls,
-            awaits,
-            types,
-            members,
+            environment: host.environment,
+            member_writes,
             declarations,
             documents: host
                 .documents
@@ -174,56 +128,6 @@ impl HostIndex {
             .iter()
             .find(|declaration| declaration.signature == symbol.signature)
             .or_else(|| candidates.first())
-    }
-}
-struct HostResolver<'a> {
-    host: &'a HostIndex,
-    aliases: &'a BTreeMap<String, String>,
-}
-impl ModuleResolver for HostResolver<'_> {
-    fn has_closed_members(&self, type_name: &str) -> bool {
-        self.host.types.contains_key(type_name)
-    }
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        self.host.modules.resolve_import(request)
-    }
-    fn canonical_request<'a>(
-        &self,
-        request: &'a ImportRequest,
-    ) -> std::borrow::Cow<'a, ImportRequest> {
-        canonical_import(request, self.aliases)
-    }
-    fn resolve_type_member(&mut self, type_name: &str, member: &str) -> Option<HostMember> {
-        self.host
-            .types
-            .get(type_name)?
-            .get(member)
-            .map(|member| member.as_ref().clone())
-    }
-    fn is_named_subtype(&self, actual: &str, expected: &str) -> Option<bool> {
-        if !self.host.bases.contains_key(actual) || !self.host.bases.contains_key(expected) {
-            return None;
-        }
-        let mut queue = VecDeque::from([actual]);
-        let mut seen = BTreeSet::new();
-        while let Some(name) = queue.pop_front() {
-            if name == expected {
-                return Some(true);
-            }
-            if !seen.insert(name) {
-                continue;
-            }
-            if let Some(bases) = self.host.bases.get(name) {
-                queue.extend(bases.iter().map(String::as_str));
-            }
-        }
-        Some(false)
-    }
-    fn resolve_type_call(&mut self, name: &str) -> Option<ExternalSymbol> {
-        self.host.calls.get(name).cloned()
-    }
-    fn resolve_type_await(&mut self, name: &str) -> Option<TypeHint> {
-        self.host.awaits.get(name).cloned()
     }
 }
 
@@ -726,17 +630,6 @@ impl Workspace {
         while let Some(module) = queue.pop_front() {
             let requests = sources[&module].imports.clone();
             for (request, _) in requests.iter() {
-                if self
-                    .host
-                    .modules
-                    .modules
-                    .contains_key(&request.path.join("::"))
-                    || request.path.split_last().is_some_and(|(_, prefix)| {
-                        self.host.modules.modules.contains_key(&prefix.join("::"))
-                    })
-                {
-                    continue;
-                }
                 if let Some(first) = request.path.first()
                     && !aliases.contains_key(first)
                     && let Some(alias) = self.project_import_name(first, prefix)
@@ -744,20 +637,17 @@ impl Workspace {
                     aliases.insert(first.clone(), alias);
                 }
                 let request = canonical_import(request, &aliases);
-                let path = request.path.as_slice();
-                for candidate in [
-                    (request.kind != ImportKind::Symbol).then_some(path),
-                    (request.kind != ImportKind::Wildcard && path.len() > 1)
-                        .then(|| &path[..path.len() - 1]),
-                ]
-                .into_iter()
-                .flatten()
+                if request
+                    .module_candidates()
+                    .any(|name| self.host.environment.modules().contains_key(name))
                 {
-                    let candidate = candidate.join("::");
-                    if !attempted.insert(candidate.clone()) {
+                    continue;
+                }
+                for candidate in request.module_candidates() {
+                    if !attempted.insert(candidate.to_owned()) {
                         continue;
                     }
-                    let Some(path) = module_file(&candidate, &roots) else {
+                    let Some(path) = module_file(candidate, &roots) else {
                         continue;
                     };
                     let Ok(candidate_uri) = file_uri(&path) else {
@@ -766,38 +656,32 @@ impl Workspace {
                     let candidate_key = source_key(&candidate_uri);
                     dependencies.insert(candidate_key.clone());
                     if let Some(source) = self.file_source(&path, candidate_uri, &candidate_key)? {
-                        sources.insert(candidate.clone(), source);
-                        queue.push_back(candidate);
+                        sources.insert(candidate.to_owned(), source);
+                        queue.push_back(candidate.to_owned());
                     }
                 }
             }
         }
         let inputs: Vec<_> = sources
             .iter()
-            .map(|(module, source)| EditorSource {
-                source: SourceModule {
-                    canonical_path: module.clone(),
-                    source_path: Some(source.uri.as_str().to_owned()),
-                    version: source
-                        .version
-                        .map_or_else(|| "disk".into(), |version| version.to_string()),
-                    source: source.text.clone(),
-                },
-                parsed: source.parsed.clone(),
+            .map(|(module, source)| SourceModule {
+                canonical_path: module.clone(),
+                source_path: Some(source.uri.as_str().to_owned()),
+                version: source
+                    .version
+                    .map_or_else(|| "disk".into(), |version| version.to_string()),
+                source: &source.parsed,
             })
             .collect();
         let options = AnalysisOptions {
             module: entry.clone(),
-            hosts: self.host.globals.clone(),
+            hosts: self.host.environment.globals(),
             ..Default::default()
         };
         let project = editor::analyze_project(
             &inputs,
             &options,
-            &mut HostResolver {
-                host: &self.host,
-                aliases: &aliases,
-            },
+            &mut self.host.environment.resolver(&aliases),
         )
         .map_err(|error| error.to_string())?;
         let features = self
@@ -890,14 +774,14 @@ impl Workspace {
             return None;
         }
         let root = path.split("::").next().unwrap();
-        if root == prefix || self.host.modules.modules.contains_key(root) {
+        if root == prefix || self.host.environment.modules().contains_key(root) {
             return None;
         }
         let host_prefix = format!("{root}::");
         if self
             .host
-            .modules
-            .modules
+            .environment
+            .modules()
             .range(host_prefix.clone()..)
             .next()
             .is_some_and(|(module, _)| module.starts_with(&host_prefix))

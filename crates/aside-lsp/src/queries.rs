@@ -51,14 +51,9 @@ fn external(
     if let Some(value) = node.and_then(|node| module.source_types().external(node)) {
         return Some(value);
     }
-    let bindings = module.external_bindings();
-    node.and_then(|node| bindings.iter().find(|binding| binding.node == Some(node)))
+    node.and_then(|node| module.external_binding(ExternalTarget::Node(node)))
         .or_else(|| {
-            symbol.and_then(|symbol| {
-                bindings
-                    .iter()
-                    .find(|binding| binding.symbol == Some(symbol))
-            })
+            symbol.and_then(|symbol| module.external_binding(ExternalTarget::Symbol(symbol)))
         })
         .map(|binding| binding.descriptor.as_ref())
 }
@@ -99,125 +94,11 @@ fn inferred_label(module: EditorModule<'_>, ty: &TypeHint) -> String {
     ty.to_string()
 }
 
-struct Signature {
-    prefix: &'static str,
-    label: String,
-    name: String,
-    result: String,
-    parameters: Vec<(String, String)>,
-    positional_prefix: usize,
-    literal_parameters: Vec<(usize, Vec<String>)>,
-    markdown: Option<String>,
-    parameter_documentation: std::collections::BTreeMap<String, std::sync::Arc<str>>,
-}
-
-const SIGNATURE_LINE_LIMIT: usize = 100;
-
-fn hint_literals(ty: &TypeHint) -> Vec<String> {
-    match ty {
-        TypeHint::StringLiteral(text) => vec![format!("{text:?}")],
-        TypeHint::Null => vec!["null".into()],
-        TypeHint::Union(types) => types.iter().flat_map(hint_literals).collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn source_literals(module: EditorModule<'_>, ty: TypeId) -> Vec<String> {
-    match &module.types()[ty.0 as usize] {
-        Type::StringLiteral(text) => vec![format!("{text:?}")],
-        Type::Null => vec!["null".into()],
-        Type::Union(types) => types
-            .iter()
-            .flat_map(|&ty| source_literals(module, ty))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn literal_parameters(choices: impl Iterator<Item = Vec<String>>) -> Vec<(usize, Vec<String>)> {
-    choices
-        .enumerate()
-        .filter_map(|(index, mut values)| {
-            if !values.iter().any(|value| value.starts_with('"')) {
-                return None;
-            }
-            values.sort_unstable();
-            values.dedup();
-            Some((index, values))
-        })
-        .collect()
-}
-fn host_signature(symbol: &ExternalSymbol, host: &HostIndex) -> Option<Signature> {
-    let signature = symbol.signature.as_ref()?;
-    let result = symbol
-        .source_type
-        .as_ref()
-        .and_then(|info| info.call_result.as_ref())
-        .map(|info| &info.ty)
-        .filter(|ty| **ty != TypeHint::Any)
-        .unwrap_or(&signature.result);
-    let declaration = host.declaration(symbol);
-    let parameters: Vec<_> = signature
-        .parameters
-        .iter()
-        .map(|parameter| {
-            let rest = if parameter.rest { "..." } else { "" };
-            let default = declaration
-                .and_then(|declaration| declaration.parameter_defaults.get(&parameter.name));
-            let optional = if matches!(default, Some(crate::ParameterDefault::Omitted))
-                || (default.is_none() && parameter.default)
-            {
-                "?"
-            } else {
-                ""
-            };
-            let value = match default {
-                Some(crate::ParameterDefault::Value(value)) => format!(" = {value}"),
-                _ => String::new(),
-            };
-            (
-                parameter.name.clone(),
-                format!(
-                    "{rest}{}{optional}: {}{value}",
-                    parameter.name,
-                    hint_label(&parameter.ty)
-                ),
-            )
-        })
-        .collect();
-    Some(Signature {
-        prefix: "fn",
-        positional_prefix: usize::from(symbol.intrinsic == Some(Intrinsic::Bind)),
-        literal_parameters: literal_parameters(signature.parameters.iter().map(|parameter| {
-            let mut values = hint_literals(&parameter.ty);
-            if let Some(choices) =
-                declaration.and_then(|doc| doc.argument_choices.get(&parameter.name))
-            {
-                values.extend(choices.iter().map(|choice| format!("{choice:?}")));
-            }
-            values
-        })),
-        parameter_documentation: declaration
-            .map(|declaration| declaration.parameter_documentation.clone())
-            .unwrap_or_default(),
-        name: symbol.name.clone(),
-        result: hint_label(result),
-        label: format!(
-            "fn {}({}) -> {}",
-            symbol.name,
-            parameters
-                .iter()
-                .map(|(_, label)| label.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            hint_label(result)
-        ),
-        parameters,
-        markdown: declaration
-            .map(|declaration| declaration.markdown.clone())
-            .filter(|text| !text.is_empty()),
-    })
-}
+mod signature;
+use signature::{
+    Signature, call_at, external_signature, function_signature, host_signature, local_signature,
+    value_signature,
+};
 fn declaration_node(source: &Source, span: TextRange) -> Option<aside_compiler::SyntaxNode> {
     source
         .parsed
@@ -234,160 +115,6 @@ fn declaration_node(source: &Source, span: TextRange) -> Option<aside_compiler::
 fn source_docs(source: &Source, span: TextRange) -> Option<String> {
     aside_compiler::documentation::declaration(&declaration_node(source, span)?)
         .map(|documentation| documentation.markdown)
-}
-fn local_signature(module: EditorModule<'_>, source: &Source, id: SymbolId) -> Option<Signature> {
-    let symbol = &module.symbols()[id.0 as usize];
-    value_signature(
-        module,
-        source,
-        symbol.ty,
-        module.hir().name(symbol.name),
-        symbol.declaration,
-    )
-}
-fn value_signature(
-    module: EditorModule<'_>,
-    source: &Source,
-    ty: TypeId,
-    name: &str,
-    declaration: TextRange,
-) -> Option<Signature> {
-    if let Type::Union(types) = &module.types()[ty.0 as usize] {
-        let mut candidates = types
-            .iter()
-            .copied()
-            .filter(|id| !matches!(module.types()[id.0 as usize], Type::Null));
-        let inner = candidates.next()?;
-        if candidates.next().is_none() {
-            return value_signature(module, source, inner, name, declaration);
-        }
-    }
-    if let Type::Callable(parameters, result) = &module.types()[ty.0 as usize] {
-        let literal_parameters =
-            literal_parameters(parameters.iter().map(|&ty| source_literals(module, ty)));
-        let parameters: Vec<_> = parameters
-            .iter()
-            .map(|&ty| (String::new(), type_label(module, ty)))
-            .collect();
-        let result = type_label(module, *result);
-        return Some(Signature {
-            prefix: "fn",
-            positional_prefix: parameters.len(),
-            literal_parameters,
-            parameter_documentation: Default::default(),
-            label: format!(
-                "fn {name}({}) -> {result}",
-                parameters
-                    .iter()
-                    .map(|(_, label)| label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            name: name.into(),
-            result,
-            parameters,
-            markdown: source_docs(source, declaration),
-        });
-    }
-    let (function, bound) = match module.types()[ty.0 as usize] {
-        Type::Function(function) => (function, false),
-        Type::BoundMethod(function) => (function, true),
-        _ => return None,
-    };
-    Some(function_signature(
-        module,
-        source,
-        function,
-        name,
-        declaration,
-        bound,
-    ))
-}
-fn function_signature(
-    module: EditorModule<'_>,
-    source: &Source,
-    function: FunctionId,
-    name: &str,
-    declaration: TextRange,
-    bound: bool,
-) -> Signature {
-    let annotated = matches!(
-        module
-            .hir()
-            .node(module.functions()[function.0 as usize].node)
-            .form,
-        Form::Function {
-            result: Some(_),
-            ..
-        }
-    );
-    let result = (!annotated)
-        .then(|| module.source_types().function_result(function))
-        .flatten()
-        .map(|info| match &info.shape {
-            Some(SourceShape::Generator { result, .. }) => result,
-            _ => info,
-        })
-        .filter(|info| info.ty != TypeHint::Any)
-        .map(|info| inferred_label(module, &info.ty));
-    let function = &module.functions()[function.0 as usize];
-    let prefix = match function.kind {
-        FunctionKind::Generator => "gen fn",
-        FunctionKind::Async => "async fn",
-        FunctionKind::Plain => "fn",
-    };
-    let result = result.unwrap_or_else(|| type_label(module, function.return_type));
-    let parameters: Vec<_> = function
-        .parameters
-        .iter()
-        .skip(usize::from(bound))
-        .map(|parameter| {
-            let symbol = &module.symbols()[parameter.symbol.0 as usize];
-            let name = module.hir().name(symbol.name).to_owned();
-            let rest = if parameter.rest { "..." } else { "" };
-            let default = parameter
-                .default
-                .map(|node| format!(" = {}", module.hir().text(module.hir().node(node).span)))
-                .unwrap_or_default();
-            (
-                name.clone(),
-                format!(
-                    "{rest}{name}: {}{default}",
-                    type_label(module, parameter.annotation.unwrap_or(symbol.ty))
-                ),
-            )
-        })
-        .collect();
-    Signature {
-        prefix,
-        positional_prefix: 0,
-        literal_parameters: literal_parameters(
-            function
-                .parameters
-                .iter()
-                .skip(usize::from(bound))
-                .map(|parameter| {
-                    let ty = parameter
-                        .annotation
-                        .unwrap_or(module.symbols()[parameter.symbol.0 as usize].ty);
-                    source_literals(module, ty)
-                }),
-        ),
-        parameter_documentation: Default::default(),
-        name: name.into(),
-        result: result.clone(),
-        label: format!(
-            "{prefix} {name}({}) -> {}",
-            parameters
-                .iter()
-                .map(|(_, label)| label.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            result
-        ),
-        parameters,
-        markdown: source_docs(source, declaration),
-    }
 }
 fn source_symbol<'a>(
     snapshot: &'a Snapshot,
@@ -510,98 +237,6 @@ fn source_member_reference<'a>(
         .find_map(|(token, node)| (module.hir().text(token.span) == name).then_some(node))?;
     Some((module, source, node, instance))
 }
-fn external_signature(
-    symbol: &ExternalSymbol,
-    snapshot: &Snapshot,
-    host: &HostIndex,
-) -> Option<Signature> {
-    if let Some((module, source, node, bound)) = symbol
-        .reference
-        .as_deref()
-        .and_then(|reference| source_member_reference(snapshot, reference))
-        && module.hir().node(node).kind == HirKind::Function
-        && let Some(function) = module.facts()[node.0 as usize].function
-    {
-        return Some(function_signature(
-            module,
-            source,
-            function,
-            &symbol.name,
-            module.hir().node(node).span,
-            bound,
-        ));
-    }
-    if let Some((module, source, id)) = symbol
-        .reference
-        .as_deref()
-        .and_then(|reference| source_symbol(snapshot, reference))
-    {
-        if let Some(signature) = local_signature(module, source, id) {
-            return Some(signature);
-        }
-        if let Type::Class(class) = module.types()[module.symbols()[id.0 as usize].ty.0 as usize]
-            && let Some(contract) = &symbol.signature
-        {
-            let mut signature = class_ancestors(
-                snapshot,
-                ClassSource {
-                    module,
-                    source,
-                    class,
-                },
-            )
-            .find_map(|parent| {
-                let module = parent.module;
-                let (_, node) = declared_class_members(module, parent.class, true)
-                    .find(|(name, _)| module.hir().text(name.span) == "init")?;
-                module.facts()[node.0 as usize].function.map(|function| {
-                    function_signature(
-                        module,
-                        parent.source,
-                        function,
-                        &symbol.name,
-                        module.hir().node(node).span,
-                        true,
-                    )
-                })
-            })
-            .unwrap_or(Signature {
-                prefix: "fn",
-                positional_prefix: 0,
-                literal_parameters: Vec::new(),
-                parameter_documentation: Default::default(),
-                label: String::new(),
-                name: symbol.name.clone(),
-                result: hint_label(&contract.result),
-                parameters: Vec::new(),
-                markdown: None,
-            });
-            signature.label = format!(
-                "fn {}({}) -> {}",
-                symbol.name,
-                signature
-                    .parameters
-                    .iter()
-                    .map(|(_, label)| label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                hint_label(&contract.result)
-            );
-            signature.name = symbol.name.clone();
-            signature.result = hint_label(&contract.result);
-            if let Some(class_docs) = source_docs(source, module.hir().node(class).span) {
-                signature.markdown = Some(match signature.markdown {
-                    Some(constructor_docs) if constructor_docs != class_docs => {
-                        format!("{class_docs}\n\n{constructor_docs}")
-                    }
-                    _ => class_docs,
-                });
-            }
-            return Some(signature);
-        }
-    }
-    host_signature(symbol, host)
-}
 fn external_docs(symbol: &ExternalSymbol, snapshot: &Snapshot, host: &HostIndex) -> Option<String> {
     let reference = symbol.reference.as_deref()?;
     if let Some((module, source, node, _)) = source_member_reference(snapshot, reference) {
@@ -697,6 +332,13 @@ fn class_completion<'a>(
                         instance,
                     )
                 });
+            let (detail, docs) = match signature {
+                Some(signature) => (signature.label(), signature.markdown),
+                None => (
+                    type_label(module, facts.ty),
+                    source_docs(parent.source, module.hir().node(node).span),
+                ),
+            };
             result.push(CompletionItem {
                 label: text.into(),
                 kind: Some(if module.hir().node(node).kind == HirKind::Function {
@@ -704,12 +346,8 @@ fn class_completion<'a>(
                 } else {
                     CompletionItemKind::FIELD
                 }),
-                detail: Some(
-                    signature
-                        .map_or_else(|| type_label(module, facts.ty), |signature| signature.label),
-                ),
-                documentation: source_docs(parent.source, module.hir().node(node).span)
-                    .map(Documentation::String),
+                detail: Some(detail),
+                documentation: docs.map(Documentation::String),
                 ..Default::default()
             });
         }
@@ -869,87 +507,6 @@ fn target_at(module: EditorModule<'_>, offset: usize) -> Option<(Target<'_>, Tex
     }
     None
 }
-fn signature_for(
-    snapshot: &Snapshot,
-    module: EditorModule<'_>,
-    source: &Source,
-    host: &HostIndex,
-    node: NodeId,
-) -> Option<Signature> {
-    let facts = &module.facts()[node.0 as usize];
-    if let Some(symbol) = external(module, Some(node), facts.symbol)
-        && let Some(signature) = external_signature(symbol, snapshot, host)
-    {
-        return Some(signature);
-    }
-    if let Some(name) = named_type(module, facts.ty)
-        && let Some(call) = host.calls.get(name)
-    {
-        return external_signature(call, snapshot, host);
-    }
-    if let Form::Member { object, key, .. } = module.hir().node(node).form
-        && let Some(declaration) = source_member(module, object, key)
-    {
-        return value_signature(
-            module,
-            source,
-            facts.ty,
-            module.hir().text(key.span),
-            module.hir().node(declaration).span,
-        );
-    }
-    local_signature(module, source, facts.symbol?)
-}
-fn call_at(module: EditorModule<'_>, offset: usize) -> Option<(NodeId, Option<NodeId>)> {
-    module
-        .hir()
-        .nodes
-        .iter()
-        .filter(|node| node.kind == HirKind::Call && contains(node.span, offset))
-        .min_by_key(|node| u32::from(node.span.len()))
-        .and_then(|node| match node.form {
-            Form::Call {
-                callee, arguments, ..
-            } => Some((callee, arguments)),
-            _ => None,
-        })
-}
-fn active_parameter(
-    module: EditorModule<'_>,
-    arguments: Option<NodeId>,
-    offset: usize,
-    signature: &Signature,
-) -> usize {
-    let Some(args) = arguments else {
-        return 0;
-    };
-    // Nested commas belong to their own expression, not this argument list.
-    let hir = module.hir();
-    let positional = hir
-        .tokens(args)
-        .filter(|token| token.kind == K::Comma && (u32::from(token.span.start()) as usize) < offset)
-        .count();
-    for argument in hir.children(args) {
-        let node = hir.node(argument);
-        if !contains(node.span, offset) {
-            continue;
-        }
-        let mut tokens = hir.tokens(argument);
-        let (Some(name), Some(colon)) = (tokens.next(), tokens.next()) else {
-            continue;
-        };
-        if name.kind == K::Ident
-            && colon.kind == K::Colon
-            && let Some(index) = signature
-                .parameters
-                .iter()
-                .position(|(parameter, _)| parameter == hir.text(name.span))
-        {
-            return index;
-        }
-    }
-    positional
-}
 fn member_base(snapshot: &Snapshot, module: EditorModule<'_>, offset: usize) -> Option<NodeId> {
     let mut token = snapshot
         .source()
@@ -982,16 +539,22 @@ fn member_base(snapshot: &Snapshot, module: EditorModule<'_>, offset: usize) -> 
         .max_by_key(|(_, node)| u32::from(node.span.len()))
         .map(|(id, _)| NodeId(id as u32))
 }
-fn completion(symbol: &ExternalSymbol, snapshot: &Snapshot, host: &HostIndex) -> CompletionItem {
-    let signature = external_signature(symbol, snapshot, host);
-    let docs = signature
-        .as_ref()
-        .and_then(|signature| signature.markdown.clone())
-        .or_else(|| external_docs(symbol, snapshot, host));
+fn completion(
+    symbol: &ExternalSymbol,
+    name: &str,
+    snapshot: &Snapshot,
+    host: &HostIndex,
+) -> CompletionItem {
+    let signature = external_signature(symbol, snapshot, host, hint_label);
+    let detail = external_label(symbol, name, snapshot, host, signature.as_ref());
+    let docs = match signature {
+        Some(signature) => signature.markdown,
+        None => external_docs(symbol, snapshot, host),
+    };
     CompletionItem {
-        label: symbol.name.clone(),
+        label: name.into(),
         kind: Some(external_kind(symbol, snapshot)),
-        detail: Some(external_label(symbol, snapshot, host, &symbol.name)),
+        detail: Some(detail),
         documentation: docs.filter(|docs| !docs.is_empty()).map(|value| {
             Documentation::MarkupContent(MarkupContent {
                 kind: MarkupKind::Markdown,
@@ -1025,7 +588,7 @@ fn local_label(module: EditorModule<'_>, source: &Source, id: SymbolId) -> Strin
                 type_label(module, symbol.ty)
             )
         },
-        |signature| signature.label,
+        |signature| signature.label(),
     )
 }
 fn symbol_kind(kind: SymbolKind) -> CompletionItemKind {
@@ -1066,9 +629,10 @@ fn external_kind(symbol: &ExternalSymbol, snapshot: &Snapshot) -> CompletionItem
 }
 fn external_label(
     symbol: &ExternalSymbol,
+    name: &str,
     snapshot: &Snapshot,
     host: &HostIndex,
-    name: &str,
+    signature: Option<&Signature>,
 ) -> String {
     if symbol.intrinsic == Some(Intrinsic::EnumType) {
         return format!("enum {name}");
@@ -1090,6 +654,11 @@ fn external_label(
         .as_deref()
         .and_then(|reference| source_symbol(snapshot, reference))
     {
+        if module.symbols()[id.0 as usize].kind != SymbolKind::Class
+            && let Some(signature) = signature
+        {
+            return signature.label();
+        }
         return local_label(module, source, id);
     }
     if symbol.intrinsic == Some(Intrinsic::TypeAlias) {
@@ -1098,8 +667,7 @@ fn external_label(
     if symbol.class.is_some() || symbol.type_only {
         return format!("class {}", symbol.name);
     }
-    external_signature(symbol, snapshot, host)
-        .map_or_else(|| property_label(symbol, host), |signature| signature.label)
+    signature.map_or_else(|| property_label(symbol, host), Signature::label)
 }
 fn source_completion(
     module: EditorModule<'_>,
@@ -1111,21 +679,28 @@ fn source_completion(
     let symbol = &module.symbols()[id.0 as usize];
     let name = module.hir().name(symbol.name);
     if let Some(external) = external(module, None, Some(id)) {
-        let mut item = completion(external, snapshot, host);
-        item.label = name.into();
-        let is_local = !matches!(symbol.kind, SymbolKind::Import | SymbolKind::Host);
-        if is_local && external.intrinsic != Some(Intrinsic::EnumType) {
+        let mut item = completion(external, name, snapshot, host);
+        if !matches!(symbol.kind, SymbolKind::Import | SymbolKind::Host)
+            && external.intrinsic != Some(Intrinsic::EnumType)
+        {
             item.kind = Some(symbol_kind(symbol.kind));
+            if external.intrinsic == Some(Intrinsic::TypeAlias) {
+                item.detail = Some(local_label(module, source, id));
+            }
         }
-        item.detail = Some(
-            if is_local && external.intrinsic == Some(Intrinsic::TypeAlias) {
-                local_label(module, source, id)
-            } else {
-                external_label(external, snapshot, host, name)
-            },
-        );
         return item;
     }
+    let (detail, docs) = match local_signature(module, source, id) {
+        Some(signature) => (signature.label(), signature.markdown),
+        None => {
+            let detail = if symbol.kind == SymbolKind::Class {
+                local_label(module, source, id)
+            } else {
+                type_label(module, symbol.ty)
+            };
+            (detail, source_docs(source, symbol.declaration))
+        }
+    };
     CompletionItem {
         label: name.into(),
         kind: Some(
@@ -1135,43 +710,15 @@ fn source_completion(
                 symbol_kind(symbol.kind)
             },
         ),
-        detail: Some(if symbol.kind == SymbolKind::Class {
-            local_label(module, source, id)
-        } else {
-            local_signature(module, source, id).map_or_else(
-                || type_label(module, symbol.ty),
-                |signature| signature.label,
-            )
-        }),
-        documentation: source_docs(source, symbol.declaration).map(Documentation::String),
+        detail: Some(detail),
+        documentation: docs.map(Documentation::String),
         ..Default::default()
     }
 }
-fn namespace_completions(snapshot: &Snapshot, host: &HostIndex, path: &str) -> Vec<CompletionItem> {
-    if let Some(interface) = host.modules.modules.get(path) {
-        return interface
-            .exports
-            .iter()
-            .map(|symbol| completion(symbol, snapshot, host))
-            .collect();
-    }
-    snapshot
-        .project
-        .module(path)
-        .zip(snapshot.sources.get(path))
-        .map(|(module, source)| {
-            module
-                .exports()
-                .iter()
-                .map(|&id| source_completion(module, source, id, snapshot, host))
-                .collect()
-        })
-        .unwrap_or_default()
-}
 mod hover;
 use hover::{
-    external_hover, hover_signature, hover_type, hover_type_aliases, property_group_summary,
-    property_label, summarized_properties,
+    external_hover, hover_type, hover_type_aliases, property_group_summary, property_label,
+    summarized_properties,
 };
 
 fn completion_token(source: &Source, offset: usize) -> Option<aside_compiler::SyntaxToken> {

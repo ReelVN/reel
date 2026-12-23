@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, HashSet};
 struct Value {
     info: Arc<SourceType>,
     object: Option<usize>,
-    receiver: Option<usize>,
     captures: Option<Arc<[Value]>>,
 }
 impl Value {
@@ -18,14 +17,15 @@ impl Value {
         Self {
             info,
             object: None,
-            receiver: None,
             captures: None,
         }
+    }
+    fn can_alias(&self) -> bool {
+        self.object.is_some() || self.captures.is_some()
     }
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.info, &other.info)
             && self.object == other.object
-            && self.receiver == other.receiver
             && match (&self.captures, &other.captures) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -87,20 +87,9 @@ impl State {
         Value {
             info,
             object: Some(id),
-            receiver: None,
             captures: None,
         }
     }
-}
-
-enum Location {
-    Symbol(SymbolId),
-    Field {
-        receiver: Value,
-        key: Option<String>,
-        index: Option<usize>,
-    },
-    Unknown,
 }
 
 struct Inference<'a> {
@@ -108,8 +97,6 @@ struct Inference<'a> {
     resolver: &'a mut dyn ModuleResolver,
     facts: Vec<SourceTypes>,
     type_info: Vec<Vec<Arc<SourceType>>>,
-    external_nodes: Vec<HashMap<NodeId, usize>>,
-    external_symbols: Vec<HashMap<SymbolId, usize>>,
     initializers: Vec<HashMap<SymbolId, NodeId>>,
     module_names: Vec<Arc<str>>,
     exports: BTreeMap<(String, String), (usize, SymbolId)>,
@@ -170,8 +157,6 @@ pub(crate) fn analyze(
         modules,
         resolver,
         type_info: Vec::new(),
-        external_nodes: Vec::new(),
-        external_symbols: Vec::new(),
         initializers: Vec::new(),
         module_names: modules
             .iter()
@@ -199,20 +184,10 @@ pub(crate) fn analyze(
     };
     for (index, module) in modules.iter().enumerate() {
         engine.current_module = index;
-        if !engine.charge(module.external.len() + module.hir.nodes.len()) {
+        if !engine.charge(module.hir.nodes.len()) {
             return Err(engine.work);
         }
-        let mut nodes = HashMap::new();
-        let mut symbols = HashMap::new();
         let mut initializers = HashMap::new();
-        for (i, binding) in module.external.iter().enumerate() {
-            if let Some(node) = binding.node {
-                nodes.insert(node, i);
-            }
-            if let Some(symbol) = binding.symbol {
-                symbols.entry(symbol).or_insert(i);
-            }
-        }
         for node in &module.hir.nodes {
             if let Form::Binding {
                 pattern,
@@ -224,8 +199,6 @@ pub(crate) fn analyze(
                 initializers.insert(symbol, value);
             }
         }
-        engine.external_nodes.push(nodes);
-        engine.external_symbols.push(symbols);
         engine.initializers.push(initializers);
         let mut info = Vec::with_capacity(module.types.len());
         for (id, ty) in module.types.iter().enumerate() {
@@ -328,6 +301,7 @@ pub(crate) fn analyze(
     Ok(work)
 }
 
+mod access;
 mod callbacks;
 mod expressions;
 mod flow;
@@ -368,7 +342,7 @@ impl Inference<'_> {
             Type::OptionalField(ty) => {
                 TypeHint::OptionalField(Box::new(self.hint(m, *ty, depth + 1)))
             }
-            Type::Table => TypeHint::Table,
+            Type::Dict => TypeHint::Dict,
             Type::Future => TypeHint::Future,
             Type::Generator => TypeHint::Generator,
             Type::Closure | Type::Function(_) | Type::BoundMethod(_) => TypeHint::Closure,
@@ -795,13 +769,13 @@ impl Inference<'_> {
             call_result: Some(self.function(m, id)),
         })
     }
-    fn external(&self, m: usize, n: NodeId) -> Option<Arc<ExternalSymbol>> {
-        let symbol = self.modules[m].facts[n.0 as usize].symbol;
-        let index = self.external_nodes[m]
-            .get(&n)
-            .copied()
-            .or_else(|| symbol.and_then(|id| self.external_symbols[m].get(&id).copied()))?;
-        Some(self.modules[m].external[index].descriptor.clone())
+    fn external(&mut self, m: usize, n: NodeId) -> Option<Arc<ExternalSymbol>> {
+        let module = &self.modules[m];
+        let searches = 1 + usize::from(module.facts[n.0 as usize].symbol.is_some());
+        if !self.charge(searches * ExternalTarget::lookup_work(module.external.len())) {
+            return None;
+        }
+        Some(module.bound_external(n)?.descriptor.clone())
     }
 
     fn captured(&mut self, m: usize, function: FunctionId, state: &State) -> Option<Arc<[Value]>> {
@@ -816,7 +790,7 @@ impl Inference<'_> {
             .captures
             .iter()
             .filter_map(|capture| state.bindings.get(&capture.symbol))
-            .filter(|value| value.object.is_some() || value.captures.is_some())
+            .filter(|value| value.can_alias())
             .cloned()
             .collect();
         (!values.is_empty()).then(|| values.into())
@@ -846,7 +820,6 @@ impl Inference<'_> {
             return Value {
                 info: self.callable(m, function),
                 object: None,
-                receiver: None,
                 captures: self.captured(m, function, state),
             };
         }
@@ -923,85 +896,13 @@ impl Inference<'_> {
                 .map(|signature| self.leaf(signature.result.clone())),
         }))
     }
-    fn field_info(&mut self, info: &SourceType, key: &str) -> Option<SourceMember> {
-        if let Some(SourceShape::Record(fields)) = &info.shape {
-            if !self.charge(fields.len()) {
-                return None;
-            }
-            return fields.iter().find(|field| field.name == key).cloned();
-        }
-        None
-    }
-    fn member_value(
-        &mut self,
-        value: &Value,
-        key: &str,
-        state: &mut State,
-        depth: usize,
-    ) -> Option<Value> {
-        if depth >= self.limits.max_depth || !self.charge(1) {
-            return None;
-        }
-        let id = value.object?;
-        if let Object::Record(fields) = &state.objects[id] {
-            if !self.charge(fields.len()) {
-                return None;
-            }
-            return fields
-                .iter()
-                .find(|field| field.name == key)
-                .map(|field| field.value.clone());
-        }
-        let Object::Alternatives(values) = &state.objects[id] else {
-            return None;
-        };
-        if !self.charge(values.len()) {
-            return None;
-        }
-        let values = values.clone();
-        let mut candidates = Vec::new();
-        for value in values {
-            if let Some(value) = self.member_value(&value, key, state, depth + 1) {
-                candidates.push(value);
-            }
-        }
-        (!candidates.is_empty())
-            .then(|| state.object(self.unknown.clone(), Object::Alternatives(candidates)))
-    }
-    fn subscript(
-        &mut self,
-        value: &Value,
-        index: Option<usize>,
-        state: &mut State,
-    ) -> Option<Value> {
-        let id = value.object?;
-        let Object::Array { values, exact } = &state.objects[id] else {
-            return None;
-        };
-        if *exact && let Some(index) = index {
-            return values.get(index).cloned();
-        }
-        if !self.charge(values.len()) {
-            return None;
-        }
-        let values = values.clone();
-        Some(state.object(self.unknown.clone(), Object::Alternatives(values)))
-    }
-    fn array_index(&self, m: usize, node: NodeId) -> Option<usize> {
-        let hir = &self.modules[m].hir;
-        let Form::Literal { token } = hir.node(node).form else {
-            return None;
-        };
-        (token.kind == K::Number)
-            .then(|| hir.text(token.span).replace('_', "").parse().ok())
-            .flatten()
-    }
     fn invalidated(&mut self, value: &Value, state: &mut State) {
-        if value.object.is_none() && value.captures.is_none() {
-            return;
+        if value.can_alias() {
+            self.invalidate_aliases(vec![value.clone()], state);
         }
-        let mut pending = vec![value.clone()];
-        let mut objects = HashSet::new();
+    }
+
+    fn invalidate_aliases(&mut self, mut pending: Vec<Value>, state: &mut State) {
         let mut closures = HashSet::new();
         let mut changed = false;
         while let Some(value) = pending.pop() {
@@ -1019,10 +920,9 @@ impl Inference<'_> {
             let Some(id) = value.object else {
                 continue;
             };
-            if state.opaque.contains(&id) || !objects.insert(id) {
+            if !state.opaque.insert(id) {
                 continue;
             }
-            state.opaque.insert(id);
             changed = true;
             match &mut state.objects[id] {
                 Object::Record(fields) => {
@@ -1047,17 +947,6 @@ impl Inference<'_> {
         }
         if changed {
             self.changed(state);
-        }
-    }
-    fn key(&self, m: usize, node: NodeId) -> Option<String> {
-        let hir = &self.modules[m].hir;
-        match hir.node(node).form {
-            _ if hir.node(node).kind == HirKind::String => {
-                let text = hir.text(hir.node(node).span);
-                let inner = text.strip_prefix('"')?.strip_suffix('"')?;
-                (!inner.contains(['\\', '{'])).then(|| inner.to_owned())
-            }
-            _ => None,
         }
     }
 }

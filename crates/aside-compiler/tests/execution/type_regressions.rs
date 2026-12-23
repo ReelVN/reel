@@ -9,10 +9,10 @@ fn typed_locals_and_captured_bindings_check_dynamic_writes() {
         fn main() -> int {
             let samples = dynamic([1.5]);
             let gain: float = samples[0];
-            let mut settings: (table | null) = null;
+            let mut settings: (dict | null) = null;
             if settings != null { throw "optional local was initialized incorrectly"; }
             settings = dynamic({gain: gain});
-            if settings?.gain != 1.5 { throw "table assignment lost its value"; }
+            if settings?.gain != 1.5 { throw "dict assignment lost its value"; }
 
             let mut initial_score: int = 0;
             initial_score = dynamic(6);

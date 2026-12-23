@@ -1,3 +1,4 @@
+use super::analysis::ModuleReport;
 use super::forms::{is_pattern, is_type};
 use super::*;
 mod arguments;
@@ -25,7 +26,7 @@ const INT: TypeId = TypeId(3);
 const FLOAT: TypeId = TypeId(4);
 const STRING: TypeId = TypeId(5);
 const ARRAY: TypeId = TypeId(6);
-const TABLE: TypeId = TypeId(7);
+const DICT: TypeId = TypeId(7);
 const FUTURE: TypeId = TypeId(8);
 const GENERATOR: TypeId = TypeId(9);
 
@@ -116,7 +117,7 @@ impl super::patterns::PatternTypes for Binder<'_> {
             Type::Any | Type::Union(_) | Type::Named(_) | Type::Instance(_) => Shape::Unknown,
             Type::Tuple(elements) => Shape::Tuple(elements.clone()),
             Type::Array | Type::TypedArray(_) => Shape::Array,
-            Type::Table | Type::Record(_) => Shape::Table,
+            Type::Dict | Type::Record(_) => Shape::Dict,
             _ => Shape::Other,
         }
     }
@@ -126,8 +127,8 @@ impl super::patterns::PatternTypes for Binder<'_> {
     fn array(&self) -> TypeId {
         ARRAY
     }
-    fn table(&self) -> TypeId {
-        TABLE
+    fn dict(&self) -> TypeId {
+        DICT
     }
     fn field(&self, ty: &TypeId, name: NameId) -> TypeId {
         record_fields(&self.out.types, *ty)
@@ -207,6 +208,17 @@ struct CheckedSignature {
     named: HashMap<NameId, usize>,
     rest: Option<usize>,
     required: Vec<usize>,
+}
+
+impl CheckedSignature {
+    fn index(&self, slot: ArgumentSlot) -> Option<usize> {
+        match slot {
+            ArgumentSlot::Named(name) => self.named.get(&name).copied(),
+            ArgumentSlot::Positional(index) if index < self.parameters.len() => Some(index),
+            ArgumentSlot::Positional(_) => self.rest,
+            ArgumentSlot::Unknown => None,
+        }
+    }
 }
 
 struct MemberContract {
@@ -296,76 +308,16 @@ struct Binder<'a> {
     capture_count: usize,
     has_children_spread: bool,
 }
-pub(super) fn analyze(
-    hir: Hir,
-    options: &AnalysisOptions,
-    resolver: &mut dyn ModuleResolver,
-) -> Analysis {
-    let mut result = analyze_editor(hir, options, resolver);
-    if result.diagnostics.is_empty()
-        && result
-            .module
-            .as_ref()
-            .is_some_and(super::needs_source_types)
-    {
-        super::infer_source_types(&mut result, options, resolver);
-    }
-    Analysis {
-        module: if result.diagnostics.is_empty() && !result.exhausted {
-            result.module
-        } else {
-            None
-        },
-        diagnostics: result.diagnostics,
-        exhausted: result.exhausted,
-        stats: result.stats,
-    }
-}
-
-pub(super) fn analyze_editor(
-    hir: Hir,
-    options: &AnalysisOptions,
-    resolver: &mut dyn ModuleResolver,
-) -> crate::editor::EditorAnalysis {
-    let mut analysis = bind_module(hir, options, resolver, false);
-    if !analysis.exhausted
-        && let Some(module) = &mut analysis.module
-    {
-        let mut diagnostics = Vec::new();
-        let limits = AnalysisLimits {
-            max_work: options
-                .limits
-                .max_work
-                .saturating_sub(analysis.stats.work_units),
-            max_diagnostics: options
-                .limits
-                .max_diagnostics
-                .max(1)
-                .saturating_sub(analysis.diagnostics.len()),
-            ..options.limits
-        };
-        let (work, exhausted) =
-            super::effects::check(std::slice::from_mut(module), limits, &mut diagnostics);
-        analysis
-            .diagnostics
-            .extend(diagnostics.into_iter().map(|item| item.diagnostic));
-        analysis.exhausted |= exhausted;
-        analysis.stats.work_units = analysis.stats.work_units.saturating_add(work);
-        module.stats.work_units = analysis.stats.work_units;
-    }
-    analysis
-}
-
 pub(super) fn bind_module(
     hir: Hir,
     options: &AnalysisOptions,
     resolver: &mut dyn ModuleResolver,
     project_effects: bool,
-) -> crate::editor::EditorAnalysis {
+) -> ModuleReport {
     // Admit the seeded name index before allocating binding metadata.
     let admitted = hir.names.len().saturating_add(1);
     if admitted > options.limits.max_work {
-        return crate::editor::EditorAnalysis {
+        return ModuleReport {
             module: None,
             diagnostics: vec![Diagnostic::error(
                 D::BudgetExceeded,
@@ -399,7 +351,7 @@ pub(super) fn bind_module(
         Type::Float,
         Type::String,
         Type::Array,
-        Type::Table,
+        Type::Dict,
         Type::Future,
         Type::Generator,
     ];
@@ -494,7 +446,7 @@ pub(super) fn bind_module(
         has_children_spread: false,
     };
     b.new_scope(None, None, span);
-    for host in &options.hosts {
+    for host in options.hosts.iter() {
         if !b.budget(NodeId(0)) {
             break;
         }
@@ -579,7 +531,7 @@ pub(super) fn bind_module(
     b.check_results();
     b.account();
     let stats = b.out.stats.clone();
-    crate::editor::EditorAnalysis {
+    ModuleReport {
         stats,
         module: Some(b.out),
         diagnostics: b.diagnostics,
@@ -597,9 +549,12 @@ mod types;
 mod value_contracts;
 
 impl Binder<'_> {
-    fn resolve(&mut self, request: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
+    fn resolve_canonical(
+        &mut self,
+        request: &CanonicalImport,
+    ) -> Result<ResolvedImport, ResolveError> {
         self.resolver
-            .resolve(request)
+            .resolve_canonical(request)
             .map(ResolvedImport::retain_references)
     }
     fn kind(&self, n: NodeId) -> HirKind {
@@ -720,7 +675,7 @@ impl Binder<'_> {
                 let item = self.hint(item);
                 self.intern_type(Type::TypedArray(item))
             }
-            TypeHint::Table => TABLE,
+            TypeHint::Dict => DICT,
             TypeHint::Future => FUTURE,
             TypeHint::Generator => GENERATOR,
             TypeHint::Tuple(ts) => {

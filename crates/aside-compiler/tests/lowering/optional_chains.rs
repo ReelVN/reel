@@ -860,17 +860,10 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
                 .unwrap()
                 .into_module()
                 .unwrap();
-            let node = m
-                .external_bindings()
-                .iter()
-                .find_map(|e| {
-                    e.node
-                        .filter(|&n| m.hir().node(n).kind == hir::HirKind::Member)
-                })
-                .unwrap();
+            let node = external_member(&m);
             let link = lowering::NativeLink {
                 source_signature: None,
-                target: lowering::ExternalTarget::Node(node),
+                target: hir::ExternalTarget::Node(node),
                 native: bc::NativeId(0),
                 reference: &reference,
             };
@@ -939,21 +932,14 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
             .unwrap()
             .into_module()
             .unwrap();
-        let node = m
-            .external_bindings()
-            .iter()
-            .find_map(|e| {
-                e.node
-                    .filter(|&n| m.hir().node(n).kind == hir::HirKind::Member)
-            })
-            .unwrap();
+        let node = external_member(&m);
         let c = lowering::compile(
             &m,
             &Linkage {
                 package: Some(&seed),
                 natives: &[lowering::NativeLink {
                     source_signature: None,
-                    target: lowering::ExternalTarget::Node(node),
+                    target: hir::ExternalTarget::Node(node),
                     native: bc::NativeId(0),
                     reference: &reference,
                 }],
@@ -967,24 +953,25 @@ fn trusted_native_values_calls_and_optional_chains_share_the_registry() {
     }
     for expr in ["host?()", "((host))?()"] {
         let options = AnalysisOptions {
-            hosts: vec![ExternalSymbol {
+            hosts: [ExternalSymbol {
                 name: "host".into(),
                 ..external.clone()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let m = analyze_module(&format!("fn f(){{{expr}}}"), &options, &mut NoModules)
             .unwrap()
             .into_module()
             .unwrap();
-        let symbol = m.external_bindings().iter().find_map(|e| e.symbol).unwrap();
+        let symbol = external_symbol(&m);
         let c = lowering::compile(
             &m,
             &Linkage {
                 package: Some(&seed),
                 natives: &[lowering::NativeLink {
                     source_signature: None,
-                    target: lowering::ExternalTarget::Symbol(symbol),
+                    target: hir::ExternalTarget::Symbol(symbol),
                     native: bc::NativeId(0),
                     reference: &reference,
                 }],

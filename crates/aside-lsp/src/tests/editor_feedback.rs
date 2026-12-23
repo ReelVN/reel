@@ -10,18 +10,23 @@ fn imported_effect_diagnostic_points_to_its_original_file() {
     let original = file_uri(&file).unwrap();
     let main = file_uri(&root.join("main.aside")).unwrap();
     let mut options = project_options();
-    options.host.globals.push(ExternalSymbol::function(
-        "launch",
-        ExternalSignature {
-            parameters: vec![],
-            result: TypeHint::Null,
-            result_cases: vec![],
-            result_parameter: None,
-            effect: CallEffect::StartsTask,
-            init_safe: Some(false),
-            derived_safe: Some(false),
-        },
-    ));
+    options.host.environment = HostEnvironment::new(
+        [ExternalSymbol::function(
+            "launch",
+            ExternalSignature {
+                parameters: vec![],
+                result: TypeHint::Null,
+                result_cases: vec![],
+                result_parameter: None,
+                effect: CallEffect::StartsTask,
+                init_safe: Some(false),
+                derived_safe: Some(false),
+            },
+        )]
+        .into(),
+        [],
+        Vec::new(),
+    );
     let mut workspace = Workspace::new(options);
     workspace.open(main.clone(), 1, source.into()).unwrap();
     let diagnostics = workspace.diagnostics(&main, Encoding::Utf16).unwrap();
@@ -280,13 +285,18 @@ fn incomplete_sources_keep_host_globals_and_lexical_shadowing() {
     ] {
         let mut workspace = Workspace::new(ServerOptions {
             host: HostContext {
-                globals: vec![ExternalSymbol::function(
-                    "text",
-                    signature(
-                        vec![parameter("value", TypeHint::String, false)],
-                        TypeHint::String,
-                    ),
-                )],
+                environment: HostEnvironment::new(
+                    [ExternalSymbol::function(
+                        "text",
+                        signature(
+                            vec![parameter("value", TypeHint::String, false)],
+                            TypeHint::String,
+                        ),
+                    )]
+                    .into(),
+                    [],
+                    Vec::new(),
+                ),
                 ..Default::default()
             },
             ..Default::default()
@@ -306,10 +316,15 @@ fn incomplete_sources_keep_host_globals_and_lexical_shadowing() {
     let source = "fn main(){let text=\"local\"; tex}";
     let mut workspace = Workspace::new(ServerOptions {
         host: HostContext {
-            globals: vec![ExternalSymbol::function(
-                "text",
-                signature(Vec::new(), TypeHint::String),
-            )],
+            environment: HostEnvironment::new(
+                [ExternalSymbol::function(
+                    "text",
+                    signature(Vec::new(), TypeHint::String),
+                )]
+                .into(),
+                [],
+                Vec::new(),
+            ),
             ..Default::default()
         },
         ..Default::default()
@@ -385,7 +400,7 @@ fn type_and_named_argument_completion_keep_their_language_boundaries() {
             .position(source, source.len(), Encoding::Utf16)
             .unwrap();
         let items = workspace.complete(&main, cursor, Encoding::Utf16).unwrap();
-        for name in ["int", "string", "table", "Future", "Actor", "Local", "fn"] {
+        for name in ["int", "string", "dict", "Future", "Actor", "Local", "fn"] {
             assert!(
                 items.iter().any(|item| item.label == name),
                 "missing {name} in {source:?}: {items:?}"
@@ -576,31 +591,36 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
         module: "native::text".into(),
         version: "1".into(),
     });
+    let declaration = |reference, markdown: &str| HostDeclaration {
+        reference,
+        signature: None,
+        markdown: markdown.into(),
+        definition: None,
+        parameter_defaults: BTreeMap::new(),
+        argument_choices: BTreeMap::new(),
+        property_parameters: Vec::new(),
+        parameter_documentation: BTreeMap::new(),
+        property_groups: Vec::new(),
+        property_default: None,
+    };
+    let text_contract = text.signature.clone();
     let context = HostContext {
-        globals: vec![node.clone(), text],
-        modules: vec![ModuleInterface {
-            canonical_path: "native::types".into(),
-            version: "1".into(),
-            exports: vec![node],
-        }],
+        environment: HostEnvironment::new(
+            [node.clone(), text].into(),
+            [ModuleInterface {
+                canonical_path: "native::types".into(),
+                version: "1".into(),
+                exports: vec![node],
+            }],
+            Vec::new(),
+        ),
         declarations: vec![
+            declaration(type_reference, "A node."),
+            // A fallback for the same native must not replace the exact declaration
+            // when the editor shortens a type name for display.
+            declaration(function_reference.clone(), "Generic text function."),
             HostDeclaration {
-                reference: type_reference,
-                signature: None,
-                markdown: "A node.".into(),
-                definition: None,
-                parameter_defaults: BTreeMap::new(),
-                argument_choices: BTreeMap::new(),
-                property_parameters: Vec::new(),
-                parameter_documentation: BTreeMap::new(),
-                property_groups: Vec::new(),
-                property_default: None,
-            },
-            HostDeclaration {
-                reference: function_reference,
-                signature: None,
-                markdown: "Creates a text node.".into(),
-                definition: None,
+                signature: text_contract,
                 parameter_defaults: BTreeMap::from([(
                     "source_identity_marker_value".into(),
                     crate::ParameterDefault::Value("\"native::types::Node\"".into()),
@@ -613,14 +633,12 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
                         .map(|name| (name, crate::ParameterDefault::Omitted)),
                 )
                 .collect(),
-                argument_choices: BTreeMap::new(),
                 property_parameters: std::iter::once("value".into()).chain(properties).collect(),
                 parameter_documentation: BTreeMap::from([(
                     "property_59".into(),
                     Arc::from("Adjust the **last** property."),
                 )]),
-                property_groups: Vec::new(),
-                property_default: None,
+                ..declaration(function_reference, "Creates a text node.")
             },
         ],
         ..Default::default()
@@ -645,6 +663,7 @@ fn hover_summarizes_only_optional_schema_properties_and_uses_verified_type_alias
                 .unwrap(),
         );
         assert!(hover.contains("fn text(\n"), "{hover}");
+        assert!(hover.contains("Creates a text node."), "{hover}");
         assert!(
             hover.contains("value: string"),
             "required schema parameter: {hover}"
@@ -754,15 +773,17 @@ fn literal_alternatives_survive_bindable_types_and_bind_stays_positional() {
     );
     bind.intrinsic = Some(Intrinsic::Bind);
     let source = r#"fn local_option(mode: "ondemand" | "continuous" | int) {}
+fn sequence(...modes: "fade" | "slide") {}
 fn main() {
     let state = { value: 3 };
     host_option(mode: "vertical");
     host_option("horizontal");
     local_option(mode: 1);
+    sequence("fade", "slide");
     bind(state.value, scale: 2.0);
 }"#;
     let mut options = ServerOptions::default();
-    options.host.globals = vec![host_option, bind];
+    options.host.environment = HostEnvironment::new([host_option, bind].into(), [], Vec::new());
     options.host.declarations.push(HostDeclaration {
         reference,
         signature: None,
@@ -785,6 +806,7 @@ fn main() {
     for (at, choices) in [
         ("host_option(mode:", ["\"vertical\"", "\"horizontal\""]),
         ("local_option(mode:", ["\"ondemand\"", "\"continuous\""]),
+        ("sequence(\"fade\", \"sl", ["\"fade\"", "\"slide\""]),
     ] {
         let items = complete(&mut workspace, at);
         assert!(
@@ -832,4 +854,59 @@ fn main() {
     let coefficients = complete(&mut workspace, "bind(state.value,");
     assert!(coefficients.iter().any(|item| item.label == "offset:"));
     assert!(!coefficients.iter().any(|item| item.label == "scale:"));
+
+    let partial =
+        r#"fn choose(n:int=1, mode:"fast"|"slow"="slow"){} fn main(){host_option(choose(mode:  "#;
+    workspace.open(uri(), 2, partial.into()).unwrap();
+    let cursor = position(partial, "choose(mode:  ", true);
+    let help = workspace
+        .signature(&uri(), cursor, Encoding::Utf16, &MarkupKind::PlainText)
+        .unwrap()
+        .unwrap();
+    assert_eq!(help.active_parameter, Some(1));
+    let values = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+    assert!(values.iter().any(|item| item.label == "\"fast\""));
+    assert!(!values.iter().any(|item| item.label == "\"vertical\""));
+}
+
+#[test]
+fn spread_arity_guides_signature_help_and_argument_completion() {
+    let source = r#"fn choose(a:int, b:int, mode:"slow"|"fast", children=[]) {}
+fn main(items) {
+    choose(...(1, 2), "slow");
+    choose(...[1, 2], "slow");
+    choose(...items, mode: "slow");
+    choose(...{a: 1, b: 2, mode: "slow"});
+    choose(...(1, 2), mo) { null; };
+    choose(...(1, 2),  "#;
+    let mut workspace = Workspace::new(ServerOptions::default());
+    workspace.open(uri(), 1, source.into()).unwrap();
+    for (at, expected) in [
+        ("...(1, 2), \"sl", Some(2)),
+        ("...[1, 2], \"sl", None),
+        ("...items, mode: \"sl", Some(2)),
+        ("b: 2, mode: \"sl", Some(2)),
+        ("...(1, 2),  ", Some(2)),
+    ] {
+        let cursor = position(source, at, true);
+        let help = workspace
+            .signature(&uri(), cursor, Encoding::Utf16, &MarkupKind::PlainText)
+            .unwrap()
+            .unwrap();
+        assert_eq!(help.active_parameter, expected, "{at}");
+        let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+        assert_eq!(
+            items.iter().any(|item| item.label == "\"fast\""),
+            expected.is_some(),
+            "{at}"
+        );
+    }
+    let cursor = position(source, "...(1, 2), mo", true);
+    let items = workspace.complete(&uri(), cursor, Encoding::Utf16).unwrap();
+    assert!(items.iter().any(|item| item.label == "mode:"));
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item.label.as_str(), "a:" | "b:" | "children:"))
+    );
 }

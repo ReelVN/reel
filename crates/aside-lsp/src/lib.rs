@@ -13,8 +13,8 @@ mod tests;
 mod workspace;
 pub use document::DocumentAnalysis;
 pub use host::{
-    HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation, HostMember,
-    NamedType, ParameterDefault, PropertyParameterGroup, ServerOptions, SourceAnalysis,
-    SourceCompletion, SourceCompletions, SourceFeatures, SourceHover, SourceRootQuery,
+    HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation,
+    ParameterDefault, PropertyParameterGroup, ServerOptions, SourceAnalysis, SourceCompletion,
+    SourceCompletions, SourceFeatures, SourceHover, SourceRootQuery,
 };
 pub use server::{run_connection, run_stdio};

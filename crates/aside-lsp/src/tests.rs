@@ -648,10 +648,8 @@ fn imported_class_constructor_members_defaults_and_reexports_share_identity() {
     assert!(
         module.external_bindings().iter().any(|binding| binding.kind
             == aside_compiler::hir::ExternalBindingKind::Metadata
-            && binding.symbol.is_some_and(|symbol| module
-                .hir()
-                .name(module.symbols()[symbol.0 as usize].name)
-                == "method")),
+            && matches!(binding.target, aside_compiler::hir::ExternalTarget::Symbol(symbol)
+                if module.hir().name(module.symbols()[symbol.0 as usize].name) == "method")),
         "a bound alias retains member metadata without becoming a static link"
     );
 }
@@ -858,32 +856,36 @@ fn constant_arguments_refine_results_for_aliases_bound_methods_and_defaults() {
         },
     ];
     let context = HostContext {
-        globals: vec![
-            ExternalSymbol::function("say", say.clone()),
-            ExternalSymbol::value("actor", TypeHint::Named("native::Actor".into())),
-        ],
-        named_types: vec![
-            NamedType {
-                name: "native::Actor".into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: None,
-                members: vec![HostMember {
-                    symbol: ExternalSymbol::function("say", say.clone()),
-                    write_type: None,
-                }],
-            },
-            NamedType {
-                name: "native::Speech".into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: None,
-                members: vec![HostMember {
-                    symbol: ExternalSymbol::function("append", say),
-                    write_type: None,
-                }],
-            },
-        ],
+        environment: HostEnvironment::new(
+            [
+                ExternalSymbol::function("say", say.clone()),
+                ExternalSymbol::value("actor", TypeHint::Named("native::Actor".into())),
+            ]
+            .into(),
+            [],
+            vec![
+                ExternalType {
+                    name: "native::Actor".into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: None,
+                    members: vec![ExternalMember {
+                        symbol: ExternalSymbol::function("say", say.clone()),
+                        write_type: None,
+                    }],
+                },
+                ExternalType {
+                    name: "native::Speech".into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: None,
+                    members: vec![ExternalMember {
+                        symbol: ExternalSymbol::function("append", say),
+                        write_type: None,
+                    }],
+                },
+            ],
+        ),
         ..Default::default()
     };
     let source = "fn main(flag:bool, args:array){let alias=say; let a=say(\"A\",wait:false); let b=say(\"B\"); let c=alias(\"C\",false); let d=actor.say(\"D\",wait:false); let bound=actor.say; let e=bound(\"E\",false); let f=say(\"F\",wait:flag); let g=say(...args); let h=f?.append(\"H\",wait:false); a;b;c;d;e;f;g;h;}";
@@ -932,11 +934,11 @@ fn native_types_keep_nominal_members_readonly_defaults_and_definition_documents(
         version: "1".into(),
         export: Some("width".into()),
     };
-    let width = HostMember {
+    let width = ExternalMember {
         symbol: ExternalSymbol::value("width", TypeHint::Int).with_reference(reference.clone()),
         write_type: None,
     };
-    let writable = HostMember {
+    let writable = ExternalMember {
         symbol: ExternalSymbol::value("value", TypeHint::Int).with_reference(SymbolReference {
             module: "native::properties".into(),
             version: "1".into(),
@@ -953,51 +955,57 @@ fn native_types_keep_nominal_members_readonly_defaults_and_definition_documents(
     let document = "/// Node width.\nlet width: int = 12;\n";
     let start = document.find("width").unwrap() as u32;
     let context = HostContext {
-        globals: vec![
-            ExternalSymbol::function("make", signature(Vec::new(), TypeHint::Named(text.into()))),
-            ExternalSymbol::function(
-                "foreign",
-                signature(Vec::new(), TypeHint::Named(foreign.into())),
-            ),
-            ExternalSymbol::function(
-                "accept",
-                signature(
-                    vec![parameter("node", TypeHint::Named(node.into()), false)],
-                    TypeHint::Null,
+        environment: HostEnvironment::new(
+            [
+                ExternalSymbol::function(
+                    "make",
+                    signature(Vec::new(), TypeHint::Named(text.into())),
                 ),
-            ),
-        ],
-        modules: vec![ModuleInterface {
-            canonical_path: "native::types".into(),
-            version: "1".into(),
-            exports: vec![
-                node_symbol,
-                ExternalSymbol::value("Text", TypeHint::Named(text.into())),
+                ExternalSymbol::function(
+                    "foreign",
+                    signature(Vec::new(), TypeHint::Named(foreign.into())),
+                ),
+                ExternalSymbol::function(
+                    "accept",
+                    signature(
+                        vec![parameter("node", TypeHint::Named(node.into()), false)],
+                        TypeHint::Null,
+                    ),
+                ),
+            ]
+            .into(),
+            [ModuleInterface {
+                canonical_path: "native::types".into(),
+                version: "1".into(),
+                exports: vec![
+                    node_symbol,
+                    ExternalSymbol::value("Text", TypeHint::Named(text.into())),
+                ],
+            }],
+            vec![
+                ExternalType {
+                    name: node.into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: None,
+                    members: vec![width.clone(), writable.clone()],
+                },
+                ExternalType {
+                    name: text.into(),
+                    bases: vec![node.into()],
+                    call: None,
+                    await_result: None,
+                    members: vec![width, writable],
+                },
+                ExternalType {
+                    name: foreign.into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: None,
+                    members: Vec::new(),
+                },
             ],
-        }],
-        named_types: vec![
-            NamedType {
-                name: node.into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: None,
-                members: vec![width.clone(), writable.clone()],
-            },
-            NamedType {
-                name: text.into(),
-                bases: vec![node.into()],
-                call: None,
-                await_result: None,
-                members: vec![width, writable],
-            },
-            NamedType {
-                name: foreign.into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: None,
-                members: Vec::new(),
-            },
-        ],
+        ),
         declarations: vec![HostDeclaration {
             reference,
             signature: None,
@@ -1175,26 +1183,30 @@ fn named_callable_and_await_protocols_keep_real_result_types() {
         when_omitted: false,
     }];
     let context = HostContext {
-        globals: vec![
-            ExternalSymbol::value("actor", TypeHint::Named("native::Actor".into())),
-            ExternalSymbol::value("task", TypeHint::Named("native::Task".into())),
-        ],
-        named_types: vec![
-            NamedType {
-                name: "native::Actor".into(),
-                bases: Vec::new(),
-                call: Some(ExternalSymbol::function("speak", call)),
-                await_result: None,
-                members: Vec::new(),
-            },
-            NamedType {
-                name: "native::Task".into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: Some(TypeHint::Named("native::Completion".into())),
-                members: Vec::new(),
-            },
-        ],
+        environment: HostEnvironment::new(
+            [
+                ExternalSymbol::value("actor", TypeHint::Named("native::Actor".into())),
+                ExternalSymbol::value("task", TypeHint::Named("native::Task".into())),
+            ]
+            .into(),
+            [],
+            vec![
+                ExternalType {
+                    name: "native::Actor".into(),
+                    bases: Vec::new(),
+                    call: Some(ExternalSymbol::function("speak", call)),
+                    await_result: None,
+                    members: Vec::new(),
+                },
+                ExternalType {
+                    name: "native::Task".into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: Some(TypeHint::Named("native::Completion".into())),
+                    members: Vec::new(),
+                },
+            ],
+        ),
         ..Default::default()
     };
     let source = "fn main(){let alias=actor; let spoken=alias(\"Hi\",wait:false); let completed=await task; spoken; completed;}";
@@ -1256,30 +1268,34 @@ fn identity_result_parameters_preserve_specific_arguments_through_all_call_forms
     let mut add = signature(vec![parameter("child", node.clone(), true)], node.clone());
     add.result_parameter = Some(ExternalResultParameter::Value("child".into()));
     let context = HostContext {
-        globals: vec![
-            ExternalSymbol::function("add", add.clone()),
-            ExternalSymbol::function("particles", signature(Vec::new(), particles.clone())),
-            ExternalSymbol::value("root", node),
-        ],
-        named_types: vec![
-            NamedType {
-                name: "native::Node".into(),
-                bases: Vec::new(),
-                call: None,
-                await_result: None,
-                members: vec![HostMember {
-                    symbol: ExternalSymbol::function("add", add),
-                    write_type: None,
-                }],
-            },
-            NamedType {
-                name: "native::Particles".into(),
-                bases: vec!["native::Node".into()],
-                call: None,
-                await_result: None,
-                members: Vec::new(),
-            },
-        ],
+        environment: HostEnvironment::new(
+            [
+                ExternalSymbol::function("add", add.clone()),
+                ExternalSymbol::function("particles", signature(Vec::new(), particles.clone())),
+                ExternalSymbol::value("root", node),
+            ]
+            .into(),
+            [],
+            vec![
+                ExternalType {
+                    name: "native::Node".into(),
+                    bases: Vec::new(),
+                    call: None,
+                    await_result: None,
+                    members: vec![ExternalMember {
+                        symbol: ExternalSymbol::function("add", add),
+                        write_type: None,
+                    }],
+                },
+                ExternalType {
+                    name: "native::Particles".into(),
+                    bases: vec!["native::Node".into()],
+                    call: None,
+                    await_result: None,
+                    members: Vec::new(),
+                },
+            ],
+        ),
         ..Default::default()
     };
     let source = "fn main(args:array){let child=particles();let alias=add;let bound=root.add;let a=add(child);let b=root.add(child:child);let c=bound(child);let d=alias(child:child);let e=add();let f=add(...args);a;b;c;d;e;f;}";

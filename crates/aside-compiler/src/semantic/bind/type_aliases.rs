@@ -22,7 +22,7 @@ impl Binder<'_> {
             return;
         };
         let Some(id) = name.name else { return };
-        if super::super::types::builtin_type(self.out.hir.name(id)).is_some() {
+        if TypeHint::builtin(self.out.hir.name(id)).is_some() {
             self.error(
                 D::DuplicateBinding,
                 name.span,

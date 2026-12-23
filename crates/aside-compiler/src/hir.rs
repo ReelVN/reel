@@ -1,4 +1,5 @@
 //! Arena-based HIR produced by semantic analysis as input to bytecode lowering.
+use crate::type_names;
 use crate::{SyntaxKind, TextRange};
 use std::{ops::Range, sync::Arc};
 
@@ -125,7 +126,8 @@ impl Hir {
         let r = &self.node(id).elements;
         &self.elements[r.start as usize..r.end as usize]
     }
-    pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    /// Iterate direct child nodes in source order, with access to either end.
+    pub fn children(&self, id: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
         self.elements(id).iter().filter_map(|e| match e {
             HirElement::Node(n) => Some(*n),
             _ => None,
@@ -203,7 +205,7 @@ pub enum Type {
     String,
     Array,
     TypedArray(TypeId),
-    Table,
+    Dict,
     Future,
     Generator,
     Tuple(Vec<TypeId>),
@@ -530,24 +532,28 @@ impl AnalyzedModule {
     pub fn stats(&self) -> &AnalysisStats {
         &self.stats
     }
+    /// Unique bindings in [`ExternalTarget`] order. Direct native linkers
+    /// preserve this order when selecting the references they implement.
     pub fn external_bindings(&self) -> &[ExternalBinding] {
         &self.external
     }
     pub(crate) fn type_only_symbol(&self, symbol: SymbolId) -> bool {
-        self.external_binding(Some(symbol), None)
+        self.external_binding(ExternalTarget::Symbol(symbol))
             .is_some_and(|binding| binding.descriptor.type_only)
     }
-    /// Look up the exact owner in the binder's sorted external entries.
-    /// Node entries precede symbol entries and each owner occurs once.
-    pub(crate) fn external_binding(
-        &self,
-        symbol: Option<SymbolId>,
-        node: Option<NodeId>,
-    ) -> Option<&ExternalBinding> {
+    /// Look up the descriptor for exactly this external binding owner.
+    pub fn external_binding(&self, target: ExternalTarget) -> Option<&ExternalBinding> {
         self.external
-            .binary_search_by_key(&(symbol, node), |binding| (binding.symbol, binding.node))
+            .binary_search_by_key(&target, |binding| binding.target)
             .ok()
             .map(|index| &self.external[index])
+    }
+    pub(crate) fn bound_external(&self, node: NodeId) -> Option<&ExternalBinding> {
+        self.external_binding(ExternalTarget::Node(node))
+            .or_else(|| {
+                let symbol = self.facts[node.0 as usize].symbol?;
+                self.external_binding(ExternalTarget::Symbol(symbol))
+            })
     }
     /// Resolve a bound expression's canonical external identity, including
     /// immutable aliases and parenthesized references. This is metadata only;
@@ -561,15 +567,7 @@ impl AnalyzedModule {
         {
             node = child;
         }
-        self.external_binding(None, Some(node))
-            .or_else(|| {
-                self.facts[node.0 as usize]
-                    .symbol
-                    .and_then(|symbol| self.external_binding(Some(symbol), None))
-            })?
-            .descriptor
-            .reference
-            .as_deref()
+        self.bound_external(node)?.descriptor.reference.as_deref()
     }
 }
 struct TypeDisplay<'a> {
@@ -583,18 +581,18 @@ impl std::fmt::Display for TypeDisplay<'_> {
             ty,
         };
         match &self.module.types[self.ty.0 as usize] {
-            Type::Any => f.write_str("any"),
-            Type::Closure => f.write_str("closure"),
-            Type::Null => f.write_str("null"),
-            Type::Bool => f.write_str("bool"),
-            Type::Int => f.write_str("int"),
-            Type::Float => f.write_str("float"),
-            Type::String => f.write_str("string"),
-            Type::Array => f.write_str("array"),
-            Type::TypedArray(item) => write!(f, "array<{}>", display(*item)),
-            Type::Table => f.write_str("table"),
-            Type::Future => f.write_str("Future"),
-            Type::Generator => f.write_str("generator"),
+            Type::Any => f.write_str(type_names::ANY),
+            Type::Closure => f.write_str(type_names::CLOSURE),
+            Type::Null => f.write_str(type_names::NULL),
+            Type::Bool => f.write_str(type_names::BOOL),
+            Type::Int => f.write_str(type_names::INT),
+            Type::Float => f.write_str(type_names::FLOAT),
+            Type::String => f.write_str(type_names::STRING),
+            Type::Array => f.write_str(type_names::ARRAY),
+            Type::TypedArray(item) => write!(f, "{}<{}>", type_names::ARRAY, display(*item)),
+            Type::Dict => f.write_str(type_names::DICT),
+            Type::Future => f.write_str(type_names::FUTURE),
+            Type::Generator => f.write_str(type_names::GENERATOR),
             Type::Named(name) => f.write_str(self.module.hir.name(*name)),
             Type::StringLiteral(text) => write!(f, "{text:?}"),
             Type::Record(fields) => {
@@ -713,11 +711,45 @@ pub enum ExternalBindingKind {
     /// source binding or receiver instead of substituting a linked reference.
     Metadata,
 }
+/// Exact owner of an external descriptor in one analyzed module.
+/// Node owners precede symbol owners, each in ascending ID order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExternalTarget {
+    /// An expression with its own resolved identity.
+    Node(NodeId),
+    /// A declared symbol, including imported and host-provided names.
+    Symbol(SymbolId),
+}
+
+impl ExternalTarget {
+    pub(crate) fn span(self, module: &AnalyzedModule) -> Option<TextRange> {
+        match self {
+            Self::Node(node) => module.hir.nodes.get(node.0 as usize).map(|node| node.span),
+            Self::Symbol(symbol) => module
+                .symbols
+                .get(symbol.0 as usize)
+                .map(|symbol| symbol.declaration),
+        }
+    }
+
+    /// Worst-case comparisons for a binary search over sorted external targets.
+    pub(crate) fn lookup_work(count: usize) -> usize {
+        if count == 0 {
+            0
+        } else {
+            1 + (usize::BITS - (count - 1).leading_zeros()) as usize
+        }
+    }
+}
+
+/// A resolved descriptor and the unique expression or symbol it belongs to.
 #[derive(Debug, Clone)]
 pub struct ExternalBinding {
+    /// Whether the binding identifies code, a type or display metadata.
     pub kind: ExternalBindingKind,
-    pub symbol: Option<SymbolId>,
-    pub node: Option<NodeId>,
+    /// The exact owner used by analysis, native linking and editor queries.
+    pub target: ExternalTarget,
+    /// Shared source contract and canonical declaration identity.
     pub descriptor: Arc<crate::semantic::ExternalSymbol>,
 }
 
@@ -728,9 +760,87 @@ pub enum FieldKey {
     Name(HirToken),
     Expression(NodeId),
 }
+
+/// The argument list admitted by semantic analysis. A trailing children block
+/// belongs to the call and is counted separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentLayout {
+    /// Evaluate explicit arguments followed by any admitted dictionary fields
+    /// in source order. The count includes the fields in place of the spread.
+    Direct {
+        count: u32,
+        named_tail: Option<NodeId>,
+    },
+    /// Preserve the original spreads and let the runtime bind their entries.
+    Dynamic,
+}
+
+/// How one explicit argument addresses a parameter, before signature lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentSlot {
+    /// A name supplied independently of any preceding positional spreads.
+    Named(NameId),
+    /// Zero-based position before folding extra values into a rest parameter.
+    Positional(usize),
+    /// A preceding spread has no statically known width.
+    Unknown,
+}
+
+/// Traverse a call in source order. Named values do not consume positions.
+/// A tuple has a known width, while arrays and dynamic spreads defer binding.
+#[derive(Debug, Clone, Copy)]
+pub struct ArgumentSlots {
+    next: Option<usize>,
+}
+
+impl Default for ArgumentSlots {
+    fn default() -> Self {
+        Self { next: Some(0) }
+    }
+}
+
+impl ArgumentSlots {
+    /// The next positional parameter, if its index is still known.
+    pub fn next_position(self) -> Option<usize> {
+        self.next
+    }
+
+    /// Consume one ordinary argument, including explicitly named arguments.
+    pub fn argument(&mut self, name: Option<HirToken>) -> ArgumentSlot {
+        if let Some(name) = name {
+            return name.name.map_or(ArgumentSlot::Unknown, ArgumentSlot::Named);
+        }
+        let Some(index) = self.next else {
+            return ArgumentSlot::Unknown;
+        };
+        self.next = index.checked_add(1);
+        ArgumentSlot::Positional(index)
+    }
+
+    /// Consume a spread and return the slots of a known tuple in source order.
+    /// The cursor advances immediately, even when the caller needs only the
+    /// next position and does not inspect individual tuple elements.
+    pub fn spread(
+        &mut self,
+        ty: &Type,
+    ) -> Option<impl ExactSizeIterator<Item = ArgumentSlot> + use<>> {
+        let Type::Tuple(elements) = ty else {
+            self.next = None;
+            return None;
+        };
+        let mut tuple = *self;
+        self.next = self
+            .next
+            .and_then(|index| index.checked_add(elements.len()));
+        Some((0..elements.len()).map(move |_| tuple.argument(None)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     Sequence,
+    /// Keeps the original argument nodes even when the tail can be passed directly.
+    Arguments(ArgumentLayout),
     Block {
         tail: Option<NodeId>,
     },

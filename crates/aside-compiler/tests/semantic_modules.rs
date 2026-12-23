@@ -11,7 +11,7 @@ fn input(path: &str, source: &str) -> SourceModule {
 #[test]
 fn effect_proof_preserves_reexport_origin_and_match_exit_paths() {
     let options = AnalysisOptions {
-        hosts: vec![ExternalSymbol::function(
+        hosts: [ExternalSymbol::function(
             "launch",
             ExternalSignature {
                 parameters: vec![],
@@ -22,7 +22,8 @@ fn effect_proof_preserves_reexport_origin_and_match_exit_paths() {
                 init_safe: Some(false),
                 derived_safe: Some(false),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     };
     let main = "use facade::{choose}; gen fn preview() { choose(true); yield 0; }";
@@ -163,7 +164,7 @@ fn exported_destructuring_projects_each_binding_type() {
 #[test]
 fn exported_builtin_categories_match_local_annotation_semantics() {
     let inputs = [
-        input("a", "pub fn f(x:table){} pub fn callback(x:closure){}"),
+        input("a", "pub fn f(x:dict){} pub fn callback(x:closure){}"),
         input("b", "use a::{f,callback}; f({}); fn g(){} callback(g);"),
     ];
     let result = analyze_project(&inputs, &AnalysisOptions::default(), &mut NoModules).unwrap();
@@ -172,13 +173,16 @@ fn exported_builtin_categories_match_local_annotation_semantics() {
 #[test]
 fn reexport_dependencies_respect_explicit_symbol_disambiguation() {
     let inputs = [
-        input("a", "pub use z::{item};"),
+        input("a", "pub use exposed::{item};"),
         input("z", "pub use src::{item};"),
         input("z::item", ""),
         input("src", "pub fn item(){}"),
         input("consumer", "use a::{item}; item();"),
     ];
-    let result = analyze_project(&inputs, &AnalysisOptions::default(), &mut NoModules).unwrap();
+    let mut resolver = MemoryResolver::default();
+    resolver.aliases.insert("exposed".into(), "z".into());
+    resolver.aliases.insert("z".into(), "unrelated".into());
+    let result = analyze_project(&inputs, &AnalysisOptions::default(), &mut resolver).unwrap();
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     assert!(
         result
@@ -319,6 +323,20 @@ fn wildcard_collisions_and_explicit_symbol_ambiguity() {
     );
     let result = analyze_module("use lib::{m}; m();", &AnalysisOptions::default(), &mut r).unwrap();
     assert!(result.is_ok(), "{:?}", result.diagnostics);
+
+    // A full-path alias can change the possible namespace, never the export name.
+    r.aliases.insert("short".into(), "lib".into());
+    r.aliases.insert("short::m".into(), "lib".into());
+    let ambiguous = analyze_module("use short::m;", &AnalysisOptions::default(), &mut r).unwrap();
+    assert!(
+        ambiguous
+            .diagnostics
+            .iter()
+            .any(|d| d.code == DiagnosticCode::ModuleResolution && d.message.contains("short::m"))
+    );
+    let explicit =
+        analyze_module("use short::{m}; m();", &AnalysisOptions::default(), &mut r).unwrap();
+    assert!(explicit.is_ok(), "{:?}", explicit.diagnostics);
 }
 #[test]
 fn recursive_namespace_reexports_are_references_not_recursively_copied_trees() {
@@ -354,7 +372,7 @@ fn public_destructuring_exports_only_its_own_names() {
 }
 #[test]
 fn project_resource_budgets_are_total_across_modules() {
-    let inputs = [input("a", "let a=1;"), input("b", "let b=1;")];
+    let inputs = [input("a", "let a=1; // 字"), input("b", "let b=1;")];
     let options = AnalysisOptions {
         limits: AnalysisLimits {
             max_symbols: 1,
@@ -365,15 +383,36 @@ fn project_resource_budgets_are_total_across_modules() {
     let r = analyze_project(&inputs, &options, &mut NoModules).unwrap();
     assert!(r.exhausted);
     assert!(!r.is_ok());
-    let options = AnalysisOptions {
-        limits: AnalysisLimits {
-            max_total_source_bytes: 1,
+    let bytes = inputs
+        .iter()
+        .map(|module| module.source.len())
+        .sum::<usize>();
+    let parsed = inputs
+        .each_ref()
+        .map(|module| parse(&module.source).unwrap());
+    let documents = [0, 1].map(|i| SourceModule {
+        canonical_path: inputs[i].canonical_path.clone(),
+        source_path: None,
+        version: inputs[i].version.clone(),
+        source: &parsed[i],
+    });
+    for (max_total_source_bytes, exhausted) in [(bytes - 1, true), (bytes, false)] {
+        let options = AnalysisOptions {
+            limits: AnalysisLimits {
+                max_total_source_bytes,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    };
-    let r = analyze_project(&inputs, &options, &mut NoModules).unwrap();
-    assert!(r.exhausted);
+        };
+        let strict = analyze_project(&inputs, &options, &mut NoModules).unwrap();
+        let preview = editor::analyze_project(&documents, &options, &mut NoModules).unwrap();
+        assert_eq!(strict.exhausted, exhausted);
+        assert_eq!(preview.exhausted, exhausted);
+        assert_eq!(
+            preview.modules().count(),
+            if exhausted { 0 } else { inputs.len() }
+        );
+    }
 }
 #[test]
 fn qualified_native_or_class_types_follow_resolved_namespace_identity() {
@@ -381,10 +420,17 @@ fn qualified_native_or_class_types_follow_resolved_namespace_identity() {
         input("game::types", "pub class C{}"),
         input(
             "game::main",
-            "use game::types as t; fn f(x:t::C){x} let c=t.C(); f(c);",
+            "use local; fn f(x:local::C){x} let c=local.C(); f(c);",
         ),
     ];
-    let r = analyze_project(&inputs, &AnalysisOptions::default(), &mut NoModules).unwrap();
+    let mut resolver = MemoryResolver::default();
+    resolver
+        .aliases
+        .insert("local".into(), "game::types".into());
+    resolver
+        .aliases
+        .insert("game::types".into(), "unrelated".into());
+    let r = analyze_project(&inputs, &AnalysisOptions::default(), &mut resolver).unwrap();
     assert!(r.is_ok(), "{:?}", r.diagnostics);
 }
 
@@ -459,7 +505,10 @@ fn namespace_alias_and_reexports_retain_declaration_and_resolution_identity() {
 fn injectable_resolver_identity_uses_returned_canonical_module() {
     struct Resolver;
     impl ModuleResolver for Resolver {
-        fn resolve(&mut self, _: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
+        fn resolve_canonical(
+            &mut self,
+            _: &CanonicalImport,
+        ) -> Result<ResolvedImport, ResolveError> {
             Ok(ResolvedImport {
                 module: "canonical::actual".into(),
                 version: "locked-42".into(),

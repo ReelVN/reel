@@ -128,7 +128,7 @@ fn directory_index(origin: &Uri, module: &str, names: Vec<String>) -> IndexDocum
 
 impl Workspace {
     fn module_target(&self, uri: &Uri, path: &ImportPath) -> Option<ModuleTarget<'_>> {
-        if let Some(module) = self.host.modules.modules.get(&path.name) {
+        if let Some(module) = self.host.environment.modules().get(&path.name) {
             let declaration = self
                 .host
                 .declarations

@@ -4,7 +4,20 @@ use super::*;
 
 impl Lowerer<'_> {
     fn native_value(&mut self, native: bc::NativeId) -> Result<bc::FunctionId, Box<Error>> {
-        if let Some(function) = self.native_values[native.index()] {
+        self.b.work(1)?;
+        if let Some(function) = self
+            .links
+            .package
+            .and_then(|seed| seed.native_function(native))
+        {
+            return Ok(function);
+        }
+        // A seed can expose a direct-call registration without a callable.
+        // Materialize a value only on first use and reuse it across modules.
+        if self.generated.is_empty() {
+            *self.generated = self.b.filled(self.package.natives.len(), None)?;
+        }
+        if let Some(function) = self.generated[native.index()] {
             return Ok(function);
         }
         let signature = self.package.natives[native.index()].signature;
@@ -36,7 +49,7 @@ impl Lowerer<'_> {
         };
         let function = bc::FunctionId(self.package.functions.len() as u32);
         self.b.push(&mut self.package.functions, f)?;
-        self.native_values[native.index()] = Some(function);
+        self.generated[native.index()] = Some(function);
         Ok(function)
     }
 }

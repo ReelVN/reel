@@ -34,7 +34,7 @@ fn resolver() -> MemoryResolver {
         if let Some(third) = third {
             parameters.push(ExternalParameter {
                 name: third.into(),
-                ty: TypeHint::Table,
+                ty: TypeHint::Dict,
                 mutable: false,
                 default: true,
                 rest: false,

@@ -1,5 +1,6 @@
 //! Class and import declarations, effect and call validation.
 use super::*;
+use crate::semantic::imports::{Path, Projection};
 
 impl Binder<'_> {
     pub(super) fn prepare_class(&mut self, n: NodeId, ctx: &Context) {
@@ -189,74 +190,45 @@ impl Binder<'_> {
         self.intern_type(Type::Class(n))
     }
     pub(super) fn import(&mut self, n: NodeId, public: bool, ctx: &Context) {
-        if let Some(path) = self.children(n).first().copied() {
-            self.import_path(n, path, &[], false, public, ctx);
+        if let Form::Import { path } = self.out.hir.node(n).form {
+            self.import_path(n, path, &[], public, ctx);
         }
     }
-    pub(super) fn import_path(
+
+    fn import_path(
         &mut self,
         root: NodeId,
         n: NodeId,
-        prefix: &[String],
-        grouped: bool,
+        prefix: &[NameId],
         public: bool,
         ctx: &Context,
     ) {
         if !self.budget(n) {
             return;
         }
-        let mut path = prefix.to_vec();
-        let mut alias = None;
-        let mut after_as = false;
-        let mut wildcard = false;
-        for t in self.tokens(n) {
-            match t.kind {
-                K::As => after_as = true,
-                K::Ident => {
-                    let text = self.out.hir.name(t.name.unwrap()).to_owned();
-                    if after_as {
-                        alias = Some(text);
-                    } else {
-                        path.push(text);
+        let (request, alias) =
+            match Projection::Source.path(&self.out.hir, n, prefix, &self.options.module) {
+                Some(Path::Binding { request, alias }) => (request, alias),
+                Some(Path::Group { node, prefix }) => {
+                    for child in self.children(node) {
+                        self.import_path(root, child, &prefix, public, ctx);
                     }
+                    return;
                 }
-                K::Star => wildcard = true,
-                _ => (),
-            }
-        }
-        if let Some(group) = self
-            .children(n)
-            .into_iter()
-            .find(|&c| self.kind(c) == HirKind::ImportGroup)
-        {
-            for child in self.children(group) {
-                self.import_path(root, child, &path, true, public, ctx);
-            }
-            return;
-        }
+                None => return,
+            };
         if self.out.imports.len() >= self.options.limits.max_imports {
             self.error(D::BudgetExceeded, self.span(n), "import budget exceeded");
             self.exhausted = true;
             return;
         }
-        let request = ImportRequest {
-            from: self.options.module.clone(),
-            path,
-            kind: if wildcard {
-                ImportKind::Wildcard
-            } else if grouped {
-                ImportKind::Symbol
-            } else {
-                ImportKind::NamespaceOrSymbol
-            },
-        };
-        match self.resolve(&request) {
+        let request = self.resolver.canonical_request(&request);
+        match self.resolve_canonical(&request) {
             Err(error) => self.error(D::ModuleResolution, self.span(n), error.to_string()),
             Ok(import) => {
                 let mut names = Vec::new();
                 for ext in import.bindings {
-                    let local = alias.as_deref().unwrap_or(&ext.name);
-                    let name = self.intern_name(local);
+                    let name = alias.unwrap_or_else(|| self.intern_name(&ext.name));
                     let ty = if ext.intrinsic == Some(Intrinsic::TypeAlias) {
                         ANY
                     } else {
@@ -435,204 +407,6 @@ impl Binder<'_> {
         self.signatures.insert(key, signature.clone());
         Some(signature)
     }
-    pub(super) fn validate_call(&mut self, call: &CallSite) {
-        let Form::Call {
-            callee,
-            arguments,
-            children: trailing,
-            ..
-        } = self.out.hir.node(call.node).form
-        else {
-            return;
-        };
-        let signature = self.checked_signature(call, callee);
-        let positional = self.callable_type(self.ty(callee));
-        if signature.is_none() && positional.is_none() {
-            return;
-        }
-        let mut args = Vec::new();
-        for part in arguments.into_iter().chain(trailing) {
-            match self.kind(part) {
-                HirKind::Arguments => {
-                    for arg in self.children(part) {
-                        let named = if self.kind(arg) == HirKind::NamedArgument {
-                            self.name(arg).and_then(|t| t.name)
-                        } else {
-                            None
-                        };
-                        let ty = self.ty(arg);
-                        if self.kind(arg) == HirKind::Spread {
-                            if let Type::Tuple(elements) = &self.out.types[ty.0 as usize] {
-                                let count = elements.len();
-                                if !self.charge_work(arg, count) {
-                                    return;
-                                }
-                                let Type::Tuple(elements) = &self.out.types[ty.0 as usize] else {
-                                    unreachable!()
-                                };
-                                args.extend(elements.iter().map(|&ty| (arg, None, ty, false)));
-                            } else {
-                                args.push((arg, None, ty, true));
-                            }
-                        } else {
-                            args.push((arg, named, ty, false));
-                        }
-                    }
-                }
-                HirKind::Children => {
-                    let name = self.intern_name("children");
-                    args.push((part, Some(name), ARRAY, false));
-                }
-                _ => (),
-            }
-        }
-        if let Some(callable_ty) = positional {
-            let Type::Callable(parameters, _) = &self.out.types[callable_ty.0 as usize] else {
-                unreachable!()
-            };
-            let parameter_count = parameters.len();
-            let mut position = Some(0usize);
-            let mut supplied = 0;
-            let mut dynamic = false;
-            for (arg, name, ty, spread) in args {
-                if !self.budget(arg) {
-                    return;
-                }
-                if name.is_some() {
-                    self.error(
-                        D::InvalidCall,
-                        self.span(arg),
-                        "function types take positional arguments",
-                    );
-                } else if spread {
-                    dynamic = true;
-                    position = None;
-                } else {
-                    supplied += 1;
-                    if let Some(index) = position {
-                        let Type::Callable(parameters, _) = &self.out.types[callable_ty.0 as usize]
-                        else {
-                            unreachable!()
-                        };
-                        if let Some(expected) = parameters.get(index).copied() {
-                            self.require(arg, ty, expected, "call argument");
-                        }
-                        position = Some(index + 1);
-                    }
-                }
-            }
-            if supplied > parameter_count {
-                self.error(
-                    D::InvalidCall,
-                    self.span(call.node),
-                    "too many positional arguments",
-                );
-            } else if !dynamic && supplied < parameter_count {
-                self.error(
-                    D::InvalidCall,
-                    self.span(call.node),
-                    "missing required positional argument",
-                );
-            }
-            return;
-        }
-        let signature = signature.expect("checked ordinary signature");
-        let mut used = HashSet::new();
-        let mut unknown = Vec::new();
-        let mut position = Some(0usize);
-        let mut dynamic_spread = false;
-        let mut required_supplied = 0usize;
-        for (arg, name, ty, unknown_spread) in args {
-            if !self.budget(arg) {
-                return;
-            }
-            if unknown_spread {
-                dynamic_spread = true;
-                position = None;
-                self.check(call.node, RuntimeChecks::CALL);
-                continue;
-            }
-            let index = if let Some(name) = name {
-                signature.named.get(&name).copied()
-            } else if let Some(i) = position {
-                position = Some(i + 1);
-                if i < signature.parameters.len() {
-                    Some(i)
-                } else {
-                    signature.rest
-                }
-            } else {
-                // An unknown spread can occupy zero or more positions. The
-                // concrete slot and collisions remain runtime binding work.
-                self.check(call.node, RuntimeChecks::CALL);
-                continue;
-            };
-            if let Some(i) = index {
-                let parameter = &signature.parameters[i];
-                if !parameter.rest {
-                    if !used.insert(i) {
-                        self.error(
-                            D::InvalidCall,
-                            self.span(arg),
-                            "parameter supplied more than once",
-                        );
-                    } else if parameter.required {
-                        required_supplied += 1;
-                    }
-                    self.require(arg, ty, parameter.ty, "call argument");
-                }
-            } else if let Some(name) = name {
-                if self.diagnostics.len() >= self.options.limits.max_diagnostics.max(1) {
-                    continue;
-                }
-                let range = match self.out.hir.node(arg).form {
-                    Form::Argument {
-                        name: Some(token), ..
-                    } => {
-                        unknown.push(self.diagnostics.len());
-                        token.span
-                    }
-                    // A trailing block supplies children without a name to edit.
-                    _ => self.span(arg),
-                };
-                self.error(
-                    D::InvalidCall,
-                    range,
-                    format!("unknown named argument `{}`", self.out.hir.name(name)),
-                );
-            } else {
-                self.error(
-                    D::InvalidCall,
-                    self.span(arg),
-                    "too many positional arguments",
-                );
-            }
-        }
-        // Only now do we know which parameters later arguments have supplied.
-        if !dynamic_spread && !unknown.is_empty() {
-            self.suggest_argument_names(&signature, &mut used, &unknown);
-        }
-        if !dynamic_spread && required_supplied < signature.required.len() {
-            if !self.charge_work(call.node, signature.required.len()) {
-                return;
-            }
-            for &i in &signature.required {
-                if !used.contains(&i) {
-                    self.error(
-                        D::InvalidCall,
-                        self.span(call.node),
-                        format!(
-                            "missing required argument {}",
-                            self.out.hir.name(signature.parameters[i].name)
-                        ),
-                    );
-                    if self.diagnostics.len() >= self.options.limits.max_diagnostics.max(1) {
-                        break;
-                    }
-                }
-            }
-        }
-    }
     pub(super) fn account(&mut self) {
         let mut bytes = self.out.hir.source.len()
             + self.out.hir.nodes.capacity() * size_of::<HirNode>()
@@ -674,8 +448,7 @@ impl Binder<'_> {
             .external
             .iter()
             .map(|(&symbol, descriptor)| ExternalBinding {
-                symbol: Some(symbol),
-                node: None,
+                target: ExternalTarget::Symbol(symbol),
                 descriptor: descriptor.symbol.clone(),
                 kind: descriptor.kind,
             })
@@ -683,14 +456,15 @@ impl Binder<'_> {
                 self.external_nodes
                     .iter()
                     .map(|(&node, descriptor)| ExternalBinding {
-                        symbol: None,
-                        node: Some(node),
+                        target: ExternalTarget::Node(node),
                         descriptor: descriptor.symbol.clone(),
                         kind: descriptor.kind,
                     }),
             )
             .collect();
-        self.out.external.sort_by_key(|e| (e.symbol, e.node));
+        self.out
+            .external
+            .sort_unstable_by_key(|binding| binding.target);
         self.out.stats = AnalysisStats {
             nodes: self.out.hir.nodes.len(),
             symbols: self.out.symbols.len(),

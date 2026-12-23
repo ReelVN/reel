@@ -123,7 +123,7 @@ fn native_named_callable_parameters_share_contextual_binding() {
         },
     );
     let options = AnalysisOptions {
-        hosts: vec![host],
+        hosts: [host].into(),
         ..Default::default()
     };
     for source in ["host(build:|label|label.byte_len());", "host();host(null);"] {

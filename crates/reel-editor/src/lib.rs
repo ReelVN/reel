@@ -3,8 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use aside_host::source::{Api, constant};
 use aside_lsp::{
-    HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation, NamedType,
-    ServerOptions,
+    HostContext, HostDeclaration, HostDocument, HostDocumentReference, HostLocation, ServerOptions,
 };
 mod translations;
 
@@ -108,22 +107,7 @@ pub fn host_context(api: &Api) -> HostContext {
         })
         .collect();
     HostContext {
-        globals: api.globals.clone(),
-        modules: api.modules.clone(),
-        named_types: api
-            .types
-            .iter()
-            .map(|ty| NamedType {
-                name: ty.name.clone(),
-                bases: ty.bases.clone(),
-                call: ty
-                    .call
-                    .as_ref()
-                    .map(|declaration| declaration.symbol.clone()),
-                await_result: ty.await_result.clone(),
-                members: ty.members.iter().map(|member| member.external()).collect(),
-            })
-            .collect(),
+        environment: api.environment(),
         declarations,
         documents: generated
             .documents

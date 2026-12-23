@@ -32,9 +32,9 @@ fn dynamic_members_share_fields_inheritance_methods_and_evaluation_order() {
             if method(extra:1)!=42 || item["fixed"]!=2 {throw "bound receiver";}
             let static_method=Base["count"];
             if static_method()!=1 || Child["total"]!=1 {throw "static member";}
-            let table={[(1,2)]:3, [1]:4};
-            table[1]+=1;
-            if table[(1,2)]!=3 || table[1]!=5 {throw "table key semantics";}
+            let mapping={[(1,2)]:3, [1]:4};
+            mapping[1]+=1;
+            if mapping[(1,2)]!=3 || mapping[1]!=5 {throw "dictionary key semantics";}
             let absent=null;
             if absent?[name()]!=null || order!="okvokv" {throw "optional short circuit";}
             42
@@ -293,12 +293,13 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
         export: Some(name.into()),
     });
     let options = AnalysisOptions {
-        hosts: vec![
+        hosts: [
             ExternalSymbol::dynamic("model").with_reference(references[0].clone()),
             ExternalSymbol::intrinsic("derive", Intrinsic::Derive)
                 .with_reference(references[1].clone()),
             ExternalSymbol::intrinsic("bind", Intrinsic::Bind),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let module = analyze_module(source, &options, &mut NoModules)
@@ -367,12 +368,17 @@ fn model_indices_share_bind_locations_and_replace_derived_dependencies() {
         .external_bindings()
         .iter()
         .filter_map(|binding| {
-            let symbol = binding.symbol?;
+            if !matches!(
+                binding.target,
+                aside_compiler::hir::ExternalTarget::Symbol(_)
+            ) {
+                return None;
+            }
             let index = references
                 .iter()
                 .position(|reference| binding.descriptor.reference.as_deref() == Some(reference))?;
             Some(lowering::NativeLink {
-                target: lowering::ExternalTarget::Symbol(symbol),
+                target: binding.target,
                 native: bc::NativeId(index as u32),
                 reference: &references[index],
                 source_signature: None,

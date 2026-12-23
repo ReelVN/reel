@@ -939,6 +939,32 @@ fn parameter_cell_defaults_use_body_prefix_and_definition_captures() {
     );
 }
 
+fn external_symbol(module: &hir::AnalyzedModule) -> hir::SymbolId {
+    module
+        .external_bindings()
+        .iter()
+        .find_map(|binding| match binding.target {
+            hir::ExternalTarget::Symbol(symbol) => Some(symbol),
+            _ => None,
+        })
+        .expect("host symbol")
+}
+
+fn external_member(module: &hir::AnalyzedModule) -> hir::NodeId {
+    module
+        .external_bindings()
+        .iter()
+        .find_map(|binding| match binding.target {
+            hir::ExternalTarget::Node(node)
+                if module.hir().node(node).kind == hir::HirKind::Member =>
+            {
+                Some(node)
+            }
+            _ => None,
+        })
+        .expect("qualified host member")
+}
+
 fn native_seed() -> bc::VerifiedProgram {
     let p = bc::BytecodePackage {
         symbols: vec![
@@ -1036,22 +1062,18 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     )
     .with_reference(reference.clone());
     let options = AnalysisOptions {
-        hosts: vec![host],
+        hosts: [host].into(),
         ..Default::default()
     };
     let source = "fn f() { host() + (host)(a: 3) }";
     let analysis = analyze_module(source, &options, &mut NoModules).unwrap();
     assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
     let module = analysis.into_module().unwrap();
-    let symbol = module
-        .external_bindings()
-        .iter()
-        .find_map(|e| e.symbol)
-        .unwrap();
+    let symbol = external_symbol(&module);
     let seed = native_seed();
     let native_links = [lowering::NativeLink {
         source_signature: None,
-        target: lowering::ExternalTarget::Symbol(symbol),
+        target: hir::ExternalTarget::Symbol(symbol),
         native: bc::NativeId(0),
         reference: &reference,
     }];
@@ -1091,25 +1113,18 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     // A host's complete registration list can name both the imported/host
     // symbol and each resolved use. They must agree, not become ambiguous just
     // because the same NativeId is encountered more than once.
-    let mut aliases = Vec::new();
-    for external in module.external_bindings() {
-        for target in external
-            .symbol
-            .map(lowering::ExternalTarget::Symbol)
-            .into_iter()
-            .chain(external.node.map(lowering::ExternalTarget::Node))
-        {
-            aliases.push(lowering::NativeLink {
-                source_signature: None,
-                target,
-                ..native_links[0]
-            });
-        }
-    }
+    let mut aliases: Vec<_> = module
+        .external_bindings()
+        .iter()
+        .map(|binding| lowering::NativeLink {
+            target: binding.target,
+            ..native_links[0]
+        })
+        .collect();
     assert!(
         aliases
             .iter()
-            .any(|l| matches!(l.target, lowering::ExternalTarget::Node(_)))
+            .any(|l| matches!(l.target, hir::ExternalTarget::Node(_)))
     );
     let aliased = lowering::compile(
         &module,
@@ -1123,6 +1138,24 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     )
     .unwrap();
     assert_eq!(aliased.program.package(), p);
+    for invalid in [[aliases[0], aliases[0]], [aliases[1], aliases[0]]] {
+        let error = lowering::lower(
+            &module,
+            &Linkage {
+                package: Some(&seed),
+                natives: &invalid,
+                expansions: &[],
+            },
+            Options::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, lowering::ErrorKind::LinkContract);
+        let hir::ExternalTarget::Node(node) = invalid[1].target else {
+            unreachable!()
+        };
+        assert_eq!(error.span, module.hir().node(node).span);
+        assert_eq!(error.stats.capacity_bytes, 0);
+    }
     let mut conflicting = seed.to_unpacked().unwrap();
     let mut other = conflicting.natives[0].clone();
     other.symbol = bc::SymbolId(conflicting.symbols.len() as u32);
@@ -1192,14 +1225,10 @@ fn direct_native_uses_trusted_identity_abi_capabilities_and_real_default() {
     .unwrap()
     .into_module()
     .unwrap();
-    let value_symbol = value_analysis
-        .external_bindings()
-        .iter()
-        .find_map(|e| e.symbol)
-        .unwrap();
+    let value_symbol = external_symbol(&value_analysis);
     let value_links = [lowering::NativeLink {
         source_signature: None,
-        target: lowering::ExternalTarget::Symbol(value_symbol),
+        target: hir::ExternalTarget::Symbol(value_symbol),
         ..native_links[0]
     }];
     let value = lowering::compile(
@@ -1488,7 +1517,7 @@ fn native_default_prefix_cells_and_fast_value_slots_come_from_shared_verifier() 
     let analysis = analyze_module(
         "fn f(){host(41)}",
         &AnalysisOptions {
-            hosts: vec![host],
+            hosts: [host].into(),
             ..Default::default()
         },
         &mut NoModules,
@@ -1496,11 +1525,7 @@ fn native_default_prefix_cells_and_fast_value_slots_come_from_shared_verifier() 
     .unwrap()
     .into_module()
     .unwrap();
-    let symbol = analysis
-        .external_bindings()
-        .iter()
-        .find_map(|e| e.symbol)
-        .unwrap();
+    let symbol = external_symbol(&analysis);
     let seed = bc::verify(
         bc::fixtures::native_parameter_defaults(),
         bc::Limits::default(),
@@ -1508,7 +1533,7 @@ fn native_default_prefix_cells_and_fast_value_slots_come_from_shared_verifier() 
     .unwrap();
     let links = [lowering::NativeLink {
         source_signature: None,
-        target: lowering::ExternalTarget::Symbol(symbol),
+        target: hir::ExternalTarget::Symbol(symbol),
         native: bc::NativeId(0),
         reference: &reference,
     }];
@@ -1618,17 +1643,10 @@ fn qualified_native_import_retains_namespace_and_registration_identity() {
     let analysis = analyze_module(source, &AnalysisOptions::default(), &mut resolver).unwrap();
     assert!(analysis.is_ok(), "{:?}", analysis.diagnostics);
     let module = analysis.into_module().unwrap();
-    let node = module
-        .external_bindings()
-        .iter()
-        .find_map(|e| {
-            e.node
-                .filter(|&node| module.hir().node(node).kind == hir::HirKind::Member)
-        })
-        .unwrap();
+    let node = external_member(&module);
     let links = [lowering::NativeLink {
         source_signature: None,
-        target: lowering::ExternalTarget::Node(node),
+        target: hir::ExternalTarget::Node(node),
         native: bc::NativeId(0),
         reference: &reference,
     }];

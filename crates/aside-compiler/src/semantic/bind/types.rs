@@ -103,7 +103,7 @@ impl Binder<'_> {
                     .iter()
                     .map(|t| self.out.hir.text(t.span))
                     .collect::<String>();
-                if let Some(builtin) = super::super::types::builtin_type(&text) {
+                if let Some(builtin) = TypeHint::builtin(&text) {
                     self.hint(&builtin)
                 } else {
                     if let Some(t) = self.name(n) {
@@ -269,17 +269,12 @@ impl Binder<'_> {
                 );
                 return ANY;
             };
-            let mut path = namespace
-                .module
-                .split("::")
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            path.push(self.out.hir.name(name).to_owned());
-            match self.resolve(&ImportRequest {
-                from: self.options.module.clone(),
-                path,
-                kind: ImportKind::Symbol,
-            }) {
+            let request = CanonicalImport::member(
+                &self.options.module,
+                &namespace.module,
+                self.out.hir.name(name),
+            );
+            match self.resolve_canonical(&request) {
                 Ok(mut result) if result.version == namespace.version => {
                     descriptor = result.bindings.pop().map(ExternalDescriptor::reference)
                 }
@@ -332,7 +327,7 @@ impl Binder<'_> {
             (Type::Enum(a, _), Type::Enum(b, _)) => a == b,
             (Type::TypedArray(_), Type::Array) => true,
             (Type::StringLiteral(_), Type::String) | (Type::String, Type::StringLiteral(_)) => true,
-            (Type::Record(_), Type::Table) | (Type::Table, Type::Record(_)) => true,
+            (Type::Record(_), Type::Dict) | (Type::Dict, Type::Record(_)) => true,
             (Type::Record(a), Type::Record(b)) => self.records_compatible(a, b),
             (Type::Tuple(a), Type::Tuple(b)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| self.compatible(a, b))

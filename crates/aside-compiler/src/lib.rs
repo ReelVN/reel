@@ -15,6 +15,7 @@ pub mod lowering;
 pub mod semantic;
 #[cfg(feature = "frontend")]
 pub mod strings;
+mod type_names;
 #[cfg(feature = "frontend")]
 pub use semantic::{
     Analysis, AnalysisContext, AnalysisLimits, AnalysisOptions, analyze, analyze_module,

@@ -1,8 +1,9 @@
 //! Bounded analysis of parsed source and editor fragments.
 use super::{ExternalSymbol, ImportRequest, Intrinsic, ModuleInterface, ModuleResolver, TypeHint};
 use super::{bind, link, project, source_types};
-use crate::hir::AnalyzedModule;
+use crate::hir::{AnalysisStats, AnalyzedModule, Hir};
 use crate::{Diagnostic, Limits, Parse, ParseOptions, SourceTooLarge, parse_with_options};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub struct AnalysisLimits {
@@ -53,8 +54,8 @@ pub struct AnalysisOptions {
     pub version: String,
     pub context: AnalysisContext,
     pub limits: AnalysisLimits,
-    /// Host-provided ambient symbols and prelude bindings.
-    pub hosts: Vec<ExternalSymbol>,
+    /// Shared host globals and prelude bindings in declaration order.
+    pub hosts: Arc<[ExternalSymbol]>,
     pub enclosing: Vec<EnclosingBinding>,
 }
 impl Default for AnalysisOptions {
@@ -65,17 +66,35 @@ impl Default for AnalysisOptions {
             version: "source".into(),
             context: AnalysisContext::Module,
             limits: AnalysisLimits::default(),
-            hosts: Vec::new(),
+            hosts: Arc::default(),
             enclosing: Vec::new(),
         }
     }
 }
+
+/// Facts and diagnostics before the strict compilation decision. Recovery
+/// queries borrow a read-only module view even when some declarations failed.
 #[derive(Debug, Clone)]
-pub struct Analysis {
-    pub(super) module: Option<AnalyzedModule>,
+pub struct ModuleReport {
+    pub(crate) module: Option<AnalyzedModule>,
     pub diagnostics: Vec<Diagnostic>,
     pub exhausted: bool,
-    pub stats: crate::hir::AnalysisStats,
+    pub stats: AnalysisStats,
+}
+
+impl ModuleReport {
+    pub(super) fn is_clean(&self) -> bool {
+        self.diagnostics.is_empty() && !self.exhausted
+    }
+}
+
+/// Strict analysis exposes a lowering input only after all checks succeed.
+#[derive(Debug, Clone)]
+pub struct Analysis {
+    module: Option<AnalyzedModule>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub exhausted: bool,
+    pub stats: AnalysisStats,
 }
 impl Analysis {
     pub fn is_ok(&self) -> bool {
@@ -99,6 +118,8 @@ pub struct AnalysisFailure {
     pub diagnostics: Vec<Diagnostic>,
     pub exhausted: bool,
 }
+
+/// Check a complete parse for compilation, refusing partial syntax or binding facts.
 pub fn analyze(
     parsed: &Parse,
     options: &AnalysisOptions,
@@ -109,19 +130,70 @@ pub fn analyze(
             module: None,
             diagnostics: parsed.diagnostics().to_vec(),
             exhausted: parsed.exhausted(),
-            stats: crate::hir::AnalysisStats::default(),
+            stats: AnalysisStats::default(),
         };
     }
-    match project::project(parsed, options.limits) {
-        Ok(hir) => bind::analyze(hir, options, resolver),
-        Err(diagnostic) => Analysis {
-            module: None,
-            diagnostics: vec![diagnostic],
-            exhausted: true,
-            stats: crate::hir::AnalysisStats::default(),
+    let mut report = analyze_hir(project::project(parsed, options.limits), options, resolver);
+    if report.is_clean() && report.module.as_ref().is_some_and(needs_source_types) {
+        infer_source_types(&mut report, options, resolver);
+    }
+    Analysis {
+        module: if report.is_clean() {
+            report.module
+        } else {
+            None
         },
+        diagnostics: report.diagnostics,
+        exhausted: report.exhausted,
+        stats: report.stats,
     }
 }
+
+fn analyze_hir(
+    projection: Result<Hir, Diagnostic>,
+    options: &AnalysisOptions,
+    resolver: &mut dyn ModuleResolver,
+) -> ModuleReport {
+    let hir = match projection {
+        Ok(hir) => hir,
+        Err(diagnostic) => {
+            return ModuleReport {
+                module: None,
+                diagnostics: vec![diagnostic],
+                exhausted: true,
+                stats: AnalysisStats::default(),
+            };
+        }
+    };
+    let mut analysis = bind::bind_module(hir, options, resolver, false);
+    if !analysis.exhausted
+        && let Some(module) = &mut analysis.module
+    {
+        let mut diagnostics = Vec::new();
+        let limits = AnalysisLimits {
+            max_work: options
+                .limits
+                .max_work
+                .saturating_sub(analysis.stats.work_units),
+            max_diagnostics: options
+                .limits
+                .max_diagnostics
+                .max(1)
+                .saturating_sub(analysis.diagnostics.len()),
+            ..options.limits
+        };
+        let (work, exhausted) =
+            super::effects::check(std::slice::from_mut(module), limits, &mut diagnostics);
+        analysis
+            .diagnostics
+            .extend(diagnostics.into_iter().map(|item| item.diagnostic));
+        analysis.exhausted |= exhausted;
+        analysis.stats.work_units = analysis.stats.work_units.saturating_add(work);
+        module.stats.work_units = analysis.stats.work_units;
+    }
+    analysis
+}
+
 /// Real source pipeline. Block fragments use their explicit author execution context.
 pub fn analyze_source(
     source: &str,
@@ -151,33 +223,23 @@ pub fn analyze_module(
     )
 }
 
-pub(crate) fn editor_analysis(
+/// Analyze the original lossless tree while retaining useful facts after errors.
+pub fn recover_module(
     parsed: &Parse,
     options: &AnalysisOptions,
     resolver: &mut dyn ModuleResolver,
-) -> crate::editor::EditorAnalysis {
-    match project::project_editor(parsed, options.limits) {
-        Ok(hir) => {
-            let mut result = bind::analyze_editor(hir, options, resolver);
-            infer_source_types(&mut result, options, resolver);
-            result
-                .diagnostics
-                .splice(0..0, parsed.diagnostics().iter().cloned());
-            result.exhausted |= parsed.exhausted();
-            result
-        }
-        Err(diagnostic) => crate::editor::EditorAnalysis {
-            module: None,
-            diagnostics: parsed
-                .diagnostics()
-                .iter()
-                .cloned()
-                .chain([diagnostic])
-                .collect(),
-            exhausted: true,
-            stats: Default::default(),
-        },
-    }
+) -> ModuleReport {
+    let mut report = analyze_hir(
+        project::project_editor(parsed, options.limits),
+        options,
+        resolver,
+    );
+    infer_source_types(&mut report, options, resolver);
+    report
+        .diagnostics
+        .splice(0..0, parsed.diagnostics().iter().cloned());
+    report.exhausted |= parsed.exhausted();
+    report
 }
 
 pub(super) fn needs_source_types(module: &AnalyzedModule) -> bool {
@@ -188,8 +250,8 @@ pub(super) fn needs_source_types(module: &AnalyzedModule) -> bool {
             .any(|facts| facts.intrinsic == Some(Intrinsic::ResumeFlow))
 }
 
-pub(super) fn infer_source_types(
-    analysis: &mut crate::editor::EditorAnalysis,
+fn infer_source_types(
+    analysis: &mut ModuleReport,
     options: &AnalysisOptions,
     resolver: &mut dyn ModuleResolver,
 ) {
@@ -291,7 +353,8 @@ pub(super) fn invalid_await(hir: &crate::hir::Hir, node: crate::hir::NodeId) -> 
     diagnostic
 }
 
-pub(crate) fn editor_interface(
+/// Project public declarations from a recoverable tree using the linker's interface rules.
+pub fn recover_interface(
     parsed: &Parse,
     module: String,
     version: String,
@@ -306,25 +369,14 @@ pub(crate) fn editor_interface(
     })
 }
 
-pub(crate) fn editor_imports(
+/// Discover imports in a possibly incomplete tree. Empty groups and paths ending
+/// in `::` retain a module hint for completion without introducing bound names.
+pub fn recover_imports(
     parsed: &Parse,
     module: &str,
     limits: AnalysisLimits,
 ) -> Result<Vec<(ImportRequest, crate::TextRange)>, Diagnostic> {
-    use crate::hir::{HirKind, NodeId};
     let hir = project::project_editor(parsed, limits)?;
-    let mut requests = Vec::new();
-    for (index, node) in hir
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.kind == HirKind::Import)
-    {
-        if let Some(path) = hir.children(NodeId(index as u32)).next() {
-            let mut imports = Vec::new();
-            link::import_requests(&hir, path, &[], false, true, module, &mut imports);
-            requests.extend(imports.into_iter().map(|(request, _)| (request, node.span)));
-        }
-    }
+    let requests = super::imports::Projection::Completion.discover(&hir, module);
     Ok(requests)
 }

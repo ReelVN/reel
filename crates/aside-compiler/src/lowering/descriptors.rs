@@ -9,8 +9,8 @@ enum Key<'a> {
     Global(bc::ModuleId, bc::GlobalId),
     Call(&'a bc::CallDesc),
     Sequence(bc::RegWindow),
-    Table(&'a [[bc::Reg; 2]]),
-    TableSources(&'a [bc::TableSource]),
+    Dict(&'a [[bc::Reg; 2]]),
+    DictSources(&'a [bc::DictSource]),
     Super(bc::Reg, bc::SymbolId),
     Property(bc::Reg, bool),
     NumericProperty(bc::Reg, bc::Reg, bc::Reg),
@@ -22,8 +22,8 @@ fn key(descriptor: &bc::Descriptor) -> Option<Key<'_>> {
         bc::Descriptor::Global { module, global } => Key::Global(*module, *global),
         bc::Descriptor::Call(call) => Key::Call(call),
         bc::Descriptor::Sequence(window) => Key::Sequence(*window),
-        bc::Descriptor::Table(fields) => Key::Table(fields),
-        bc::Descriptor::TableSources(fields) => Key::TableSources(fields),
+        bc::Descriptor::Dict(fields) => Key::Dict(fields),
+        bc::Descriptor::DictSources(fields) => Key::DictSources(fields),
         bc::Descriptor::Super { base, member } => Key::Super(*base, *member),
         bc::Descriptor::Property { key, writable } => Key::Property(*key, *writable),
         bc::Descriptor::NumericProperty { key, scale, offset } => {
@@ -37,8 +37,8 @@ fn key(descriptor: &bc::Descriptor) -> Option<Key<'_>> {
 fn nested_len(descriptor: &bc::Descriptor) -> usize {
     match descriptor {
         bc::Descriptor::Call(call) | bc::Descriptor::Spawn { call, .. } => call.names.len(),
-        bc::Descriptor::Table(fields) => fields.len(),
-        bc::Descriptor::TableSources(fields) => fields.len(),
+        bc::Descriptor::Dict(fields) => fields.len(),
+        bc::Descriptor::DictSources(fields) => fields.len(),
         _ => 0,
     }
 }
@@ -48,8 +48,8 @@ fn nested_capacity(descriptor: &bc::Descriptor) -> usize {
         bc::Descriptor::Call(call) | bc::Descriptor::Spawn { call, .. } => {
             call.names.capacity() * size_of::<bc::NamedArg>()
         }
-        bc::Descriptor::Table(fields) => fields.capacity() * size_of::<[bc::Reg; 2]>(),
-        bc::Descriptor::TableSources(fields) => fields.capacity() * size_of::<bc::TableSource>(),
+        bc::Descriptor::Dict(fields) => fields.capacity() * size_of::<[bc::Reg; 2]>(),
+        bc::Descriptor::DictSources(fields) => fields.capacity() * size_of::<bc::DictSource>(),
         _ => 0,
     }
 }

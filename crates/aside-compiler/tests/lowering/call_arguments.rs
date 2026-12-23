@@ -39,7 +39,7 @@ fn shared_operand_metadata_keeps_calls_sources_and_fresh_container_constructions
         .collect();
     assert_eq!(ids[0], ids[1]);
     assert_ne!(ids[0], ids[2]);
-    for opcode in [bc::Opcode::MakeArray, bc::Opcode::MakeTable] {
+    for opcode in [bc::Opcode::MakeArray, bc::Opcode::MakeDict] {
         let construction = pcs(run, opcode);
         assert_eq!(construction.len(), 2);
         assert_ne!(
@@ -599,7 +599,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
     )
     .with_reference(reference.clone());
     let options = AnalysisOptions {
-        hosts: vec![host],
+        hosts: [host].into(),
         ..Default::default()
     };
     let source = "fn f(xs){host(...xs)+(host)(...xs)}";
@@ -621,9 +621,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         default: None,
     });
     let seed = bc::verify(package, bc::Limits::default()).unwrap();
-    let target = lowering::ExternalTarget::Symbol(
-        m.external_bindings().iter().find_map(|e| e.symbol).unwrap(),
-    );
+    let target = hir::ExternalTarget::Symbol(external_symbol(&m));
     let links = [lowering::NativeLink {
         source_signature: None,
         target,
@@ -706,7 +704,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         )
         .unwrap_err();
         assert_eq!(e.kind, lowering::ErrorKind::LinkContract);
-        let lowering::ExternalTarget::Symbol(symbol) = target else {
+        let hir::ExternalTarget::Symbol(symbol) = target else {
             unreachable!()
         };
         assert_eq!(e.span, m.symbols()[symbol.0 as usize].declaration);
@@ -736,13 +734,7 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
         .unwrap();
     let links = [lowering::NativeLink {
         source_signature: None,
-        target: lowering::ExternalTarget::Symbol(
-            optional
-                .external_bindings()
-                .iter()
-                .find_map(|e| e.symbol)
-                .unwrap(),
-        ),
+        target: hir::ExternalTarget::Symbol(external_symbol(&optional)),
         ..links[0]
     }];
     let e = lowering::compile(
@@ -776,17 +768,10 @@ fn native_packed_calls_preserve_trusted_rest_defaults_abi_and_identity() {
             .unwrap()
             .into_module()
             .unwrap();
-        let node = m
-            .external_bindings()
-            .iter()
-            .find_map(|e| {
-                e.node
-                    .filter(|&n| m.hir().node(n).kind == hir::HirKind::Member)
-            })
-            .unwrap();
+        let node = external_member(&m);
         let links = [lowering::NativeLink {
             source_signature: None,
-            target: lowering::ExternalTarget::Node(node),
+            target: hir::ExternalTarget::Node(node),
             native: bc::NativeId(0),
             reference: &reference,
         }];

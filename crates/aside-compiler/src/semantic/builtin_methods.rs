@@ -1,5 +1,6 @@
 //! Source-only projections of the VM's actual bound-method declarations.
 use super::*;
+use crate::type_names;
 use crate::{
     TextRange, TextSize,
     hir::{Form, Hir, NodeId, Type, TypeId},
@@ -94,12 +95,12 @@ pub fn builtin_members(
 ) -> Option<&'static BuiltinTypeMembers> {
     let receiver = match &types[ty.0 as usize] {
         Type::Array | Type::TypedArray(_) => ObjectKind::Array,
-        Type::Table | Type::Record(_) => ObjectKind::Table,
+        Type::Dict | Type::Record(_) => ObjectKind::Dict,
         Type::String | Type::StringLiteral(_) => ObjectKind::String,
         Type::Tuple(_) => ObjectKind::Tuple,
         Type::Generator => ObjectKind::Generator,
-        Type::Named(name) if hir.name(*name) == "Bytes" => ObjectKind::Bytes,
-        Type::Named(name) if hir.name(*name) == "tuple" => ObjectKind::Tuple,
+        Type::Named(name) if hir.name(*name) == type_names::BYTES => ObjectKind::Bytes,
+        Type::Named(name) if hir.name(*name) == type_names::TUPLE => ObjectKind::Tuple,
         Type::Union(members) => {
             return common_members(
                 members
@@ -115,12 +116,12 @@ pub fn builtin_members(
 
 fn receiver_name(kind: ObjectKind) -> &'static str {
     match kind {
-        ObjectKind::Array => "array",
-        ObjectKind::Tuple => "tuple",
-        ObjectKind::Table => "table",
-        ObjectKind::String => "string",
-        ObjectKind::Bytes => "Bytes",
-        ObjectKind::Generator => "generator",
+        ObjectKind::Array => type_names::ARRAY,
+        ObjectKind::Tuple => type_names::TUPLE,
+        ObjectKind::Dict => type_names::DICT,
+        ObjectKind::String => type_names::STRING,
+        ObjectKind::Bytes => type_names::BYTES,
+        ObjectKind::Generator => type_names::GENERATOR,
         _ => unreachable!("VM builtin receiver declaration"),
     }
 }
@@ -195,7 +196,7 @@ fn build() -> BuiltinCatalog {
         signature.parameters.remove(0);
         signature.effect = CallEffect::NoWait;
         let kind = receiver;
-        let receiver = super::types::builtin_type(receiver_name(kind)).unwrap();
+        let receiver = TypeHint::builtin(receiver_name(kind)).unwrap();
         let group_index = groups
             .iter()
             .position(|group| group.receiver == receiver)
@@ -253,6 +254,9 @@ mod tests {
 
     #[test]
     fn builtin_projection_preserves_every_runtime_name_default_and_bound_signature() {
+        for &name in BUILTIN_TYPE_NAMES {
+            assert_eq!(TypeHint::builtin(name).unwrap().to_string(), name);
+        }
         let catalog = builtin_catalog();
         assert!(std::ptr::eq(catalog, builtin_catalog()));
         let count = BuiltinMethod::ALL
@@ -270,7 +274,7 @@ mod tests {
         for method in BuiltinMethod::ALL {
             let declaration = method.declaration();
             for &kind in declaration.receivers {
-                let ty = super::super::types::builtin_type(receiver_name(kind)).unwrap();
+                let ty = TypeHint::builtin(receiver_name(kind)).unwrap();
                 let group = catalog
                     .types
                     .iter()

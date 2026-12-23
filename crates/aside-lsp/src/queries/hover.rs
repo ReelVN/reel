@@ -70,54 +70,33 @@ pub(super) fn hover_type(
         _ => ty.clone(),
     }
 }
-pub(super) fn hover_signature(signature: &Signature, summarized: &BTreeSet<&str>) -> String {
-    let parameters: Vec<_> = signature
-        .parameters
-        .iter()
-        .filter(|(name, _)| !summarized.contains(name.as_str()))
-        .map(|(_, label)| label.as_str())
-        .collect();
-    let label = format!(
-        "{} {}({}) -> {}",
-        signature.prefix,
-        signature.name,
-        parameters.join(", "),
-        signature.result
-    );
-    if label.chars().count() <= SIGNATURE_LINE_LIMIT || parameters.is_empty() {
-        return label;
-    }
-    format!(
-        "{} {}(\n    {},\n) -> {}",
-        signature.prefix,
-        signature.name,
-        parameters.join(",\n    "),
-        signature.result
-    )
-}
 pub(super) fn external_hover(
     symbol: &ExternalSymbol,
     snapshot: &Snapshot,
     host: &HostIndex,
     aliases: &std::collections::BTreeMap<String, String>,
     name: &str,
-) -> (String, usize) {
-    let mut presented = symbol.clone();
-    presented.ty = hover_type(&symbol.ty, aliases);
-    if let Some(signature) = &mut presented.signature {
-        signature.result = hover_type(&signature.result, aliases);
-        for parameter in &mut signature.parameters {
-            parameter.ty = hover_type(&parameter.ty, aliases);
-        }
-    }
+) -> (String, Option<String>, String) {
+    let display = |ty: &TypeHint| hint_label(&hover_type(ty, aliases));
+    let signature = external_signature(symbol, snapshot, host, display);
+    let summarized = summarized_properties(symbol, host);
+    let groups = property_group_summary(symbol, host, &summarized);
     if !symbol.type_only
         && symbol.class.is_none()
-        && let Some(signature) = external_signature(&presented, snapshot, host)
+        && let Some(signature) = signature
     {
-        let summarized = summarized_properties(symbol, host);
-        return (hover_signature(&signature, &summarized), summarized.len());
+        let (label, docs) = signature.hover(&summarized);
+        let extra = if summarized.is_empty() {
+            groups
+        } else {
+            format!(
+                "\n\nAdditional named properties: {}. Use named-argument completion or Go to Definition.{groups}",
+                summarized.len()
+            )
+        };
+        return (label, docs, extra);
     }
-    if symbol.signature.is_none()
+    let label = if symbol.signature.is_none()
         && symbol.namespace.is_none()
         && !symbol.type_only
         && symbol.class.is_none()
@@ -127,12 +106,15 @@ pub(super) fn external_hover(
             .and_then(|reference| source_symbol(snapshot, reference))
             .is_none()
     {
-        return (
-            property_label_using(symbol, host, |ty| hint_label(&hover_type(ty, aliases))),
-            0,
-        );
-    }
-    (external_label(&presented, snapshot, host, name), 0)
+        property_label_using(symbol, host, display)
+    } else {
+        external_label(symbol, name, snapshot, host, signature.as_ref())
+    };
+    let docs = match signature {
+        Some(signature) => signature.markdown,
+        None => external_docs(symbol, snapshot, host),
+    };
+    (label, docs, groups)
 }
 pub(super) fn summarized_properties<'a>(
     symbol: &'a ExternalSymbol,
@@ -157,11 +139,14 @@ pub(super) fn summarized_properties<'a>(
         .map(|parameter| parameter.name.as_str())
         .collect()
 }
-pub(super) fn property_group_summary(symbol: &ExternalSymbol, host: &HostIndex) -> String {
+pub(super) fn property_group_summary(
+    symbol: &ExternalSymbol,
+    host: &HostIndex,
+    summarized: &BTreeSet<&str>,
+) -> String {
     let Some(declaration) = host.declaration(symbol) else {
         return String::new();
     };
-    let summarized = summarized_properties(symbol, host);
     declaration
         .property_groups
         .iter()
@@ -187,11 +172,12 @@ fn property_label_using(
     if symbol.type_only {
         return format!("class {}", symbol.name);
     }
-    let member = symbol
+    let write_type = symbol
         .reference
         .as_deref()
-        .and_then(|reference| host.members.get(reference));
-    let mutable = member.is_some_and(|member| member.write_type.is_some());
+        .and_then(|reference| host.member_writes.get(reference))
+        .and_then(Option::as_ref);
+    let mutable = write_type.is_some();
     let default = host
         .declaration(symbol)
         .and_then(|declaration| declaration.property_default.as_deref())
@@ -203,10 +189,7 @@ fn property_label_using(
         symbol.name,
         display(&symbol.ty)
     );
-    if let Some(write) = member
-        .and_then(|member| member.write_type.as_ref())
-        .filter(|write| *write != &symbol.ty)
-    {
+    if let Some(write) = write_type.filter(|write| *write != &symbol.ty) {
         label.push_str(&format!("\n// Write type: {}", display(write)));
     }
     label

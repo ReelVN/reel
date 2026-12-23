@@ -45,14 +45,14 @@ fn fields(n: int) -> int {
     result
 }
 
-fn named_tables(n: int) -> int {
+fn named_dicts(n: int) -> int {
     let value = {value: 7, offset: 3};
     let mut result = 0;
     for i in 0..n { result += value.value + value.offset; }
     result
 }
 
-fn polymorphic_tables(n: int) -> int {
+fn polymorphic_dicts(n: int) -> int {
     let values = [{value: 7, offset: 3}, {offset: 3, value: 7}];
     let mut result = 0;
     for i in 0..n {

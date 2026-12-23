@@ -102,7 +102,7 @@ impl Binder<'_> {
         }
     }
 
-    pub(super) fn contextual_arguments(&mut self, call: &CallSite, ty: TypeId, ctx: &Context) {
+    pub(super) fn bind_arguments(&mut self, call: &CallSite, ty: TypeId, ctx: &Context) {
         let Form::Call {
             callee,
             arguments,
@@ -112,68 +112,68 @@ impl Binder<'_> {
         else {
             unreachable!()
         };
-        let contextual = arguments.is_some_and(|args| {
-            self.children(args)
-                .into_iter()
-                .any(|arg| self.direct_contextual_argument(arg))
-        });
-        if !contextual {
-            for part in arguments.into_iter().chain(trailing) {
-                self.visit(part, ctx);
-            }
-            return;
-        }
-        let signature = self.checked_signature(call, callee);
-        let callable = self.contextual_callable(call.node, ty);
-        let mut position = Some(0usize);
         if let Some(arguments) = arguments {
             if !self.budget(arguments) {
                 return;
             }
             self.out.facts[arguments.0 as usize].scope = Some(self.scope);
-            for argument in self.children(arguments) {
-                let expected = match self.out.hir.node(argument).form {
-                    Form::Argument { name, .. } => {
-                        let index = if let Some(name) = name {
-                            signature
-                                .as_ref()
-                                .and_then(|s| s.named.get(&name.name?).copied())
-                        } else {
-                            let index = position;
-                            position = position.map(|index| index + 1);
-                            index
-                        };
-                        index.and_then(|index| {
-                            if let Some(signature) = &signature {
-                                signature
-                                    .parameters
-                                    .get(index)
-                                    .filter(|p| !p.rest)
-                                    .map(|p| p.ty)
-                            } else if let Some(callable) = callable {
-                                let Type::Callable(parameters, _) =
-                                    &self.out.types[callable.0 as usize]
-                                else {
-                                    unreachable!()
-                                };
-                                parameters.get(index).copied()
-                            } else {
-                                None
-                            }
+            let entries = self.children(arguments);
+            let contextual = entries
+                .iter()
+                .any(|&arg| self.direct_contextual_argument(arg));
+            let (signature, callable) = if contextual {
+                (
+                    self.checked_signature(call, callee),
+                    self.contextual_callable(call.node, ty),
+                )
+            } else {
+                (None, None)
+            };
+            let mut slots = ArgumentSlots::default();
+            let mut direct = true;
+            for &argument in &entries {
+                let form = self.out.hir.node(argument).form;
+                let expected = if let Form::Argument { name, .. } = form {
+                    let slot = slots.argument(name);
+                    if let Some(signature) = &signature {
+                        signature.index(slot).and_then(|index| {
+                            let parameter = &signature.parameters[index];
+                            (!parameter.rest).then_some(parameter.ty)
                         })
+                    } else if let (Some(callable), ArgumentSlot::Positional(index)) =
+                        (callable, slot)
+                    {
+                        let Type::Callable(parameters, _) = &self.out.types[callable.0 as usize]
+                        else {
+                            unreachable!()
+                        };
+                        parameters.get(index).copied()
+                    } else {
+                        None
                     }
-                    _ => None,
+                } else {
+                    None
                 };
-                self.visit_expected(argument, ctx, expected.unwrap_or(ANY));
-                if self.kind(argument) == HirKind::Spread {
-                    position = match &self.out.types[self.ty(argument).0 as usize] {
-                        Type::Tuple(elements) => position.map(|index| index + elements.len()),
-                        _ => None,
-                    };
+                let actual = self.visit_expected(argument, ctx, expected.unwrap_or(ANY));
+                match form {
+                    Form::Argument { value, .. } if self.kind(value) != HirKind::Error => {}
+                    Form::Spread { .. } => {
+                        direct = false;
+                        self.check_argument_spread(argument);
+                        let _ = slots.spread(&self.out.types[actual.0 as usize]);
+                    }
+                    _ => direct = false,
                 }
                 if self.exhausted {
                     return;
                 }
+            }
+            if direct {
+                self.out.hir.nodes[arguments.0 as usize].form =
+                    Form::Arguments(ArgumentLayout::Direct {
+                        count: entries.len() as u32,
+                        named_tail: None,
+                    });
             }
             self.set_ty(arguments, ANY);
         }

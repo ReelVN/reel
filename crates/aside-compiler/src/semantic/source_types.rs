@@ -22,7 +22,7 @@ pub struct SourceDefinition {
     pub range: TextRange,
 }
 
-/// A known field of an ordinary writable table. This is editor information,
+/// A known field of an ordinary writable dictionary. This is editor information,
 /// not a structural runtime contract or a promise that other keys are absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceMember {

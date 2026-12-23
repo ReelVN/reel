@@ -10,10 +10,7 @@ impl FunctionBuilder<'_, '_> {
         arguments: Option<h::NodeId>,
         depth: usize,
     ) -> Result<Option<bc::Reg>, Box<Error>> {
-        let binding = self
-            .l
-            .m
-            .external_binding(None, Some(callee))
+        let binding = linking::external(self.l.m, ExternalTarget::Node(callee), &mut self.l.b)?
             .expect("known enum case");
         let Some(CompileConstant::Utf8(tag)) = binding.descriptor.constant.as_deref() else {
             unreachable!("enum tag");
@@ -95,8 +92,8 @@ impl FunctionBuilder<'_, '_> {
         }
         self.l.b.release(fields);
         let tuple = self.registers.get(2, &mut self.l.b)?;
-        let payload = self.descriptor(bc::Descriptor::Table(pairs))?;
-        self.op(bc::Opcode::MakeTable, tuple.start.0 + 1, payload.0, 0, node)?;
+        let payload = self.descriptor(bc::Descriptor::Dict(pairs))?;
+        self.op(bc::Opcode::MakeDict, tuple.start.0 + 1, payload.0, 0, node)?;
         self.release_window(window, node)?;
         let tag = self.l.b.string(tag)?;
         let tag = self.constant_id(bc::Const::Utf8(tag))?;

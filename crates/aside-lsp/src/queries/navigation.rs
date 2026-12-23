@@ -1,5 +1,4 @@
 //! Hover, definition and call signature queries.
-use super::completion::argument_offset;
 use super::*;
 
 impl Workspace {
@@ -23,17 +22,18 @@ impl Workspace {
                 return Ok(None);
             };
             let symbol = &reference.symbol;
+            let summarized = summarized_properties(symbol, &self.host);
             let label = if symbol.type_only {
                 format!("class {}", symbol.ty)
             } else if let Some(namespace) = &symbol.namespace {
                 format!("use {}", namespace.module)
-            } else if let Some(signature) = host_signature(symbol, &self.host) {
-                hover_signature(&signature, &summarized_properties(symbol, &self.host))
+            } else if let Some(signature) = host_signature(symbol, &self.host, hint_label) {
+                signature.hover(&summarized).0
             } else {
                 property_label(symbol, &self.host)
             };
             let mut value = format!("```aside\n{label}\n```");
-            value.push_str(&property_group_summary(symbol, &self.host));
+            value.push_str(&property_group_summary(symbol, &self.host, &summarized));
             if let Some(declaration) = self
                 .host
                 .declaration(symbol)
@@ -89,102 +89,91 @@ impl Workspace {
             return Ok(None);
         };
         let aliases = hover_type_aliases(module, offset, &self.host);
-        let property_groups = match &target {
-            Target::External(symbol) => property_group_summary(symbol, &self.host),
-            _ => String::new(),
-        };
-        let (label, docs, additional_properties) = match target {
-            Target::External(symbol) => {
-                let signature = external_signature(symbol, &snapshot, &self.host);
-                let docs = signature
-                    .as_ref()
-                    .and_then(|signature| signature.markdown.clone())
-                    .or_else(|| external_docs(symbol, &snapshot, &self.host));
-                let (label, summarized) = external_hover(
-                    symbol,
-                    &snapshot,
-                    &self.host,
-                    &aliases,
-                    module.hir().text(range),
-                );
-                (label, docs, summarized)
-            }
+        let (label, docs, extra) = match target {
+            Target::External(symbol) => external_hover(
+                symbol,
+                &snapshot,
+                &self.host,
+                &aliases,
+                module.hir().text(range),
+            ),
             Target::Symbol { id, ty, node } => {
                 let symbol = &module.symbols()[id.0 as usize];
-                (
-                    local_signature(module, source, id).map_or_else(
-                        || match (
-                            module
-                                .source_types()
-                                .value(node)
-                                .or_else(|| module.source_types().symbol(id)),
-                            ty,
-                        ) {
-                            (Some(info), _)
-                                if info.ty != TypeHint::Any
-                                    && matches!(
-                                        module.types()[ty.unwrap_or(symbol.ty).0 as usize],
-                                        Type::Any | Type::Table | Type::Array
-                                    ) =>
-                            {
-                                format!(
-                                    "let {}{}: {}",
-                                    if symbol.mutable { "mut " } else { "" },
-                                    module.hir().name(symbol.name),
-                                    inferred_label(module, &hover_type(&info.ty, &aliases))
-                                )
-                            }
-                            (_, Some(ty)) if ty != symbol.ty => format!(
-                                "let {}: {}",
+                if let Some(signature) = local_signature(module, source, id) {
+                    let (label, docs) = signature.hover(&BTreeSet::new());
+                    (label, docs, String::new())
+                } else {
+                    let label = match (
+                        module
+                            .source_types()
+                            .value(node)
+                            .or_else(|| module.source_types().symbol(id)),
+                        ty,
+                    ) {
+                        (Some(info), _)
+                            if info.ty != TypeHint::Any
+                                && matches!(
+                                    module.types()[ty.unwrap_or(symbol.ty).0 as usize],
+                                    Type::Any | Type::Dict | Type::Array
+                                ) =>
+                        {
+                            format!(
+                                "let {}{}: {}",
+                                if symbol.mutable { "mut " } else { "" },
                                 module.hir().name(symbol.name),
-                                type_label(module, ty)
-                            ),
-                            _ => local_label(module, source, id),
-                        },
-                        |signature| hover_signature(&signature, &BTreeSet::new()),
-                    ),
-                    source_docs(source, symbol.declaration),
-                    0,
-                )
+                                inferred_label(module, &hover_type(&info.ty, &aliases))
+                            )
+                        }
+                        (_, Some(ty)) if ty != symbol.ty => format!(
+                            "let {}: {}",
+                            module.hir().name(symbol.name),
+                            type_label(module, ty)
+                        ),
+                        _ => local_label(module, source, id),
+                    };
+                    (
+                        label,
+                        source_docs(source, symbol.declaration),
+                        String::new(),
+                    )
+                }
             }
-            Target::Member { node, key, ty } => (
-                value_signature(
+            Target::Member { node, key, ty } => {
+                if let Some(signature) = value_signature(
                     module,
                     source,
                     ty,
                     module.hir().text(key.span),
                     module.hir().node(node).span,
-                )
-                .map_or_else(
-                    || {
-                        format!(
-                            "let {}: {}",
-                            module.hir().text(key.span),
-                            module
-                                .source_types()
-                                .value(node)
-                                .filter(|info| info.ty != TypeHint::Any
-                                    && matches!(
-                                        module.types()[ty.0 as usize],
-                                        Type::Any | Type::Table | Type::Array
-                                    ))
-                                .map_or_else(
-                                    || type_label(module, ty),
-                                    |info| inferred_label(module, &hover_type(&info.ty, &aliases))
-                                )
-                        )
-                    },
-                    |signature| hover_signature(&signature, &BTreeSet::new()),
-                ),
-                source_docs(source, module.hir().node(node).span),
-                0,
-            ),
+                ) {
+                    let (label, docs) = signature.hover(&BTreeSet::new());
+                    (label, docs, String::new())
+                } else {
+                    let label = format!(
+                        "let {}: {}",
+                        module.hir().text(key.span),
+                        module
+                            .source_types()
+                            .value(node)
+                            .filter(|info| info.ty != TypeHint::Any
+                                && matches!(
+                                    module.types()[ty.0 as usize],
+                                    Type::Any | Type::Dict | Type::Array
+                                ))
+                            .map_or_else(
+                                || type_label(module, ty),
+                                |info| inferred_label(module, &hover_type(&info.ty, &aliases))
+                            )
+                    );
+                    (
+                        label,
+                        source_docs(source, module.hir().node(node).span),
+                        String::new(),
+                    )
+                }
+            }
         };
-        let mut value = format!("```aside\n{label}\n```");
-        if additional_properties > 0 {
-            value.push_str(&format!("\n\nAdditional named properties: {additional_properties}. Use named-argument completion or Go to Definition."));
-        }
-        value.push_str(&property_groups);
+        let mut value = format!("```aside\n{label}\n```{extra}");
         if let Some(docs) = docs.filter(|docs| !docs.is_empty()) {
             value.push_str("\n\n");
             value.push_str(&docs);
@@ -359,70 +348,6 @@ impl Workspace {
         let Some(module) = snapshot.module() else {
             return Ok(None);
         };
-        let offset = argument_offset(source, offset);
-        let Some((callee, args)) = call_at(module, offset) else {
-            return Ok(None);
-        };
-        let Some(signature) = signature_for(&snapshot, module, source, &self.host, callee) else {
-            return Ok(None);
-        };
-        let active = active_parameter(module, args, offset, &signature)
-            .min(signature.parameters.len().saturating_sub(1)) as u32;
-        let multiline = signature.label.chars().count() > SIGNATURE_LINE_LIMIT
-            && !signature.parameters.is_empty();
-        let mut label = format!("{} {}(", signature.prefix, signature.name);
-        if multiline {
-            label.push_str("\n    ");
-        }
-        let mut parameter_offset = label.encode_utf16().count() as u32;
-        let separator = if multiline { ",\n    " } else { ", " };
-        let documentation = |value| match markup {
-            MarkupKind::Markdown => Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value,
-            }),
-            MarkupKind::PlainText => Documentation::String(value),
-        };
-        let parameters = signature
-            .parameters
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, parameter))| {
-                if index != 0 {
-                    label.push_str(separator);
-                    parameter_offset += separator.len() as u32;
-                }
-                label.push_str(&parameter);
-                let end = parameter_offset + parameter.encode_utf16().count() as u32;
-                let parameter = if name.is_empty() {
-                    ParameterLabel::LabelOffsets([parameter_offset, end])
-                } else {
-                    ParameterLabel::Simple(parameter)
-                };
-                parameter_offset = end;
-                ParameterInformation {
-                    label: parameter,
-                    documentation: signature
-                        .parameter_documentation
-                        .get(&name)
-                        .map(|markdown| documentation(markdown.to_string())),
-                }
-            })
-            .collect();
-        if multiline {
-            label.push_str(",\n");
-        }
-        label.push_str(") -> ");
-        label.push_str(&signature.result);
-        Ok(Some(SignatureHelp {
-            signatures: vec![SignatureInformation {
-                label,
-                documentation: signature.markdown.map(documentation),
-                parameters: Some(parameters),
-                active_parameter: Some(active),
-            }],
-            active_signature: Some(0),
-            active_parameter: Some(active),
-        }))
+        Ok(call_at(&snapshot, module, source, &self.host, offset).map(|call| call.help(markup)))
     }
 }

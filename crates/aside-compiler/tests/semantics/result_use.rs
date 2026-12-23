@@ -11,7 +11,7 @@ fn check(source: &str) -> Analysis {
     analyze_module(
         source,
         &AnalysisOptions {
-            hosts: vec![constructor(), ExternalSymbol::dynamic("effect")],
+            hosts: [constructor(), ExternalSymbol::dynamic("effect")].into(),
             ..Default::default()
         },
         &mut NoModules,
@@ -80,7 +80,7 @@ fn used_results_and_explicit_discard_keep_existing_value_semantics() {
         "{make()}",
         &AnalysisOptions {
             context: AnalysisContext::Function,
-            hosts: vec![constructor()],
+            hosts: [constructor()].into(),
             ..Default::default()
         },
         &mut NoModules,
@@ -209,13 +209,14 @@ fn direct_constructor_analysis_is_linear_and_charged_to_the_work_budget() {
             analyze_module(
                 &source,
                 &AnalysisOptions {
-                    hosts: vec![
+                    hosts: [
                         ExternalSymbol {
                             must_use_result: required,
                             ..constructor()
                         },
                         ExternalSymbol::dynamic("effect"),
-                    ],
+                    ]
+                    .into(),
                     ..Default::default()
                 },
                 &mut NoModules,
@@ -236,7 +237,7 @@ fn direct_constructor_analysis_is_linear_and_charged_to_the_work_budget() {
         let limited = analyze_module(
             &source,
             &AnalysisOptions {
-                hosts: vec![constructor(), ExternalSymbol::dynamic("effect")],
+                hosts: [constructor(), ExternalSymbol::dynamic("effect")].into(),
                 limits: AnalysisLimits {
                     max_work: baseline.stats.work_units,
                     ..Default::default()

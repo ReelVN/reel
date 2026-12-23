@@ -1,8 +1,9 @@
 //! Source-module linking. Imports are resolved before initialization; legal SCCs
 //! are retained, with initialized-state runtime checks on imported value reads.
+use super::imports::Projection;
 use super::types::type_hint;
 use super::*;
-use crate::hir::{Form, Hir, HirElement, HirKind as H, NameId, NodeId};
+use crate::hir::{Form, Hir, HirKind as H, NameId, NodeId};
 use crate::{
     Diagnostic, DiagnosticCode as D, Parse, SourceTooLarge, SyntaxKind as K, TextRange, TextSize,
 };
@@ -11,12 +12,29 @@ use std::{
     sync::Arc,
 };
 
+/// A module's identity and a single source of truth for its contents.
+/// Strict compilation uses shared UTF-8 text. Editor queries borrow a lossless `&Parse`.
 #[derive(Debug, Clone)]
-pub struct SourceModule {
+pub struct SourceModule<S = Arc<str>> {
+    /// Resolved import path.
     pub canonical_path: String,
+    /// Physical path or document URI for diagnostics.
     pub source_path: Option<String>,
+    /// Version supplied by the project or document owner.
     pub version: String,
-    pub source: Arc<str>,
+    /// Text to compile or a borrowed syntax tree to query.
+    pub source: S,
+}
+
+impl<S> SourceModule<S> {
+    fn with_source<T>(&self, source: T) -> SourceModule<T> {
+        SourceModule {
+            canonical_path: self.canonical_path.clone(),
+            source_path: self.source_path.clone(),
+            version: self.version.clone(),
+            source,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -70,22 +88,8 @@ fn discover_parsed_imports(
 }
 
 fn imports_from_hir(hir: &Hir, module: &str) -> ImportDiscovery {
-    let mut requests = Vec::new();
-    for (index, node) in hir
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.kind == H::Import)
-    {
-        let Some(path) = hir.children(NodeId(index as u32)).next() else {
-            continue;
-        };
-        let mut imports = Vec::new();
-        import_requests(hir, path, &[], false, false, module, &mut imports);
-        requests.extend(imports.into_iter().map(|(request, _)| (request, node.span)));
-    }
     ImportDiscovery {
-        requests,
+        requests: Projection::Source.discover(hir, module),
         diagnostics: Vec::new(),
     }
 }
@@ -100,6 +104,16 @@ pub struct ModulePlan {
     pub components: Vec<Vec<String>>,
     pub initialization_order: Vec<String>,
 }
+/// Linked source facts and diagnostics, including partially resolved modules.
+#[derive(Debug, Clone)]
+pub struct ProjectReport {
+    pub(crate) modules: Vec<crate::hir::AnalyzedModule>,
+    pub diagnostics: Vec<ModuleDiagnostic>,
+    pub plan: ModulePlan,
+    pub exhausted: bool,
+}
+
+/// Strict compilation exposes a project's lowering inputs together or none at all.
 #[derive(Debug, Clone)]
 pub struct ProjectAnalysis {
     modules: Option<Vec<crate::hir::AnalyzedModule>>,
@@ -127,6 +141,13 @@ struct Overlay<'a> {
     fallback: &'a mut dyn ModuleResolver,
     aliases: &'a BTreeMap<String, TypeHint>,
 }
+
+impl ExternalClass {
+    fn member(&self, name: &str) -> Option<&ExternalMember> {
+        self.members.iter().find(|entry| entry.symbol.name == name)
+    }
+}
+
 impl MemoryResolver {
     fn source_class(&self, qualified: &str) -> Option<&ExternalClass> {
         let (module, name) = qualified.rsplit_once("::")?;
@@ -149,8 +170,21 @@ impl MemoryResolver {
         if let Some(result) = find(ty, class) {
             return Some(result);
         }
-        let class = class.filter(|class| !class.bases.is_empty())?;
-        let mut visited = BTreeSet::from([ty]);
+        self.find_in_bases(class?, Some(ty), find)
+    }
+
+    // Visit ancestors breadth-first in declaration order. A re-export can
+    // supply a class directly without looking it up by its exported name.
+    fn find_in_bases<T>(
+        &self,
+        class: &ExternalClass,
+        already_checked: Option<&str>,
+        mut find: impl FnMut(&str, Option<&ExternalClass>) -> Option<T>,
+    ) -> Option<T> {
+        if class.bases.is_empty() {
+            return None;
+        }
+        let mut visited = BTreeSet::from_iter(already_checked);
         let mut pending: VecDeque<_> = class.bases.iter().map(String::as_str).collect();
         while let Some(name) = pending.pop_front() {
             if !visited.insert(name) {
@@ -189,11 +223,7 @@ impl ModuleResolver for Overlay<'_> {
     fn resolve_type_member(&mut self, type_name: &str, member: &str) -> Option<ExternalMember> {
         self.memory
             .find_in_classes(type_name, |name, class| match class {
-                Some(class) => class
-                    .members
-                    .iter()
-                    .find(|entry| entry.symbol.name == member)
-                    .cloned(),
+                Some(class) => class.member(member).cloned(),
                 None => self.fallback.resolve_type_member(name, member),
             })
     }
@@ -206,23 +236,27 @@ impl ModuleResolver for Overlay<'_> {
     fn resolve_type_await(&mut self, name: &str) -> Option<TypeHint> {
         self.fallback.resolve_type_await(name)
     }
-    fn resolve(&mut self, r: &ImportRequest) -> Result<ResolvedImport, ResolveError> {
-        let r = self.fallback.canonical_request(r);
-        // A private/missing export in a known source module cannot be bypassed
-        // by accidentally asking the filesystem/host resolver a second time.
-        let full = r.path.join("::");
-        let parent = r.path.split_last().map(|(_, p)| p.join("::"));
-        if self.memory.modules.contains_key(&full)
-            || parent
-                .as_ref()
-                .is_some_and(|p| self.memory.modules.contains_key(p))
+    fn canonical_request(&self, request: &ImportRequest) -> CanonicalImport {
+        self.fallback.canonical_request(request)
+    }
+    fn resolve_canonical(
+        &mut self,
+        request: &CanonicalImport,
+    ) -> Result<ResolvedImport, ResolveError> {
+        // A private or missing export in a source module cannot be bypassed
+        // by resolving the same path against a host interface.
+        if request
+            .module_candidates()
+            .any(|path| self.memory.modules.contains_key(path))
         {
-            self.memory.resolve(&r)
+            self.memory.lookup(request)
         } else {
-            self.fallback.resolve(&r)
+            self.fallback.resolve_canonical(request)
         }
     }
 }
+
+/// Analyze source modules for compilation under a single project budget.
 pub fn analyze_project(
     inputs: &[SourceModule],
     options: &AnalysisOptions,
@@ -239,12 +273,10 @@ pub fn analyze_project_with_progress(
     progress: &mut dyn FnMut(crate::Progress),
 ) -> Result<ProjectAnalysis, SourceTooLarge> {
     let result = analyze_project_inner(
-        inputs.iter().map(|input| (input, ModuleSyntax::Source)),
-        project_source_bytes(inputs.iter()),
+        ProjectInputs::Source(inputs.iter()),
         options,
         options.limits,
         resolver,
-        ProjectMode::Source,
         progress,
     )?;
     Ok(finish_project(result))
@@ -264,21 +296,16 @@ pub fn analyze_prepared_project_with_progress(
         return Ok(finish_project(project_budget_failure(options)));
     }
     let result = analyze_project_inner(
-        prepared
-            .sources
-            .iter()
-            .zip(prepared.syntax.into_iter().map(ModuleSyntax::Prepared)),
-        prepared.source_bytes,
+        ProjectInputs::Prepared(prepared.sources.into_iter()),
         options,
         prepared.limits,
         resolver,
-        ProjectMode::Prepared,
         progress,
     )?;
     Ok(finish_project(result))
 }
 
-fn finish_project(result: crate::editor::EditorProjectAnalysis) -> ProjectAnalysis {
+fn finish_project(result: ProjectReport) -> ProjectAnalysis {
     ProjectAnalysis {
         modules: if result.diagnostics.is_empty() && !result.exhausted {
             Some(result.modules)
@@ -291,40 +318,84 @@ fn finish_project(result: crate::editor::EditorProjectAnalysis) -> ProjectAnalys
     }
 }
 
-pub(crate) fn analyze_editor_project(
-    inputs: &[crate::editor::EditorSource],
+/// Borrow each document's existing lossless parse for project queries.
+/// The tree supplies both its source text and its byte count. Recovery retains
+/// partial declarations without exposing them as lowering inputs.
+pub fn recover_project(
+    inputs: &[SourceModule<&Parse>],
     options: &AnalysisOptions,
     resolver: &mut dyn ModuleResolver,
-) -> Result<crate::editor::EditorProjectAnalysis, SourceTooLarge> {
+) -> Result<ProjectReport, SourceTooLarge> {
     analyze_project_inner(
-        inputs
-            .iter()
-            .map(|input| (&input.source, ModuleSyntax::Parsed(&input.parsed))),
-        project_source_bytes(inputs.iter().map(|input| &input.source)),
+        ProjectInputs::Parsed(inputs.iter()),
         options,
         options.limits,
         resolver,
-        ProjectMode::Editor,
         &mut |_| {},
     )
 }
 
 enum ModuleSyntax<'a> {
-    Source,
+    Source(&'a Arc<str>),
     Parsed(&'a Parse),
     Prepared(PreparedSyntax),
 }
 
-enum ProjectMode {
-    Source,
-    Editor,
-    Prepared,
+enum ProjectInputs<'a> {
+    Source(std::slice::Iter<'a, SourceModule>),
+    Parsed(std::slice::Iter<'a, SourceModule<&'a Parse>>),
+    Prepared(std::vec::IntoIter<SourceModule<PreparedSyntax>>),
 }
 
-fn project_source_bytes<'a>(inputs: impl Iterator<Item = &'a SourceModule>) -> usize {
-    inputs.fold(0usize, |total, input| {
-        total.saturating_add(input.source.len())
-    })
+impl ProjectInputs<'_> {
+    fn admitted_count(&self, limits: AnalysisLimits) -> Option<usize> {
+        let (total, bytes) = match self {
+            Self::Source(modules) => (
+                modules.len(),
+                modules
+                    .clone()
+                    .map(|m| m.source.len())
+                    .fold(0, usize::saturating_add),
+            ),
+            Self::Parsed(modules) => (
+                modules.len(),
+                modules
+                    .clone()
+                    .map(|m| usize::from(m.source.green().text_len()))
+                    .fold(0, usize::saturating_add),
+            ),
+            // Preparation already admitted the source bytes and module count
+            // under these limits before building each projection.
+            Self::Prepared(modules) => return Some(modules.len()),
+        };
+        (total <= limits.max_modules && bytes <= limits.max_total_source_bytes).then_some(total)
+    }
+}
+
+impl<'a> Iterator for ProjectInputs<'a> {
+    type Item = SourceModule<ModuleSyntax<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(match self {
+            Self::Source(inputs) => {
+                let input = inputs.next()?;
+                input.with_source(ModuleSyntax::Source(&input.source))
+            }
+            Self::Parsed(inputs) => {
+                let input = inputs.next()?;
+                input.with_source(ModuleSyntax::Parsed(input.source))
+            }
+            Self::Prepared(inputs) => {
+                let input = inputs.next()?;
+                SourceModule {
+                    canonical_path: input.canonical_path,
+                    source_path: input.source_path,
+                    version: input.version,
+                    source: ModuleSyntax::Prepared(input.source),
+                }
+            }
+        })
+    }
 }
 
 fn project_budget_diagnostic() -> Diagnostic {
@@ -335,8 +406,8 @@ fn project_budget_diagnostic() -> Diagnostic {
     )
 }
 
-fn project_budget_failure(options: &AnalysisOptions) -> crate::editor::EditorProjectAnalysis {
-    crate::editor::EditorProjectAnalysis {
+fn project_budget_failure(options: &AnalysisOptions) -> ProjectReport {
+    ProjectReport {
         modules: Vec::new(),
         diagnostics: vec![ModuleDiagnostic {
             module: options.module.clone(),
@@ -347,29 +418,26 @@ fn project_budget_failure(options: &AnalysisOptions) -> crate::editor::EditorPro
     }
 }
 
-fn analyze_project_inner<'a>(
-    inputs: impl ExactSizeIterator<Item = (&'a SourceModule, ModuleSyntax<'a>)>,
-    source_bytes: usize,
+fn analyze_project_inner(
+    inputs: ProjectInputs<'_>,
     options: &AnalysisOptions,
     limits: AnalysisLimits,
     resolver: &mut dyn ModuleResolver,
-    mode: ProjectMode,
     progress: &mut dyn FnMut(crate::Progress),
-) -> Result<crate::editor::EditorProjectAnalysis, SourceTooLarge> {
+) -> Result<ProjectReport, SourceTooLarge> {
     let mut diagnostics = Vec::new();
     let mut projected = BTreeMap::new();
     let mut memory = MemoryResolver::default();
     let mut aliases = BTreeMap::new();
     let mut exhausted = false;
-    let recover = matches!(mode, ProjectMode::Editor);
-    let report_parse = !matches!(mode, ProjectMode::Prepared);
-    let diagnostic_limit = limits.max_diagnostics.max(1);
-    let total = inputs.len();
-    if total > limits.max_modules || source_bytes > limits.max_total_source_bytes {
+    let recover = matches!(inputs, ProjectInputs::Parsed(_));
+    let report_parse = !matches!(inputs, ProjectInputs::Prepared(_));
+    let Some(total) = inputs.admitted_count(limits) else {
         return Ok(project_budget_failure(options));
-    }
+    };
+    let diagnostic_limit = limits.max_diagnostics.max(1);
     let mut total_nodes = 0usize;
-    for (completed, (input, syntax)) in inputs.enumerate() {
+    for (completed, input) in inputs.enumerate() {
         if report_parse {
             progress(crate::Progress {
                 stage: crate::ProgressStage::Parse,
@@ -379,7 +447,7 @@ fn analyze_project_inner<'a>(
         }
         if projected.contains_key(&input.canonical_path) {
             diagnostics.push(ModuleDiagnostic {
-                module: input.canonical_path.clone(),
+                module: input.canonical_path,
                 diagnostic: Diagnostic::error(
                     D::ModuleResolution,
                     TextRange::empty(TextSize::from(0)),
@@ -389,73 +457,60 @@ fn analyze_project_inner<'a>(
             diagnostics.truncate(diagnostic_limit);
             continue;
         }
-        let projection = match syntax {
+        let remaining = AnalysisLimits {
+            max_nodes: limits.max_nodes.saturating_sub(total_nodes),
+            ..limits
+        };
+        let at_source = |diagnostic| ModuleDiagnostic {
+            module: input.canonical_path.clone(),
+            diagnostic,
+        };
+        let projection = match input.source {
             ModuleSyntax::Prepared(PreparedSyntax::Projected(projection)) => projection,
             ModuleSyntax::Prepared(PreparedSyntax::Invalid {
                 diagnostics: parse_diagnostics,
                 exhausted: parse_exhausted,
             }) => {
                 exhausted |= parse_exhausted;
-                diagnostics.extend(parse_diagnostics.into_iter().map(|diagnostic| {
-                    ModuleDiagnostic {
-                        module: input.canonical_path.clone(),
-                        diagnostic,
-                    }
-                }));
+                diagnostics.extend(parse_diagnostics.into_iter().map(at_source));
                 diagnostics.truncate(diagnostic_limit);
                 continue;
             }
             ModuleSyntax::Prepared(PreparedSyntax::Duplicate) => {
                 unreachable!("prepared duplicate has an earlier projection")
             }
-            ModuleSyntax::Source | ModuleSyntax::Parsed(_) => {
-                let owned_parse;
-                let parsed = if let ModuleSyntax::Parsed(parsed) = syntax {
-                    parsed
-                } else {
-                    owned_parse = crate::parse(&input.source)?;
-                    &owned_parse
-                };
+            ModuleSyntax::Source(text) => {
+                let parsed = crate::parse(text)?;
                 if !parsed.is_ok() {
                     exhausted |= parsed.exhausted();
-                    diagnostics.extend(parsed.diagnostics().iter().cloned().map(|diagnostic| {
-                        ModuleDiagnostic {
-                            module: input.canonical_path.clone(),
-                            diagnostic,
-                        }
-                    }));
+                    diagnostics.extend(parsed.diagnostics().iter().cloned().map(at_source));
                     diagnostics.truncate(diagnostic_limit);
-                    if !recover {
-                        continue;
-                    }
+                    continue;
                 }
-                let remaining = AnalysisLimits {
-                    max_nodes: limits.max_nodes.saturating_sub(total_nodes),
-                    ..limits
-                };
-                if recover {
-                    super::project::project_editor(parsed, remaining)
-                } else {
-                    super::project::project_source(parsed, input.source.clone(), remaining)
+                super::project::project_source(&parsed, text.clone(), remaining)
+            }
+            ModuleSyntax::Parsed(parsed) => {
+                if !parsed.is_ok() {
+                    exhausted |= parsed.exhausted();
+                    diagnostics.extend(parsed.diagnostics().iter().cloned().map(at_source));
+                    diagnostics.truncate(diagnostic_limit);
                 }
+                super::project::project_editor(parsed, remaining)
             }
         };
         match projection {
             Err(diagnostic) => {
                 exhausted = true;
-                diagnostics.push(ModuleDiagnostic {
-                    module: input.canonical_path.clone(),
-                    diagnostic,
-                });
+                diagnostics.push(at_source(diagnostic));
             }
             Ok(hir) => {
                 total_nodes += hir.nodes.len();
                 memory.insert(ModuleInterface {
                     canonical_path: input.canonical_path.clone(),
-                    version: input.version.clone(),
                     exports: declarations(&hir, &input.canonical_path, &input.version),
+                    version: input.version,
                 });
-                projected.insert(input.canonical_path.clone(), (hir, input));
+                projected.insert(input.canonical_path, (hir, input.source_path));
             }
         }
     }
@@ -480,29 +535,29 @@ fn analyze_project_inner<'a>(
     for (path, (hir, _)) in &projected {
         let mut module_requests = Vec::new();
         for n in hir.children(NodeId(0)) {
-            if hir.node(n).kind != H::ModifiedDeclaration
-                || !hir.tokens(n).any(|t| t.kind == K::Pub)
-            {
-                continue;
-            }
-            let Some(import) = hir
-                .children(n)
-                .next()
-                .filter(|&n| hir.node(n).kind == H::Import)
+            let Form::Modified {
+                declaration,
+                public: true,
+                ..
+            } = hir.node(n).form
             else {
                 continue;
             };
-            if let Some(use_path) = hir.children(import).next() {
-                import_requests(hir, use_path, &[], false, false, path, &mut module_requests);
-            }
-        }
-        for (request, _) in &mut module_requests {
-            *request = resolver.canonical_request(request).into_owned();
-        }
-        for (request, _) in &module_requests {
-            for target in memory.dependency_modules(request) {
-                users.entry(target).or_default().insert(path.clone());
-            }
+            let Form::Import { path: use_path } = hir.node(declaration).form else {
+                continue;
+            };
+            Projection::Source.visit(hir, use_path, &[], path, &mut |request, alias| {
+                let request = resolver.canonical_request(&request);
+                for target in request.module_candidates() {
+                    if memory.modules.contains_key(target) {
+                        users
+                            .entry(target.to_owned())
+                            .or_default()
+                            .insert(path.clone());
+                    }
+                }
+                module_requests.push((request, alias.map(|id| hir.name(id).to_owned())));
+            });
         }
         requests.insert(path.clone(), module_requests);
     }
@@ -533,7 +588,7 @@ fn analyze_project_inner<'a>(
                 fallback: resolver,
                 aliases: &aliases,
             }
-            .resolve(request);
+            .resolve_canonical(request);
             if let Ok(resolved) = result.map(ResolvedImport::retain_references) {
                 let module = memory.modules.get_mut(&path).unwrap();
                 for mut symbol in resolved.bindings {
@@ -607,38 +662,32 @@ fn analyze_project_inner<'a>(
                 );
             }
         }
-        for (index, _) in hir
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.kind == H::Import)
-        {
-            let Some(import) = hir.children(NodeId(index as u32)).next() else {
+        for node in &hir.nodes {
+            let Form::Import { path: use_path } = node.form else {
                 continue;
             };
-            let mut imports = Vec::new();
-            import_requests(hir, import, &[], false, false, path, &mut imports);
-            for (request, alias) in imports {
-                if let Ok(resolved) = (Overlay {
+            Projection::Source.visit(hir, use_path, &[], path, &mut |request, alias| {
+                let request = resolver.canonical_request(&request);
+                let mut overlay = Overlay {
                     memory: &mut memory,
                     fallback: resolver,
                     aliases: &aliases,
-                })
-                .resolve(&request)
-                {
-                    for symbol in resolved.bindings {
-                        let name = alias.clone().unwrap_or_else(|| symbol.name.clone());
-                        if let Some(namespace) = symbol.namespace {
-                            names.insert(name, namespace.module);
-                        } else if matches!(symbol.ty, TypeHint::Named(_) | TypeHint::Enum { .. })
-                            && let Some(reference) = symbol.reference
-                            && let Some(export) = &reference.export
-                        {
-                            names.insert(name, format!("{}::{export}", reference.module));
-                        }
+                };
+                let Ok(resolved) = overlay.resolve_canonical(&request) else {
+                    return;
+                };
+                for symbol in resolved.bindings {
+                    let name = alias.map_or(symbol.name, |id| hir.name(id).to_owned());
+                    if let Some(namespace) = symbol.namespace {
+                        names.insert(name, namespace.module);
+                    } else if matches!(symbol.ty, TypeHint::Named(_) | TypeHint::Enum { .. })
+                        && let Some(reference) = symbol.reference
+                        && let Some(export) = &reference.export
+                    {
+                        names.insert(name, format!("{}::{export}", reference.module));
                     }
                 }
-            }
+            });
         }
         type_names.insert(path.clone(), names);
     }
@@ -689,41 +738,14 @@ fn analyze_project_inner<'a>(
             let Some(class) = &symbol.class else {
                 continue;
             };
-            if class
-                .members
-                .iter()
-                .any(|member| member.symbol.name == "init")
-            {
+            if class.member("init").is_some() {
                 continue;
             }
-            let mut pending: VecDeque<_> = class.bases.iter().cloned().collect();
-            let mut visited = BTreeSet::new();
-            while let Some(base) = pending.pop_front() {
-                if !visited.insert(base.clone()) {
-                    continue;
-                }
-                let Some(class) = base
-                    .rsplit_once("::")
-                    .and_then(|(path, name)| {
-                        memory.modules.get(path).and_then(|module| {
-                            module.exports.iter().find(|symbol| symbol.name == name)
-                        })
-                    })
-                    .and_then(|symbol| symbol.class.as_ref())
-                else {
-                    continue;
-                };
-                if let Some(mut signature) = class
-                    .members
-                    .iter()
-                    .find(|member| member.symbol.name == "init")
-                    .and_then(|member| member.symbol.signature.clone())
-                {
-                    signature.result = symbol.ty.clone();
-                    constructors.push((path.clone(), index, signature));
-                    break;
-                }
-                pending.extend(class.bases.iter().cloned());
+            if let Some(mut signature) = memory.find_in_bases(class, None, |_, base| {
+                base?.member("init")?.symbol.signature.clone()
+            }) {
+                signature.result = symbol.ty.clone();
+                constructors.push((path.clone(), index, signature));
             }
         }
     }
@@ -738,9 +760,9 @@ fn analyze_project_inner<'a>(
         let mut imports = 0usize;
         let mut local = options.clone();
         local.context = AnalysisContext::Module;
-        for (completed, (path, (hir, input))) in projected.into_iter().enumerate() {
+        for (completed, (path, (hir, source_path))) in projected.into_iter().enumerate() {
             local.module.clone_from(&path);
-            local.source_path.clone_from(&input.source_path);
+            local.source_path = source_path;
             local.version.clone_from(&memory.modules[&path].version);
             local.limits = AnalysisLimits {
                 max_work: limits.max_work.saturating_sub(work),
@@ -764,7 +786,7 @@ fn analyze_project_inner<'a>(
             captures += result.stats.captures;
             imports += result.stats.imports;
             exhausted |= result.exhausted;
-            let valid = result.diagnostics.is_empty() && !result.exhausted;
+            let valid = result.is_clean();
             diagnostics.extend(
                 result
                     .diagnostics
@@ -875,7 +897,7 @@ fn analyze_project_inner<'a>(
         }
     }
     let plan = plan(&dependencies);
-    Ok(crate::editor::EditorProjectAnalysis {
+    Ok(ProjectReport {
         modules,
         diagnostics,
         plan,
@@ -1198,7 +1220,7 @@ fn initializer_hint(hir: &Hir, node: NodeId) -> TypeHint {
         _ => match hir.node(node).kind {
             H::String => TypeHint::String,
             H::Array => TypeHint::Array,
-            H::Object => TypeHint::Table,
+            H::Object => TypeHint::Dict,
             _ => TypeHint::Any,
         },
     }
@@ -1218,7 +1240,7 @@ impl super::patterns::PatternTypes for ExportPatternTypes<'_> {
             TypeHint::Any | TypeHint::Named(_) | TypeHint::Union(_) => Shape::Unknown,
             TypeHint::Tuple(elements) => Shape::Tuple(elements.clone()),
             TypeHint::Array | TypeHint::TypedArray(_) => Shape::Array,
-            TypeHint::Table | TypeHint::Record(_) => Shape::Table,
+            TypeHint::Dict | TypeHint::Record(_) => Shape::Dict,
             _ => Shape::Other,
         }
     }
@@ -1228,8 +1250,8 @@ impl super::patterns::PatternTypes for ExportPatternTypes<'_> {
     fn array(&self) -> TypeHint {
         TypeHint::Array
     }
-    fn table(&self) -> TypeHint {
-        TypeHint::Table
+    fn dict(&self) -> TypeHint {
+        TypeHint::Dict
     }
     fn field(&self, ty: &TypeHint, name: NameId) -> TypeHint {
         if let TypeHint::Record(fields) = ty {
@@ -1254,76 +1276,6 @@ impl super::patterns::PatternTypes for ExportPatternTypes<'_> {
     fn charge(&mut self, _: NodeId) -> bool {
         true
     }
-}
-pub(super) fn import_requests(
-    hir: &Hir,
-    n: NodeId,
-    prefix: &[String],
-    grouped: bool,
-    editor_discovery: bool,
-    from: &str,
-    out: &mut Vec<(ImportRequest, Option<String>)>,
-) {
-    let mut path = prefix.to_vec();
-    let mut alias = None;
-    let mut after_as = false;
-    let mut wildcard = false;
-    for t in hir.tokens(n) {
-        match t.kind {
-            K::As => after_as = true,
-            K::Ident => {
-                let name = hir.name(t.name.unwrap()).to_owned();
-                if after_as {
-                    alias = Some(name)
-                } else {
-                    path.push(name)
-                }
-            }
-            K::Star => wildcard = true,
-            _ => (),
-        }
-    }
-    if let Some(group) = hir
-        .children(n)
-        .find(|&n| hir.node(n).kind == H::ImportGroup)
-    {
-        let mut children = hir.children(group).peekable();
-        if editor_discovery && children.peek().is_none() && !path.is_empty() {
-            // Editors need the module's real exports before its first grouped
-            // name is typed. This hint never creates a binding or runtime edge.
-            out.push((
-                ImportRequest {
-                    from: from.into(),
-                    path,
-                    kind: ImportKind::NamespaceOrSymbol,
-                },
-                None,
-            ));
-        } else {
-            for child in children {
-                import_requests(hir, child, &path, true, editor_discovery, from, out)
-            }
-        }
-        return;
-    }
-    // A trailing separator leaves the current module path ready for completion.
-    let unfinished_path = editor_discovery
-        && grouped
-        && matches!(hir.elements(n).last(), Some(HirElement::Token(token)) if token.kind == K::ColonColon);
-    out.push((
-        ImportRequest {
-            from: from.into(),
-            path,
-            kind: if wildcard {
-                ImportKind::Wildcard
-            } else if grouped && !unfinished_path {
-                ImportKind::Symbol
-            } else {
-                ImportKind::NamespaceOrSymbol
-            },
-        },
-        alias,
-    ));
 }
 fn plan(graph: &BTreeMap<String, BTreeSet<String>>) -> ModulePlan {
     // Iterative Kosaraju, then stable Kahn order of the SCC condensation graph.

@@ -112,7 +112,7 @@ impl Binder<'_> {
                 for c in self.children(n) {
                     self.visit(c, ctx);
                 }
-                TABLE
+                DICT
             }
             H::Group => {
                 let child = self.out.hir.children(n).next();

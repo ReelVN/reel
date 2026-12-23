@@ -492,12 +492,12 @@ impl FunctionBuilder<'_, '_> {
                         .m
                         .hir()
                         .children(node)
-                        .last()
+                        .next_back()
                         .is_some_and(|child| self.l.m.hir().node(child).kind == H::RestPattern);
                 let shape = if tuple {
                     self.tuple_pattern_type(self.l.m.hir().children(node).count())?
                 } else if open {
-                    self.l.builtin(bc::BuiltinType::Table)?
+                    self.l.builtin(bc::BuiltinType::Dict)?
                 } else {
                     self.record_pattern_type(node)?
                 };

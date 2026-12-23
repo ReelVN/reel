@@ -169,65 +169,6 @@ impl Inference<'_> {
             }
         }
     }
-    pub(super) fn location(
-        &mut self,
-        m: usize,
-        n: NodeId,
-        state: &mut State,
-        depth: usize,
-    ) -> (Location, Arc<SourceType>) {
-        let unknown = self.unknown.clone();
-        match self.modules[m].hir.node(n).form {
-            Form::Name { .. } => {
-                if let Some(id) = self.modules[m].facts[n.0 as usize].symbol {
-                    let value = self.symbol(m, id, state);
-                    let info = self.snapshot(&value, state);
-                    (Location::Symbol(id), info)
-                } else {
-                    (Location::Unknown, unknown)
-                }
-            }
-            Form::Member { object, key, .. } => {
-                let receiver = self.visit(m, object, state, depth);
-                let key = self.modules[m].hir.text(key.span).to_owned();
-                let old = self
-                    .member_value(&receiver, &key, state, 0)
-                    .map(|value| self.snapshot(&value, state))
-                    .unwrap_or(unknown);
-                (
-                    Location::Field {
-                        receiver,
-                        key: Some(key),
-                        index: None,
-                    },
-                    old,
-                )
-            }
-            Form::Index { object, index, .. } => {
-                let receiver = self.visit(m, object, state, depth);
-                self.visit(m, index, state, depth);
-                let key = self.key(m, index);
-                let index = self.array_index(m, index);
-                let old = if let Some(key) = &key {
-                    self.member_value(&receiver, key, state, 0)
-                } else {
-                    self.subscript(&receiver, index, state)
-                };
-                let info = old
-                    .map(|value| self.snapshot(&value, state))
-                    .unwrap_or(unknown);
-                (
-                    Location::Field {
-                        receiver,
-                        key,
-                        index,
-                    },
-                    info,
-                )
-            }
-            _ => (Location::Unknown, unknown),
-        }
-    }
     pub(super) fn compound(
         &self,
         operator: K,
@@ -241,61 +182,6 @@ impl Inference<'_> {
             _ => TypeHint::Any,
         };
         self.leaf(ty)
-    }
-    pub(super) fn write_field(
-        &mut self,
-        m: usize,
-        n: NodeId,
-        receiver: Value,
-        access: (Option<String>, Option<usize>),
-        value: Value,
-        state: &mut State,
-    ) {
-        let (key, index) = access;
-        let Some(id) = receiver.object else {
-            return;
-        };
-        if state.opaque.contains(&id) {
-            self.invalidated(&value, state);
-            return;
-        }
-        match &mut state.objects[id] {
-            Object::Record(fields) => {
-                if let Some(key) = key {
-                    if !self.charge(fields.len()) {
-                        return;
-                    }
-                    if let Some(field) = fields.iter_mut().find(|field| field.name == key) {
-                        field.value = value;
-                    } else {
-                        let range = match self.modules[m].hir.node(n).form {
-                            Form::Member { key, .. } => key.span,
-                            _ => self.modules[m].hir.node(n).span,
-                        };
-                        fields.push(Field {
-                            name: key,
-                            value,
-                            definition: SourceDefinition {
-                                module: self.module_names[m].clone(),
-                                range,
-                            },
-                        });
-                    }
-                    self.changed(state);
-                } else {
-                    self.invalidated(&receiver, state);
-                }
-            }
-            Object::Array { values, exact } => {
-                if *exact && let Some(slot) = index.and_then(|index| values.get_mut(index)) {
-                    *slot = value;
-                    self.changed(state);
-                } else {
-                    self.invalidated(&receiver, state);
-                }
-            }
-            Object::Alternatives(_) => self.invalidated(&receiver, state),
-        }
     }
     pub(super) fn changed(&mut self, state: &mut State) {
         // A changed child invalidates cached parents without scanning every
@@ -398,7 +284,6 @@ impl Inference<'_> {
             for value in values.iter() {
                 let key = (
                     value.object,
-                    value.receiver,
                     value.captures.as_ref().map(|v| v.as_ptr() as usize),
                 );
                 if seen.insert(key) {
@@ -409,11 +294,16 @@ impl Inference<'_> {
         Value {
             info,
             object: None,
-            receiver: None,
             captures: (!captures.is_empty()).then(|| captures.into()),
         }
     }
-    pub(super) fn merge_states(&mut self, into: &mut State, mut a: State, mut b: State) {
+    pub(super) fn merge_states(
+        &mut self,
+        into: &mut State,
+        mut a: State,
+        mut b: State,
+        outputs: Option<(Value, Value)>,
+    ) -> Option<Value> {
         let shared = into.objects.len();
         let mut left_memo = TransferMemo::default();
         let mut right_memo = TransferMemo::default();
@@ -424,7 +314,7 @@ impl Inference<'_> {
                 Object::Array { values, .. } | Object::Alternatives(values) => values.len(),
             };
             if !self.charge(width(&a.objects[id]) + width(&b.objects[id]) + 1) {
-                return;
+                return None;
             }
             let merged = match (a.objects[id].clone(), b.objects[id].clone()) {
                 (Object::Record(left), Object::Record(right)) => {
@@ -460,7 +350,7 @@ impl Inference<'_> {
                     let mut values = Vec::with_capacity(left.len());
                     for (left, right) in left.iter().zip(&right) {
                         if !self.charge(1) {
-                            return;
+                            return None;
                         }
                         values.push(self.merge_value(
                             left,
@@ -471,7 +361,7 @@ impl Inference<'_> {
                             (&mut left_memo, &mut right_memo),
                         ));
                         if self.exhausted {
-                            return;
+                            return None;
                         }
                     }
                     Object::Array { values, exact: le }
@@ -501,7 +391,7 @@ impl Inference<'_> {
                 + a.yields.len()
                 + b.yields.len(),
         ) {
-            return;
+            return None;
         }
         let symbols: HashSet<_> = a
             .bindings
@@ -511,7 +401,7 @@ impl Inference<'_> {
             .collect();
         for symbol in symbols {
             if !self.charge(1) {
-                return;
+                return None;
             }
             let av = a.bindings.get(&symbol).cloned();
             let bv = b.bindings.get(&symbol).cloned();
@@ -527,6 +417,21 @@ impl Inference<'_> {
                 into.bindings.insert(symbol, value);
             }
         }
+        // A branch result can carry the same object or bound method as a
+        // binding. Transfer both through the same identity maps.
+        let output = outputs.map(|(left, right)| match (a.live, b.live) {
+            (true, true) => self.merge_value(
+                &left,
+                &right,
+                (&mut a, &mut b),
+                into,
+                shared,
+                (&mut left_memo, &mut right_memo),
+            ),
+            (true, false) => self.transfer(&left, &mut a, into, shared, &mut left_memo, 0),
+            (false, true) => self.transfer(&right, &mut b, into, shared, &mut right_memo, 0),
+            (false, false) => Value::plain(self.unknown.clone()),
+        });
         into.returns = a.returns;
         let mut seen: HashSet<_> = into
             .returns
@@ -550,7 +455,7 @@ impl Inference<'_> {
             }
         }
         if !self.charge(a.opaque.len() + b.opaque.len()) {
-            return;
+            return None;
         }
         into.opaque
             .extend(a.opaque.into_iter().filter(|id| *id < shared));
@@ -561,5 +466,6 @@ impl Inference<'_> {
         if changed {
             self.changed(into);
         }
+        output
     }
 }

@@ -196,8 +196,10 @@ fn external_highlight(
         highlight.modifiers |= DEFAULT_LIBRARY;
     }
     if let Some(reference) = symbol.reference.as_ref()
-        && let Some(member) = host.members.get(reference)
-        && member.write_type.is_none()
+        && host
+            .member_writes
+            .get(reference)
+            .is_some_and(Option::is_none)
     {
         highlight.modifiers |= READONLY;
     }
@@ -255,17 +257,19 @@ impl Workspace {
                 .map(|symbol| symbol_highlight(module, symbol))
                 .collect();
             for binding in module.external_bindings() {
-                if let Some(symbol) = binding.symbol {
-                    symbols[symbol.0 as usize] = external_highlight(
-                        &binding.descriptor,
-                        false,
-                        &snapshot,
-                        &self.host,
-                        &exports,
-                    );
-                }
-                if let Some(node) = binding.node {
-                    external_nodes[node.0 as usize] = Some(binding.descriptor.as_ref());
+                match binding.target {
+                    ExternalTarget::Symbol(symbol) => {
+                        symbols[symbol.0 as usize] = external_highlight(
+                            &binding.descriptor,
+                            false,
+                            &snapshot,
+                            &self.host,
+                            &exports,
+                        );
+                    }
+                    ExternalTarget::Node(node) => {
+                        external_nodes[node.0 as usize] = Some(binding.descriptor.as_ref());
+                    }
                 }
             }
             let mut members = BTreeMap::new();
@@ -409,7 +413,7 @@ impl Workspace {
                                         | Type::Float
                                         | Type::String
                                         | Type::Array
-                                        | Type::Table
+                                        | Type::Dict
                                         | Type::Future
                                         | Type::Generator
                                         | Type::Closure
@@ -543,9 +547,10 @@ fn width(ch: char, encoding: Encoding) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HostContext, NamedType, ServerOptions, position::LineIndex, workspace::file_uri};
+    use crate::{HostContext, ServerOptions, position::LineIndex, workspace::file_uri};
     use aside_compiler::semantic::{
-        CallEffect, ExternalMember, ExternalSignature, SymbolReference,
+        CallEffect, ExternalMember, ExternalSignature, ExternalType, HostEnvironment,
+        SymbolReference,
     };
     use lsp_types::{Position, TextDocumentContentChangeEvent};
 
@@ -809,14 +814,17 @@ mod tests {
         let mut native_type = ExternalSymbol::value("Node", TypeHint::Named("Node".into()));
         native_type.type_only = true;
         let host = HostContext {
-            globals: vec![make, native_type],
-            named_types: vec![NamedType {
-                name: "Node".into(),
-                bases: vec![],
-                call: None,
-                await_result: None,
-                members,
-            }],
+            environment: HostEnvironment::new(
+                [make, native_type].into(),
+                [],
+                vec![ExternalType {
+                    name: "Node".into(),
+                    bases: vec![],
+                    call: None,
+                    await_result: None,
+                    members,
+                }],
+            ),
             ..Default::default()
         };
         let mut workspace = Workspace::new(ServerOptions {

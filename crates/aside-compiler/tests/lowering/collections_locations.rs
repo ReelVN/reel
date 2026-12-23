@@ -64,11 +64,11 @@ fn sequence(f: &bc::RuntimeFunction, pc: usize) -> bc::RegWindow {
     };
     window
 }
-fn table(f: &bc::RuntimeFunction, pc: usize) -> &[[bc::Reg; 2]] {
-    let bc::Descriptor::Table(pairs) =
+fn dict(f: &bc::RuntimeFunction, pc: usize) -> &[[bc::Reg; 2]] {
+    let bc::Descriptor::Dict(pairs) =
         &f.descriptors[f.code.instruction(pc).unwrap().unwrap().operands[1] as usize]
     else {
-        panic!("ordered table descriptor")
+        panic!("ordered dict descriptor")
     };
     pairs
 }
@@ -97,9 +97,9 @@ fn empty_unary_nested_collections_and_group_have_distinct_constructors() {
     );
     let f = function(p, "objects");
     assert_eq!(
-        pcs(f, bc::Opcode::MakeTable)
+        pcs(f, bc::Opcode::MakeDict)
             .iter()
-            .map(|&pc| table(f, pc).len())
+            .map(|&pc| dict(f, pc).len())
             .collect::<Vec<_>>(),
         [0, 1, 2]
     );
@@ -148,7 +148,7 @@ fn sequence_elements_are_saved_in_order_and_live_across_calls() {
 }
 
 #[test]
-fn table_key_value_order_preserves_duplicate_entries_until_one_make() {
+fn dict_key_value_order_preserves_duplicate_entries_until_one_make() {
     let c = compiled(
         "fn key(x){x} fn value(x){x} fn f(){ ({named:value(0),[key(1)]:value(1),[key(1)]:value(2)}) }",
     );
@@ -158,10 +158,10 @@ fn table_key_value_order_preserves_duplicate_entries_until_one_make() {
         calls(p, f),
         ["value(0)", "key(1)", "value(1)", "key(1)", "value(2)"]
     );
-    let makes = pcs(f, bc::Opcode::MakeTable);
+    let makes = pcs(f, bc::Opcode::MakeDict);
     assert_eq!(makes.len(), 1);
     let make = makes[0];
-    let pairs = table(f, make);
+    let pairs = dict(f, make);
     assert_eq!(pairs.len(), 3);
     let mut definitions = Vec::new();
     for pair in pairs {
@@ -196,20 +196,20 @@ fn table_key_value_order_preserves_duplicate_entries_until_one_make() {
     );
     assert_ne!(pairs[1][0], pairs[2][0]);
     assert!(pcs(f, bc::Opcode::IndexSet).is_empty());
-    // An unhashable key still compiles: all expressions precede MakeTable.
+    // An unhashable key still compiles: all expressions precede MakeDict.
     let c = compiled("fn after(){1} fn f(){ ({[[]]:after(),last:after()}) }");
     let f = function(c.program.package(), "f");
     assert_eq!(calls(c.program.package(), f), ["after()", "after()"]);
     assert!(
         pcs(f, bc::Opcode::Call)
             .into_iter()
-            .all(|pc| pc < pcs(f, bc::Opcode::MakeTable)[0])
+            .all(|pc| pc < pcs(f, bc::Opcode::MakeDict)[0])
     );
     let c = compiled("fn f(){({x:1,x:2})}");
     let p = c.program.package();
     let f = function(p, "f");
-    let make = pcs(f, bc::Opcode::MakeTable)[0];
-    let pairs = table(f, make);
+    let make = pcs(f, bc::Opcode::MakeDict)[0];
+    let pairs = dict(f, make);
     assert_eq!(pairs.len(), 2);
     for pair in pairs {
         let save = definition(f, pair[0].0, make);
@@ -480,7 +480,7 @@ fn defaults_closures_and_initializer_collection_captures_roundtrip() {
         1
     );
     assert_eq!(
-        pcs(&p.functions[defaults[0].index()], bc::Opcode::MakeTable).len(),
+        pcs(&p.functions[defaults[0].index()], bc::Opcode::MakeDict).len(),
         1
     );
     assert_eq!(
@@ -511,7 +511,7 @@ fn terminal_collection_element_or_key_omits_make_and_later_evaluation() {
         for op in [
             bc::Opcode::MakeArray,
             bc::Opcode::MakeTuple,
-            bc::Opcode::MakeTable,
+            bc::Opcode::MakeDict,
         ] {
             assert!(pcs(f, op).is_empty());
         }
@@ -626,7 +626,7 @@ fn final_record_spread_uses_the_call_window() {
     for op in [
         bc::Opcode::ArgsNew,
         bc::Opcode::ArgsSpread,
-        bc::Opcode::MakeTable,
+        bc::Opcode::MakeDict,
     ] {
         assert!(pcs(f, op).is_empty());
     }

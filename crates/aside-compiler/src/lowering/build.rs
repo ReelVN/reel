@@ -28,8 +28,23 @@ use demand::Demand;
 use std::borrow::Cow;
 
 /// Admit the VM's editable clone and its temporary PC-remapping workspace.
-/// The returned scratch reservation ends as soon as `to_unpacked` returns.
-pub(super) fn admit_seed(seed: &bc::VerifiedProgram, b: &mut Budget) -> Result<usize, Box<Error>> {
+pub(super) fn clone_seed(
+    seed: &bc::VerifiedProgram,
+    b: &mut Budget,
+) -> Result<bc::BytecodePackage, Box<Error>> {
+    let records = usize::try_from(seed.stats().records)
+        .map_err(|_| b.error(ErrorKind::Limit, "trusted linkage record count overflow"))?;
+    b.stats.records = b
+        .stats
+        .records
+        .checked_add(records)
+        .filter(|count| *count <= b.limits.max_records.min(u32::MAX as usize))
+        .ok_or_else(|| {
+            b.error(
+                ErrorKind::Limit,
+                "trusted linkage exceeds lowering record budget",
+            )
+        })?;
     b.work(seed.package().functions.len() as u64)?;
     let cost = seed
         .editable_clone_cost()
@@ -40,16 +55,8 @@ pub(super) fn admit_seed(seed: &bc::VerifiedProgram, b: &mut Budget) -> Result<u
         .checked_add(cost.scratch_peak_bytes)
         .ok_or_else(|| b.error(ErrorKind::Limit, "editable seed clone capacity overflow"))?;
     b.capacity(peak)?;
-    Ok(cost.scratch_peak_bytes)
-}
-
-pub(super) fn clone_seed(
-    seed: &bc::VerifiedProgram,
-    b: &mut Budget,
-) -> Result<bc::BytecodePackage, Box<Error>> {
-    let scratch = admit_seed(seed, b)?;
     let package = seed.to_unpacked();
-    b.release_bytes(scratch);
+    b.release_bytes(cost.scratch_peak_bytes);
     package.map_err(|error| {
         b.error(
             match error.kind {
@@ -69,19 +76,10 @@ pub(super) fn lower<'a>(
 ) -> Result<IrModule, Box<Error>> {
     let mut b = Budget::new(options.limits);
     b.span = m.hir().node(h::NodeId(0)).span;
+    links.validate_natives(m, &mut b)?;
     preflight(m, links, None, &mut b)?;
     b.span = m.hir().node(h::NodeId(0)).span;
     let mut package = if let Some(seed) = links.package {
-        let stats = seed.stats();
-        let records = usize::try_from(stats.records)
-            .map_err(|_| b.error(ErrorKind::Limit, "trusted linkage record count overflow"))?;
-        if records > b.limits.max_records.min(u32::MAX as usize) {
-            return Err(b.error(
-                ErrorKind::Limit,
-                "trusted linkage exceeds lowering record budget",
-            ));
-        }
-        b.stats.records = records;
         clone_seed(seed, &mut b)?
     } else {
         bc::BytecodePackage::default()
@@ -144,14 +142,18 @@ pub(super) fn lower<'a>(
         b.push(&mut index, (name, id))?;
     }
     b.release_bytes(names_capacity);
-    lower_prepared(
+    let mut generated = Vec::new();
+    let mut ir = lower_prepared(
         m,
         links,
         options,
         PackageState { package, budget: b },
         Cow::Owned(index),
         None,
-    )
+        &mut generated,
+    )?;
+    ir.budget.release(generated);
+    Ok(ir)
 }
 
 pub(super) fn lower_prepared<'a>(
@@ -161,6 +163,7 @@ pub(super) fn lower_prepared<'a>(
     state: PackageState,
     names: Cow<'a, [(&'a str, bc::SymbolId)]>,
     project: Option<&'a ProjectLinks>,
+    generated: &'a mut Vec<Option<bc::FunctionId>>,
 ) -> Result<IrModule, Box<Error>> {
     let PackageState {
         package,
@@ -190,26 +193,12 @@ pub(super) fn lower_prepared<'a>(
         owned: Vec::new(),
         functions: Vec::new(),
         binding_identities: Vec::new(),
-        native_identities: Vec::new(),
-        native_values: Vec::new(),
-        native_nodes: Vec::new(),
-        native_symbols: Vec::new(),
+        generated,
         source: bc::SourceId(0),
         module: module_id,
     };
     lower.type_cache = lower.b.filled(m.types().len(), None)?;
     lower.resume_calls = super::resume::call_nodes(m, &mut lower.b)?;
-    lower.native_values = lower.b.filled(lower.package.natives.len(), None)?;
-    lower.b.work(lower.package.functions.len() as u64)?;
-    for (index, function) in lower.package.functions.iter().enumerate() {
-        if let bc::FunctionKind::Native(native) = function.kind {
-            lower.native_values[native.index()] = Some(bc::FunctionId(index as u32));
-        }
-    }
-    if !links.natives.is_empty() {
-        lower.native_nodes = lower.b.filled(m.hir().nodes.len(), None)?;
-        lower.native_symbols = lower.b.filled(symbol_count, None)?;
-    }
     lower.contracts = lower.b.filled(symbol_count, bc::TypeId(0))?;
     lower.globals = lower.b.filled(symbol_count, None)?;
     lower.owned = lower.b.filled(m.functions().len() + 1, Vec::new())?;
@@ -335,7 +324,6 @@ pub(super) fn lower_prepared<'a>(
             }
         }
     }
-    lower.check_links()?;
     lower.check_imports()?;
     let entry = if matches!(
         m.entry_context(),
@@ -411,9 +399,6 @@ pub(super) fn lower_prepared<'a>(
     lower.b.release(lower.type_cache);
     lower.b.release(lower.contracts);
     let mut global_identities = Vec::new();
-    lower.b.release(lower.native_values);
-    lower.b.release(lower.native_nodes);
-    lower.b.release(lower.native_symbols);
     lower.b.work(lower.globals.len() as u64)?;
     for (i, &global) in lower.globals.iter().enumerate() {
         if let Some(global) = global {
@@ -466,7 +451,28 @@ pub(super) fn lower_prepared<'a>(
     lower
         .b
         .reserve(&mut external_bindings, m.external_bindings().len())?;
-    external_bindings.extend_from_slice(m.external_bindings());
+    // Retain only the admitted link identities alongside the HIR metadata.
+    let mut natives = Vec::new();
+    lower.b.reserve(&mut natives, links.natives.len())?;
+    let mut requested = links.natives.iter().peekable();
+    for binding in m.external_bindings() {
+        if let Some(link) = requested.next_if(|link| link.target == binding.target) {
+            lower.b.push(
+                &mut natives,
+                super::NativeIdentity {
+                    target: binding.target,
+                    native: link.native,
+                    reference: binding
+                        .descriptor
+                        .reference
+                        .clone()
+                        .expect("validated native reference"),
+                },
+            )?;
+        }
+        external_bindings.push(binding.clone());
+    }
+    debug_assert_eq!(natives.len(), links.natives.len());
     let mut function_metadata = Vec::new();
     lower.b.work(m.functions().len() as u64)?;
     lower
@@ -495,8 +501,6 @@ pub(super) fn lower_prepared<'a>(
         + lower.binding_identities.capacity() * std::mem::size_of::<super::BindingIdentity>()
         + global_identities.capacity() * std::mem::size_of::<super::GlobalIdentity>()
         + declarations.capacity() * std::mem::size_of::<super::DeclarationMetadata>();
-    let metadata_capacity = metadata_capacity
-        + lower.native_identities.capacity() * std::mem::size_of::<super::NativeIdentity>();
     let metadata = Metadata {
         entry_context: m.entry_context(),
         functions: function_metadata,
@@ -507,7 +511,7 @@ pub(super) fn lower_prepared<'a>(
         external_bindings,
         bindings: lower.binding_identities,
         globals: global_identities,
-        natives: lower.native_identities,
+        natives,
         symbol_count: m.symbols().len() as u32,
         source_span: m.hir().node(h::NodeId(0)).span,
         resume_source,
@@ -590,10 +594,7 @@ struct Lowerer<'a> {
     owned: Vec<Vec<h::SymbolId>>,
     functions: Vec<Function>,
     binding_identities: Vec<super::BindingIdentity>,
-    native_identities: Vec<super::NativeIdentity>,
-    native_values: Vec<Option<bc::FunctionId>>,
-    native_nodes: Vec<Option<bc::NativeId>>,
-    native_symbols: Vec<Option<bc::NativeId>>,
+    generated: &'a mut Vec<Option<bc::FunctionId>>,
     source: bc::SourceId,
     module: bc::ModuleId,
 }
@@ -649,7 +650,7 @@ impl Lowerer<'_> {
             h::Type::Float => Some(B::Float),
             h::Type::String => Some(B::String),
             h::Type::Array => Some(B::Array),
-            h::Type::Table => Some(B::Table),
+            h::Type::Dict => Some(B::Dict),
             h::Type::Future => Some(B::Future),
             h::Type::Generator => Some(B::Generator),
             h::Type::Named(name) if self.m.hir().name(*name) == "Bytes" => Some(B::Bytes),

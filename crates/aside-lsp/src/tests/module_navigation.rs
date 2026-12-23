@@ -5,10 +5,14 @@ fn root_module_exports_navigate_to_the_open_mod_file() {
     let (_project, root) = project_sources();
     let main = file_uri(&root.join("main.aside")).unwrap();
     let module = file_uri(&root.join("mod.aside")).unwrap();
-    let source = "use game::answer; fn main(){answer();}";
+    let source = "use game::answer; use game::{main as entry}; fn main(){answer();entry();}";
     let mut workspace = Workspace::new(project_options());
     workspace
-        .open(module.clone(), 1, "pub fn answer(){42}".into())
+        .open(
+            module.clone(),
+            1,
+            "pub fn answer(){42} pub fn main(){answer()}".into(),
+        )
         .unwrap();
     workspace.open(main.clone(), 1, source.into()).unwrap();
     let diagnostics = workspace.diagnostics(&main, Encoding::Utf16).unwrap();
@@ -21,6 +25,11 @@ fn root_module_exports_navigate_to_the_open_mod_file() {
         .unwrap()
         .unwrap();
     assert_eq!(target.uri, module);
+    let entry = workspace
+        .definition(&main, position(source, "entry();", false), Encoding::Utf16)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.uri, module);
 }
 
 #[test]

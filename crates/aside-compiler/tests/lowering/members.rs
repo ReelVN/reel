@@ -670,17 +670,10 @@ fn resolved_native_members_keep_trusted_linkage_for_calls_and_values() {
             .unwrap()
             .into_module()
             .unwrap();
-        let node = m
-            .external_bindings()
-            .iter()
-            .find_map(|e| {
-                e.node
-                    .filter(|&n| m.hir().node(n).kind == hir::HirKind::Member)
-            })
-            .unwrap();
+        let node = external_member(&m);
         let link = lowering::NativeLink {
             source_signature: None,
-            target: lowering::ExternalTarget::Node(node),
+            target: hir::ExternalTarget::Node(node),
             native: bc::NativeId(0),
             reference: &reference,
         };
@@ -749,14 +742,17 @@ fn resolved_native_members_keep_trusted_linkage_for_calls_and_values() {
         if expression.starts_with('(') {
             let group = m.hir().node(node).parent.unwrap();
             assert_eq!(m.hir().node(group).kind, hir::HirKind::Group);
-            assert!(m.external_bindings().iter().any(|e| e.node == Some(group)));
+            assert!(
+                m.external_binding(hir::ExternalTarget::Node(group))
+                    .is_some()
+            );
             let error = lowering::lower(
                 &m,
                 &Linkage {
                     package: Some(&seed),
                     natives: &[lowering::NativeLink {
                         source_signature: None,
-                        target: lowering::ExternalTarget::Node(group),
+                        target: hir::ExternalTarget::Node(group),
                         ..link
                     }],
                     expansions: &[],
@@ -856,17 +852,10 @@ fn resolved_native_members_keep_trusted_linkage_for_calls_and_values() {
             .unwrap()
             .into_module()
             .unwrap();
-        let node = m
-            .external_bindings()
-            .iter()
-            .find_map(|e| {
-                e.node
-                    .filter(|&n| m.hir().node(n).kind == hir::HirKind::Member)
-            })
-            .unwrap();
+        let node = external_member(&m);
         let link = lowering::NativeLink {
             source_signature: None,
-            target: lowering::ExternalTarget::Node(node),
+            target: hir::ExternalTarget::Node(node),
             native: bc::NativeId(0),
             reference: &reference,
         };

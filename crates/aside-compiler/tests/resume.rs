@@ -190,13 +190,8 @@ fn compile_with_effects(
                 let native = references.iter().position(|reference| {
                     binding.descriptor.reference.as_deref() == Some(reference)
                 })?;
-                let target = binding
-                    .symbol
-                    .map(lowering::ExternalTarget::Symbol)
-                    .or(binding.node.map(lowering::ExternalTarget::Node))
-                    .unwrap();
                 Some(lowering::NativeLink {
-                    target,
+                    target: binding.target,
                     native: bc::NativeId(native as u32),
                     reference: &references[native],
                     source_signature: Some(&signatures[native]),

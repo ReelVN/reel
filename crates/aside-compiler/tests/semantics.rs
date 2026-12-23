@@ -247,7 +247,7 @@ fn declaration_work_is_admitted_before_symbol_allocation() {
 #[test]
 fn short_circuit_effects_inherit_conditional_execution() {
     let options = AnalysisOptions {
-        hosts: vec![ExternalSymbol::function(
+        hosts: [ExternalSymbol::function(
             "effect",
             ExternalSignature {
                 result_parameter: None,
@@ -258,7 +258,8 @@ fn short_circuit_effects_inherit_conditional_execution() {
                 init_safe: Some(false),
                 derived_safe: Some(false),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     };
     for source in [
@@ -290,7 +291,7 @@ fn short_circuit_effects_inherit_conditional_execution() {
 #[test]
 fn helper_effects_follow_all_paths_and_preserve_the_host_call_location() {
     let options = AnalysisOptions {
-        hosts: vec![ExternalSymbol::function(
+        hosts: [ExternalSymbol::function(
             "launch",
             ExternalSignature {
                 result_parameter: None,
@@ -301,7 +302,8 @@ fn helper_effects_follow_all_paths_and_preserve_the_host_call_location() {
                 init_safe: Some(false),
                 derived_safe: Some(false),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     };
     let source = "fn open(active) { if active { launch(); } else { launch(); } }
@@ -355,10 +357,11 @@ fn derived_helpers_report_a_forbidden_host_call_without_rejecting_guarded_paths(
             rest: false,
         });
     let options = AnalysisOptions {
-        hosts: vec![
+        hosts: [
             derive,
             ExternalSymbol::function("read_host", host_signature(false)),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let source = "fn read(active) { if active { read_host() } else { read_host() } }
@@ -447,7 +450,7 @@ fn shared_large_signatures_are_built_once_and_charge_parameter_work() {
     assert_eq!(result.stats.signature_parameters, 10_000);
     assert!(result.stats.work_units < 100_000);
     let options = AnalysisOptions {
-        hosts: vec![ExternalSymbol::function(
+        hosts: [ExternalSymbol::function(
             "native",
             ExternalSignature {
                 result_parameter: None,
@@ -466,7 +469,8 @@ fn shared_large_signatures_are_built_once_and_charge_parameter_work() {
                 init_safe: Some(true),
                 derived_safe: Some(true),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     };
     let result = analyze_module(&"native();".repeat(100), &options, &mut NoModules).unwrap();
@@ -611,7 +615,7 @@ fn loop_iteration_bindings_and_nested_capture_chain() {
     );
 }
 #[test]
-fn class_receivers_and_plain_table_closures() {
+fn class_receivers_and_plain_dict_closures() {
     let m = valid(
         "class Base {fn init(self,x=1){} fn get(self){1} static fn make(){1}} class Child:Base {fn get(self){super.get()}} let plain={method:|x|x}; plain.method(2); let c=Child(); c.get();",
     );
@@ -849,12 +853,13 @@ fn bound_method_aliases_constructor_arguments_and_inherited_receivers() {
 #[test]
 fn registered_intrinsics_observable_locations_and_derived_write_effects() {
     let options = AnalysisOptions {
-        hosts: vec![
+        hosts: [
             ExternalSymbol::intrinsic("bind", Intrinsic::Bind),
             ExternalSymbol::intrinsic("derive", Intrinsic::Derive),
             ExternalSymbol::dynamic("model"),
             ExternalSymbol::dynamic("unknown"),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let run = |source: &str| analyze_module(source, &options, &mut NoModules).unwrap();
@@ -1056,7 +1061,7 @@ fn lowering_metadata_retains_entry_and_declared_function_contexts() {
         }
     }
     let options = AnalysisOptions {
-        hosts: vec![ExternalSymbol::intrinsic("derive", Intrinsic::Derive)],
+        hosts: [ExternalSymbol::intrinsic("derive", Intrinsic::Derive)].into(),
         ..Default::default()
     };
     let m = analyze_module("let d=derive(||1);", &options, &mut NoModules)
@@ -1086,7 +1091,7 @@ fn trusted_native_reference_survives_aliases_without_guessed_linkage() {
     };
     let host = ExternalSymbol::dynamic("native").with_reference(reference.clone());
     let options = AnalysisOptions {
-        hosts: vec![host, ExternalSymbol::dynamic("unresolved")],
+        hosts: [host, ExternalSymbol::dynamic("unresolved")].into(),
         ..Default::default()
     };
     let m = analyze_module(
@@ -1180,11 +1185,11 @@ mod builtin_methods {
     }
 
     #[test]
-    fn dynamic_table_fields_keep_their_own_function_contracts_and_primitive_locals_remain_editable()
+    fn dynamic_dict_fields_keep_their_own_function_contracts_and_primitive_locals_remain_editable()
     {
         let code = r#"fn main() {
-        let table={len:|value|value,remove:||42};
-        if table.len(7)!=7 || table.remove()!=42 {throw "own fields";}
+        let mapping={len:|value|value,remove:||42};
+        if mapping.len(7)!=7 || mapping.remove()!=42 {throw "own fields";}
         let local=[1];local.append(2);local.reverse();local.sort();
     }"#;
         let analysis = analyze_module(code, &AnalysisOptions::default(), &mut NoModules).unwrap();
@@ -1213,7 +1218,8 @@ mod builtin_methods {
                 access.split('.').nth(1).unwrap().split('(').next().unwrap()
             );
         }
-        let code = "fn main(value:table, dynamic:any){value.apend=||null; value.apend(); dynamic.apend();}";
+        let code =
+            "fn main(value:dict, dynamic:any){value.apend=||null; value.apend(); dynamic.apend();}";
         assert!(
             analyze_module(code, &AnalysisOptions::default(), &mut NoModules)
                 .unwrap()

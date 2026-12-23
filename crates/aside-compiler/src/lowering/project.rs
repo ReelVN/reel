@@ -16,12 +16,19 @@ pub(super) struct GlobalTarget {
     pub module: bc::ModuleId,
     pub global: bc::GlobalId,
 }
+#[derive(Clone, Copy)]
+enum Export {
+    Local,
+    Requested,
+    Imported(bc::GlobalId),
+}
+
 pub(super) struct ProjectLinks {
     pub module: bc::ModuleId,
     pub imports: Vec<bc::Import>,
     symbols: Vec<Option<GlobalTarget>>,
     nodes: Vec<Option<GlobalTarget>>,
-    exports: Vec<Option<bc::GlobalId>>,
+    exports: Vec<Export>,
     pub namespaces: Vec<bool>,
 }
 impl ProjectLinks {
@@ -32,7 +39,10 @@ impl ProjectLinks {
         self.nodes[node.0 as usize]
     }
     pub fn export_global(&self, symbol: h::SymbolId) -> Option<bc::GlobalId> {
-        self.exports[symbol.0 as usize]
+        match self.exports[symbol.0 as usize] {
+            Export::Imported(slot) => Some(slot),
+            Export::Local | Export::Requested => None,
+        }
     }
     fn release(self, b: &mut Budget) {
         b.release(self.imports);
@@ -83,8 +93,10 @@ struct LinkTables<'a> {
     index: &'a [ModuleIndex],
     bindings: &'a [BindingIndex],
     names: &'a [(&'a str, bc::SymbolId)],
-    native_exports: &'a [Option<GlobalTarget>],
-    package: &'a bc::BytecodePackage,
+    native_exports: &'a mut Vec<Option<GlobalTarget>>,
+    package: &'a mut bc::BytecodePackage,
+    seed: &'a bc::VerifiedProgram,
+    closure: bc::TypeId,
 }
 
 /// Native links retain the exact analyzed registration identities. Source
@@ -154,7 +166,6 @@ pub fn compile_project_with_progress(
                 "project and trusted seed content versions differ",
             ));
         }
-        b.stats.records = seed.stats().records as usize;
         let mut package = build::clone_seed(seed, &mut b)?;
         let mut inputs = Vec::new();
         b.reserve(&mut inputs, modules.len())?;
@@ -250,48 +261,9 @@ pub fn compile_project_with_progress(
                 * 8,
         )?;
         bindings.sort_unstable_by_key(|(key, _)| *key);
-        // Reexported native callables use the same prepared function values.
-        let mut native_exports = b.filled(package.natives.len(), None)?;
-        let mut requested_natives = b.filled(package.natives.len(), false)?;
-        for (module, links) in modules.iter().zip(natives) {
-            let module = module.as_ref().expect("unconsumed source module");
-            for link in links {
-                if let ExternalTarget::Symbol(symbol) = link.target
-                    && module.exports().contains(&symbol)
-                {
-                    requested_natives[link.native.index()] = true;
-                }
-            }
-        }
-        for function in 0..package.functions.len() {
-            let bc::FunctionKind::Native(native) = package.functions[function].kind else {
-                continue;
-            };
-            if !requested_natives[native.index()] {
-                continue;
-            }
-            let module = package.functions[function].module;
-            let symbol = package.natives[native.index()].symbol;
-            let global = bc::GlobalId(package.modules[module.index()].globals.len() as u32);
-            b.push(
-                &mut package.modules[module.index()].globals,
-                bc::GlobalDef {
-                    name: symbol,
-                    ty: closure,
-                    mutable: false,
-                    linked_function: Some(bc::FunctionId(function as u32)),
-                },
-            )?;
-            b.push(
-                &mut package.modules[module.index()].exports,
-                bc::Export {
-                    name: symbol,
-                    global,
-                },
-            )?;
-            native_exports[native.index()] = Some(GlobalTarget { module, global });
-        }
-        b.release(requested_natives);
+        // Materialized registrations and reexports belong to the whole package.
+        let mut generated = Vec::new();
+        let mut native_exports = Vec::new();
         let mut results = Vec::new();
         let mut state = PackageState { package, budget: b };
 
@@ -300,6 +272,13 @@ pub fn compile_project_with_progress(
             let module = modules[entry.input]
                 .take()
                 .expect("source module lowered once");
+            state.budget.span = module.hir().node(h::NodeId(0)).span;
+            let supplied = Linkage {
+                package: Some(seed),
+                natives: &natives[entry.input],
+                expansions: expansions.get(entry.input).map_or(&[], Vec::as_slice),
+            };
+            supplied.validate_natives(&module, &mut state.budget)?;
             let layout = links(
                 &module,
                 entry.module,
@@ -307,23 +286,22 @@ pub fn compile_project_with_progress(
                     index: &index,
                     bindings: &bindings,
                     names: &names,
-                    native_exports: &native_exports,
-                    package: &state.package,
+                    native_exports: &mut native_exports,
+                    package: &mut state.package,
+                    seed,
+                    closure,
                 },
-                &natives[entry.input],
+                &supplied,
                 &mut state.budget,
             )?;
             let mut ir = build::lower_prepared(
                 &module,
-                &Linkage {
-                    package: Some(seed),
-                    natives: &natives[entry.input],
-                    expansions: expansions.get(entry.input).map_or(&[], Vec::as_slice),
-                },
+                &supplied,
                 options,
                 state,
                 Cow::Borrowed(&names),
                 Some(&layout),
+                &mut generated,
             )?;
 
             emit::write(&mut ir)?;
@@ -347,6 +325,8 @@ pub fn compile_project_with_progress(
             });
         }
 
+        state.budget.release(generated);
+        state.budget.release(native_exports);
         state.budget.release(modules);
         current = None;
         let mut order = Vec::new();
@@ -377,7 +357,6 @@ pub fn compile_project_with_progress(
         }
         state.budget.release(std::mem::take(&mut index));
         state.budget.release(bindings);
-        state.budget.release(native_exports);
         state.budget.release(names);
         state.budget.work(owned_names.len() as u64)?;
         for (text, _) in &owned_names {
@@ -536,25 +515,22 @@ fn builtin(
 fn links(
     m: &h::AnalyzedModule,
     module: bc::ModuleId,
-    tables: LinkTables<'_>,
-    natives: &[NativeLink<'_>],
+    mut tables: LinkTables<'_>,
+    natives: &Linkage<'_>,
     b: &mut Budget,
 ) -> Result<ProjectLinks, Box<Error>> {
-    let LinkTables {
-        index,
-        bindings,
-        names,
-        native_exports,
-        package,
-    } = tables;
     let mut out = ProjectLinks {
         module,
         imports: Vec::new(),
         symbols: b.filled(m.symbols().len(), None)?,
         nodes: b.filled(m.hir().nodes.len(), None)?,
-        exports: b.filled(m.symbols().len(), None)?,
+        exports: b.filled(m.symbols().len(), Export::Local)?,
         namespaces: b.filled(m.symbols().len(), false)?,
     };
+    b.work(m.exports().len() as u64 + m.external_bindings().len() as u64)?;
+    for &symbol in m.exports() {
+        out.exports[symbol.0 as usize] = Export::Requested;
+    }
     for binding in m
         .external_bindings()
         .iter()
@@ -564,60 +540,111 @@ fn links(
             continue;
         };
         if binding.descriptor.namespace.is_some() {
-            if let Some(symbol) = binding.symbol {
+            if let ExternalTarget::Symbol(symbol) = binding.target {
                 out.namespaces[symbol.0 as usize] = true;
             }
             continue;
         }
-        let target =
-            match index.binary_search_by(|entry| entry.path.as_str().cmp(&reference.module)) {
-                Ok(position) => source_binding(reference, &index[position], bindings, names, b)?,
-                Err(_) => {
-                    let Some(symbol) = binding.symbol.filter(|s| m.exports().contains(s)) else {
-                        continue;
-                    };
-                    let native = natives
-                        .iter()
-                        .find(|n| n.target == ExternalTarget::Symbol(symbol))
-                        .ok_or_else(|| {
-                            b.error(
-                                ErrorKind::MissingLink,
-                                "reexport has no linked source or native",
-                            )
-                        })?;
-                    native_exports[native.native.index()].ok_or_else(|| {
-                        b.error(
-                            ErrorKind::MissingLink,
-                            "native reexport has no prepared callable",
-                        )
-                    })?
+        b.span = binding.target.span(m).expect("analyzed binding");
+        let comparisons = usize::BITS - tables.index.len().leading_zeros() + 1;
+        b.work((reference.module.len() as u64 + 1) * u64::from(comparisons))?;
+        let target = match tables
+            .index
+            .binary_search_by(|entry| entry.path.as_str().cmp(&reference.module))
+        {
+            Ok(position) => source_binding(
+                reference,
+                &tables.index[position],
+                tables.bindings,
+                tables.names,
+                b,
+            )?,
+            Err(_) => {
+                let ExternalTarget::Symbol(symbol) = binding.target else {
+                    continue;
+                };
+                if !matches!(out.exports[symbol.0 as usize], Export::Requested) {
+                    continue;
                 }
-            };
-        if let Some(symbol) = binding.symbol {
-            out.symbols[symbol.0 as usize] = Some(target);
-            let local_name = name(names, m.hir().name(m.symbols()[symbol.0 as usize].name), b)?;
-            let target_name =
-                package.modules[target.module.index()].globals[target.global.index()].name;
-            let slot = bc::GlobalId(
-                package.modules[module.index()].globals.len() as u32 + out.imports.len() as u32,
-            );
-            b.push(
-                &mut out.imports,
-                bc::Import {
-                    name: local_name,
-                    module: target.module,
-                    export: target_name,
-                    content_version: package.content_version,
-                },
-            )?;
-            out.exports[symbol.0 as usize] = Some(slot);
-        }
-        if let Some(node) = binding.node {
-            out.nodes[node.0 as usize] = Some(target);
+                let native = natives.native(binding.target, b)?.ok_or_else(|| {
+                    b.error(
+                        ErrorKind::MissingLink,
+                        "reexport has no linked source or native",
+                    )
+                })?;
+                tables.native_export(native, b)?
+            }
+        };
+        match binding.target {
+            ExternalTarget::Symbol(symbol) => {
+                out.symbols[symbol.0 as usize] = Some(target);
+                let local_name = name(
+                    tables.names,
+                    m.hir().name(m.symbols()[symbol.0 as usize].name),
+                    b,
+                )?;
+                let package = &tables.package;
+                let target_name =
+                    package.modules[target.module.index()].globals[target.global.index()].name;
+                let slot = bc::GlobalId(
+                    package.modules[module.index()].globals.len() as u32 + out.imports.len() as u32,
+                );
+                b.push(
+                    &mut out.imports,
+                    bc::Import {
+                        name: local_name,
+                        module: target.module,
+                        export: target_name,
+                        content_version: package.content_version,
+                    },
+                )?;
+                if matches!(out.exports[symbol.0 as usize], Export::Requested) {
+                    out.exports[symbol.0 as usize] = Export::Imported(slot);
+                }
+            }
+            ExternalTarget::Node(node) => out.nodes[node.0 as usize] = Some(target),
         }
     }
     Ok(out)
 }
+impl LinkTables<'_> {
+    fn native_export(
+        &mut self,
+        native: bc::NativeId,
+        b: &mut Budget,
+    ) -> Result<GlobalTarget, Box<Error>> {
+        if self.native_exports.is_empty() {
+            *self.native_exports = b.filled(self.package.natives.len(), None)?;
+        }
+        if let Some(target) = self.native_exports[native.index()] {
+            return Ok(target);
+        }
+        let function = self.seed.native_function(native).ok_or_else(|| {
+            b.error(
+                ErrorKind::MissingLink,
+                "native reexport has no prepared callable",
+            )
+        })?;
+        let module = self.package.functions[function.index()].module;
+        let name = self.package.natives[native.index()].symbol;
+        let owner = &mut self.package.modules[module.index()];
+        let global = bc::GlobalId(owner.globals.len() as u32);
+        b.push(
+            &mut owner.globals,
+            bc::GlobalDef {
+                name,
+                ty: self.closure,
+                mutable: false,
+                linked_function: Some(function),
+            },
+        )?;
+        b.push(&mut owner.exports, bc::Export { name, global })?;
+        let target = GlobalTarget { module, global };
+        self.native_exports[native.index()] = Some(target);
+        Ok(target)
+    }
+}
+
 fn source_binding(
     reference: &SymbolReference,
     entry: &ModuleIndex,
@@ -625,7 +652,7 @@ fn source_binding(
     names: &[(&str, bc::SymbolId)],
     b: &mut Budget,
 ) -> Result<GlobalTarget, Box<Error>> {
-    if reference.version != entry.version {
+    if !b.compare(&reference.version, &entry.version)?.is_eq() {
         return Err(b.error(
             ErrorKind::LinkContract,
             "source import version differs from analyzed module",

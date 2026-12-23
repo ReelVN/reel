@@ -3,37 +3,6 @@ use super::{CallEffect, ExternalParameter, ExternalSignature, TypeHint};
 use crate::SyntaxKind as K;
 use crate::hir::{Form, FunctionKind, Hir, HirKind as H, NodeId};
 
-macro_rules! builtin_types {
-    ($name:ident; $($($spelling:literal)|+ => $ty:expr),+ $(,)?) => {
-        /// Accepted built-in annotation names.
-        /// Editor completion and semantic lookup share these exact spellings.
-        pub const BUILTIN_TYPE_NAMES: &[&str] = &[$($($spelling),+),+];
-
-        pub(super) fn builtin_type($name: &str) -> Option<TypeHint> {
-            Some(match $name {
-                $($($spelling)|+ => $ty,)+
-                _ => return None,
-            })
-        }
-    };
-}
-builtin_types! {
-    name;
-        "any" => TypeHint::Any,
-        "closure" => TypeHint::Closure,
-        "null" => TypeHint::Null,
-        "bool" => TypeHint::Bool,
-        "int" => TypeHint::Int,
-        "float" => TypeHint::Float,
-        "string" => TypeHint::String,
-        "array" => TypeHint::Array,
-        "table" => TypeHint::Table,
-        "Future" => TypeHint::Future,
-        "generator" => TypeHint::Generator,
-        "Bytes" | "TextBuffer" | "ByteBuffer" | "Set" | "Range" | "Iterator" | "AsyncIterator"
-        | "thread" | "weakref" | "class" | "instance" | "Binding" | "tuple" => TypeHint::Named(name.into()),
-}
-
 pub(super) fn signature_hint(hir: &Hir, node: NodeId) -> Option<ExternalSignature> {
     let Form::Function {
         parameters,
@@ -86,7 +55,7 @@ pub(super) fn type_hint(hir: &Hir, n: NodeId) -> TypeHint {
     match hir.node(n).kind {
         H::NamedType => {
             let text = hir.tokens(n).map(|t| hir.text(t.span)).collect::<String>();
-            builtin_type(&text).unwrap_or(TypeHint::Named(text))
+            TypeHint::builtin(&text).unwrap_or(TypeHint::Named(text))
         }
         H::ArrayType => hir.children(n).next().map_or(TypeHint::Array, |item| {
             TypeHint::TypedArray(Box::new(type_hint(hir, item)))

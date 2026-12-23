@@ -58,7 +58,7 @@ fn ordinary_returns_parts_and_arrays_preserve_source_fields() {
     let module = module(
         r#"
 fn number(flag: bool) { if flag { return 7; } 11 }
-fn parts() -> table { {root: {label: "Start"}, captions: ["one", "two"]} }
+fn parts() -> dict { {root: {label: "Start"}, captions: ["one", "two"]} }
 fn main() { let ui=parts(); let n=number(true); ui.root.label; ui.captions[0]; n }
 "#,
     );
@@ -88,7 +88,7 @@ fn main() { let ui=parts(); let n=number(true); ui.root.label; ui.captions[0]; n
                 .starts_with("fn parts")
         })
         .unwrap();
-    assert_eq!(module.types()[function.return_type.0 as usize], Type::Table);
+    assert_eq!(module.types()[function.return_type.0 as usize], Type::Dict);
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn main() {
     let TypeHint::Union(types) = &expression(&analysis, "value").ty else {
         panic!("next value must include yielded, returned and completed values");
     };
-    assert_eq!(types, &[TypeHint::Table, TypeHint::String, TypeHint::Null]);
+    assert_eq!(types, &[TypeHint::Dict, TypeHint::String, TypeHint::Null]);
     let Some(SourceShape::Generator { element, result }) = &expression(&analysis, "rows()").shape
     else {
         panic!("generator call lost its source shape");
@@ -148,7 +148,7 @@ fn main() {
         inferred.ty,
         TypeHint::Tuple(vec![
             TypeHint::Bool,
-            TypeHint::Union(vec![TypeHint::Table, TypeHint::String, TypeHint::Null]),
+            TypeHint::Union(vec![TypeHint::Dict, TypeHint::String, TypeHint::Null]),
         ])
     );
 }
@@ -182,43 +182,44 @@ fn main() { let items = values(true); for item in items { item; } }
 fn alias_writes_and_dynamic_keys_do_not_keep_stale_field_types() {
     let module = module(
         r#"
-fn use_dynamic(value: table) {}
+fn use_dynamic(value: dict) {}
 fn main(key: string) {
     let parts={label:"old", count:1}; let alias=parts;
     alias.label=12; let updated=parts.label;
     parts[key]=false; let dynamic=parts.count;
     let next={name:"next"}; use_dynamic(next); let escaped=next.name;
-    (updated,dynamic,escaped)
+    let computed={count:1, [f"{key}"]:false};
+    (updated,dynamic,escaped,computed.count)
 }
 "#,
     );
     assert_eq!(expression(&module, "parts.label").ty, TypeHint::Int);
     assert_eq!(expression(&module, "parts.count").ty, TypeHint::Any);
     assert_eq!(expression(&module, "next.name").ty, TypeHint::Any);
+    assert_eq!(expression(&module, "computed.count").ty, TypeHint::Any);
 }
 
 #[test]
 fn imported_factory_propagates_fields_without_changing_runtime_contracts() {
-    let source = |path: &str, source: &str| aside_compiler::editor::EditorSource {
-        source: SourceModule {
-            canonical_path: path.into(),
-            source_path: None,
-            version: "v1".into(),
-            source: source.into(),
-        },
-        parsed: aside_compiler::parse(source).unwrap(),
-    };
+    let parsed = [
+        (
+            "main",
+            r#"use ui::parts; fn main(){let view=parts();view.label;view.names[0]}"#,
+        ),
+        (
+            "ui",
+            r#"pub fn parts()->dict{{label:"Ready",names:["first"]}}"#,
+        ),
+    ]
+    .map(|(module, source)| (module, aside_compiler::parse(source).unwrap()));
+    let inputs = parsed.each_ref().map(|(module, parsed)| SourceModule {
+        canonical_path: (*module).into(),
+        source_path: None,
+        version: "v1".into(),
+        source: parsed,
+    });
     let analysis = aside_compiler::editor::analyze_project(
-        &[
-            source(
-                "main",
-                r#"use ui::parts; fn main(){let view=parts();view.label;view.names[0]}"#,
-            ),
-            source(
-                "ui",
-                r#"pub fn parts()->table{{label:"Ready",names:["first"]}}"#,
-            ),
-        ],
+        &inputs,
         &AnalysisOptions::default(),
         &mut NoModules,
     )
@@ -260,8 +261,8 @@ fn container_access_preserves_shallow_aliases_and_compound_operation_types() {
         r#"
 fn parts(){let child={name:"old"};{child:child,rows:[child]}}
 fn main(){
- let first={child:{name:"old"}};let alias=first["child"];alias.name=12;let indexed=first.child.name;
- let child={name:"old"};let entries=[child];entries[0].name=12;let array=child.name;
+ let first={child:{name:"old"}};let alias=first["ch\u{69}ld"];alias["name"]=12;let indexed=first.child.name;
+ let child={name:"old"};let entries=[child];entries[0x0].name=12;let array=child.name;
  let original={child:{name:"old"}};let copy={...original};copy.child.name=12;let spread=original.child.name;
  let view=parts();view.rows[0].name=12;let returned=view.child.name;
  let number={value:1.5};number.value+=1;let compound=number.value;
@@ -284,17 +285,42 @@ fn main(){
 fn mutations_through_receiver_captures_and_branches_widen_actual_aliases() {
     let module = module(
         r#"
+fn invoke(method) { method("new"); }
+fn consume(value) {}
 fn main(flag:bool){
  let values=[1];values.append("new");let appended=values[1];
  let state={name:"old"};let change=||{state.name=12;};change();let captured=state.name;
  let child={name:"old"};let root={child:child};if flag{child.name=12;}child.name=true;let branched=root.child.name;
- (appended,captured,branched)
+
+ let forwarded = [1];
+ invoke(forwarded.append);
+ let through_argument = forwarded[0];
+
+ let numbers = [2];
+ let append = numbers.append;
+ let later = || { append("new"); };
+ let before_call = numbers[0];
+ later();
+ let through_closure = numbers[0];
+
+ let left = [3];
+ let right = [4];
+ let selected = if flag { left.append } else { right.append };
+ selected("new");
+ let plain = { count: 5 };
+ consume(plain.count);
+ (appended,captured,branched,through_argument,before_call,through_closure,left[0],right[0],plain.count)
 }
 "#,
     );
     assert_eq!(expression(&module, "values[1]").ty, TypeHint::Any);
     assert_eq!(expression(&module, "state.name").ty, TypeHint::Any);
     assert_eq!(expression(&module, "root.child.name").ty, TypeHint::Bool);
+    assert_eq!(expression(&module, "before_call").ty, TypeHint::Int);
+    assert_eq!(expression(&module, "plain.count").ty, TypeHint::Int);
+    for value in ["through_argument", "through_closure", "left[0]", "right[0]"] {
+        assert_eq!(expression(&module, value).ty, TypeHint::Any, "{value}");
+    }
 }
 
 #[test]
@@ -428,7 +454,7 @@ fn exported_global_records_keep_shared_aliases_through_module_interfaces() {
 
 #[test]
 fn escaped_function_results_remain_dynamic_after_known_writes_and_imports() {
-    let source = r#"fn opaque(value:table){} pub fn make(){let r={name:"old"};opaque(r);r}
+    let source = r#"fn opaque(value:dict){} pub fn make(){let r={name:"old"};opaque(r);r}
 fn main(){let r=make();r.name="new";opaque({});r.name}"#;
     let analysis = module(source);
     assert_eq!(expression(&analysis, "r.name").ty, TypeHint::Any);

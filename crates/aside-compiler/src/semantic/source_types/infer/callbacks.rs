@@ -1,9 +1,67 @@
-//! Source-only parameter shapes supplied by a host callback contract.
+//! Call effects on shared objects and source-only shapes for host callbacks.
 use super::*;
 use crate::semantic::{ExternalSignature, SequenceCallbackArgument, SequenceCallbackContext};
 
 impl Inference<'_> {
-    pub(super) fn contextualize_callbacks(
+    pub(super) fn preserves_aliases(symbol: &ExternalSymbol) -> bool {
+        symbol
+            .signature
+            .as_ref()
+            .is_some_and(|signature| signature.derived_safe == Some(true))
+    }
+
+    pub(super) fn apply_call(
+        &mut self,
+        m: usize,
+        callee: NodeId,
+        arguments: Option<NodeId>,
+        callable: Value,
+        mut supplied: Vec<Value>,
+        state: &mut State,
+    ) {
+        let descriptor = self.facts[m]
+            .external
+            .get(&callee)
+            .cloned()
+            .or_else(|| self.external(m, callee));
+        if let Some(symbol) = &descriptor
+            && let (Some(context), Some(signature), Some(arguments)) =
+                (symbol.sequence_callbacks, &symbol.signature, arguments)
+        {
+            self.contextualize_callbacks(m, arguments, context, signature, &supplied, state);
+        }
+        if descriptor.as_deref().is_some_and(Self::preserves_aliases)
+            || !self.charge(state.imports.len() + state.bindings.len())
+        {
+            return;
+        }
+
+        // Unknown code may reach the same object through several parameters,
+        // the callable's captures, and globals. Walk those aliases together.
+        supplied.retain(Value::can_alias);
+        if callable.can_alias() {
+            supplied.push(callable);
+        }
+        supplied.extend(
+            state
+                .imports
+                .values()
+                .filter(|value| value.can_alias())
+                .cloned(),
+        );
+        let module = &self.modules[m];
+        for (id, value) in &state.bindings {
+            if value.can_alias()
+                && module.symbols[id.0 as usize].origin == BindingOrigin::ModuleGlobal
+            {
+                supplied.push(value.clone());
+            }
+        }
+        self.invalidate_aliases(supplied, state);
+        state.globals_dirty = true;
+    }
+
+    fn contextualize_callbacks(
         &mut self,
         m: usize,
         arguments: NodeId,
@@ -14,23 +72,31 @@ impl Inference<'_> {
     ) {
         let module = &self.modules[m];
         let mut bound = HashMap::new();
-        let mut position = 0;
+        let mut slots = ArgumentSlots::default();
         for (argument, supplied) in module.hir.children(arguments).zip(supplied) {
             if !self.charge(1) {
                 return;
             }
-            let Form::Argument { name, value } = module.hir.node(argument).form else {
-                return;
+            let (name, value) = match module.hir.node(argument).form {
+                Form::Argument { name, value } => (name, value),
+                Form::Spread { .. } => {
+                    let ty = module.facts[argument.0 as usize].ty;
+                    if slots.spread(&module.types[ty.0 as usize]).is_none() {
+                        return;
+                    }
+                    continue;
+                }
+                _ => return,
             };
-            let name = match name {
-                Some(name) => module.hir.text(name.span),
-                None => {
-                    let Some(parameter) = signature.parameters.get(position) else {
+            let name = match slots.argument(name) {
+                ArgumentSlot::Named(name) => module.hir.name(name),
+                ArgumentSlot::Positional(index) => {
+                    let Some(parameter) = signature.parameters.get(index) else {
                         return;
                     };
-                    position += 1;
                     parameter.name.as_str()
                 }
+                ArgumentSlot::Unknown => return,
             };
             if bound.insert(name, (value, supplied)).is_some() {
                 return;
@@ -87,7 +153,7 @@ impl Inference<'_> {
                                 })
                                 .collect(),
                         )),
-                        ..SourceType::new(TypeHint::Table)
+                        ..SourceType::new(TypeHint::Dict)
                     })
                 }
             };

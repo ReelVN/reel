@@ -1,22 +1,19 @@
 //! Read-only semantic queries over recoverable source. These views cannot be lowered.
-use crate::{Diagnostic, Parse, hir::*, semantic::*};
+pub use crate::semantic::analysis::{
+    ModuleReport as EditorAnalysis, recover_imports as imports,
+    recover_interface as module_interface, recover_module as analyze,
+};
+pub use crate::semantic::link::{
+    ProjectReport as EditorProjectAnalysis, recover_project as analyze_project,
+};
+use crate::{
+    Diagnostic,
+    hir::*,
+    semantic::{SourceTypes, SymbolReference},
+};
 
-/// Cached source and its original lossless parse, supplied together by an editor.
-#[derive(Debug, Clone)]
-pub struct EditorSource {
-    pub source: SourceModule,
-    pub parsed: Parse,
-}
-
-/// Project facts use the existing linker, including public reexports and cycles.
-#[derive(Debug, Clone)]
-pub struct EditorProjectAnalysis {
-    pub(crate) modules: Vec<AnalyzedModule>,
-    pub diagnostics: Vec<ModuleDiagnostic>,
-    pub plan: ModulePlan,
-    pub exhausted: bool,
-}
 impl EditorProjectAnalysis {
+    /// Iterate over queryable modules in canonical path order.
     pub fn modules(&self) -> impl Iterator<Item = EditorModule<'_>> {
         self.modules.iter().map(EditorModule)
     }
@@ -31,16 +28,7 @@ impl EditorProjectAnalysis {
     }
 }
 
-/// Partial semantic facts retained for editor queries, including after source errors.
-#[derive(Debug, Clone)]
-pub struct EditorAnalysis {
-    pub(crate) module: Option<AnalyzedModule>,
-    pub diagnostics: Vec<Diagnostic>,
-    pub exhausted: bool,
-    pub stats: AnalysisStats,
-}
-
-/// A borrowed editor view. Unlike `AnalyzedModule`, this is not a lowering input.
+/// A read-only view of a source module, including partial facts after errors.
 #[derive(Debug, Clone, Copy)]
 pub struct EditorModule<'a>(&'a AnalyzedModule);
 impl<'a> From<&'a AnalyzedModule> for EditorModule<'a> {
@@ -50,6 +38,7 @@ impl<'a> From<&'a AnalyzedModule> for EditorModule<'a> {
 }
 
 impl EditorAnalysis {
+    /// Borrow any facts retained from this parse.
     pub fn module(&self) -> Option<EditorModule<'_>> {
         self.module.as_ref().map(EditorModule)
     }
@@ -97,6 +86,10 @@ impl<'a> EditorModule<'a> {
     pub fn external_bindings(self) -> &'a [ExternalBinding] {
         self.0.external_bindings()
     }
+    /// Find one binding without scanning the recoverable module's other entries.
+    pub fn external_binding(self, target: ExternalTarget) -> Option<&'a ExternalBinding> {
+        self.0.external_binding(target)
+    }
     /// Resolve the external host symbol reference for a CST/HIR node, if any.
     pub fn canonical_reference(self, node: NodeId) -> Option<&'a SymbolReference> {
         self.0.canonical_reference(node)
@@ -120,50 +113,10 @@ impl<'a> EditorModule<'a> {
     }
 }
 
-/// Analyze the original lossless tree while retaining useful facts after errors.
-/// Ordinary compilation continues to require successful strict analysis.
-pub fn analyze(
-    parsed: &Parse,
-    options: &AnalysisOptions,
-    resolver: &mut dyn ModuleResolver,
-) -> EditorAnalysis {
-    crate::semantic::editor_analysis(parsed, options, resolver)
-}
-
-/// Project public declarations using the same module-linker interface rules.
-pub fn module_interface(
-    parsed: &Parse,
-    module: String,
-    version: String,
-    limits: AnalysisLimits,
-) -> Result<ModuleInterface, Diagnostic> {
-    crate::semantic::editor_interface(parsed, module, version, limits)
-}
-
-/// Analyze cached project trees with editor recovery while retaining strict
-/// compiler admission for normal `analyze_project` callers.
-pub fn analyze_project(
-    inputs: &[EditorSource],
-    options: &AnalysisOptions,
-    resolver: &mut dyn ModuleResolver,
-) -> Result<EditorProjectAnalysis, crate::SourceTooLarge> {
-    crate::semantic::analyze_editor_project(inputs, options, resolver)
-}
-
-/// Discover imports from an already parsed, possibly incomplete editor tree.
-/// Empty groups and grouped paths ending in `::` retain their module as a
-/// discovery hint for completion. These hints do not introduce bound names.
-pub fn imports(
-    parsed: &Parse,
-    module: &str,
-    limits: AnalysisLimits,
-) -> Result<Vec<(ImportRequest, crate::TextRange)>, Diagnostic> {
-    crate::semantic::editor_imports(parsed, module, limits)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic::{AnalysisLimits, AnalysisOptions, ImportKind, NoModules, SourceModule};
     #[test]
     fn unfinished_grouped_paths_discover_editor_modules() {
         for (source, path) in [
@@ -197,18 +150,16 @@ mod tests {
     }
     #[test]
     fn duplicate_module_uses_the_accepted_inputs_parse_and_source_path() {
-        let inputs = [
+        let parsed = [
             ("current.aside", "fn current() {}"),
             ("duplicate.aside", "fn duplicate() {}"),
         ]
-        .map(|(path, source)| EditorSource {
-            source: SourceModule {
-                canonical_path: "main".into(),
-                source_path: Some(path.into()),
-                version: "1".into(),
-                source: source.into(),
-            },
-            parsed: crate::parse(source).unwrap(),
+        .map(|(path, source)| (path, crate::parse(source).unwrap()));
+        let inputs = parsed.each_ref().map(|(path, parsed)| SourceModule {
+            canonical_path: "main".into(),
+            source_path: Some((*path).into()),
+            version: "1".into(),
+            source: parsed,
         });
         let project =
             analyze_project(&inputs, &AnalysisOptions::default(), &mut NoModules).unwrap();
@@ -248,14 +199,11 @@ mod tests {
                     .any(|symbol| module.hir().name(symbol.name) == "local")
             );
             let project = analyze_project(
-                &[EditorSource {
-                    source: SourceModule {
-                        canonical_path: "main".into(),
-                        source_path: None,
-                        version: "1".into(),
-                        source: source.into(),
-                    },
-                    parsed,
+                &[SourceModule {
+                    canonical_path: "main".into(),
+                    source_path: None,
+                    version: "1".into(),
+                    source: &parsed,
                 }],
                 &options,
                 &mut NoModules,

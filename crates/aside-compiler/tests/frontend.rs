@@ -89,7 +89,7 @@ fn tuple_group_object_block_and_spread_have_distinct_trees() {
     assert_eq!(has(&p, K::ObjectExpr), 1);
 }
 #[test]
-fn table_tails_keep_blocks_labels_children_and_source_locations() {
+fn dict_tails_keep_blocks_labels_children_and_source_locations() {
     let p = ok("{name: 1};", E::Block);
     assert_eq!(has(&p, K::ObjectExpr), 1);
     assert_eq!(has(&p, K::Block), 1);

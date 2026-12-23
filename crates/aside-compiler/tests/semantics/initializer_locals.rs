@@ -151,9 +151,8 @@ fn enclosing_bindings_keep_lexical_ownership_and_multilevel_capture_promotion() 
         assert_eq!(captures.len(), 3);
         assert!(captures.iter().all(|c| c.mode == CaptureMode::Cell));
         assert!(
-            m.external_bindings()
-                .iter()
-                .any(|b| b.symbol == Some(external))
+            m.external_binding(ExternalTarget::Symbol(external))
+                .is_some()
         );
     }
     let m = valid("if true{let value=1;let first=||value;let next=||{||value};}");

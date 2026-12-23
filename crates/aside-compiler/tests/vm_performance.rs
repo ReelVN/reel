@@ -9,8 +9,8 @@ const CASES: [&str; 19] = [
     "arithmetic",
     "calls",
     "fields",
-    "named_tables",
-    "polymorphic_tables",
+    "named_dicts",
+    "polymorphic_dicts",
     "named_host_fields",
     "methods",
     "retained_method",
@@ -38,7 +38,7 @@ fn oracle(name: &str, n: i64) -> i64 {
     match name {
         "arithmetic" => (0..n).map(|i| (i * 3 + 1) % 97).sum(),
         "calls" => (0..n).map(|i| i * 3 + 1).sum(),
-        "fields" | "methods" | "retained_method" | "named_tables" | "polymorphic_tables"
+        "fields" | "methods" | "retained_method" | "named_dicts" | "polymorphic_dicts"
         | "named_host_fields" => n * 10,
         "host_calls" | "host_methods" | "retained_host_method" | "host_motion_methods" => {
             n * (n - 1) / 2

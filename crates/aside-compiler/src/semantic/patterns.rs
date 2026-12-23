@@ -6,7 +6,7 @@ pub(super) enum Shape<T> {
     Unknown,
     Tuple(Vec<T>),
     Array,
-    Table,
+    Dict,
     Other,
 }
 pub(super) trait PatternTypes {
@@ -16,7 +16,7 @@ pub(super) trait PatternTypes {
     fn shape(&self, ty: &Self::Ty) -> Shape<Self::Ty>;
     fn tuple(&mut self, elements: Vec<Self::Ty>) -> Self::Ty;
     fn array(&self) -> Self::Ty;
-    fn table(&self) -> Self::Ty;
+    fn dict(&self) -> Self::Ty;
     fn field(&self, ty: &Self::Ty, name: NameId) -> Self::Ty;
     fn variant_payload(&self, _: NodeId) -> Self::Ty {
         self.unknown()
@@ -124,7 +124,7 @@ pub(super) fn project<C: PatternTypes>(
             if !matches!(
                 (kind, context.shape(&value)),
                 (H::ArrayPattern, Shape::Array | Shape::Unknown)
-                    | (H::ObjectPattern, Shape::Table | Shape::Unknown)
+                    | (H::ObjectPattern, Shape::Dict | Shape::Unknown)
             ) {
                 return false;
             }
@@ -135,7 +135,7 @@ pub(super) fn project<C: PatternTypes>(
                     if kind == H::ArrayPattern {
                         context.array()
                     } else {
-                        context.table()
+                        context.dict()
                     }
                 } else if let Form::PatternField { key, .. } = context.hir().node(child).form
                     && let Some(name) = key.name

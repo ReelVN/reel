@@ -119,28 +119,28 @@ fn bytes_annotations_check_real_values_and_survive_bytecode() {
 }
 
 #[test]
-fn table_remove_preserves_order_results_and_key_contracts_with_gc() {
+fn dict_remove_preserves_order_results_and_key_contracts_with_gc() {
     let source = r#"fn main() {
         let item={n:42};
-        let table={first:1, middle:item, last:null, [(2,"key")]:9};
-        let alias=table;
-        let remove=table.remove;
+        let mapping={first:1, middle:item, last:null, [(2,"key")]:9};
+        let alias=mapping;
+        let remove=mapping.remove;
         if remove(key:"middle")!=item || alias.has_own("middle") {throw "returned identity";}
-        let keys=table.keys(); let values=table.values(); let entries=table.entries();
+        let keys=mapping.keys(); let values=mapping.values(); let entries=mapping.entries();
         if keys.len()!=3 || keys[0]!="first" || keys[1]!="last" || keys[2]!=(2,"key")
             || values[1]!=null || entries[2]!=((2,"key"),9) {throw "retained insertion order";}
-        if table.get("middle",default:8)!=8 || table.get("last",default:8)!=null {throw "lookup defaults";}
-        if table.remove((2.0,"key"))!=9 {throw "structural key equality";}
+        if mapping.get("middle",default:8)!=8 || mapping.get("last",default:8)!=null {throw "lookup defaults";}
+        if mapping.remove((2.0,"key"))!=9 {throw "structural key equality";}
         let mut missing=false;
-        try {table.remove("absent");} catch error {missing=true;}
-        if !missing || table.len()!=2 {throw "missing key";}
+        try {mapping.remove("absent");} catch error {missing=true;}
+        if !missing || mapping.len()!=2 {throw "missing key";}
         let mut invalid=false;
-        try {table.remove([]);} catch error {invalid=true;}
-        if !invalid || table.len()!=2 {throw "invalid key";}
-        table.middle=item;
-        if table.keys()[2]!="middle" {throw "reinsertion order";}
-        if table.remove("first")!=1 {throw "first removal";}
-        if table.remove("last")!=null || table.remove("middle").n!=42 || table.len()!=0 {throw "last removal";}
+        try {mapping.remove([]);} catch error {invalid=true;}
+        if !invalid || mapping.len()!=2 {throw "invalid key";}
+        mapping.middle=item;
+        if mapping.keys()[2]!="middle" {throw "reinsertion order";}
+        if mapping.remove("first")!=1 {throw "first removal";}
+        if mapping.remove("last")!=null || mapping.remove("middle").n!=42 || mapping.len()!=0 {throw "last removal";}
         42
     }"#;
     assert_source_result(source, 42);
