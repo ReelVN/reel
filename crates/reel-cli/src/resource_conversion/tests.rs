@@ -637,19 +637,12 @@ fn desktop_overlays_and_rules_apply_below_exact_os_overrides() {
 #[test]
 fn development_uses_lazy_or_prepared_resources_without_publishing_an_index() {
     let (directory, _, _) = fixture();
-    let target = ResourceTarget::parse("desktop").unwrap();
-    let prepared = prepare_directory_if_configured(
-        directory.path(),
-        &directory.path().join("resources"),
-        &target,
-    )
-    .unwrap();
-    assert!(prepared.is_none());
-    assert!(!directory.path().join("build").exists());
-    let (assets, files) = crate::playback::prepare_assets(directory.path(), None, &target).unwrap();
-    assert_eq!(assets, directory.path().join("resources"));
-    assert!(files.is_none());
     let root = directory.path();
+    let assets = root.join("resources");
+    let target = ResourceTarget::parse("desktop").unwrap();
+    let prepared = prepare_directory_if_configured(root, &assets, &target).unwrap();
+    assert!(prepared.is_none());
+    assert!(!root.join("build").exists());
     fs::write(
         root.join("resources.toml"),
         "[[targets.desktop]]\nmatch = '*.txt'\nconvert = 'copy'\n",
@@ -668,7 +661,7 @@ fn development_uses_lazy_or_prepared_resources_without_publishing_an_index() {
 
 #[test]
 fn exact_preview_uses_prepared_files_before_loose_target_resources() {
-    use reel_player::{assets::AssetKind, player::PlayerOptions};
+    use reel_player::{assets::AssetKind, distribution::FileSource};
     use std::time::{Duration, Instant};
 
     let (directory, _, _) = fixture();
@@ -698,25 +691,26 @@ convert = "copy"
     )
     .unwrap();
     let target = ResourceTarget::parse("windows").unwrap();
-    let (root, files) =
+    let preview =
         crate::playback::prepare_story_assets(root, None, &target, &Default::default()).unwrap();
-    let files = files.unwrap();
+    let FileSource::Directory {
+        prepared: files, ..
+    } = &preview.source
+    else {
+        panic!("expected a source preview");
+    };
     assert_eq!(
         files.keys().map(String::as_str).collect::<Vec<_>>(),
         ["images/room.png"]
     );
     assert_eq!(files["images/room.png"].extension().unwrap(), "qoi");
-    let mut options = PlayerOptions::default();
-    options.assets.root = root;
-    options.resource_target = "windows".into();
-    options.resource_files = Some(files);
-    let assets = options.open_assets().unwrap();
+    let assets = preview.open().unwrap();
     let read = |path| {
-        let request = assets.request(path, AssetKind::Bytes);
+        let request = assets.request(path, AssetKind::Bytes).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assets.maintain();
-            if let Some((_, bytes)) = assets.poll_bytes(request).unwrap() {
+            if let Some((_, bytes)) = assets.take_bytes(request).unwrap() {
                 return bytes.as_slice().to_vec();
             }
             assert!(Instant::now() < deadline);
@@ -767,11 +761,11 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     use std::time::{Duration, Instant};
 
     fn bytes(assets: &Assets, name: &str) -> Vec<u8> {
-        let request = assets.request(name, AssetKind::Bytes);
+        let request = assets.request(name, AssetKind::Bytes).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assets.maintain();
-            if let Some((_, bytes)) = assets.poll_bytes(request).unwrap() {
+            if let Some((_, bytes)) = assets.take_bytes(request).unwrap() {
                 return bytes.as_slice().to_vec();
             }
             assert!(
@@ -799,13 +793,14 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
     let expected_image = fs::read(&prepared.files["images/room.png"]).unwrap();
     let expected_audio = fs::read(&prepared.files["chime.wav"]).unwrap();
     assert!(expected_audio.starts_with(b"OggS"));
-    let live = Assets::selected(AssetOptions::default(), prepared.files, None).unwrap();
+    let live = Assets::selected(AssetOptions::default(), prepared.files);
     assert_eq!(bytes(&live, "images/room.png"), expected_image);
     assert_eq!(bytes(&live, "chime.wav"), expected_audio);
-    let request = live.request("images/room.png", AssetKind::Image);
+    let request = live.request("images/room.png", AssetKind::Image).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let image = loop {
-        if let Some(image) = live.poll(request).unwrap() {
+        live.maintain();
+        if let Some(image) = live.take_ready(request).unwrap() {
             break image;
         }
         assert!(Instant::now() < deadline);
@@ -820,12 +815,10 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
 
     let project = crate::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
     let checked = project.check().unwrap();
-    let player = root.join("platform-player");
-    fs::write(&player, b"test player").unwrap();
     for profile in [crate::BuildProfile::Debug, crate::BuildProfile::Release] {
         let artifact = crate::build_export(&checked, crate::project::ENTRY, profile).unwrap();
         let options = crate::distribution::ExportOptions {
-            output: root.join("build/export").join(profile.name()),
+            output: Some(root.join("build/export").join(profile.name())),
             overwrite: false,
             resources: vec![crate::distribution::Mount {
                 prefix: ".".into(),
@@ -834,17 +827,12 @@ fn prepared_logical_paths_reach_the_player_and_both_export_profiles() {
             text: Vec::new(),
             resource_target: target.clone(),
             pack_bytes: (4 << 20).try_into().unwrap(),
-            runtime: Some(crate::distribution::Runtime::Executable(player.clone())),
+            runtime: None,
         };
-        crate::distribution::export(&project, &artifact, &options).unwrap();
-        let distribution =
-            reel_player::distribution::load(&options.output.join("game.asb"), None).unwrap();
-        let assets = Assets::packaged(
-            AssetOptions::default(),
-            distribution.packages,
-            distribution.loose,
-        )
-        .unwrap();
+        let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();
+        let distribution = reel_player::distribution::load(&output.join("game.asb"), None).unwrap();
+        let game = distribution.into_file_story(target.clone(), None).unwrap();
+        let assets = game.files.open().unwrap();
         assert_eq!(bytes(&assets, "images/room.png"), expected_image);
         assert_eq!(bytes(&assets, "chime.wav"), expected_audio);
         assert!(bytes(&assets, "plain.txt").starts_with(b"common text"));
@@ -901,18 +889,20 @@ fn atlas_cohort_publishes_one_page_distinct_views_and_reuses_cache() {
     let ui = PreparedAtlasView::decode(&fs::read(&first.files["images/ui.png"]).unwrap()).unwrap();
     assert_eq!(room.page, ui.page);
     // Exercise the real selected-file resolver with offline-generated manifests.
-    let assets =
-        reel_player::assets::Assets::selected(Default::default(), first.files.clone(), None)
-            .unwrap();
-    let room_load = assets.request("images/room.png", reel_player::assets::AssetKind::Image);
-    let ui_load = assets.request("images/ui.png", reel_player::assets::AssetKind::Image);
+    let assets = reel_player::assets::Assets::selected(Default::default(), first.files.clone());
+    let room_load = assets
+        .request("images/room.png", reel_player::assets::AssetKind::Image)
+        .unwrap();
+    let ui_load = assets
+        .request("images/ui.png", reel_player::assets::AssetKind::Image)
+        .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut loaded = [None, None];
     while loaded.iter().any(Option::is_none) {
         assets.maintain();
         for (slot, id) in loaded.iter_mut().zip([room_load, ui_load]) {
             if slot.is_none() {
-                *slot = assets.poll(id).unwrap();
+                *slot = assets.take_ready(id).unwrap();
             }
         }
         assert!(std::time::Instant::now() < deadline, "atlas load timed out");

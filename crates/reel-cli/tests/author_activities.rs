@@ -204,7 +204,7 @@ mod author_transitions {
                 if driver
                     .adapter()
                     .transition_views()
-                    .any(|view| view.phase == TransitionPhase::Playing)
+                    .any(|view| view.phase() == TransitionPhase::Playing)
                 {
                     break;
                 }
@@ -214,7 +214,7 @@ mod author_transitions {
                 driver
                     .adapter()
                     .transition_views()
-                    .any(|view| view.phase == TransitionPhase::Playing)
+                    .any(|view| view.phase() == TransitionPhase::Playing)
             );
             click_at(&mut driver, &mut bridge, 50., 30.);
             assert_eq!(driver.adapter().game_settings().title, "changing");

@@ -1,6 +1,6 @@
 //! Project file publication around the compiler's shared syntax-tree formatter.
 use aside_compiler::{FormatError, semantic::SourceModule};
-use reel_cli::{Failure, ReportedDiagnostic};
+use reel_cli::ReportedDiagnostic;
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -64,18 +64,15 @@ pub(super) fn run(file: Option<PathBuf>, check: bool) -> io::Result<u8> {
                     version: "1".into(),
                     source: source.into(),
                 };
-                let failure = Failure {
-                    stage: "format",
-                    code: None,
-                    diagnostics: diagnostics
-                        .into_iter()
-                        .map(|diagnostic| ReportedDiagnostic {
-                            source: input.source_path.clone(),
-                            diagnostic,
-                        })
-                        .collect(),
-                };
-                return super::source_error(false, &label, &[input], failure);
+                let diagnostics = diagnostics
+                    .into_iter()
+                    .map(|diagnostic| ReportedDiagnostic {
+                        source: input.source_path.clone(),
+                        diagnostic,
+                    })
+                    .collect::<Vec<_>>();
+                super::source::print_diagnostics(&[input], &diagnostics, None)?;
+                return Ok(1);
             }
         }
     }

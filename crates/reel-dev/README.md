@@ -37,7 +37,7 @@ Reads committed saves via `DirectorySaves::list/read` and prints JSON to stdout 
 
 - `--slot ID`: inspect a single slot.
 - `--max-snapshot-bytes N`: defaults to `16777216`.
-- `--native-kind KIND` (repeatable, e.g. `reel.activity.clock`): include scalar fields, short strings (up to 256 UTF-8 bytes), object references, and incoming table/`State` references (up to 32 per resource).
+- `--native-kind KIND` (repeatable, e.g. `reel.activity.clock`): include scalar fields, short strings (up to 256 UTF-8 bytes), object references, and incoming dict/`State` references (up to 32 per resource).
 - Unexposed internal fields (`SavedReading` controls, wait tickets) report `unavailable`; invalid records exit nonzero.
 
 ### `package-size`
@@ -62,7 +62,7 @@ Reads the latest complete version-1 frame report, separating leading partial int
 
 ## Performance capture
 
-Each `perf` run uses a dedicated directory holding the request, exported game, logs, and reports. `prepare` builds the exporter and exports shaders/resources (plus `reel-game` for host runs).
+Each `perf` run uses a dedicated directory holding the request, exported game, logs, and reports. `prepare` builds the exporter and exports shaders and resources. Host runs build `reel-game` separately with `desktop-release,performance` and record the player build in `build-player.log`.
 
 ```sh
 cargo run --locked -p reel-dev -- perf prepare path/to/game target/reel-artifacts/host-run
@@ -149,8 +149,8 @@ Portable crate checks:
 Native display and audio diagnostics:
 
 ```sh
-cargo run --locked -p reel-player --features window --bin reel-diagnostic
-cargo run --locked -p reel-player --features window --bin reel-session-host
+cargo run --locked -p reel-player --features diagnostics --bin reel-diagnostic
+cargo run --locked -p reel-player --features diagnostics --bin reel-session-host
 cargo run --locked -p reel-media --example device_probe
 ```
 

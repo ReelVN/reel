@@ -1172,8 +1172,8 @@ mod editor_services {
                 .expect("global namespace identity");
             assert_eq!(
                 symbol.ty,
-                TypeHint::Table,
-                "{} uses the compiler's namespace table type",
+                TypeHint::Dict,
+                "{} uses the compiler's namespace dict type",
                 symbol.name
             );
             assert_eq!(reference.module, namespace.module);

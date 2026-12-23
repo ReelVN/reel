@@ -39,12 +39,14 @@ fn author_audio_source_and_asb_complete_on_native_output() {
     let endpoint = DesktopAudio::new(wake.clone());
     for story in stories {
         let output = endpoint.clone();
+        let assets = Assets::directory(
+            AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
+            ),
+        );
         let backend = MediaPlayer::new(
-            Assets::directory(AssetOptions {
-                root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/fixtures"),
-                ..Default::default()
-            }),
+            assets.clone(),
             MediaOptions::default(),
             wake.clone(),
             move |_| {
@@ -59,11 +61,13 @@ fn author_audio_source_and_asb_complete_on_native_output() {
             story,
             "en",
             VmLimits::default(),
+            assets,
+            Default::default(),
         )
         .unwrap()
         .with_media(Box::new(backend))
         .unwrap();
-        let mut runtime = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver, None);
         let start = Instant::now();
         while runtime.needs_tick() {
             runtime

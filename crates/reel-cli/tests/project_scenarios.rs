@@ -15,9 +15,10 @@ use reel_engine::{
 use reel_package::resource_target::ResourceTarget;
 use reel_player::{
     aside_session::{AsideSessionUi, StoryState},
-    assets::{AssetOptions, Assets},
+    assets::{ArchiveOverlay, AssetOptions, Assets},
+    distribution::{FileAssets, FileSource, FileStory},
     player::PlayerOptions,
-    saves::{DirectorySaves, RuntimeSaves, SaveService, SaveStorage},
+    saves::{DirectorySaves, SaveService, SaveStorage},
     story_runtime::StoryRuntime,
 };
 use std::{
@@ -131,57 +132,61 @@ fn execute_project_with_capture(
     let checked = loaded.check().unwrap();
     let entry = reel_cli::project::ENTRY;
     let package_directory = tempfile::tempdir().unwrap();
-    let (source_options, packaged_story, packaged_options) = if let Some(path) =
-        std::env::var_os("REEL_SCENARIO_PACKAGE")
-    {
+    let (source, packaged) = if let Some(path) = std::env::var_os("REEL_SCENARIO_PACKAGE") {
         let distribution = reel_player::distribution::load(Path::new(&path), None).unwrap();
-        let story = reel_player::distribution::story_from_package(distribution.package).unwrap();
-        let options = |effects: &reel_engine::aside::source::EffectProducts| {
-            if let Some(resources) = &distribution.loose {
-                let target = ResourceTarget::default();
-                let (root, files) = reel_cli::playback::prepare_story_assets(
+        eprintln!("scenario release assets: {:?}", distribution.packages);
+        let packaged = reel_player::distribution::story_from_package(distribution.package).unwrap();
+        let catalogs = Arc::new(distribution.catalogs);
+        let launch = |story: reel_engine::aside::source::CompiledStory| {
+            let overlay = if let Some(resources) = &distribution.loose {
+                let preview = reel_cli::playback::prepare_story_assets(
                     &loaded.project_root,
                     Some(resources.clone()),
-                    &target,
-                    effects,
+                    &ResourceTarget::default(),
+                    &story.effects,
                 )
                 .unwrap();
-                return PlayerOptions {
-                    assets: AssetOptions {
-                        root: root.clone(),
-                        ..Default::default()
-                    },
-                    asset_packages: Some(distribution.packages.clone()),
-                    asset_overlay: Some(root),
-                    resource_target: target.as_str().to_owned(),
-                    resource_files: files,
-                    catalogs: distribution.catalogs.clone().into(),
-                    ..Default::default()
+                let FileSource::Directory {
+                    directory,
+                    prepared,
+                } = preview.source
+                else {
+                    panic!("expected a source preview");
                 };
-            }
-            let shaders = reel_cli::prepare_effects::prepare(
-                &loaded.project_root,
-                effects,
-                reel_cli::prepare_effects::Target::Desktop,
-            )
-            .unwrap();
-            PlayerOptions {
-                assets: AssetOptions {
-                    root: distribution.root.clone(),
+                if prepared.is_empty() {
+                    ArchiveOverlay::Loose(directory)
+                } else {
+                    ArchiveOverlay::Prepared(prepared)
+                }
+            } else {
+                let shaders = reel_cli::prepare_effects::prepare(
+                    &loaded.project_root,
+                    &story.effects,
+                    reel_cli::prepare_effects::Target::Desktop,
+                )
+                .unwrap();
+                ArchiveOverlay::Prepared(shaders.files)
+            };
+            FileStory {
+                story,
+                files: FileAssets {
+                    options: AssetOptions::default(),
+                    source: FileSource::Archives {
+                        root: distribution.root.clone(),
+                        paths: distribution.packages.clone(),
+                        overlay,
+                    },
+                },
+                options: PlayerOptions {
+                    catalogs: catalogs.clone(),
                     ..Default::default()
                 },
-                asset_packages: Some(distribution.packages.clone()),
-                asset_overlay: distribution.loose.clone(),
-                resource_target: "vita".into(),
-                resource_files: Some(shaders.files),
-                catalogs: distribution.catalogs.clone().into(),
-                ..Default::default()
             }
         };
-        eprintln!("scenario release assets: {:?}", distribution.packages);
-        let source_options = options(&checked.effects);
-        let packaged_options = options(&story.effects);
-        (source_options, story, packaged_options)
+        (
+            launch(reel_cli::into_story(checked, entry).unwrap()),
+            launch(packaged),
+        )
     } else {
         let artifact =
             reel_cli::build_export(&checked, entry, reel_cli::BuildProfile::Release).unwrap();
@@ -190,7 +195,7 @@ fn execute_project_with_capture(
             &loaded,
             &artifact,
             &reel_cli::distribution::ExportOptions {
-                output: output.clone(),
+                output: Some(output.clone()),
                 overwrite: false,
                 resources: if loaded.assets().is_dir() {
                     vec![reel_cli::distribution::Mount {
@@ -207,33 +212,32 @@ fn execute_project_with_capture(
             },
         )
         .unwrap();
-        let mut source_options = PlayerOptions::default();
-        let (root, files) = reel_cli::playback::prepare_story_assets(
-            &loaded.project_root,
-            None,
-            &ResourceTarget::default(),
-            &checked.effects,
-        )
-        .unwrap();
-        source_options.assets.root = root;
-        source_options.resource_files = files;
-        let (story, options) =
+        let source = FileStory {
+            files: reel_cli::playback::prepare_story_assets(
+                &loaded.project_root,
+                None,
+                &ResourceTarget::default(),
+                &checked.effects,
+            )
+            .unwrap(),
+            story: reel_cli::into_story(checked, entry).unwrap(),
+            options: PlayerOptions::default(),
+        };
+        let packaged =
             reel_cli::playback::load(&output.join("game.asb"), None, ResourceTarget::default())
                 .unwrap();
-        (source_options, story, options)
+        (source, packaged)
     };
     let mut audio_stats = Vec::new();
     let mut capture_stats = Vec::new();
-    for (kind, story, mut options) in [
-        (
-            "source",
-            reel_cli::into_story(checked, entry).unwrap(),
-            source_options,
-        ),
-        ("ASB", packaged_story, packaged_options),
-    ] {
+    for (kind, game) in [("source", source), ("ASB", packaged)] {
+        let FileStory {
+            story,
+            files,
+            options,
+        } = game;
         let saves = tempfile::tempdir().unwrap();
-        let assets = options.open_assets().unwrap();
+        let assets = files.open().unwrap();
         let mut audio = audio::AudioClock::default();
         let media = audio.factory(assets.clone());
         let driver = AsideSessionUi::from_compiled(
@@ -241,10 +245,9 @@ fn execute_project_with_capture(
             story,
             "en",
             VmLimits::default(),
+            assets,
+            options.catalogs,
         )
-        .unwrap()
-        .with_asset_context(assets, options.catalogs)
-        .with_media_for_all_sessions(media)
         .unwrap();
         let directory = Arc::new(DirectorySaves::new(saves.path(), 256 << 20));
         let storage = SaveService::new(
@@ -255,8 +258,9 @@ fn execute_project_with_capture(
             },
             WakeSignal::new(|| {}),
         );
-        let mut runtime =
-            StoryRuntime::new(driver).with_saves(RuntimeSaves::new(storage, 256 << 20));
+        let mut runtime = StoryRuntime::new(driver, Some(storage))
+            .with_media_for_all_sessions(media)
+            .unwrap();
         let mut captures = if gpu {
             scenario_capture::ScenarioCapture::new(kind, gpu_capture, first_capture_pressure)
         } else {
@@ -752,7 +756,7 @@ fn project_scenario_rebuilds_transition_target_from_a_checkpoint_saved_during_pl
         r##"
         use std::resume::{state,root,flow,point};
         use reel::types::Completion;
-        class World {let mut calls:int=0;let result:table={value:42};let mut changed:bool=false;}
+        class World {let mut calls:int=0;let result:dict={value:42};let mut changed:bool=false;}
         state(World,"world");root(main,"game");
         fn main(w:World=model(World())) {
             game.configure(width: 320, height: 180);
@@ -1239,10 +1243,10 @@ fn segmented_dialogue_resumes_after_deferred_skip_and_auto_advance() {
 #[test]
 fn offline_audio_clock_preserves_fractional_time_and_releases_retired_outputs() {
     let mut audio = audio::AudioClock::default();
-    let media = audio.factory(Assets::directory(AssetOptions {
-        root: std::env::temp_dir(),
-        ..Default::default()
-    }));
+    let media = audio.factory(Assets::directory(
+        AssetOptions::default(),
+        reel_package::resource_target::ResourceTarget::default().directory(std::env::temp_dir()),
+    ));
     let player = media();
     audio.advance(Duration::from_nanos(10_417));
     assert_eq!(audio.stats().frames, 0);

@@ -1,9 +1,11 @@
 //! Author metadata and platform shells for standalone desktop releases.
 use super::{Exported, read_section, relative_path};
-use crate::input::read_optional;
 use image::{DynamicImage, ImageFormat, ImageReader};
-use reel_package::resource_target::ResourceTarget;
-use serde::{Deserialize, Serialize};
+use reel_package::{
+    distribution::{DESKTOP_IDENTITY_FILE, DesktopIdentity, MACOS_EXECUTABLES, MACOS_RESOURCES},
+    resource_target::ResourceTarget,
+};
+use serde::Deserialize;
 use std::{
     env, fs,
     io::{self, Write},
@@ -13,10 +15,6 @@ use std::{
 mod linux;
 mod macos;
 mod windows;
-
-const IDENTITY_FILE: &str = "game.release.toml";
-const MACOS_RESOURCES: &str = "Contents/Resources";
-const MACOS_EXECUTABLES: &str = "Contents/MacOS";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
@@ -51,75 +49,6 @@ impl Target {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
-    pub id: String,
-    pub title: String,
-}
-
-impl Identity {
-    fn validate(&self) -> io::Result<()> {
-        let valid_id = self.id.contains('.')
-            && self.id.split('.').all(|part| {
-                part.starts_with(|ch: char| ch.is_ascii_lowercase())
-                    && part.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                    })
-                    && !part.ends_with('-')
-            });
-        if !valid_id {
-            return Err(io::Error::other(
-                "[desktop].id needs a lowercase reverse-domain name, such as com.example.mygame",
-            ));
-        }
-        if self.title.trim().is_empty() || self.title.chars().any(char::is_control) {
-            return Err(io::Error::other("[desktop].title needs a display name"));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn read_release(root: &Path) -> io::Result<Option<Self>> {
-        let Some(source) = read_optional(&root.join(IDENTITY_FILE))? else {
-            return Ok(None);
-        };
-        let identity: Self = toml::from_str(&source).map_err(io::Error::other)?;
-        identity.validate()?;
-        Ok(Some(identity))
-    }
-
-    pub(crate) fn saves_path(&self) -> io::Result<PathBuf> {
-        let absolute_env = |name| {
-            env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let home = || absolute_env("HOME");
-        let base = match env::consts::OS {
-            "windows" => absolute_env("LOCALAPPDATA"),
-            "macos" => home().map(|path| path.join("Library/Application Support")),
-            _ => absolute_env("XDG_DATA_HOME")
-                .or_else(|| home().map(|path| path.join(".local/share"))),
-        }
-        .ok_or_else(|| {
-            io::Error::other(
-                "could not find this user's application data directory; pass --save-directory",
-            )
-        })?;
-        Ok(base.join(&self.id).join("saves"))
-    }
-}
-
-pub(crate) fn data_directory(executable: &Path) -> io::Result<PathBuf> {
-    let root = executable
-        .parent()
-        .ok_or_else(|| io::Error::other("player executable has no parent directory"))?;
-    if cfg!(target_os = "macos") && root.ends_with(MACOS_EXECUTABLES) {
-        return Ok(root.with_file_name("Resources"));
-    }
-    Ok(root.to_owned())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DesktopConfig {
@@ -130,7 +59,7 @@ struct DesktopConfig {
 
 pub(super) struct Release {
     target: Target,
-    identity: Identity,
+    identity: DesktopIdentity,
     icon: Option<PathBuf>,
 }
 
@@ -139,7 +68,7 @@ impl Release {
         let Some(config) = read_section::<DesktopConfig>(project, "desktop")? else {
             return Ok(None);
         };
-        let identity = Identity {
+        let identity = DesktopIdentity {
             id: config.id,
             title: config.title,
         };
@@ -236,7 +165,7 @@ impl Release {
         }
         // Collisions with a custom runtime are errors, as with game.asb and resource volumes.
         let identity = toml::to_string(&self.identity).map_err(io::Error::other)?;
-        fs::File::create_new(staging.join(self.data_path()).join(IDENTITY_FILE))?
+        fs::File::create_new(staging.join(self.data_path()).join(DESKTOP_IDENTITY_FILE))?
             .write_all(identity.as_bytes())?;
         result.bytes += identity.len() as u64;
         result.bytes += match self.target {

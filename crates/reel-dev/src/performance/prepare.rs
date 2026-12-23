@@ -50,13 +50,9 @@ pub(super) fn game(options: Prepare) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "run directory name uses letters, digits, '-' or '_'"
     );
-    let mut build = reel_build(options.target != "vita");
-    if options.target != "vita" {
-        build.args(["--bin", "reel-game"]);
-    }
-    println!("Building the current exporter and player");
+    println!("Building the current exporter");
     let messages = checked(
-        &mut build,
+        &mut build_binary("reel-cli", "reel"),
         &directory.join("build.log"),
         Duration::from_secs(1800),
     )?;
@@ -79,6 +75,13 @@ pub(super) fn game(options: Prepare) -> Result<()> {
         Duration::from_secs(1800),
     )?;
     if options.target != "vita" {
+        println!("Building the standalone performance player");
+        let messages = checked(
+            build_binary("reel-player", "reel-game")
+                .args(["--features", "desktop-release,performance"]),
+            &directory.join("build-player.log"),
+            Duration::from_secs(1800),
+        )?;
         let player = artifact(&messages, "reel-game")?;
         fs::copy(
             &player,
@@ -136,21 +139,18 @@ pub(super) fn game(options: Prepare) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reel_build(desktop: bool) -> Command {
+pub(super) fn build_binary(package: &str, binary: &str) -> Command {
     let mut build = Command::new("cargo");
     build.current_dir(crate::root()).args([
         "build",
         "--release",
         "--locked",
         "-p",
-        "reel-cli",
+        package,
         "--bin",
-        "reel",
+        binary,
         "--message-format=json-render-diagnostics",
     ]);
-    if desktop {
-        build.args(["--features", "window,reel-player/performance"]);
-    }
     build
 }
 

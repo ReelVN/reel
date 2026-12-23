@@ -93,7 +93,7 @@ fn sentence_timing_preserves_pauses_and_waits_for_presentation_before_continuing
     }"#;
     for story in project_and_asb(source, "sentence-timing.aside") {
         let driver = session_ui(story);
-        let mut story = StoryRuntime::new(driver);
+        let mut story = StoryRuntime::new(driver, None);
         start(&mut story);
         let (mut bridge, root) = bridge(story.driver());
         present(story.driver_mut().unwrap(), &mut bridge, root, 1);
@@ -209,7 +209,7 @@ fn source_and_asb_reading_controls_wait_for_presentation_and_preserve_choices() 
     }"#;
     for story in project_and_asb(source, "reading.aside") {
         let driver = session_ui(story);
-        let mut story = StoryRuntime::new(driver);
+        let mut story = StoryRuntime::new(driver, None);
         start(&mut story);
         let (mut bridge, root) = bridge(story.driver());
         assert!(!story.needs_tick(), "no reading before first presentation");
@@ -388,9 +388,11 @@ fn source_and_asb_skip_actions_follow_read_boundaries_release_and_choices() {
             story,
             "en",
             VmLimits::default(),
+            reel_player::assets::Assets::selected(Default::default(), Default::default()),
+            Default::default(),
         )
         .unwrap();
-        let mut story = StoryRuntime::new(driver);
+        let mut story = StoryRuntime::new(driver, None);
         start(&mut story);
         let (mut bridge, root) = bridge(story.driver());
         present(story.driver_mut().unwrap(), &mut bridge, root, 1);

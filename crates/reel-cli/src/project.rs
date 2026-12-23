@@ -2,11 +2,11 @@
 use super::{Checked, Failure, ReportedDiagnostic, error, read_source};
 use aside_compiler::{
     DiagnosticCode, TextRange,
-    semantic::{self, ImportKind, PreparedProjectSources, SourceModule, canonical_module_path},
+    semantic::{self, PreparedProjectSources, SourceModule, canonical_import},
 };
 use reel_package::resource_target::ResourceTarget;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -118,24 +118,21 @@ fn failure(
         input_error: None,
     }
 }
-fn module_file(path: &[String], root: &Path, input: &Path) -> Option<PathBuf> {
-    if path == ["main"] {
-        return Some(input.to_path_buf());
-    }
-    if path.first()?.as_str() != "game" {
-        return None;
-    }
-    let mut file = root.to_path_buf();
-    if path.len() == 1 {
-        file.push("mod");
-    } else {
-        for part in &path[1..] {
-            file.push(part);
+fn module_file(module: &str, root: &Path, input: &Path) -> Option<PathBuf> {
+    match module {
+        "main" => Some(input.to_path_buf()),
+        "game" => Some(root.join("mod.aside")),
+        _ => {
+            let mut file = root.to_path_buf();
+            for part in module.strip_prefix("game::")?.split("::") {
+                file.push(part);
+            }
+            file.set_extension("aside");
+            Some(file)
         }
     }
-    file.set_extension("aside");
-    Some(file)
 }
+
 impl Loaded {
     /// Source files admitted during discovery, in discovery order.
     pub fn sources(&self) -> &[SourceModule] {
@@ -211,7 +208,7 @@ impl Loaded {
         ),
     ) -> Result<Checked, Failure> {
         let prepared = self.prepared.lock().unwrap().take();
-        let mut checked = super::check_sources_with_module_check(
+        let checked = super::check_sources_with_module_check(
             &self.sources,
             prepared,
             &self.aliases,
@@ -220,7 +217,6 @@ impl Loaded {
             check,
         )?;
         super::artifact::select_entry(&checked, Some(entry))?;
-        checked.visual_resources = Some(target.clone().directory(self.assets()));
         Ok(checked)
     }
 }
@@ -275,7 +271,7 @@ pub fn load_preview_with_progress(
         result.input_error = Some(Box::new(error));
         result
     })?;
-    let source = SourceModule {
+    let source: SourceModule = SourceModule {
         canonical_path: "main".into(),
         source_path: Some("src/main.aside".into()),
         version: "1".into(),
@@ -284,16 +280,23 @@ pub fn load_preview_with_progress(
     let root = location.root.join("src");
     let mut aliases = BTreeMap::from([("game::main".into(), "main".into())]);
     let mut first = Some(source);
-    let mut pending = VecDeque::from([(vec!["main".into()], None::<(String, TextRange)>)]);
+    let mut scheduled = BTreeSet::from(["main".to_owned()]);
+    let mut pending = VecDeque::from([(
+        "main".to_owned(),
+        input.clone(),
+        None::<(String, TextRange)>,
+    )]);
     if let Some((module, _)) = super::artifact::entry_parts(entry)
         && !matches!(module, "main" | "game::main")
     {
-        let mut path = module.split("::").map(str::to_owned).collect::<Vec<_>>();
-        if path.first().is_some_and(|part| part != "game") {
-            path.insert(0, "game".into());
-        }
-        if module_file(&path, &root, &input).is_some_and(|file| file.is_file()) {
-            pending.push_back((path, None));
+        let name = if module == "game" || module.starts_with("game::") {
+            module.to_owned()
+        } else {
+            format!("game::{module}")
+        };
+        if let Some(file) = module_file(&name, &root, &input).filter(|file| file.is_file()) {
+            scheduled.insert(name.clone());
+            pending.push_back((name, file, None));
         }
     }
     let mut sources = Vec::new();
@@ -301,15 +304,8 @@ pub fn load_preview_with_progress(
     let mut prepared = PreparedProjectSources::new(limits);
     let mut files = Vec::new();
     let mut loaded = BTreeMap::<PathBuf, String>::new();
-    let mut logical = std::collections::BTreeSet::new();
     let mut total_bytes = 0usize;
-    while let Some((path, origin)) = pending.pop_front() {
-        let path = canonical_module_path(&path, &aliases);
-        let name = path.join("::");
-        if logical.contains(&name) {
-            continue;
-        }
-        let file = module_file(&path, &root, &input).expect("discovered module root");
+    while let Some((name, file, origin)) = pending.pop_front() {
         let (origin_path, span) =
             origin.unwrap_or_else(|| (input.to_string_lossy().into(), TextRange::empty(0.into())));
         let physical = file.canonicalize().map_err(|e| {
@@ -322,8 +318,17 @@ pub fn load_preview_with_progress(
             )
         })?;
         if let Some(target) = loaded.get(&physical) {
-            aliases.insert(name.clone(), target.clone());
-            logical.insert(name);
+            // The short and qualified spellings must reach the first physical
+            // source directly. Never require a second pass over project aliases.
+            if let Some(short) = name.strip_prefix("game::")
+                && !matches!(
+                    short.split("::").next(),
+                    Some("main" | "game" | "reel" | "std")
+                )
+            {
+                aliases.insert(short.into(), target.clone());
+            }
+            aliases.insert(name, target.clone());
             continue;
         }
         let source = if name == "main" {
@@ -364,8 +369,7 @@ pub fn load_preview_with_progress(
             .push(&source)
             .map_err(|e| failure("parse", &origin_path, span, e.to_string(), sources.clone()))?;
         let label = source.source_path.clone().unwrap();
-        loaded.insert(physical, name.clone());
-        logical.insert(name);
+        loaded.insert(physical, name);
         sources.push(source);
         files.push(file);
         progress(aside_compiler::Progress {
@@ -403,18 +407,16 @@ pub fn load_preview_with_progress(
                     .entry(first.clone())
                     .or_insert_with(|| format!("game::{first}"));
             }
-            let requested = canonical_module_path(&request.path, &aliases);
+            let request = canonical_import(&request, &aliases);
             let mut found = false;
-            for candidate in [
-                (request.kind != ImportKind::Symbol).then_some(requested.as_ref()),
-                (request.kind != ImportKind::Wildcard && requested.len() > 1)
-                    .then_some(&requested[..requested.len() - 1]),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if module_file(candidate, &root, &input).is_some_and(|file| file.is_file()) {
-                    pending.push_back((candidate.to_vec(), Some((label.clone(), span))));
+            for candidate in request.module_candidates() {
+                if scheduled.contains(candidate) {
+                    found = true;
+                } else if let Some(file) =
+                    module_file(candidate, &root, &input).filter(|file| file.is_file())
+                {
+                    scheduled.insert(candidate.to_owned());
+                    pending.push_back((candidate.to_owned(), file, Some((label.clone(), span))));
                     found = true;
                 }
             }
@@ -423,7 +425,7 @@ pub fn load_preview_with_progress(
                     "resolve",
                     &label,
                     span,
-                    format!("source module {} was not found", request.path.join("::")),
+                    format!("source module {} was not found", request.spelling),
                     sources,
                 ));
             }

@@ -1,9 +1,9 @@
 //! Package a Vita application and publish its game data alongside it.
 use super::{
-    ExportKind, ExportOptions, Exported, MAIN_PACKAGE, Runtime, StageOptions, copy,
-    export_directory, publish_directory, read_section, relative_path, stage_export,
+    Destination, ExportKind, ExportOptions, Exported, MAIN_PACKAGE, PreviousExport, Runtime,
+    StageOptions, copy, read_section, relative_path, stage_export,
 };
-use crate::{BuildProfile, PreparedCode, project::Loaded, resource_files};
+use crate::{PreparedCode, project::Loaded, resource_files};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -98,38 +98,32 @@ impl Vita {
 }
 
 /// Publish the Vita installer and game data in one release directory.
-pub fn export_vita(
+pub(super) fn export(
     loaded: &Loaded,
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
-    explicit_output: Option<&Path>,
+    runtime: &Runtime,
 ) -> io::Result<(PathBuf, Exported)> {
-    if artifact.profile != BuildProfile::Release || options.resource_target.as_str() != "vita" {
-        return Err(invalid("Vita distribution requires a Vita release export"));
-    }
     let project = &loaded.project_root;
     let metadata = Vita::read(project)?;
     let data = Path::new("data").join(&metadata.title_id);
-    let manifest = data.join(MAIN_PACKAGE);
-    let requested = explicit_output
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| project.join("dist/vita").join(&metadata.title_id));
-    let output = export_directory(loaded, &requested, &manifest, options.overwrite)?;
-
-    let (eboot, runtime) = match &options.runtime {
-        Some(Runtime::Directory(directory)) => {
+    let requested = options.directory(project, &metadata.title_id);
+    let destination = Destination::new(
+        loaded,
+        options,
+        requested,
+        PreviousExport::Package(data.join(MAIN_PACKAGE)),
+    )?;
+    let output = &destination.output;
+    let (eboot, runtime) = match runtime {
+        Runtime::Directory(directory) => {
             let directory = directory.canonicalize()?;
-            if directory.starts_with(&output) || output.starts_with(&directory) {
+            if directory.starts_with(output) || output.starts_with(&directory) {
                 return Err(invalid("export output overlaps the runtime directory"));
             }
             (directory.join("eboot.bin"), Some(directory))
         }
-        Some(Runtime::Executable(path)) => (path.clone(), None),
-        None => {
-            return Err(invalid(
-                "VPK export requires a Vita SELF or runtime directory",
-            ));
-        }
+        Runtime::Executable(path) => (path.clone(), None),
     };
     if !eboot.is_file() {
         return Err(invalid(format!(
@@ -138,7 +132,7 @@ pub fn export_vita(
         )));
     }
     let eboot = eboot.canonicalize()?;
-    if eboot.starts_with(&output) {
+    if eboot.starts_with(output) {
         return Err(invalid("export output contains the Vita SELF input"));
     }
     let mut signature = [0; 4];
@@ -156,18 +150,14 @@ pub fn export_vita(
             eboot.display()
         )));
     }
-    let files = metadata.system_files(project, runtime.as_deref(), &output)?;
-
-    let candidate = tempfile::Builder::new()
-        .prefix(".reel-vpk-")
-        .tempdir_in(output.parent().unwrap())?;
-    let staging = candidate.path();
+    let files = metadata.system_files(project, runtime.as_deref(), output)?;
+    let staging = destination.staging.path();
     let runtime_bytes = pack_vpk(&metadata, &eboot, files, staging)?;
     let mut result = stage_export(
         loaded,
         artifact,
         options,
-        &output,
+        output,
         &staging.join(data),
         StageOptions {
             vita_script_memory_mib: metadata.script_memory_mib,
@@ -176,8 +166,7 @@ pub fn export_vita(
     )?;
     result.kind = ExportKind::VitaVpk;
     result.bytes += runtime_bytes;
-    publish_directory(staging, &output, &manifest, options.overwrite)?;
-    Ok((requested, result))
+    destination.publish(result)
 }
 
 fn pack_vpk(

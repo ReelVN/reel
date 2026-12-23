@@ -113,7 +113,6 @@ fn case(renderer: &mut DeviceBackend, name: &str, flights: usize) -> Result {
         }
         if name == "resources" {
             // Submitted frames retain their images after logical retirement.
-            renderer.retire(&assets.versions);
             drop(frame);
             assets.retire();
         }

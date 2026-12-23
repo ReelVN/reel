@@ -281,6 +281,11 @@ impl CaptureBackend for Offscreen {
         self.renderer.capture(frame, size, output, wake)
     }
 
+    fn cancel_capture_preparation(&mut self, frame: &RenderFrame) {
+        self.deferred_capture.take_if(|key| *key == frame.key());
+        self.renderer.cancel_capture_preparation(frame);
+    }
+
     fn poll_capture(
         &mut self,
         capture: &mut GpuCapture,
@@ -607,12 +612,17 @@ impl ScenarioCapture {
             if self.fonts.contains_key(path) {
                 continue;
             }
-            let request = *self
-                .font_requests
+            self.font_requests
                 .entry(path.clone())
-                .or_insert_with(|| assets.request(path.clone(), AssetKind::Font));
+                .or_insert_with(|| assets.request(path.clone(), AssetKind::Font).unwrap());
+        }
+        assets.maintain();
+        for path in &settings.fonts {
+            let Some(&request) = self.font_requests.get(path) else {
+                continue;
+            };
             let Some(font) = assets
-                .poll(request)
+                .take_ready(request)
                 .unwrap_or_else(|error| panic!("font {path}: {error}"))
             else {
                 return false;

@@ -31,20 +31,17 @@ impl TextScene {
         registry: &mut ResourceRegistry,
         pool: &BudgetPool,
         handles: &mut Vec<ResourceHandle>,
-        versions: &mut Vec<ResourceVersion>,
         case: &str,
     ) -> Result<Self> {
         let font = Blob::from(FONT.to_vec());
-        let version = version(200);
         let handle = registry
             .register(
-                version.clone(),
+                version(200),
                 ResourceData::Font(font.clone()),
                 pool.reserve(font.len() as u64).map_err(error)?,
             )
             .map_err(error)?;
         handles.push(handle);
-        versions.push(version);
         let scenery = case == "text";
         let styled = case != "text_plain";
         let mut background_scene = Scene::new();
@@ -62,9 +59,9 @@ impl TextScene {
         root.clip = false;
         root.inner.clip = Rect::new(0., 0., 960., 544.);
         if scenery {
-            let background = texture(registry, pool, handles, versions, 201, false)?;
-            let left = texture(registry, pool, handles, versions, 202, true)?;
-            let right = texture(registry, pool, handles, versions, 203, true)?;
+            let background = texture(registry, pool, handles, 201, false)?;
+            let left = texture(registry, pool, handles, 202, true)?;
+            let right = texture(registry, pool, handles, 203, true)?;
             root.inner.add(
                 Image::from_resource(registry.acquire(background).map_err(error)?).prepare(),
                 Point::ZERO,
@@ -197,7 +194,6 @@ fn texture(
     registry: &mut ResourceRegistry,
     pool: &BudgetPool,
     handles: &mut Vec<ResourceHandle>,
-    versions: &mut Vec<ResourceVersion>,
     index: u8,
     portrait: bool,
 ) -> Result<ResourceHandle> {
@@ -267,12 +263,10 @@ fn texture(
         },
         bytes,
     )?;
-    let version = version(index);
     let handle = registry
-        .register_texture(version.clone(), payload)
+        .register_texture(version(index), payload)
         .map_err(error)?;
     handles.push(handle);
-    versions.push(version);
     Ok(handle)
 }
 
@@ -316,7 +310,7 @@ mod tests {
         for index in 1..LINE.len() + 8 {
             let frame = assets.frame("text", index).unwrap();
             assert_eq!(owner(&frame), stable_owner);
-            assert_eq!(assets.versions.len(), 4);
+            assert_eq!(assets.handles.len(), 4);
             if index == LINE.len() - 1 {
                 full_glyphs = glyphs(&frame);
             }

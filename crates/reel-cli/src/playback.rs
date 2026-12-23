@@ -1,34 +1,20 @@
-//! Shared entry for author commands and the exported platform player.
-use reel_engine::aside::source::CompiledStory;
+//! Author playback with project discovery and target-specific resource preparation.
 use reel_package::resource_target::ResourceTarget;
+use reel_player::{
+    assets::AssetOptions,
+    distribution::{FileAssets, FileSource, FileStory},
+};
 use std::{
-    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
-fn project_resources(path: &Path) -> io::Result<Option<PathBuf>> {
+fn project_root(path: &Path) -> io::Result<Option<PathBuf>> {
     let root = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    Ok(crate::project::find(root)?.map(|project| project.root.join("resources")))
-}
-
-type ResourceFiles = BTreeMap<String, PathBuf>;
-
-/// Prepare the current project's resource view, optionally selecting another
-/// source directory through the same target rules and logical namespace.
-pub fn prepare_assets(
-    project_root: &Path,
-    explicit: Option<PathBuf>,
-    target: &ResourceTarget,
-) -> io::Result<(PathBuf, Option<ResourceFiles>)> {
-    let root = explicit.unwrap_or_else(|| project_root.join("resources"));
-    let prepared =
-        crate::resource_conversion::prepare_directory_if_configured(project_root, &root, target)?;
-    Ok((root, prepared.map(|prepared| prepared.files)))
+    Ok(crate::project::find(root)?.map(|project| project.root))
 }
 
 /// Prepare a compiled source session, including cached desktop effect shaders.
@@ -38,13 +24,13 @@ pub fn prepare_story_assets(
     explicit: Option<PathBuf>,
     target: &ResourceTarget,
     effects: &reel_engine::aside::source::EffectProducts,
-) -> io::Result<(PathBuf, Option<ResourceFiles>)> {
+) -> io::Result<FileAssets> {
     let root = explicit.unwrap_or_else(|| project_root.join("resources"));
     let mut files = crate::resource_conversion::prepare_preview(project_root, &root, target)?
         .map(|prepared| prepared.files)
         .unwrap_or_default();
+    let directory = target.clone().directory(root);
     if !effects.is_empty() {
-        let loose = target.clone().directory(root.clone());
         crate::prepare_effects::merge(
             &mut files,
             crate::prepare_effects::prepare(
@@ -52,36 +38,28 @@ pub fn prepare_story_assets(
                 effects,
                 crate::prepare_effects::Target::Desktop,
             )?,
-            Some(&loose),
+            Some(&directory),
         )?;
     }
-    Ok((root, (!files.is_empty()).then_some(files)))
+    Ok(FileAssets {
+        options: AssetOptions::default(),
+        source: FileSource::Directory {
+            directory,
+            prepared: files,
+        },
+    })
 }
 
-/// Refresh source preview hints for the actual selected or prepared resources.
-pub fn select_story_image_hints(
-    story: &mut CompiledStory,
-    root: &Path,
-    target: &ResourceTarget,
-    files: Option<&ResourceFiles>,
-) {
-    story.visual_plan = crate::directory_visual_plan(
-        &story.program,
-        &target.clone().directory(root.to_path_buf()),
-        files,
-    )
-    .map(Arc::new);
-}
-
+/// Prepare and launch an ASB with optional resource and save directory overrides.
 pub fn run(
     path: &Path,
     assets: Option<PathBuf>,
     saves: Option<PathBuf>,
     resource_target: ResourceTarget,
 ) -> Result<(), String> {
-    let (story, mut options) = load(path, assets, resource_target)?;
-    options.save_directory = saves;
-    launch(story, options)
+    let mut game = load(path, assets, resource_target)?;
+    game.options.save_directory = saves;
+    launch(game)
 }
 
 /// Prepare an ASB using the same resource selection as the platform player.
@@ -91,73 +69,37 @@ pub fn load(
     path: &Path,
     assets: Option<PathBuf>,
     resource_target: ResourceTarget,
-) -> Result<
-    (
-        reel_engine::aside::source::CompiledStory,
-        reel_player::player::PlayerOptions,
-    ),
-    String,
-> {
-    let project_resources = project_resources(path).map_err(|error| error.to_string())?;
-    let loaded = reel_player::distribution::load(path, project_resources.as_deref())
+) -> Result<FileStory, String> {
+    let project = project_root(path).map_err(|error| error.to_string())?;
+    let project_resources = project.as_ref().map(|root| root.join("resources"));
+    let mut loaded = reel_player::distribution::load(path, project_resources.as_deref())
         .map_err(|error| error.to_string())?;
-    let assets = assets.or(loaded.loose);
-    let (assets, resource_files) = if let Some(project_root) =
-        project_resources.as_ref().and_then(|root| root.parent())
-        && assets.is_some()
-    {
-        let (root, files) = prepare_assets(project_root, assets, &resource_target)
-            .map_err(|error| error.to_string())?;
-        (Some(root), files)
+    loaded.loose = assets.or(loaded.loose);
+    let resource_files = if let (Some(project), Some(resources)) = (&project, &loaded.loose) {
+        crate::resource_conversion::prepare_directory_if_configured(
+            project,
+            resources,
+            &resource_target,
+        )
+        .map_err(|error| error.to_string())?
+        .map(|prepared| prepared.files)
     } else {
-        (assets, None)
+        None
     };
-    let story = reel_player::distribution::story_from_package(loaded.package)
-        .map_err(|error| error.to_string())?;
-    let mut options = reel_player::player::PlayerOptions::default();
-    options.assets.root = loaded.root;
-    options.asset_packages = Some(loaded.packages);
-    options.asset_overlay = assets;
-    options.catalogs = std::sync::Arc::new(loaded.catalogs);
-    options.resource_target = resource_target.as_str().to_owned();
-    options.resource_files = resource_files;
-    Ok((story, options))
+    loaded
+        .into_file_story(resource_target, resource_files)
+        .map_err(|error| error.to_string())
 }
 
-pub fn standalone(executable: &Path, saves: Option<PathBuf>) -> Result<(), String> {
-    use crate::distribution::desktop::{Identity, data_directory};
-    let root = data_directory(executable).map_err(|error| error.to_string())?;
-    let identity = Identity::read_release(&root).map_err(|error| error.to_string())?;
-    let saves = match (saves, &identity) {
-        (Some(saves), _) => saves,
-        (None, Some(identity)) => identity.saves_path().map_err(|error| error.to_string())?,
-        (None, None) => root.join("saves"),
-    };
-    let (story, mut options) = load(
-        &root.join(reel_package::distribution::MAIN_PACKAGE),
-        None,
-        ResourceTarget::default(),
-    )?;
-    options.save_directory = Some(saves);
-    if let Some(identity) = identity {
-        options.title = identity.title;
-        options.desktop_id = Some(identity.id);
-    }
-    launch(story, options)
-}
-
-/// Launch a compiled story with the shared player's resource and host settings.
-pub fn launch(
-    story: reel_engine::aside::source::CompiledStory,
-    options: reel_player::player::PlayerOptions,
-) -> Result<(), String> {
+/// Launch a compiled story with its file selection and host settings.
+pub fn launch(game: FileStory) -> Result<(), String> {
     #[cfg(feature = "window")]
     {
-        reel_player::platform::desktop::run_story(story, options).map_err(|error| error.to_string())
+        reel_player::platform::desktop::run_story(game).map_err(|error| error.to_string())
     }
     #[cfg(not(feature = "window"))]
     {
-        let _ = (story, options);
+        let _ = game;
         Err("playback requires the complete Reel tool package; download the package containing the platform player".into())
     }
 }
@@ -181,8 +123,12 @@ mod tests {
         .unwrap();
         let target = ResourceTarget::parse("windows").unwrap();
         let preview = || prepare_story_assets(root, None, &target, &checked.effects);
-        let (_, files) = preview().unwrap();
-        let files = files.unwrap();
+        let FileSource::Directory {
+            prepared: files, ..
+        } = preview().unwrap().source
+        else {
+            panic!("source preview must keep directory fallback");
+        };
         assert_eq!(files.len(), 1);
         let (name, shader) = files.first_key_value().unwrap();
         assert!(shader.is_file());
@@ -211,21 +157,46 @@ mod tests {
             crate::build_export(&checked, "main::main", crate::BuildProfile::Debug).unwrap();
         let package = root.join("build/debug/game.asb");
         fs::write(&package, artifact.encode(None).unwrap()).unwrap();
-        let overlay = |path: &Path, explicit| {
-            load(path, explicit, ResourceTarget::default())
-                .unwrap()
-                .1
-                .asset_overlay
+        let target = ResourceTarget::parse("preview").unwrap();
+        let check = |path: &Path, game: FileStory, expected: PathBuf| {
+            let root = path.parent().unwrap().canonicalize().unwrap();
+            assert_eq!(game.files.save_identity(), root);
+            let FileSource::Archives {
+                overlay: reel_player::assets::ArchiveOverlay::Loose(directory),
+                ..
+            } = game.files.source
+            else {
+                panic!("expected the ASB's directory overlay");
+            };
+            let variant = expected.join("@preview");
+            fs::create_dir_all(&variant).unwrap();
+            let probe = variant.join("probe.bin");
+            fs::write(&probe, b"preview").unwrap();
+            assert_eq!(directory.find_file("probe.bin").unwrap(), Some(probe));
         };
-        assert_eq!(overlay(&package, None), Some(project.assets()));
+        let overlay = |path: &Path, explicit| load(path, explicit, target.clone()).unwrap();
+        check(&package, overlay(&package, None), project.assets());
+        let installed = reel_player::distribution::load(&package, None)
+            .unwrap()
+            .into_file_story(target.clone(), None)
+            .unwrap();
+        check(
+            &package,
+            installed,
+            root.join("build/debug")
+                .canonicalize()
+                .unwrap()
+                .join("resources"),
+        );
         let standalone = temporary.path().join("single.asb");
         fs::copy(&package, &standalone).unwrap();
-        assert_eq!(
+        check(
+            &standalone,
             overlay(&standalone, None),
-            Some(temporary.path().canonicalize().unwrap().join("resources"))
+            temporary.path().canonicalize().unwrap().join("resources"),
         );
         let options = crate::distribution::ExportOptions {
-            output: root.join("build/export/debug"),
+            output: Some(root.join("build/export/debug")),
             overwrite: false,
             resources: vec![],
             text: vec![],
@@ -233,17 +204,19 @@ mod tests {
             pack_bytes: 4096.try_into().unwrap(),
             runtime: None,
         };
-        crate::distribution::export(&project, &artifact, &options).unwrap();
-        let exported = options.output.join("game.asb");
-        assert_eq!(
+        let (output, _) = crate::distribution::export(&project, &artifact, &options).unwrap();
+        let exported = output.join("game.asb");
+        check(
+            &exported,
             overlay(&exported, None),
-            Some(options.output.canonicalize().unwrap().join("resources"))
+            output.canonicalize().unwrap().join("resources"),
         );
         let explicit = root.join("overrides");
         for path in [&package, &exported] {
-            assert_eq!(
+            check(
+                path,
                 overlay(path, Some(explicit.clone())),
-                Some(explicit.clone())
+                explicit.clone(),
             );
         }
     }

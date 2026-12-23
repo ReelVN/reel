@@ -83,14 +83,6 @@ pub enum SourceCommand {
     Dev(Dev),
 }
 impl SourceCommand {
-    pub fn target(&self) -> &ResourceTarget {
-        match self {
-            Self::Check(v) => &v.resource_target,
-            Self::Build(v) => &v.resource_target,
-            Self::Export(v) => &v.resource_target,
-            Self::Dev(v) => &v.playback.resource_target,
-        }
-    }
     pub fn format(&self) -> Format {
         match self {
             Self::Check(v) => v.format,
@@ -202,23 +194,12 @@ pub struct Export {
     pub format: Format,
 }
 impl Export {
+    /// Resolve runtime inputs before project discovery or compilation starts.
     pub fn resolve_runtime(&self) -> io::Result<Option<Runtime>> {
         if !self.settings.release || self.data_only {
             return Ok(None);
         }
-        match &self.runtime {
-            Some(path) => {
-                let metadata = std::fs::metadata(path).map_err(|error| {
-                    io::Error::new(error.kind(), format!("runtime {}: {error}", path.display()))
-                })?;
-                if metadata.is_file() {
-                    Ok(Some(Runtime::Executable(path.clone())))
-                } else {
-                    Ok(Some(Runtime::Directory(path.clone())))
-                }
-            }
-            None => Runtime::default_for_target(&self.resource_target),
-        }
+        Runtime::resolve(&self.resource_target, self.runtime.as_deref()).map(Some)
     }
 }
 #[derive(Args)]

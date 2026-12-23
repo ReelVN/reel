@@ -100,7 +100,6 @@ pub struct PreparedCode<'a> {
     metadata: rp::Metadata,
     package_effects: rp::EffectProducts,
     resume: &'a aside_vm::resume::ResumeTable,
-    checked: &'a Checked,
     pub profile: BuildProfile,
     pub text_pool: Option<bc::TextPool>,
     pub catalogs: std::sync::Arc<reel_engine::aside::source::CatalogProducts>,
@@ -330,7 +329,6 @@ fn prepare_code<'a>(
         metadata,
         package_effects,
         resume: compiled.resume.table(),
-        checked,
         profile,
         text_pool,
         catalogs: checked.catalogs.clone(),
@@ -344,39 +342,6 @@ impl PreparedCode<'_> {
         &self,
         manifest: Option<&rp::distribution::Distribution>,
     ) -> Result<Vec<u8>, rp::Error> {
-        let visual_plan = self
-            .metadata
-            .game_entry
-            .as_ref()
-            .and_then(|_| self.checked.visual_plan())
-            .map_or(&[][..], |plan| plan.as_bytes());
-        self.encode_with_plan(manifest, visual_plan)
-    }
-
-    pub(crate) fn encode_with_resources(
-        &self,
-        manifest: &rp::distribution::Distribution,
-        includes: impl Fn(&str) -> bool,
-    ) -> Result<Vec<u8>, rp::Error> {
-        // Both profiles preserve linked function IDs, PCs and string constant IDs.
-        let plan = self.metadata.game_entry.as_ref().and_then(|_| {
-            reel_engine::aside::visual_plan::VisualPlan::compile_with_filter(
-                &self.checked.compilation.program,
-                rp::MAX_VISUAL_PLAN_BYTES,
-                includes,
-            )
-        });
-        self.encode_with_plan(
-            Some(manifest),
-            plan.as_ref().map_or(&[], |plan| plan.as_bytes()),
-        )
-    }
-
-    fn encode_with_plan(
-        &self,
-        manifest: Option<&rp::distribution::Distribution>,
-        visual_plan: &[u8],
-    ) -> Result<Vec<u8>, rp::Error> {
         rp::encode(
             &self.bytecode,
             &self.metadata,
@@ -384,7 +349,6 @@ impl PreparedCode<'_> {
             rp::Products {
                 effects: &self.package_effects,
                 resume: self.resume,
-                visual_plan,
             },
             reel_engine::aside::source::types(),
             rp::Limits::default(),
@@ -418,24 +382,32 @@ fn package_effects(
     effects: &reel_engine::aside::source::EffectProducts,
     program: &bc::VerifiedProgram,
 ) -> Result<rp::EffectProducts, String> {
-    let mut products = rp::EffectProducts::default();
-    let mut indices = std::collections::BTreeMap::new();
+    let mut products = rp::EffectProducts {
+        definitions: Vec::with_capacity(effects.definitions().len()),
+        bindings: Vec::with_capacity(effects.bindings().len()),
+    };
     for definition in effects.definitions() {
-        let index = u32::try_from(products.definitions.len())
-            .map_err(|_| "effect definition index overflow")?;
-        indices.insert(definition.id, index);
         products.definitions.push(rp::EffectDefinition {
             id: definition.id,
             bytes: reel_engine::aside::source::encode_definition(&definition.program)
                 .map_err(|e| e.to_string())?,
         });
     }
-    for (function, definition, mask) in effects.binding_records() {
+    for binding in effects.bindings() {
+        let function = program
+            .package()
+            .functions
+            .get(binding.function.index())
+            .ok_or("effect function out of range")?;
+        let index = products
+            .definitions
+            .binary_search_by_key(&binding.definition.id, |definition| definition.id)
+            .map_err(|_| "effect definition is missing")?;
         products.bindings.push(rp::EffectBinding {
-            module: program.package().functions[function.index()].module.0,
-            function: function.0,
-            definition: indices[&definition],
-            kind: if let Some(mask) = mask {
+            module: function.module.0,
+            function: binding.function.0,
+            definition: u32::try_from(index).map_err(|_| "effect definition index overflow")?,
+            kind: if let Some(mask) = binding.mask.as_deref() {
                 rp::EffectBindingKind::MaskTemplate {
                     key: reel_engine::aside::source::encode_mask_template(mask)
                         .map_err(|e| e.to_string())?,

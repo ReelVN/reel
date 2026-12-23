@@ -1,11 +1,11 @@
 //! Offline archive accounting through the production parser and mount.
 use anyhow::{Context, Result, ensure};
 use reel_core::{
-    budget::{BudgetCategory, BudgetPool, QueueLimits},
+    budget::{BudgetCategory, BudgetPool, BudgetTicket, QueueLimits},
     wake::WakeSignal,
 };
-use reel_package::archive::{ArchiveIndex, ArchiveKind, SCRATCH_BYTES};
-use reel_player::assets::PackIo;
+use reel_package::archive::{ArchiveIndex, ArchiveKind, ReadScratch, SCRATCH_BYTES};
+use reel_player::assets::{ArchiveOverlay, PackIo};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{fs, io, path::Path};
@@ -42,20 +42,21 @@ const VITA32: Layout = Layout {
     mount_base: 40,
     file_slot: 24,
     volume_slot: 56,
-    compressed_workspace: 168,
+    compressed_workspace: 192,
 };
 
 fn host_layout() -> Option<Layout> {
-    match usize::BITS {
-        32 => Some(VITA32),
-        64 => Some(Layout {
-            mount_base: 64,
-            volume_slot: 88,
-            compressed_workspace: 200,
-            ..VITA32
-        }),
-        _ => None,
-    }
+    // Only the fixed-width index records are independent of pointer size.
+    // Check these native field layouts against PackIo's actual reservations.
+    type VolumeSlot = (ArchiveIndex, BudgetTicket);
+    let mount = size_of::<(Vec<VolumeSlot>, BudgetTicket)>() + 2 * size_of::<usize>();
+    matches!(usize::BITS, 32 | 64).then_some(Layout {
+        mount_base: mount as u64,
+        file_slot: size_of::<(fs::File, Option<u64>)>() as u64,
+        volume_slot: size_of::<VolumeSlot>() as u64,
+        compressed_workspace: size_of::<(ReadScratch, Option<usize>, BudgetTicket)>() as u64,
+        ..VITA32
+    })
 }
 
 #[derive(Serialize)]
@@ -182,8 +183,7 @@ fn measure_mount(paths: &[std::path::PathBuf], limit: u64, policy: u64) -> HostM
     };
     let opened = PackIo::open(
         paths.iter().cloned(),
-        None,
-        "vita".into(),
+        ArchiveOverlay::None,
         &temporary,
         &metadata,
         limits,

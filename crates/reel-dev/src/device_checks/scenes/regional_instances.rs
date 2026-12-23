@@ -15,7 +15,6 @@ impl RegionalInstances {
         registry: &mut ResourceRegistry,
         pool: &BudgetPool,
         handles: &mut Vec<ResourceHandle>,
-        versions: &mut Vec<ResourceVersion>,
     ) -> Result<Self> {
         let mut bytes = Vec::with_capacity(128 * 128 * 16);
         for _ in 0..128 {
@@ -36,7 +35,7 @@ impl RegionalInstances {
         let length = bytes.len() as u64;
         let handle = registry
             .register_texture(
-                version.clone(),
+                version,
                 TexturePayload::new(
                     TextureDescriptor {
                         storage_layout: reel_core::texture::TextureStorageLayout::Linear,
@@ -54,7 +53,6 @@ impl RegionalInstances {
             )
             .map_err(error)?;
         handles.push(handle);
-        versions.push(version);
         Ok(Self {
             image: registry.acquire(handle).map_err(error)?,
         })

@@ -7,7 +7,7 @@ use reel_package::{
     archive::{ArchiveIndex, ReadScratch},
     resource_target::ResourceTarget,
 };
-use reel_player::{assets::AssetKind, player::PlayerOptions};
+use reel_player::{assets::AssetKind, distribution::FileSource};
 use reel_ui::resources::{EffectShaderDescriptor, EffectShaderFormat};
 use std::{
     collections::BTreeMap,
@@ -160,14 +160,19 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
         keys(&original),
         "names/defaults change definitions while keeping compiled code identity"
     );
-    let (resources, files) = reel_cli::playback::prepare_story_assets(
+    let preview = reel_cli::playback::prepare_story_assets(
         root,
         None,
         &ResourceTarget::parse("vita").unwrap(),
         &changed.effects,
     )
     .unwrap();
-    let files = files.unwrap();
+    let FileSource::Directory {
+        prepared: files, ..
+    } = &preview.source
+    else {
+        panic!("expected a source preview");
+    };
     assert!(!files.contains_key("marker"));
     assert_eq!(
         files
@@ -183,16 +188,12 @@ fn desktop_cache_reuses_code_across_defaults_and_rebuilds_damaged_products() {
             .all(|name| name.ends_with("/wgsl.reel-effect")),
         "preview assets cannot change the desktop shader backend"
     );
-    let mut options = PlayerOptions::default();
-    options.assets.root = resources;
-    options.resource_target = "vita".into();
-    options.resource_files = Some(files);
-    let assets = options.open_assets().unwrap();
-    let marker = assets.request("marker", AssetKind::Bytes);
+    let assets = preview.open().unwrap();
+    let marker = assets.request("marker", AssetKind::Bytes).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assets.maintain();
-        if let Some((_, bytes)) = assets.poll_bytes(marker).unwrap() {
+        if let Some((_, bytes)) = assets.take_bytes(marker).unwrap() {
             assert_eq!(bytes.as_slice(), b"ordinary resource");
             break;
         }
@@ -280,7 +281,7 @@ fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() 
     let artifact =
         reel_cli::build_export(&checked, project::ENTRY, reel_cli::BuildProfile::Release).unwrap();
     let options = reel_cli::distribution::ExportOptions {
-        output: root.join("build/export"),
+        output: Some(root.join("build/export")),
         overwrite: false,
         resources: vec![reel_cli::distribution::Mount {
             prefix: ".".into(),
@@ -291,8 +292,8 @@ fn export_prepares_destination_formats_and_reuses_gxp_binary_for_new_defaults() 
         pack_bytes: 1_048_576.try_into().unwrap(),
         runtime: None,
     };
-    reel_cli::distribution::export(&loaded, &artifact, &options).unwrap();
-    let output = reel_player::distribution::load(&options.output.join("game.asb"), None).unwrap();
+    let (directory, _) = reel_cli::distribution::export(&loaded, &artifact, &options).unwrap();
+    let output = reel_player::distribution::load(&directory.join("game.asb"), None).unwrap();
     let descriptors = output
         .packages
         .iter()
@@ -341,12 +342,18 @@ fn main() {
 "#;
     let temporary = project(source);
     let checked = checked(temporary.path());
-    let (_, definition, mask) = checked
+    let binding = checked
         .effects
-        .binding_records()
-        .find(|(_, _, mask)| mask.is_some_and(|mask| mask.operations().len() == 12))
+        .bindings()
+        .find(|binding| {
+            binding
+                .mask
+                .as_ref()
+                .is_some_and(|mask| mask.operations().len() == 12)
+        })
         .expect("the existing two-sample DAG is a static template");
-    let mask = mask.unwrap();
+    let definition = binding.definition.id;
+    let mask = binding.mask.as_deref().unwrap();
     assert_eq!(mask.sources().len(), 1);
     let prepared =
         prepare_effects::prepare(temporary.path(), &checked.effects, Target::Desktop).unwrap();

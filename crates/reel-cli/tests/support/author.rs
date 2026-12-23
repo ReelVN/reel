@@ -47,11 +47,24 @@ pub fn standalone_and_asb(source: &str, path: &str) -> [CompiledStory; 2] {
 
 #[track_caller]
 pub fn session_ui(story: CompiledStory) -> AsideSessionUi {
+    session_with_assets(
+        story,
+        reel_player::assets::Assets::selected(Default::default(), Default::default()),
+    )
+}
+
+#[track_caller]
+pub fn session_with_assets(
+    story: CompiledStory,
+    assets: reel_player::assets::Assets,
+) -> AsideSessionUi {
     AsideSessionUi::from_compiled(
         Session::new(SessionId(1), Epoch(1)).unwrap(),
         story,
         "en",
         VmLimits::default(),
+        assets,
+        Default::default(),
     )
     .unwrap()
 }

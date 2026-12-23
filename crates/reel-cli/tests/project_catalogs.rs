@@ -123,7 +123,6 @@ fn content_addressed_catalogs_preserve_old_asbs_and_capture_source_revisions() {
         reel_package::Products {
             effects: before.package.effects(),
             resume: before.package.resume().table(),
-            visual_plan: before.package.visual_plan(),
         },
         reel_engine::aside::source::types(),
         Default::default(),
@@ -241,7 +240,7 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
     let checked = loaded.check().unwrap();
     let mut options = ExportOptions {
         resource_target: ResourceTarget::default(),
-        output: root.join("build/export/debug"),
+        output: None,
         overwrite: false,
         resources: vec![],
         text: vec![],
@@ -251,33 +250,32 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
         )),
     };
     for profile in [BuildProfile::Debug, BuildProfile::Release] {
-        options.output = root.join(format!("build/export/{}", profile.name()));
+        options.output = Some(root.join(format!("build/export/{}", profile.name())));
         let artifact = build_export(&checked, project::ENTRY, profile).unwrap();
-        distribution::export(&loaded, &artifact, &options).unwrap();
-        let decoded =
-            reel_player::distribution::load(&options.output.join("game.asb"), None).unwrap();
+        let (output, _) = distribution::export(&loaded, &artifact, &options).unwrap();
+        let decoded = reel_player::distribution::load(&output.join("game.asb"), None).unwrap();
         assert!(
-            translation(&options.output.join("game.rtp"), &decoded.catalogs["en-US"])
+            translation(&output.join("game.rtp"), &decoded.catalogs["en-US"])
                 .contains("English menu")
         );
         assert_eq!(
-            options.output.join("src/main.aside").exists(),
+            output.join("src/main.aside").exists(),
             profile == BuildProfile::Debug
         );
         if profile == BuildProfile::Debug {
             assert_eq!(
-                fs::read_to_string(options.output.join("src/main.aside")).unwrap(),
+                fs::read_to_string(output.join("src/main.aside")).unwrap(),
                 code
             );
-            let copied =
-                project::load(&options.output).unwrap_or_else(|e| panic!("{:?}", e.failure));
+            let copied = project::load(&output).unwrap_or_else(|e| panic!("{:?}", e.failure));
             let copied = copied.check().unwrap();
             assert_eq!(copied.catalogs.catalogs, checked.catalogs.catalogs);
         }
-        assert!(!options.output.join("translations").exists());
-        assert!(!options.output.join("__reel/catalogs/en-US.ftl").exists());
+        assert!(!output.join("translations").exists());
+        assert!(!output.join("__reel/catalogs/en-US.ftl").exists());
     }
-    let original = fs::read(options.output.join("game.asb")).unwrap();
+    let released = options.output.as_ref().unwrap().join("game.asb");
+    let original = fs::read(&released).unwrap();
     write(root, "explicit/__reel/catalogs/en-US.ftl", "collision");
     options.text = vec![Mount {
         prefix: ".".into(),
@@ -293,9 +291,9 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
         error.contains("conflicts") && error.contains("__reel/catalogs/en-US.ftl"),
         "{error}"
     );
-    assert_eq!(fs::read(options.output.join("game.asb")).unwrap(), original);
+    assert_eq!(fs::read(released).unwrap(), original);
     options.text.clear();
-    options.output = root.join("src");
+    options.output = Some(root.join("src"));
     assert!(
         distribution::export(&loaded, &artifact, &options)
             .err()
@@ -313,7 +311,7 @@ fn exports_keep_inline_translations_in_editable_source_and_reject_collisions() {
         prefix: ".".into(),
         directory: root.join("resources"),
     }];
-    options.output = root.join("resources");
+    options.output = Some(root.join("resources"));
     assert!(
         distribution::export(&loaded, &artifact, &options)
             .err()
@@ -368,7 +366,7 @@ mod localization {
                             &mut session,
                             ticket,
                             "en",
-                            reel_engine::aside::NativeBudget::Exact(64),
+                            reel_engine::aside::NativeBudget::RetryMinimum(64),
                         )
                         .unwrap();
                     }

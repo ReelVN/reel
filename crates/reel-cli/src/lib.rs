@@ -1,18 +1,9 @@
 //! Author compilation, relocatable packages, and shared player startup.
 use aside_compiler::{Diagnostic, SourceMap, TextRange, lowering};
 use aside_vm::bytecode as bc;
-use reel_engine::aside::{
-    source::{self, CompiledStory, ProjectSourceCompilation, SourceError},
-    visual_plan::VisualPlan,
-};
-use reel_package::resource_target::ResourceDirectory;
+use reel_engine::aside::source::{self, CompiledStory, ProjectSourceCompilation, SourceError};
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 mod input;
 pub use input::{InputError, read_source};
 mod artifact;
@@ -76,49 +67,8 @@ fn error(
 pub struct Checked {
     pub compilation: lowering::ProjectCompilation,
     pub modules: Vec<reel_package::ModuleMetadata>,
-    pub catalogs: std::sync::Arc<source::CatalogProducts>,
-    pub effects: std::sync::Arc<source::EffectProducts>,
-    visual_resources: Option<ResourceDirectory>,
-    visual_plan: OnceLock<Option<Arc<VisualPlan>>>,
-}
-
-impl Checked {
-    fn visual_plan(&self) -> Option<&Arc<VisualPlan>> {
-        self.visual_plan
-            .get_or_init(|| {
-                let program = &self.compilation.program;
-                match &self.visual_resources {
-                    Some(resources) => directory_visual_plan(program, resources, None),
-                    None => VisualPlan::compile(program, reel_package::MAX_VISUAL_PLAN_BYTES),
-                }
-                .map(Arc::new)
-            })
-            .as_ref()
-    }
-}
-
-fn directory_visual_plan(
-    program: &bc::VerifiedProgram,
-    resources: &ResourceDirectory,
-    prepared: Option<&BTreeMap<String, PathBuf>>,
-) -> Option<VisualPlan> {
-    // A path can recur at many wait sites. Probe each one without walking the
-    // directory tree, and bound the temporary cache when compiling large stories.
-    let found = RefCell::new(HashMap::<String, bool>::new());
-    VisualPlan::compile_with_filter(program, reel_package::MAX_VISUAL_PLAN_BYTES, |path| {
-        if prepared.is_some_and(|files| files.contains_key(path)) {
-            return true;
-        }
-        let mut found = found.borrow_mut();
-        if let Some(&exists) = found.get(path) {
-            return exists;
-        }
-        let exists = resources.find_file(path).is_ok_and(|file| file.is_some());
-        if found.len() < 4096 {
-            found.insert(path.to_owned(), exists);
-        }
-        exists
-    })
+    pub catalogs: Arc<source::CatalogProducts>,
+    pub effects: Arc<source::EffectProducts>,
 }
 
 /// Compile and verify source, retaining the program, entry and module metadata.
@@ -131,13 +81,13 @@ pub fn check(source: &str, source_path: &str) -> Result<Checked, Failure> {
             version: "1".into(),
             source: source.into(),
         }],
-        &std::collections::BTreeMap::new(),
+        &BTreeMap::new(),
     )
 }
 
 pub fn check_sources(
     inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
 ) -> Result<Checked, Failure> {
     check_sources_with_progress(inputs, aliases, std::env::consts::OS, &mut |_| {})
 }
@@ -145,7 +95,7 @@ pub fn check_sources(
 /// Run the same pipeline while reporting completed stages and modules.
 pub fn check_sources_with_progress(
     inputs: &[aside_compiler::semantic::SourceModule],
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
 ) -> Result<Checked, Failure> {
@@ -155,7 +105,7 @@ pub fn check_sources_with_progress(
 fn check_sources_with_module_check(
     inputs: &[aside_compiler::semantic::SourceModule],
     prepared: Option<aside_compiler::semantic::PreparedProjectSources>,
-    aliases: &std::collections::BTreeMap<String, String>,
+    aliases: &BTreeMap<String, String>,
     target: &str,
     progress: &mut dyn FnMut(aside_compiler::Progress),
     check: &mut dyn FnMut(
@@ -196,8 +146,6 @@ fn check_sources_with_module_check(
         modules: metadata,
         catalogs,
         effects,
-        visual_resources: None,
-        visual_plan: Default::default(),
     })
 }
 
@@ -319,7 +267,6 @@ pub fn source_failure(failure: SourceError) -> Failure {
 
 pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failure> {
     let entry = artifact::select_entry(&checked, Some(entry))?.expect("requested entry");
-    let visual_plan = checked.visual_plan().cloned();
     Ok(CompiledStory {
         program: checked.compilation.program,
         resume: checked.compilation.resume,
@@ -327,7 +274,6 @@ pub fn into_story(checked: Checked, entry: &str) -> Result<CompiledStory, Failur
         entry: bc::FunctionId(entry.function_id),
         catalogs: checked.catalogs,
         effects: checked.effects,
-        visual_plan,
     })
 }
 

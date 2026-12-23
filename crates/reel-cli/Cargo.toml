@@ -10,7 +10,7 @@ default-run = "reel"
 [features]
 default = []
 window = ["reel-player/window"]
-native-tests = ["window", "reel-player/gpu-tests"]
+native-tests = ["window", "reel-player/gpu-tests", "reel-player/desktop-release"]
 ffmpeg-tests = []
 vita-shader-tests = ["reel-render/vita-shader-tests"]
 scenario-profile = ["reel-render/profiling"]
@@ -18,11 +18,6 @@ scenario-profile = ["reel-render/profiling"]
 [[bin]]
 name = "reel"
 path = "src/main.rs"
-
-[[bin]]
-name = "reel-game"
-path = "src/bin/reel-game.rs"
-required-features = ["window"]
 
 [[bin]]
 name = "reel-lsp"
@@ -47,7 +42,7 @@ toml = "=1.2.3"
 globset = "=0.4.22"
 reel-package = { path = "../reel-package", features = ["archive-lz4hc"] }
 reel-editor = { path = "../reel-editor" }
-reel-engine = { path = "../reel-engine" }
+reel-engine = { path = "../reel-engine", features = ["authoring"] }
 reel-render = { path = "../reel-render" }
 reel-ui = { path = "../reel-ui" }
 reel-core = { path = "../reel-core" }
@@ -71,7 +66,6 @@ serde = { version = "=1.0.230", features = ["derive"] }
 toml = "=1.2.3"
 
 [dev-dependencies]
-aside-host = { path = "../aside-host" }
 lsp-server = "=0.10.0"
 reel-media = { path = "../reel-media", default-features = false, features = ["test-support"] }
 reel-render = { path = "../reel-render", features = ["wgpu"] }

@@ -1,11 +1,11 @@
 //! Register an extracted Linux release in the current user's application menu.
-use super::Identity;
 use image::{DynamicImage, ImageFormat};
+use reel_package::distribution::DesktopIdentity;
 use std::{fs::File, io, io::Write, path::Path};
 
 pub(super) fn write_menu(
     root: &Path,
-    identity: &Identity,
+    identity: &DesktopIdentity,
     icon: Option<DynamicImage>,
 ) -> io::Result<u64> {
     let has_icon = icon.is_some();

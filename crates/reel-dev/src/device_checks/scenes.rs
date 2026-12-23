@@ -29,7 +29,6 @@ pub struct Assets {
     pool: BudgetPool,
     registry: ResourceRegistry,
     handles: Vec<ResourceHandle>,
-    pub versions: Vec<ResourceVersion>,
     text: Option<text::TextScene>,
     static_mask: Option<(ResourceHandle, Arc<EffectProgram>)>,
     regional_instances: Option<regional_instances::RegionalInstances>,
@@ -49,7 +48,6 @@ impl Assets {
             ),
             registry: ResourceRegistry::new(32, 16 << 20).map_err(error)?,
             handles: Vec::new(),
-            versions: Vec::new(),
             text: None,
             static_mask: None,
             regional_instances: None,
@@ -63,7 +61,6 @@ impl Assets {
             self.registry.retire(handle);
             self.registry.release(handle);
         }
-        self.versions.clear();
     }
     pub fn usage(&self) -> reel_core::budget::BudgetUsage {
         self.pool.usage()
@@ -98,7 +95,7 @@ impl Assets {
                 .map_err(|e| error(e.reason))?;
             self.registry
                 .register_texture(
-                    version.clone(),
+                    version,
                     TexturePayload::new(
                         TextureDescriptor {
                             storage_layout: reel_core::texture::TextureStorageLayout::Linear,
@@ -129,7 +126,7 @@ impl Assets {
             let bytes_len = bytes.len() as u64;
             self.registry
                 .register_image(
-                    version.clone(),
+                    version,
                     OwnedBytes::new(bytes, self.pool.reserve(bytes_len).map_err(error)?)
                         .map_err(|e| error(e.reason))?,
                     size,
@@ -140,7 +137,6 @@ impl Assets {
                 .map_err(error)?
         };
         self.handles.push(handle);
-        self.versions.push(version);
         Ok(handle)
     }
     fn static_mask(&mut self) -> Result<(ResourceHandle, Arc<EffectProgram>)> {
@@ -162,12 +158,11 @@ impl Assets {
         .map_err(|error| self::error(error.reason))?;
         let handle = self
             .registry
-            .register_effect_shader(version.clone(), descriptor, owned)
+            .register_effect_shader(version, descriptor, owned)
             .map_err(error)?;
         let program = lower_mask(masks::program("mask_dag").map_err(error)?.as_ref())
             .ok_or_else(|| error("the shared DAG is not statically lowerable"))?;
         self.handles.push(handle);
-        self.versions.push(version);
         self.static_mask = Some((handle, program.clone()));
         Ok((handle, program))
     }
@@ -178,7 +173,6 @@ impl Assets {
                     &mut self.registry,
                     &self.pool,
                     &mut self.handles,
-                    &mut self.versions,
                 )?);
             }
             return self
@@ -193,7 +187,6 @@ impl Assets {
                     &mut self.registry,
                     &self.pool,
                     &mut self.handles,
-                    &mut self.versions,
                     case,
                 )?);
             }

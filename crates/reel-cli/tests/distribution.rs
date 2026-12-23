@@ -26,11 +26,11 @@ use std::{
 };
 
 fn asset_bytes(assets: &Assets, path: &str) -> Result<Vec<u8>, String> {
-    let id = assets.request(path, AssetKind::Bytes);
+    let id = assets.request(path, AssetKind::Bytes).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assets.maintain();
-        match assets.poll_bytes(id) {
+        match assets.take_bytes(id) {
             Ok(Some((_, bytes))) => return Ok(bytes.as_slice().to_vec()),
             Err(error) => return Err(error),
             Ok(None) => {}
@@ -76,14 +76,10 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
         selected.keys().map(String::as_str).collect::<Vec<_>>(),
         expected.keys().copied().collect::<Vec<_>>()
     );
-    let live = Assets::directory_for_target(
-        AssetOptions {
-            root: resources.clone(),
-            ..Default::default()
-        },
-        "vita".into(),
-    )
-    .unwrap();
+    let live = Assets::directory(
+        AssetOptions::default(),
+        vita.clone().directory(resources.clone()),
+    );
     for (key, bytes) in &expected {
         assert_eq!(asset_bytes(&live, key).unwrap(), *bytes);
         assert_eq!(fs::read(&selected[*key]).unwrap(), *bytes);
@@ -98,7 +94,7 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     for profile in [BuildProfile::Debug, BuildProfile::Release] {
         let output = root.join(profile.name());
         let options = ExportOptions {
-            output: output.clone(),
+            output: Some(output.clone()),
             overwrite: false,
             resources: vec![Mount {
                 prefix: ".".into(),
@@ -130,7 +126,8 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
     }
     fs::remove_dir_all(source).unwrap();
     for (profile, relocated) in outputs {
-        let loaded = reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
+        let mut loaded =
+            reel_player::distribution::load(&relocated.join("game.asb"), None).unwrap();
         if profile == BuildProfile::Debug {
             let exported =
                 prepare_project_with_limit(&relocated, &ResourceTarget::default(), MEMORY_BYTES)
@@ -154,15 +151,21 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
                 selected.keys().collect::<Vec<_>>()
             );
         }
-        let assets = Assets::packaged(
-            AssetOptions {
-                root: loaded.root,
-                ..Default::default()
-            },
-            loaded.packages,
-            loaded.loose,
-        )
-        .unwrap();
+        let prepared = (profile == BuildProfile::Release).then(|| {
+            let marker = relocated.join("loose.bin");
+            fs::write(&marker, b"prepared only").unwrap();
+            loaded.loose = Some(relocated.clone());
+            BTreeMap::from([("mapped.bin".into(), marker)])
+        });
+        let game = loaded.into_file_story(vita.clone(), prepared).unwrap();
+        let assets = game.files.open().unwrap();
+        if profile == BuildProfile::Release {
+            assert_eq!(
+                asset_bytes(&assets, "mapped.bin").unwrap(),
+                b"prepared only"
+            );
+            assert!(asset_bytes(&assets, "loose.bin").is_err());
+        }
         for (key, bytes) in &expected {
             assert_eq!(asset_bytes(&assets, key).unwrap(), *bytes);
         }
@@ -173,25 +176,20 @@ fn resource_target_selection_matches_live_reads_and_relocated_exports_in_both_pr
 }
 
 fn read_line(path: &Path) -> String {
-    let loaded = reel_player::distribution::load(path, None).unwrap();
-    let assets = Assets::packaged(
-        AssetOptions {
-            root: loaded.root,
-            ..Default::default()
-        },
-        loaded.packages,
-        loaded.loose,
-    )
-    .unwrap();
-    let story = reel_player::distribution::story_from_package(loaded.package).unwrap();
+    let game = reel_player::distribution::load(path, None)
+        .unwrap()
+        .into_file_story(ResourceTarget::default(), None)
+        .unwrap();
+    let assets = game.files.open().unwrap();
     let mut driver = AsideSessionUi::from_compiled(
         Session::new(SessionId(1), Epoch(1)).unwrap(),
-        story,
+        game.story,
         "zh-CN",
         VmLimits::default(),
+        assets,
+        game.options.catalogs,
     )
-    .unwrap()
-    .with_asset_context(assets, std::sync::Arc::new(loaded.catalogs));
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < deadline, "catalog/story did not complete");
@@ -259,7 +257,7 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
     let checked = loaded.check().unwrap();
     let mut options = ExportOptions {
         resource_target: ResourceTarget::default(),
-        output: root.join("development"),
+        output: None,
         overwrite: false,
         pack_bytes: std::num::NonZeroU64::new(256).unwrap(),
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
@@ -276,11 +274,11 @@ fn development_and_release_relocate_and_release_uses_only_declared_packages() {
         (BuildProfile::Debug, "development"),
         (BuildProfile::Release, "release"),
     ] {
-        options.output = root.join(name);
+        options.output = Some(root.join(name));
         let artifact = build_export(&checked, project::ENTRY, profile).unwrap();
-        distribution::export(&loaded, &artifact, &options).unwrap();
+        let (output, _) = distribution::export(&loaded, &artifact, &options).unwrap();
         let relocated = root.join(format!("relocated-{name}"));
-        fs::rename(&options.output, &relocated).unwrap();
+        fs::rename(output, &relocated).unwrap();
         assert!(!relocated.join("release.json").exists());
         let manifest =
             reel_player::distribution::read_manifest(&relocated.join("game.asb")).unwrap();
@@ -557,6 +555,28 @@ fn release_cli_routes_vita_and_foreign_desktop_runtimes() {
             .exists()
     );
 
+    // Spelling the default path explicitly still requires overwrite permission.
+    let explicit = export(
+        "vita",
+        &[
+            "--data-only",
+            "--output",
+            "dist/vita/release",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(explicit.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&explicit.stdout).unwrap();
+    assert_eq!(report["stage"], "export");
+    assert_eq!(report["source"], "dist/vita/release");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--overwrite")
+    );
+
     fs::create_dir(root.join("runtime")).unwrap();
     fs::write(root.join("runtime/native-player"), "player fixture").unwrap();
     let metadata = root.join("distribution.toml");
@@ -718,22 +738,22 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
     fs::write(&player, "player fixture").unwrap();
     let mut options = ExportOptions {
         resource_target: ResourceTarget::default(),
-        output: root.join("release"),
+        output: Some(root.join("release")),
         overwrite: false,
         pack_bytes: std::num::NonZeroU64::new(1024).unwrap(),
         resources: vec![],
         text: vec![],
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
     };
-    distribution::export(&loaded, &artifact, &options).unwrap();
-    let original = fs::read(options.output.join("game.asb")).unwrap();
+    let (output, _) = distribution::export(&loaded, &artifact, &options).unwrap();
+    let original = fs::read(output.join("game.asb")).unwrap();
     options.overwrite = true;
     options.runtime = Some(reel_cli::distribution::Runtime::Executable(
         root.join("missing-player"),
     ));
     assert!(distribution::export(&loaded, &artifact, &options).is_err());
-    assert_eq!(fs::read(options.output.join("game.asb")).unwrap(), original);
-    assert_eq!(read_line(&options.output.join("game.asb")), "original");
+    assert_eq!(fs::read(output.join("game.asb")).unwrap(), original);
+    assert_eq!(read_line(&output.join("game.asb")), "original");
     let runtime = root.join("native-runtime");
     fs::create_dir_all(runtime.join("module")).unwrap();
     fs::write(runtime.join("eboot.bin"), b"native executable").unwrap();
@@ -741,28 +761,23 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
     options.runtime = Some(distribution::Runtime::Directory(runtime.clone()));
     distribution::export(&loaded, &artifact, &options).unwrap();
     assert_eq!(
-        fs::read(options.output.join("eboot.bin")).unwrap(),
+        fs::read(output.join("eboot.bin")).unwrap(),
         b"native executable"
     );
     assert_eq!(
-        fs::read(options.output.join("module/driver.suprx")).unwrap(),
+        fs::read(output.join("module/driver.suprx")).unwrap(),
         b"native module"
     );
-    assert!(
-        !options
-            .output
-            .join(distribution::exported_player_name())
-            .exists()
-    );
-    assert_eq!(read_line(&options.output.join("game.asb")), "original");
+    assert!(!output.join(distribution::exported_player_name()).exists());
+    assert_eq!(read_line(&output.join("game.asb")), "original");
     fs::write(runtime.join("game.asb"), b"conflicting runtime file").unwrap();
     assert!(distribution::export(&loaded, &artifact, &options).is_err());
-    assert_eq!(fs::read(options.output.join("game.asb")).unwrap(), original);
+    assert_eq!(fs::read(output.join("game.asb")).unwrap(), original);
     let legacy = root.join("legacy");
     options.runtime = None;
     distribution::export(&loaded, &artifact, &options).unwrap();
-    assert_eq!(read_line(&options.output.join("game.asb")), "original");
-    let mut files = fs::read_dir(&options.output)
+    assert_eq!(read_line(&output.join("game.asb")), "original");
+    let mut files = fs::read_dir(&output)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
@@ -770,7 +785,7 @@ fn failed_player_copy_preserves_previous_export_and_overwrite_requires_embedded_
     assert_eq!(files, ["game.asb", "game.rtp", "resources.rpk"]);
     fs::create_dir(&legacy).unwrap();
     fs::write(legacy.join("release.json"), r#"{"code":"game.asb"}"#).unwrap();
-    options.output = legacy.clone();
+    options.output = Some(legacy.clone());
     assert!(distribution::export(&loaded, &artifact, &options).is_err());
     assert!(legacy.join("release.json").exists());
 }

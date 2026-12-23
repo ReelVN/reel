@@ -10,13 +10,13 @@ use support::*;
 const SOURCE: &str = include_str!("../fixtures/scripts/author_buttons.aside");
 
 #[test]
-fn conditional_table_tails_configure_input_from_source_and_asb() {
+fn conditional_dict_tails_configure_input_from_source_and_asb() {
     let source = r#"fn main() {
         for flag in [true, false] {
             let actions=if flag { {accept: {bindings: ["Enter"]}} }
                 else { {back: {bindings: ["Escape"]}} };
             if actions.has_own("accept") != flag || actions.has_own("back") == flag {
-                throw "wrong conditional input table";
+                throw "wrong conditional input dict";
             }
             stage.replace(input(actions: actions) {
                 column { text("Conditional input"); }
@@ -210,7 +210,7 @@ mod author_exit {
                     assert!(!driver.adapter().exit_requested());
                     driver.advance_time(1., 64).unwrap();
                 }
-                let mut runtime = StoryRuntime::new(driver);
+                let mut runtime = StoryRuntime::new(driver, None);
                 for _ in 0..10_000 {
                     runtime
                         .tick(

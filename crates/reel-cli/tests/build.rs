@@ -334,7 +334,7 @@ fn concurrent_explicit_outputs_publish_exactly_one_complete_artifact() {
 
 mod build_profiles {
     //! Real ASB execution without a window or GPU.
-    use reel_cli::{BuildProfile, build_with_profile, check, distribution, project};
+    use reel_cli::{BuildProfile, build_with_profile, check};
     use reel_engine::aside::{
         NativeDispatch, RunOutcome, SessionStep, SessionVm, SliceBudget, VmLimits,
         source::CompiledStory,
@@ -418,9 +418,11 @@ mod build_profiles {
                 decode_story(&artifact.bytes).unwrap(),
                 "zh-CN",
                 VmLimits::default(),
+                reel_player::assets::Assets::selected(Default::default(), Default::default()),
+                Default::default(),
             )
             .unwrap();
-            let mut runtime = reel_player::story_runtime::StoryRuntime::new(driver);
+            let mut runtime = reel_player::story_runtime::StoryRuntime::new(driver, None);
             let error = (0..10_000)
                 .find_map(|_| runtime.tick(SliceBudget::default(), || 0).err())
                 .expect("script must throw")
@@ -493,76 +495,6 @@ mod build_profiles {
         }
         vm.start(&session, entry).unwrap();
         (session, vm)
-    }
-
-    #[test]
-    fn visual_hints_follow_build_and_export_resource_selection() {
-        let source = r#"
-            fn main() {
-                narrator("Ready");
-                stage.replace(image("missing.png"));
-                stage.replace(image("target.png"));
-                stage.replace(image("other-target.png"));
-                stage.replace(image("art/mounted.png"));
-            }
-        "#;
-        let case = super::Case::new(source);
-        let root = case.dir.path();
-        for path in [
-            "resources/@vita/target.png",
-            "resources/@other/other-target.png",
-            "mount/@vita/mounted.png",
-        ] {
-            super::write(root, path, []);
-        }
-        let project = project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
-        let vita = reel_package::resource_target::ResourceTarget::parse("vita").unwrap();
-        let checked = project.check_with_progress(&vita, &mut |_| {}).unwrap();
-        let standalone = check(source, "main.aside").unwrap();
-        let check_hints = |story, expected: &[&str]| {
-            let (mut session, mut vm) = start_story(story);
-            until_dialogue(&mut vm, &mut session);
-            assert_eq!(
-                vm.predicted_images(&session)
-                    .iter()
-                    .map(Box::as_ref)
-                    .collect::<Vec<_>>(),
-                expected
-            );
-        };
-        for profile in [BuildProfile::Debug, BuildProfile::Release] {
-            let artifact = build_with_profile(&checked, Some(project::ENTRY), profile).unwrap();
-            check_hints(decode_story(&artifact.bytes).unwrap(), &["target.png"]);
-            let artifact = build_with_profile(&standalone, Some(project::ENTRY), profile).unwrap();
-            check_hints(
-                decode_story(&artifact.bytes).unwrap(),
-                &[
-                    "missing.png",
-                    "target.png",
-                    "other-target.png",
-                    "art/mounted.png",
-                ],
-            );
-
-            let artifact = reel_cli::build_export(&checked, project::ENTRY, profile).unwrap();
-            let output = root.join(profile.name());
-            let options = distribution::ExportOptions {
-                output: output.clone(),
-                overwrite: false,
-                resources: vec![distribution::Mount {
-                    prefix: "art".into(),
-                    directory: root.join("mount"),
-                }],
-                text: vec![],
-                resource_target: vita.clone(),
-                pack_bytes: 4096.try_into().unwrap(),
-                runtime: None,
-            };
-            distribution::export(&project, &artifact, &options).unwrap();
-            let loaded = reel_player::distribution::load(&output.join("game.asb"), None).unwrap();
-            let story = reel_player::distribution::story_from_package(loaded.package).unwrap();
-            check_hints(story, &["art/mounted.png"]);
-        }
     }
 
     #[test]

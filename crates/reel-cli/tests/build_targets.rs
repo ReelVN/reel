@@ -47,13 +47,7 @@ fn target_selects_code_closures_translations_and_shader_products() {
         assert_eq!(checked.catalogs.messages[0].source, text);
         assert_eq!(checked.effects.definitions().len(), 1);
         assert_eq!(
-            checked
-                .effects
-                .binding_records()
-                .next()
-                .unwrap()
-                .2
-                .is_some(),
+            checked.effects.bindings().next().unwrap().mask.is_some(),
             has_mask
         );
         let artifact = reel_cli::build(&checked, Some("main::main")).unwrap();

@@ -126,6 +126,7 @@ fn geometry_await_infers_records_and_navigates_generated_readonly_fields() {
             let width = geometry.bounds.width;
             let translation = geometry.transform.tx;
             let endpoint = geometry.text_end;
+            let visible = geometry.reveal_caret;
             if endpoint is Point {let y = endpoint.y;}
         }"#;
     let (mut server, _) = open(source);
@@ -136,6 +137,7 @@ fn geometry_await_infers_records_and_navigates_generated_readonly_fields() {
         ("bounds.width", "Bounds"),
         ("transform.tx", "Transform"),
         ("text_end;", "Point | null"),
+        ("reveal_caret;", "Bounds | null"),
     ] {
         let hover = server.request(id, "textDocument/hover", query(source, expression, false));
         id += 1;
@@ -895,8 +897,8 @@ fn main() {
         (
             "parts(0",
             "parts",
-            "fn parts(timestamp: int, timezone: string | null = null) -> table",
-            "mutable table with integer fields",
+            "fn parts(timestamp: int, timezone: string | null = null) -> dict",
+            "mutable dictionary with integer fields",
         ),
     ] {
         let hover = server.request(id, "textDocument/hover", query(source, expression, false));
@@ -930,7 +932,7 @@ fn main() {
     for (binding, expected) in [
         ("angle =", "float"),
         ("power =", "float"),
-        ("epoch =", "table"),
+        ("epoch =", "dict"),
     ] {
         let hover = server.request(id, "textDocument/hover", query(source, binding, false));
         id += 1;
@@ -967,7 +969,7 @@ fn main() {
 
 #[test]
 fn source_factory_records_and_arrays_keep_host_members_and_field_definitions() {
-    let source = r#"fn parts()->table {{body:text("Title"),names:["one","two"]}}
+    let source = r#"fn parts()->dict {{body:text("Title"),names:["one","two"]}}
 fn amount(flag:bool){if flag{return 7;}11}
 fn rows(){["one"]} fn message(){"hello"}
 fn main(){let panel=parts();let caption=panel.names[0];let count=amount(true);panel.body.with(opacity:0.5);let items=rows();let words=message();items.len();words.byte_len();caption;count;}"#;

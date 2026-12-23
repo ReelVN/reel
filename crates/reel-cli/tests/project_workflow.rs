@@ -164,8 +164,15 @@ fn dev_entry_executes_and_logs_headlessly() {
 
         let story = reel_player::distribution::decode_story(&fs::read(artifact).unwrap()).unwrap();
         let session = Session::new(SessionId(1), Epoch(1)).unwrap();
-        let mut driver =
-            AsideSessionUi::from_compiled(session, story, "en", VmLimits::default()).unwrap();
+        let mut driver = AsideSessionUi::from_compiled(
+            session,
+            story,
+            "en",
+            VmLimits::default(),
+            reel_player::assets::Assets::selected(Default::default(), Default::default()),
+            Default::default(),
+        )
+        .unwrap();
         for _ in 0..1000 {
             match driver.tick(SliceBudget::default(), 32, || 0).unwrap() {
                 StoryProgress::Finished => return,
@@ -639,7 +646,7 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
     let player = root.join("player");
     fs::write(&player, "player fixture").unwrap();
     let mut options = distribution::ExportOptions {
-        output: root.join("build/export/release"),
+        output: Some(root.join("build/export/release")),
         overwrite: true,
         resources: vec![
             distribution::Mount::parse(&format!(".={}", root.join("resources").display())).unwrap(),
@@ -650,10 +657,10 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
         runtime: Some(reel_cli::distribution::Runtime::Executable(player)),
     };
     let artifact = build_export(&checked, "main::main", BuildProfile::Release).unwrap();
-    distribution::export(&loaded, &artifact, &options).unwrap();
-    assert!(options.output.join("resources.rpk").is_file());
+    let (output, _) = distribution::export(&loaded, &artifact, &options).unwrap();
+    assert!(output.join("resources.rpk").is_file());
     assert_eq!(
-        fs::read_to_string(options.output.join(distribution::exported_player_name())).unwrap(),
+        fs::read_to_string(output.join(distribution::exported_player_name())).unwrap(),
         "player fixture"
     );
     for (directory, message) in [
@@ -661,7 +668,7 @@ fn export_allows_project_build_but_protects_imported_sources_and_resource_trees(
         ("src/library", "input source"),
         ("resources/subdir", "resource directory"),
     ] {
-        options.output = root.join(directory);
+        options.output = Some(root.join(directory));
         let error = distribution::export(&loaded, &artifact, &options)
             .err()
             .unwrap();
@@ -787,7 +794,7 @@ mod projects {
                             &mut session,
                             ticket,
                             "en",
-                            reel_engine::aside::NativeBudget::Exact(8),
+                            reel_engine::aside::NativeBudget::RetryMinimum(8),
                         )
                         .unwrap();
                     }
@@ -941,6 +948,16 @@ fn main() {
         write(root, "src/mod.aside", "pub fn answer(){missing_value}");
         let report = failed_check();
         assert_eq!(report["diagnostics"][0]["source"], "src/mod.aside");
+        // Grouped `main` is an export of game, even though game::main names the entry module.
+        write(
+            root,
+            "src/main.aside",
+            "use game::{main as start}; fn main(){start()}",
+        );
+        write(root, "src/mod.aside", "pub fn main(){42}");
+        let loaded =
+            reel_cli::project::load(root).unwrap_or_else(|error| panic!("{:?}", error.failure));
+        loaded.check().unwrap();
         write(
             root,
             "src/main.aside",

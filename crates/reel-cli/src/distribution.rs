@@ -17,11 +17,9 @@ use std::{
 use reel_player::distribution::read_manifest;
 
 mod android;
-pub(crate) mod desktop;
+mod desktop;
 mod vita;
 mod web;
-
-pub use vita::export_vita;
 
 /// Check the names of the platform sections before a full export is needed.
 pub fn check_config(project: &Path) -> io::Result<()> {
@@ -133,8 +131,18 @@ impl Runtime {
         }
     }
 
-    /// Resolve the implicit runtime from the installed tool bundle.
-    pub fn default_for_target(target: &ResourceTarget) -> io::Result<Option<Self>> {
+    /// Resolve a release runtime from an explicit path or the installed tool bundle.
+    pub fn resolve(target: &ResourceTarget, path: Option<&Path>) -> io::Result<Self> {
+        if let Some(path) = path {
+            let metadata = fs::metadata(path).map_err(|error| {
+                io::Error::new(error.kind(), format!("runtime {}: {error}", path.display()))
+            })?;
+            return Ok(if metadata.is_file() {
+                Self::Executable(path.to_owned())
+            } else {
+                Self::Directory(path.to_owned())
+            });
+        }
         let host = std::env::consts::OS;
         match target.as_str() {
             name @ ("web" | "android") => {
@@ -142,7 +150,7 @@ impl Runtime {
                     .with_file_name("runtimes")
                     .join(name);
                 if runtime.is_dir() {
-                    return Ok(Some(Self::Directory(runtime)));
+                    return Ok(Self::Directory(runtime));
                 }
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -178,20 +186,43 @@ impl Runtime {
                 ),
             ));
         }
-        Ok(Some(Self::Executable(player)))
+        Ok(Self::Executable(player))
     }
 }
 
+/// Inputs and publication policy for a project export.
 pub struct ExportOptions {
-    pub output: PathBuf,
+    /// Explicit destination. Omit to use the platform layout under `dist/<target>`.
+    pub output: Option<PathBuf>,
+    /// Allow replacing a recognized previous export at an explicit destination.
     pub overwrite: bool,
+    /// Resource roots, subject to target selection.
     pub resources: Vec<Mount>,
+    /// Text roots with target-independent names.
     pub text: Vec<Mount>,
     /// Source-resource variants to select before writing either export profile.
     pub resource_target: ResourceTarget,
+    /// Maximum requested size of each resource volume, including the index.
     pub pack_bytes: NonZeroU64,
-    /// Platform runtime to copy into a release export. `None` exports game data.
+    /// Package this runtime in release builds. `None` exports game data.
     pub runtime: Option<Runtime>,
+}
+
+impl ExportOptions {
+    /// Base destination for diagnostics before platform metadata is available.
+    /// Use the path returned by [`export`] to locate a finished application.
+    pub fn base_directory(&self, project: &Path, profile: BuildProfile) -> PathBuf {
+        self.directory(project, profile.name())
+    }
+
+    fn directory(&self, project: &Path, name: &str) -> PathBuf {
+        self.output.clone().unwrap_or_else(|| {
+            project
+                .join("dist")
+                .join(self.resource_target.as_str())
+                .join(name)
+        })
+    }
 }
 
 fn volume_name(number: usize) -> String {
@@ -308,47 +339,129 @@ fn sources(loaded: &Loaded, staging: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn export_directory(
-    loaded: &Loaded,
-    path: &Path,
-    manifest: &Path,
+/// Each layout recognizes its own prior output. Android accepts an APK or
+/// an App Bundle; file-based layouts read the ASB at their data path.
+enum PreviousExport {
+    Package(PathBuf),
+    Android,
+}
+
+impl PreviousExport {
+    fn validate(&self, directory: &Path) -> io::Result<()> {
+        match self {
+            Self::Package(manifest) => read_manifest(&directory.join(manifest)).map(|_| ()),
+            Self::Android => android::validate_output(directory),
+        }
+    }
+}
+
+/// The caller sees the requested spelling, while input overlap checks and
+/// publication both use the resolved destination. Failed staging drops only
+/// the private candidate directory.
+struct Destination {
+    requested: PathBuf,
+    output: PathBuf,
+    staging: tempfile::TempDir,
+    previous: PreviousExport,
     overwrite: bool,
-) -> io::Result<PathBuf> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("export output needs a directory name"))?;
-    let requested_output = parent.join(name);
-    let output = match fs::symlink_metadata(&requested_output) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(io::Error::other("export output must not be a link"));
+}
+
+impl Destination {
+    fn new(
+        loaded: &Loaded,
+        options: &ExportOptions,
+        requested: PathBuf,
+        previous: PreviousExport,
+    ) -> io::Result<Self> {
+        let parent = requested
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let parent = parent.canonicalize()?;
+        let name = requested
+            .file_name()
+            .ok_or_else(|| io::Error::other("export output needs a directory name"))?;
+        let output = parent.join(name);
+        let replacing = Self::occupied(&output)?;
+        let output = if replacing {
+            output.canonicalize()?
+        } else {
+            output
+        };
+        for file in &loaded.files {
+            if file.canonicalize()?.starts_with(&output) {
+                return Err(io::Error::other(
+                    "export output contains an input source file",
+                ));
+            }
         }
-        Ok(_) => requested_output.canonicalize()?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => requested_output,
-        Err(error) => return Err(error),
-    };
-    for file in &loaded.files {
-        if file.canonicalize()?.starts_with(&output) {
-            return Err(io::Error::other(
-                "export output contains an input source file",
-            ));
+        let overwrite = options.output.is_none() || options.overwrite;
+        if replacing {
+            if !overwrite {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "export exists; pass --overwrite to replace it",
+                ));
+            }
+            previous.validate(&output)?;
+        }
+        let staging = tempfile::Builder::new()
+            .prefix(".reel-export-")
+            .tempdir_in(parent)?;
+        Ok(Self {
+            requested,
+            output,
+            staging,
+            previous,
+            overwrite,
+        })
+    }
+
+    fn occupied(path: &Path) -> io::Result<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(io::Error::other("export output must not be a link"))
+            }
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
         }
     }
-    if output.exists() {
-        if !overwrite {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "export exists; pass --overwrite to replace it",
-            ));
+
+    fn publish(self, result: Exported) -> io::Result<(PathBuf, Exported)> {
+        // A different exporter may have installed a result during staging.
+        // Revalidate the destination immediately before the two local renames.
+        let backup = tempfile::Builder::new()
+            .prefix(".reel-previous-")
+            .tempdir_in(self.output.parent().unwrap())?;
+        let old = backup.path().join("export");
+        let replacing = Self::occupied(&self.output)?;
+        if replacing {
+            if !self.overwrite {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "another export created the output; pass --overwrite to replace it",
+                ));
+            }
+            self.previous.validate(&self.output)?;
+            fs::rename(&self.output, &old)?;
         }
-        validate_previous_export(&output, manifest)?;
+        if let Err(error) = fs::rename(self.staging.path(), &self.output) {
+            if replacing && let Err(restore) = fs::rename(&old, &self.output) {
+                let retained = backup.keep();
+                return Err(io::Error::other(format!(
+                    "{error}; restoring previous export failed: {restore}; previous export retained at {}",
+                    retained.join("export").display()
+                )));
+            }
+            return Err(error);
+        }
+        // The directory changed name. Drop no longer owns its temporary path.
+        let _ = self.staging.keep();
+        backup.close()?;
+        Ok((self.requested, result))
     }
-    Ok(output)
 }
 
 const ANDROID_APK: &str = "game-unsigned.apk";
@@ -366,68 +479,86 @@ fn package_revision(paths: &[PathBuf]) -> io::Result<String> {
     Ok(id.finalize().to_hex().to_string())
 }
 
-fn validate_previous_export(output: &Path, manifest: &Path) -> io::Result<()> {
-    if manifest == Path::new(ANDROID_APK) {
-        return android::validate_output(output);
-    }
-    read_manifest(&output.join(manifest)).map(|_| ())
-}
-
 #[derive(Clone, Copy)]
 enum Application {
     Web,
     Android,
 }
 
-/// Export game data, optionally packaging a supplied runtime in release builds.
-/// Use [`export_vita`] to create a Vita installer instead of copying the runtime.
+/// Publish a complete project and return its actual destination and layout.
+/// A release with a runtime builds the selected platform's application. Debug
+/// and data-only exports keep the target's resource and script-memory policies.
 pub fn export(
     loaded: &Loaded,
     artifact: &PreparedCode<'_>,
     options: &ExportOptions,
 ) -> io::Result<(PathBuf, Exported)> {
-    let target = &options.resource_target;
     let runtime = options
         .runtime
         .as_ref()
         .filter(|_| artifact.profile == BuildProfile::Release);
-    let application = match target.as_str() {
-        "web" => Some(Application::Web),
-        "android" => Some(Application::Android),
-        _ => None,
+    let stage = match (options.resource_target.as_str(), runtime) {
+        ("vita", Some(runtime)) => return vita::export(loaded, artifact, options, runtime),
+        ("web", Some(runtime)) => {
+            return export_application(loaded, artifact, options, Application::Web, runtime.path());
+        }
+        ("android", Some(runtime)) => {
+            return export_application(
+                loaded,
+                artifact,
+                options,
+                Application::Android,
+                runtime.path(),
+            );
+        }
+        ("vita", None) => StageOptions {
+            vita_script_memory_mib: vita::script_memory_mib(&loaded.project_root)?,
+            ..Default::default()
+        },
+        // A data-only Web release still needs range-addressable resources.
+        ("web", None) => StageOptions {
+            web_resources: true,
+            ..Default::default()
+        },
+        _ => StageOptions::default(),
     };
-    if let (Some(application), Some(runtime)) = (application, runtime) {
-        return export_application(loaded, artifact, options, application, runtime.path());
-    }
-    let vita_script_memory_mib = if target.as_str() == "vita" {
-        vita::script_memory_mib(&loaded.project_root)?
-    } else {
-        None
-    };
+    export_files(loaded, artifact, options, runtime, stage)
+}
+
+fn export_files(
+    loaded: &Loaded,
+    artifact: &PreparedCode<'_>,
+    options: &ExportOptions,
+    runtime: Option<&Runtime>,
+    stage: StageOptions,
+) -> io::Result<(PathBuf, Exported)> {
+    let target = &options.resource_target;
     let desktop = runtime.and_then(|_| desktop::Target::resolve(target));
     let release = if let Some(target) = desktop {
         desktop::Release::read(&loaded.project_root, target)?
     } else {
         None
     };
-    let requested = release.as_ref().map_or_else(
-        || options.output.clone(),
-        |release| release.output(&options.output),
-    );
+    let mut requested = options.base_directory(&loaded.project_root, artifact.profile);
+    if let Some(release) = &release {
+        requested = release.output(&requested);
+    }
     let data = release
         .as_ref()
         .map_or(Path::new(""), desktop::Release::data_path);
-    let manifest = data.join(MAIN_PACKAGE);
-    let output = export_directory(loaded, &requested, &manifest, options.overwrite)?;
+    let destination = Destination::new(
+        loaded,
+        options,
+        requested,
+        PreviousExport::Package(data.join(MAIN_PACKAGE)),
+    )?;
+    let output = &destination.output;
+    let staging = destination.staging.path();
     let icon = release
         .as_ref()
-        .map(|release| release.load_icon(&output))
+        .map(|release| release.load_icon(output))
         .transpose()?
         .flatten();
-    let candidate = tempfile::Builder::new()
-        .prefix(".reel-export-")
-        .tempdir_in(output.parent().unwrap())?;
-    let staging = candidate.path();
     let runtime_dir = staging.join(
         release
             .as_ref()
@@ -442,7 +573,7 @@ pub fn export(
         }
         Some(Runtime::Directory(path)) => {
             let root = path.canonicalize()?;
-            if root.starts_with(&output) || output.starts_with(&root) {
+            if root.starts_with(output) || output.starts_with(&root) {
                 return Err(io::Error::other(
                     "export output overlaps the runtime directory",
                 ));
@@ -458,14 +589,9 @@ pub fn export(
         loaded,
         artifact,
         options,
-        &output,
+        output,
         &staging.join(data),
-        StageOptions {
-            // A data-only Web release still needs range-addressable resources.
-            web_resources: matches!(application, Some(Application::Web)),
-            vita_script_memory_mib,
-            ..Default::default()
-        },
+        stage,
     )?;
     for (name, file) in runtime_files {
         result.bytes += copy(&file, &runtime_dir.join(name))?;
@@ -473,8 +599,7 @@ pub fn export(
     if let Some(release) = release {
         release.write(staging, icon, &mut result)?;
     }
-    publish_directory(staging, &output, &manifest, options.overwrite)?;
-    Ok((requested, result))
+    destination.publish(result)
 }
 
 fn export_application(
@@ -484,19 +609,18 @@ fn export_application(
     application: Application,
     runtime: &Path,
 ) -> io::Result<(PathBuf, Exported)> {
-    let manifest = Path::new(match application {
-        Application::Android => ANDROID_APK,
-        Application::Web => MAIN_PACKAGE,
-    });
-    let output = export_directory(loaded, &options.output, manifest, options.overwrite)?;
+    let previous = match application {
+        Application::Android => PreviousExport::Android,
+        Application::Web => PreviousExport::Package(MAIN_PACKAGE.into()),
+    };
+    let requested = options.base_directory(&loaded.project_root, artifact.profile);
+    let destination = Destination::new(loaded, options, requested, previous)?;
+    let output = &destination.output;
+    let staging = destination.staging.path();
     let runtime = runtime.canonicalize()?;
-    if runtime.starts_with(&output) || output.starts_with(&runtime) {
+    if runtime.starts_with(output) || output.starts_with(&runtime) {
         return Err(io::Error::other("export output overlaps the runtime"));
     }
-    let candidate = tempfile::Builder::new()
-        .prefix(".reel-app-")
-        .tempdir_in(output.parent().unwrap())?;
-    let staging = candidate.path().join("release");
     let project = &loaded.project_root;
     let result = match application {
         Application::Android => {
@@ -506,13 +630,12 @@ fn export_application(
                     "distribution.toml [android] is required for an Android application export",
                 )
             })?;
-            fs::create_dir(&staging)?;
-            android::package(&config, &runtime, &staging, |data, volume_cap| {
+            android::package(&config, &runtime, staging, |data, volume_cap| {
                 stage_export(
                     loaded,
                     artifact,
                     options,
-                    &output,
+                    output,
                     data,
                     StageOptions {
                         volume_cap,
@@ -527,20 +650,19 @@ fn export_application(
                 loaded,
                 artifact,
                 options,
-                &output,
-                &staging,
+                output,
+                staging,
                 StageOptions {
                     web_resources: true,
                     ..Default::default()
                 },
             )?;
-            web::package(&config, &runtime, &staging, &mut result)?;
+            web::package(&config, &runtime, staging, &mut result)?;
             result.kind = ExportKind::Website;
             result
         }
     };
-    publish_directory(&staging, &output, manifest, options.overwrite)?;
-    Ok((options.output.clone(), result))
+    destination.publish(result)
 }
 
 #[derive(Default)]
@@ -659,11 +781,7 @@ fn stage_export(
             manifest.loose = Some(LooseResources::Directory("resources".into()));
             sources(loaded, staging)?;
         }
-        let encoded = artifact
-            .encode_with_resources(&manifest, |path| {
-                resources.contains_key(path) || text.contains_key(path)
-            })
-            .map_err(io::Error::other)?;
+        let encoded = artifact.encode(Some(&manifest)).map_err(io::Error::other)?;
         File::create_new(staging.join(MAIN_PACKAGE))?.write_all(&encoded)?;
         if release && web_resources {
             web::check_startup(staging)?;
@@ -675,40 +793,4 @@ fn stage_export(
         }
     };
     Ok(result)
-}
-
-fn publish_directory(
-    staging: &Path,
-    output: &Path,
-    manifest: &Path,
-    overwrite: bool,
-) -> io::Result<()> {
-    // Build every file before touching the previous export. Both renames stay
-    // on the same filesystem; rollback keeps the old output if publication fails.
-    let backup = tempfile::Builder::new()
-        .prefix(".reel-previous-")
-        .tempdir_in(output.parent().unwrap())?;
-    let old = backup.path().join("export");
-    let replacing = output.exists();
-    if replacing && !overwrite {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "another export created the output; pass --overwrite to replace it",
-        ));
-    }
-    if replacing {
-        validate_previous_export(output, manifest)?;
-        fs::rename(output, &old)?;
-    }
-    if let Err(error) = fs::rename(staging, output) {
-        if replacing && let Err(restore) = fs::rename(&old, output) {
-            let retained = backup.keep();
-            return Err(io::Error::other(format!(
-                "{error}; restoring previous export failed: {restore}; previous export retained at {}",
-                retained.join("export").display()
-            )));
-        }
-        return Err(error);
-    }
-    backup.close()
 }

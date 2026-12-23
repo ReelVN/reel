@@ -36,10 +36,13 @@ fn render(story: CompiledStory, assets: &Path) -> RenderFrame {
 }
 
 fn render_at(story: CompiledStory, assets: &Path, mouse: bool) -> RenderFrame {
-    let mut driver = support::session_ui(story).with_asset_options(AssetOptions {
-        root: assets.into(),
-        ..Default::default()
-    });
+    let mut driver = support::session_with_assets(
+        story,
+        reel_player::assets::Assets::directory(
+            AssetOptions::default(),
+            reel_package::resource_target::ResourceTarget::default().directory(assets.into()),
+        ),
+    );
     let (send, receive) = mpsc::channel();
     driver.set_resource_waker(Arc::new(move || {
         let _ = send.send(());
@@ -470,12 +473,20 @@ mod author_geometry {
         let start=await stage.geometry(body,relative_to:body);
         if start.text_end.x<=10{throw "missing glyph advance";}
         near(start.text_end.y,40);
+        near(start.reveal_caret.x,start.text_caret.x);
         body.reveal=0;
         let unrevealed=await stage.geometry(body,relative_to:body);
         near(unrevealed.text_end.x,start.text_end.x);near(unrevealed.text_end.y,start.text_end.y);
-        body.value="MMMM\nM";
+        if unrevealed.reveal_caret!=null{throw "empty prefix has a caret";}
+        body.reveal=2;
+        let partial=await stage.geometry(body,relative_to:body);
+        near(partial.reveal_caret.x,10+(start.text_end.x-10)/2);
+        near(partial.text_end.x,start.text_end.x);
+        body.value="MMMM\nM";body.reveal=5;
         let multiline=await stage.geometry(body,relative_to:body);
         near(multiline.text_end.x,10+(start.text_end.x-10)/4);near(multiline.text_end.y,70);
+        near(multiline.reveal_caret.x,10);
+        near(multiline.reveal_caret.y+multiline.reveal_caret.height,70);
         body.value="MMMM\n";
         let trailing=await stage.geometry(body,relative_to:body);
         near(trailing.text_end.x,10);near(trailing.text_end.y,70);
@@ -491,7 +502,11 @@ mod author_geometry {
         let transformed=await stage.geometry(body);
         near(transformed.text_end.x,transformed.transform.a*ruby.text_end.x+transformed.transform.c*ruby.text_end.y+transformed.transform.tx);
         near(transformed.text_end.y,transformed.transform.b*ruby.text_end.x+transformed.transform.d*ruby.text_end.y+transformed.transform.ty);
-        if (await stage.geometry(empty)).text_end!=null || (await stage.geometry(container)).text_end!=null {throw "non-text endpoint";}
+        near(transformed.reveal_caret.x,transformed.text_caret.x);
+        near(transformed.reveal_caret.width,transformed.text_caret.width);
+        let blank=await stage.geometry(empty);
+        let panel=await stage.geometry(container);
+        if blank.text_end!=null || panel.text_end!=null || blank.reveal_caret!=null || panel.reveal_caret!=null {throw "non-text endpoint";}
         stage.replace(text("done"));narrator("done");
     }"#,
             Some(reel_ui::peniko::Blob::from(font)),

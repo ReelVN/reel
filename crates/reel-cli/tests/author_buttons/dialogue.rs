@@ -71,7 +71,7 @@ fn source_and_asb_characters_share_history_unicode_playback_and_group_advance() 
     const DIALOGUE: &str = include_str!("../fixtures/scripts/author_dialogue.aside");
     for story in standalone_and_asb(DIALOGUE, "author_dialogue.aside") {
         let driver = session_ui(story);
-        let mut runtime = StoryRuntime::new(driver);
+        let mut runtime = StoryRuntime::new(driver, None);
         let tick = |runtime: &mut StoryRuntime, ns| {
             runtime
                 .tick(

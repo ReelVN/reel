@@ -1,11 +1,11 @@
-use super::Identity;
 use icns::{IconFamily, IconType, PixelFormat};
 use image::{DynamicImage, imageops};
+use reel_package::distribution::DesktopIdentity;
 use std::{fs, io, path::Path};
 
 pub(super) fn write_bundle(
     app: &Path,
-    identity: &Identity,
+    identity: &DesktopIdentity,
     icon: Option<DynamicImage>,
 ) -> io::Result<u64> {
     let short_name: String = identity.title.chars().take(15).collect();

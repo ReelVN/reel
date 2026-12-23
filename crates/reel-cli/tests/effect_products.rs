@@ -1,7 +1,8 @@
 //! Real Function bindings survive source lowering, release ASB and engine admission.
 use aside_compiler::semantic::SourceModule;
+use reel_engine::aside::source::{self, EffectLoadLimits, EncodedEffectBinding};
 use reel_package::{self as package, EffectProducts, ErrorKind};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const SHADER: &str = r#"
 pub fn reveal(pixel, progress: float = 0.25) -> float {
@@ -50,7 +51,7 @@ fn main() {{
 #[test]
 fn source_function_bindings_survive_debug_release_and_reencoding() {
     let checked = checked(SHADER, "edge");
-    assert_eq!(checked.effects.bindings().count(), 2);
+    assert_eq!(checked.effects.bindings().len(), 2);
     assert_eq!(checked.effects.definitions().len(), 2);
     for profile in [
         reel_cli::BuildProfile::Debug,
@@ -64,12 +65,15 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
         )
         .unwrap();
         assert_eq!(package.effects().bindings.len(), 2);
-        let mapping = checked.effects.bindings().collect::<BTreeMap<_, _>>();
         for binding in &package.effects().bindings {
             let function = &package.program().package().functions[binding.function as usize];
             assert_eq!(function.module.0, binding.module);
             assert_eq!(
-                mapping[&aside_vm::bytecode::FunctionId(binding.function)],
+                checked
+                    .effects
+                    .get(aside_vm::bytecode::FunctionId(binding.function))
+                    .unwrap()
+                    .id,
                 package.effects().definitions[binding.definition as usize].id
             );
         }
@@ -87,7 +91,6 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
             package::Products {
                 effects: package.effects(),
                 resume: package.resume().table(),
-                visual_plan: package.visual_plan(),
             },
             reel_engine::aside::source::types(),
             Default::default(),
@@ -101,10 +104,14 @@ fn source_function_bindings_survive_debug_release_and_reencoding() {
         .unwrap();
         assert_eq!(decoded.effects(), package.effects());
         let story = reel_player::distribution::story_from_package(decoded).unwrap();
-        assert_eq!(
-            story.effects.bindings().collect::<BTreeMap<_, _>>(),
-            mapping
-        );
+        for binding in checked.effects.bindings() {
+            let restored = story.effects.get(binding.function).unwrap();
+            assert_eq!(restored.id, binding.definition.id);
+            assert!(Arc::ptr_eq(
+                restored,
+                story.effects.by_id(restored.id).unwrap()
+            ));
+        }
         for definition in checked.effects.definitions() {
             let restored = story
                 .effects
@@ -154,12 +161,45 @@ fn main() { let a = effect(first); let b = effect(second, {amount: 0.7}); }
         "shared.aside",
     )
     .unwrap();
-    assert_eq!(shared.effects.bindings().count(), 2);
+    assert_eq!(shared.effects.bindings().len(), 2);
     assert_eq!(
         shared.effects.definitions().len(),
         1,
         "distinct real functions share identical definitions"
     );
+    let definition = shared.effects.definitions().next().unwrap();
+    let bytes = source::encode_definition(&definition.program).unwrap();
+    let decode = |limits| {
+        source::EffectProducts::decode(
+            &shared.compilation.program,
+            [bytes.clone()],
+            shared
+                .effects
+                .bindings()
+                .map(|binding| EncodedEffectBinding {
+                    function: binding.function,
+                    definition_index: 0,
+                    mask_key: None,
+                }),
+            limits,
+        )
+    };
+    let restored = decode(Default::default()).unwrap();
+    let definition = restored.definitions().next().unwrap();
+    assert!(
+        restored
+            .bindings()
+            .all(|binding| Arc::ptr_eq(&binding.definition, definition))
+    );
+    let mut limits = EffectLoadLimits {
+        bytes: bytes.len(),
+        // One temporary reference marker for the shared definition.
+        storage_bytes: restored.storage_bytes() + size_of::<bool>(),
+        ..Default::default()
+    };
+    decode(limits).unwrap();
+    limits.storage_bytes -= 1;
+    assert!(decode(limits).is_err());
 }
 
 #[test]
@@ -181,25 +221,40 @@ fn package_and_engine_validate_distinct_effect_boundaries() {
             package::Products {
                 effects: products,
                 resume: loaded.resume().table(),
-                visual_plan: loaded.visual_plan(),
             },
             reel_engine::aside::source::types(),
             Default::default(),
         )
     };
-    for mutation in 0..4 {
-        let mut products = loaded.effects().clone();
-        match mutation {
-            0 => products.bindings[0].module = u32::MAX,
-            1 => products.bindings[0].definition = u32::MAX,
-            2 => products.bindings.push(products.bindings[0].clone()),
-            _ => products.definitions[0].id[0] ^= 1,
-        }
-        assert!(matches!(
-            encode(&products).unwrap_err().kind,
-            ErrorKind::Metadata | ErrorKind::Integrity
-        ));
+    let mut reversed = loaded.effects().clone();
+    reversed.definitions.reverse();
+    for binding in &mut reversed.bindings {
+        binding.definition = reversed.definitions.len() as u32 - 1 - binding.definition;
     }
+    let story = reel_player::distribution::decode_story(&encode(&reversed).unwrap()).unwrap();
+    for binding in checked.effects.bindings() {
+        assert_eq!(
+            story.effects.get(binding.function).unwrap().id,
+            binding.definition.id
+        );
+    }
+    let reject = |change: fn(&mut EffectProducts), reason| {
+        let mut products = loaded.effects().clone();
+        change(&mut products);
+        assert_eq!(encode(&products).unwrap_err().kind, reason);
+    };
+    reject(|p| p.bindings[0].module = u32::MAX, ErrorKind::Metadata);
+    reject(|p| p.bindings[0].definition = u32::MAX, ErrorKind::Metadata);
+    reject(
+        |p| p.bindings.push(p.bindings[0].clone()),
+        ErrorKind::Metadata,
+    );
+    reject(|p| p.definitions[0].id[0] ^= 1, ErrorKind::Integrity);
+    reject(
+        |p| p.definitions[0] = p.definitions[1].clone(),
+        ErrorKind::Metadata,
+    );
+    reject(|p| p.bindings.clear(), ErrorKind::Metadata);
     let mut products = loaded.effects().clone();
     products.definitions[0].bytes = b"REELFXD1\xff\xff\xff\xff\x0f".to_vec();
     let hex = package::digest(&products.definitions[0].bytes);

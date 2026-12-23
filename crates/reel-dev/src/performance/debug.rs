@@ -48,7 +48,8 @@ pub fn debug(options: DebugOptions) -> Result<()> {
     };
     println!("Building the desktop development player");
     let messages = checked(
-        &mut prepare::reel_build(true),
+        prepare::build_binary("reel-cli", "reel")
+            .args(["--features", "window,reel-player/performance"]),
         &directory.join("build.log"),
         Duration::from_secs(1800),
     )?;

@@ -59,8 +59,7 @@ fn multiple_volumes_keep_one_index_charge_and_count_utf8_paths() {
     let temporary = pool(BudgetCategory::Temporary, SCRATCH_BYTES as u64);
     let io = PackIo::open(
         paths,
-        None,
-        "vita".into(),
+        ArchiveOverlay::None,
         &temporary,
         &metadata,
         QueueLimits {
@@ -116,7 +115,7 @@ fn compressed_indexes_charge_one_separate_range_workspace() {
     let path_bytes = ("文字/一.txt".len() + "文字/二.txt".len()) as u64;
     assert_eq!(
         report["vita32_projection"]["retained_bytes"],
-        40 + 2 * 24 + 2 * 56 + 2 * 56 + path_bytes + 168
+        40 + 2 * 24 + 2 * 56 + 2 * 56 + path_bytes + 192
     );
 }
 

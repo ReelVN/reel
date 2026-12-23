@@ -193,15 +193,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a38750a2a9617d9f1a1428b408fb909f7256a2766c59b0b07993170959731bb"
 
 [[package]]
-name = "approx"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
-dependencies = [
- "paste",
-]
-
-[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -320,6 +311,7 @@ name = "aside-vm"
 version = "0.4.20"
 dependencies = [
  "allocation-counter",
+ "aside-vm",
  "blake3",
  "hashbrown 0.17.2",
  "miniz_oxide 0.9.1",
@@ -2992,12 +2984,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
 name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3352,7 +3338,6 @@ dependencies = [
 name = "reel-audio"
 version = "0.4.20"
 dependencies = [
- "approx",
  "atomic-arena",
  "pastey",
  "rtrb",
@@ -3365,7 +3350,6 @@ name = "reel-cli"
 version = "0.4.20"
 dependencies = [
  "aside-compiler",
- "aside-host",
  "aside-lsp",
  "aside-vm",
  "blake3",
@@ -3456,6 +3440,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "postcard",
  "reel-core",
+ "reel-engine",
  "reel-ui",
  "serde",
  "smallvec",
@@ -3511,6 +3496,7 @@ dependencies = [
  "aside-vm",
  "blake3",
  "cc",
+ "clap",
  "flate2",
  "gilrs",
  "hashbrown 0.17.2",
@@ -3531,6 +3517,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "toml",
  "ui-events-winit",
  "vita-native",
  "web-time",
