@@ -4,8 +4,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use reel_core::{
-    budget::*, identity::*, request_ids::RequestIds, result::Terminal, test_support::*,
-    wake::WakeSignal, work::*,
+    budget::*,
+    identity::*,
+    request_ids::RequestIds,
+    result::Terminal,
+    test_support::{work::*, *},
+    wake::WakeSignal,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -115,7 +119,7 @@ fn pool(group: Option<&BudgetGroup>, category: BudgetCategory, bytes: u64) -> Bu
 
 fn observe(exit: Exit, grouped: bool) -> [Record; 3] {
     const INPUT: usize = 65_537;
-    let group = grouped.then(|| BudgetGroup::new((2 * INPUT + 256) as u64 + WORK_COMPLETION_BYTES));
+    let group = grouped.then(|| BudgetGroup::new((2 * INPUT + 256) as u64 + COMPLETION_BYTES));
     let input_pool = pool(group.as_ref(), BudgetCategory::CpuInput, INPUT as u64);
     let output_size = if matches!(exit, Exit::Failed) {
         1
@@ -128,11 +132,7 @@ fn observe(exit: Exit, grouped: bool) -> [Record; 3] {
         output_size as u64,
     );
     let temporary_pool = pool(group.as_ref(), BudgetCategory::Temporary, 256);
-    let completion_pool = pool(
-        group.as_ref(),
-        BudgetCategory::Completion,
-        WORK_COMPLETION_BYTES,
-    );
+    let completion_pool = pool(group.as_ref(), BudgetCategory::Completion, COMPLETION_BYTES);
     let data = vec![1; INPUT]; // odd length makes XOR verification genuinely fail
     let input_addr = data.as_ptr() as usize;
     let input = OwnedBytes::new(data, input_pool.reserve(INPUT as u64).unwrap()).unwrap();
@@ -149,7 +149,7 @@ fn observe(exit: Exit, grouped: bool) -> [Record; 3] {
         reservations: WorkReservations {
             output: output_pool.reserve(output_size as u64).unwrap(),
             temporary: temporary_pool.reserve(256).unwrap(),
-            completion: completion_pool.reserve(WORK_COMPLETION_BYTES).unwrap(),
+            completion: completion_pool.reserve(COMPLETION_BYTES).unwrap(),
         },
     };
     let ids = RequestIds::<WorkId>::starting_at(u64::MAX);

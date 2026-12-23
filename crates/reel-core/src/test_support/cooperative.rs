@@ -1,15 +1,16 @@
-use super::queue::{Queue, QueueUsage, charge, invalid};
+use super::{
+    queue::{Queue, QueueUsage},
+    work::*,
+};
 use crate::{
-    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
     clock::Clock,
     identity::{Priority, Scope, WorkId},
     request_ids::RequestIds,
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
-    work::*,
 };
 
-pub const COMPLETION_BYTES: u64 = 512;
 /// Fixture starting configuration; production adapters choose their own limits.
 pub const DEFAULT_QUEUE_LIMITS: QueueLimits = QueueLimits {
     max_requests: 32,
@@ -81,7 +82,7 @@ pub struct CooperativeExecutor<C> {
     clock: C,
     wake: WakeSignal,
     queue: Queue<Job, WorkEvent>,
-    caps: WorkCaps,
+    kinds: [WorkKind; 2],
     ids: RequestIds<WorkId>,
 }
 
@@ -113,25 +114,17 @@ impl<C: Clock> CooperativeExecutor<C> {
             clock,
             wake,
             queue: Queue::new(limits),
-            caps: WorkCaps {
-                mode: WorkMode::Cooperative,
-                kinds: vec![Self::copy_kind(), Self::xor_kind()],
-                queue: limits,
-            },
+            kinds: [Self::copy_kind(), Self::xor_kind()],
             ids,
         }
     }
     pub fn usage(&self) -> QueueUsage {
         self.queue.usage()
     }
-}
 
-impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
-    fn capabilities(&self) -> WorkCaps {
-        self.caps.clone()
-    }
-    fn submit(&mut self, request: WorkRequest) -> Result<WorkId, Rejected<WorkRequest>> {
-        if !self.caps.kinds.contains(&request.kind) {
+    /// Accept a registered request or return its complete original ownership.
+    pub fn submit(&mut self, request: WorkRequest) -> Result<WorkId, Rejected<WorkRequest>> {
+        if !self.kinds.contains(&request.kind) {
             return Err(Rejected {
                 request,
                 reason: RejectReason::new(
@@ -148,19 +141,18 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
         };
         let scratch_size = CHUNK_BYTES.min(request.input.as_slice().len());
         let r = &request.reservations;
-        let checked = if request.input.ticket().category() != BudgetCategory::CpuInput
-            || r.output.category() != BudgetCategory::CpuOutput
-            || r.output.bytes() < output_size as u64
-            || r.temporary.category() != BudgetCategory::Temporary
-            || r.temporary.bytes() < scratch_size as u64
-            || r.completion.category() != BudgetCategory::Completion
-            || r.completion.bytes() < COMPLETION_BYTES
-        {
-            Err(invalid(
-                "work input/output/temporary/completion reservations invalid",
-            ))
-        } else {
-            charge(&[
+        let checked = r.completion.check_completion().and_then(|_| {
+            if request.input.ticket().category() != BudgetCategory::CpuInput
+                || r.output.category() != BudgetCategory::CpuOutput
+                || r.output.bytes() < output_size as u64
+                || r.temporary.category() != BudgetCategory::Temporary
+                || r.temporary.bytes() < scratch_size as u64
+            {
+                return Err(RejectReason::invalid(
+                    "work input/output/temporary reservations invalid",
+                ));
+            }
+            checked_bytes(&[
                 request.input.ticket().bytes(),
                 r.output.bytes(),
                 r.temporary.bytes(),
@@ -168,12 +160,12 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
                 request.kind.name.capacity() as u64,
                 size_of::<Job>() as u64,
             ])
-        };
+        });
         let bytes = match checked {
             Ok(n) => n,
             Err(reason) => return Err(Rejected { request, reason }),
         };
-        if let Err(reason) = self.queue.check_capacity(bytes) {
+        if let Err(reason) = self.queue.check_capacity(bytes, request.priority) {
             return Err(Rejected { request, reason });
         }
         let mut output = Vec::new();
@@ -227,10 +219,8 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
             }),
         }
     }
-    fn promote_visible(&mut self, id: WorkId) {
-        self.queue.promote_visible(id.0);
-    }
-    fn cancel(&mut self, id: WorkId) {
+    /// Cancel unsettled work once. An already queued result remains available.
+    pub fn cancel(&mut self, id: WorkId) {
         if let Some(entry) = self.queue.take(id.0) {
             let Job {
                 output,
@@ -256,7 +246,8 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
             self.wake.wake();
         }
     }
-    fn advance(&mut self, budget: WorkBudget) -> WorkProgress {
+    /// Advance bounded chunks, preserving each request's slot across turns.
+    pub fn advance(&mut self, budget: WorkBudget) -> WorkProgress {
         let mut progress = WorkProgress::default();
         while progress.units < budget.max_units {
             if budget
@@ -318,7 +309,7 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
                 };
                 self.queue.finish(
                     WorkEvent {
-                        id: WorkId(entry.slot.id),
+                        id: WorkId(entry.slot.id()),
                         scope,
                         result,
                         completion,
@@ -333,7 +324,8 @@ impl<C: Clock> WorkExecutor for CooperativeExecutor<C> {
         progress.has_work = self.queue.usage().pending > 0;
         progress
     }
-    fn drain(&mut self, out: &mut Vec<WorkEvent>, limit: usize) {
+    /// Consume up to `limit` terminal events without advancing jobs.
+    pub fn drain(&mut self, out: &mut Vec<WorkEvent>, limit: usize) {
         self.queue.drain(out, limit);
     }
 }

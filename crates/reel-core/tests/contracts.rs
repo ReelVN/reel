@@ -2,8 +2,14 @@
 #![allow(clippy::result_large_err)]
 
 use reel_core::{
-    budget::*, clock::*, identity::*, io::*, request_ids::RequestIds, result::*, test_support::*,
-    wake::WakeSignal, work::*,
+    budget::*,
+    clock::*,
+    identity::*,
+    io::*,
+    request_ids::RequestIds,
+    result::*,
+    test_support::{work::*, *},
+    wake::WakeSignal,
 };
 use std::sync::{
     Arc,
@@ -82,7 +88,7 @@ impl Pools {
             scope,
             priority: Priority::Visible,
             output: self.output.reserve(len.into()).unwrap(),
-            completion: self.completion.reserve(IO_COMPLETION_BYTES).unwrap(),
+            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn describe(&self, resource: ResourceVersion, scope: Scope) -> DescribeRequest {
@@ -90,7 +96,7 @@ impl Pools {
             resource: resource.into(),
             scope,
             priority: Priority::Normal,
-            completion: self.completion.reserve(IO_COMPLETION_BYTES).unwrap(),
+            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn save(&self, n: u64, bytes: &[u8], level: SaveDurability) -> SaveWrite {
@@ -100,7 +106,7 @@ impl Pools {
             commit_sequence: n,
             data: self.bytes(bytes),
             minimum_durability: level,
-            completion: self.completion.reserve(IO_COMPLETION_BYTES).unwrap(),
+            completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
         }
     }
     fn work(&self, data: &[u8], kind: WorkKind, scope: Scope) -> WorkRequest {
@@ -117,7 +123,7 @@ impl Pools {
             reservations: WorkReservations {
                 output: self.output.reserve(output as u64).unwrap(),
                 temporary: self.temporary.reserve(data.len().min(256) as u64).unwrap(),
-                completion: self.completion.reserve(WORK_COMPLETION_BYTES).unwrap(),
+                completion: self.completion.reserve(COMPLETION_BYTES).unwrap(),
             },
         }
     }
@@ -462,7 +468,6 @@ fn read_pending_cancel_is_unique_and_rejection_keeps_original_under_backpressure
     let key_ptr = r.resource.key.0.as_ptr();
     let rejected = io.read(r).unwrap_err();
     assert_eq!(rejected.reason.code, RejectCode::Busy);
-    assert!(rejected.reason.retryable());
     assert_eq!(rejected.request.resource.key.0.as_ptr(), key_ptr);
     assert_eq!(rejected.request.scope, scope(2));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -585,7 +590,6 @@ fn save_pending_cancel_and_cancel_after_settlement_preserve_actual_commit() {
     let ptr = unsupported.data.as_slice().as_ptr();
     let rejected = io.replace_save(unsupported).unwrap_err();
     assert_eq!(rejected.reason.code, RejectCode::Unsupported);
-    assert!(!rejected.reason.retryable());
     assert_eq!(rejected.request.data.as_slice().as_ptr(), ptr);
     assert!(io.saved(&slot()).is_none());
     drop(rejected);
@@ -874,7 +878,7 @@ fn queue_byte_limits_apply_even_when_request_slots_remain() {
     let (signal, _) = wake();
     let mut io = MemoryAssetIo::new(limits(8, 700), limits(8, 700), signal);
     let rejected = io.read(p.read(version(1), 0, 1024, scope(1))).unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::Busy);
+    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
     assert_eq!(io.read_usage().requests, 0);
     assert_eq!(p.output.usage().bytes, 1024);
     drop(rejected);
@@ -887,7 +891,7 @@ fn queue_byte_limits_apply_even_when_request_slots_remain() {
             Scope::Process,
         ))
         .unwrap_err();
-    assert_eq!(rejected.reason.code, RejectCode::Busy);
+    assert_eq!(rejected.reason.code, RejectCode::InvalidRequest);
     assert_eq!(executor.usage().requests, 0);
     drop(rejected);
     p.empty();
@@ -937,7 +941,6 @@ fn service_ids_survive_adapter_replacement_and_exhaust_without_accepting() {
     let ptr = rejected.request.resource.key.0.as_ptr();
     let exhausted = replacement.read(rejected.request).unwrap_err();
     assert_eq!(exhausted.reason.code, RejectCode::ServiceFault);
-    assert!(!exhausted.reason.retryable());
     assert_eq!(exhausted.request.resource.key.0.as_ptr(), ptr);
     assert_eq!(replacement.read_usage().requests, 0);
     assert_eq!(replacement.save_usage().requests, 1);

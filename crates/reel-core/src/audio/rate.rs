@@ -1,7 +1,44 @@
 use std::time::Duration;
 
+/// Source seconds per output second for audio and video, including soundtracks.
+/// Bounds limit the source-frame work that one output sample can request.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "f64", try_from = "f64")]
+pub struct ContentRate(f64);
+
+impl ContentRate {
+    /// Minimum supported speed.
+    pub const MIN: f64 = 0.25;
+    /// Maximum supported speed.
+    pub const MAX: f64 = 4.0;
+}
+
+impl From<ContentRate> for f64 {
+    fn from(rate: ContentRate) -> Self {
+        rate.0
+    }
+}
+
+impl Default for ContentRate {
+    fn default() -> Self {
+        Self(1.)
+    }
+}
+
+impl TryFrom<f64> for ContentRate {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("playback rate must be finite and between 0.25 and 4")
+        }
+    }
+}
+
 /// Source-content speed and a linear transition measured in active playback time.
-/// Pitch changes with speed. Bounds limit source-frame work per output sample.
+/// Pitch changes with speed.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioRate {
     /// Current source seconds consumed per output second.
@@ -12,11 +49,6 @@ pub struct AudioRate {
     pub remaining: Duration,
 }
 impl AudioRate {
-    /// Minimum supported source rate.
-    pub const MIN: f64 = 0.25;
-    /// Maximum supported source rate, bounding resampling work.
-    pub const MAX: f64 = 4.0;
-
     /// Describe a constant rate. Validate author or restored input at admission.
     pub const fn constant(value: f64) -> Self {
         Self {
@@ -28,8 +60,8 @@ impl AudioRate {
 
     /// Whether both rates and the terminal transition state are valid.
     pub fn is_valid(self) -> bool {
-        (Self::MIN..=Self::MAX).contains(&self.value)
-            && (Self::MIN..=Self::MAX).contains(&self.target)
+        ContentRate::try_from(self.value).is_ok()
+            && ContentRate::try_from(self.target).is_ok()
             && (!self.remaining.is_zero() || self.value == self.target)
     }
 

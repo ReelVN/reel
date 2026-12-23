@@ -1,16 +1,13 @@
-use super::queue::{Queue, QueueUsage, charge, invalid};
+use super::queue::{Queue, QueueUsage};
 use crate::{
-    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetCategory, OwnedBytes, QueueLimits, checked_bytes},
     identity::{AssetSource, IoId, Priority, ResourceVersion, Scope},
     io::*,
     request_ids::RequestIds,
-    result::{RejectCode, Rejected, Terminal},
+    result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
 };
 use std::collections::BTreeMap;
-
-/// Conservative record/diagnostic/metadata reservation for this fixture only.
-pub const COMPLETION_BYTES: u64 = 512;
 
 #[derive(Debug)]
 pub struct MemoryAsset {
@@ -84,7 +81,9 @@ impl MemoryAssetIo {
         {
             return Err(Rejected {
                 request: (version, asset),
-                reason: invalid("version already fixed or media type exceeds fixture bound"),
+                reason: RejectReason::invalid(
+                    "version already fixed or media type exceeds fixture bound",
+                ),
             });
         }
         self.assets.insert(version, asset);
@@ -178,7 +177,7 @@ impl MemoryAssetIo {
         };
         self.reads.finish(
             IoEvent {
-                id: IoId(entry.slot.id),
+                id: IoId(entry.slot.id()),
                 scope,
                 process_request: None,
                 result,
@@ -217,7 +216,7 @@ impl MemoryAssetIo {
         };
         self.writes.finish(
             IoEvent {
-                id: IoId(entry.slot.id),
+                id: IoId(entry.slot.id()),
                 scope: Scope::Process,
                 process_request: Some(r.identity),
                 result,
@@ -256,26 +255,12 @@ fn terminal<T>(r: Result<T, IoError>) -> Terminal<T, IoError> {
     }
 }
 
-fn check_completion(ticket: &BudgetTicket) -> Result<(), crate::result::RejectReason> {
-    if ticket.category() != BudgetCategory::Completion || ticket.bytes() < COMPLETION_BYTES {
-        return Err(invalid("completion ticket missing or too small"));
-    }
-    Ok(())
-}
-
 impl AssetIo for MemoryAssetIo {
     fn capabilities(&self) -> IoCaps {
         self.caps.clone()
     }
     fn describe(&mut self, request: DescribeRequest) -> Result<IoId, Rejected<DescribeRequest>> {
-        let checks = check_completion(&request.completion).and_then(|_| {
-            charge(&[
-                request.completion.bytes(),
-                request.resource.key.0.capacity() as u64,
-                size_of::<DescribeRequest>() as u64,
-            ])
-        });
-        let bytes = match checks {
+        let bytes = match request.queue_bytes(size_of::<DescribeRequest>()) {
             Ok(n) => n,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -300,24 +285,13 @@ impl AssetIo for MemoryAssetIo {
         }
     }
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>> {
-        let checks = check_completion(&request.completion).and_then(|_| {
-            if request.offset.checked_add(u64::from(request.len)).is_none()
-                || !matches!(
-                    request.output.category(),
-                    BudgetCategory::CpuInput | BudgetCategory::CpuOutput
-                )
-                || request.output.bytes() < u64::from(request.len)
-            {
-                return Err(invalid("read range or output reservation invalid"));
-            }
-            charge(&[
-                request.completion.bytes(),
-                request.output.bytes(),
-                request.resource.key.0.capacity() as u64,
-                size_of::<ReadRequest>() as u64,
-            ])
-        });
-        let bytes = match checks {
+        if request.offset.checked_add(u64::from(request.len)).is_none() {
+            return Err(Rejected {
+                request,
+                reason: RejectReason::invalid("read range overflow"),
+            });
+        }
+        let bytes = match request.queue_bytes(size_of::<ReadRequest>()) {
             Ok(n) => n,
             Err(reason) => return Err(Rejected { request, reason }),
         };
@@ -345,7 +319,7 @@ impl AssetIo for MemoryAssetIo {
         if !self.caps.save_levels.contains(&request.minimum_durability) {
             return Err(Rejected {
                 request,
-                reason: crate::result::RejectReason::new(
+                reason: RejectReason::new(
                     RejectCode::Unsupported,
                     "memory IO provides visible replacement only",
                 ),
@@ -363,13 +337,13 @@ impl AssetIo for MemoryAssetIo {
                     .map(|e| e.request.commit_sequence),
             )
             .max();
-        let checks = check_completion(&request.completion).and_then(|_| {
+        let checks = request.completion.check_completion().and_then(|_| {
             if request.data.ticket().category() != BudgetCategory::CpuInput
                 || last.is_some_and(|n| request.commit_sequence <= n)
             {
-                return Err(invalid("save input or commit order invalid"));
+                return Err(RejectReason::invalid("save input or commit order invalid"));
             }
-            charge(&[
+            checked_bytes(&[
                 request.data.ticket().bytes(),
                 request.completion.bytes(),
                 request.slot.namespace.capacity() as u64,
@@ -384,9 +358,6 @@ impl AssetIo for MemoryAssetIo {
         self.ids.accept(request, |id, r| {
             self.writes.accept(id.0, r, bytes, Priority::Normal)
         })
-    }
-    fn promote_visible(&mut self, id: IoId) {
-        self.reads.promote_visible(id.0);
     }
     fn cancel(&mut self, id: IoId) {
         if let Some(entry) = self.reads.take(id.0) {

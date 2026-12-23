@@ -1,6 +1,6 @@
 //! Fast, owning IO submission. Adapters reserve a completion slot before accepting.
 use crate::{
-    budget::{BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetCategory, BudgetTicket, OwnedBytes, QueueLimits, checked_bytes},
     identity::{AssetSource, ContentVersion, IoId, Priority, ProcessRequestId, Scope},
     result::{RejectCode, RejectReason, Rejected, Terminal},
     wake::WakeSignal,
@@ -111,6 +111,19 @@ pub struct DescribeRequest {
     pub completion: BudgetTicket,
 }
 
+impl DescribeRequest {
+    /// Validate the completion reservation and charge the key and ticket in
+    /// addition to the adapter's queued representation (including this request).
+    pub fn queue_bytes(&self, storage: usize) -> Result<u64, RejectReason> {
+        self.completion.check_completion()?;
+        checked_bytes(&[
+            storage as u64,
+            self.resource.key.0.capacity() as u64,
+            self.completion.bytes(),
+        ])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetInfo {
     pub length: Option<u64>,
@@ -131,6 +144,30 @@ pub struct ReadRequest {
     pub scope: Scope,
     pub output: BudgetTicket,
     pub completion: BudgetTicket,
+}
+
+impl ReadRequest {
+    /// Validate both reservations and charge the key and full ticket sizes.
+    /// Include the request and any adapter-owned continuation state in `storage`.
+    /// The actual byte range is resolved against the asset at dispatch.
+    pub fn queue_bytes(&self, storage: usize) -> Result<u64, RejectReason> {
+        self.completion.check_completion()?;
+        if !matches!(
+            self.output.category(),
+            BudgetCategory::CpuInput | BudgetCategory::CpuOutput
+        ) || self.output.bytes() < u64::from(self.len)
+        {
+            return Err(RejectReason::invalid(
+                "read output ticket missing or too small",
+            ));
+        }
+        checked_bytes(&[
+            storage as u64,
+            self.resource.key.0.capacity() as u64,
+            self.completion.bytes(),
+            self.output.bytes(),
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -227,9 +264,6 @@ pub trait AssetIo {
     fn describe(&mut self, request: DescribeRequest) -> Result<IoId, Rejected<DescribeRequest>>;
     fn read(&mut self, request: ReadRequest) -> Result<IoId, Rejected<ReadRequest>>;
     fn replace_save(&mut self, request: SaveWrite) -> Result<IoId, Rejected<SaveWrite>>;
-    /// Raise a pending ordinary read or describe request to visible priority. Running
-    /// reads use it on their next chunk. The request identity and reservations stay owned.
-    fn promote_visible(&mut self, id: IoId);
     /// If unsettled, settle Cancelled once and suppress later business output.
     /// If already settled/queued, preserve that terminal; cancellation is a no-op.
     /// A caller must first revoke its business wait, even if the IO cannot abort.

@@ -1,4 +1,4 @@
-use reel_core::{budget::QueueLimits, identity::Priority, queue::Queue};
+use reel_core::{budget::QueueLimits, identity::Priority, queue::Queue, result::RejectCode};
 
 #[test]
 fn realtime_slots_include_active_and_undrained_owners_and_bursts_are_bounded() {
@@ -10,14 +10,20 @@ fn realtime_slots_include_active_and_undrained_owners_and_bursts_are_bounded() {
     for id in 1..=2 {
         queue.accept(id, id, 1, Priority::Visible).unwrap();
     }
-    assert!(queue.accept(3, 3, 1, Priority::Visible).is_err());
+    let full = queue.check_capacity(1, Priority::Visible).unwrap_err();
+    assert_eq!(full.code, RejectCode::Busy);
+    assert_eq!(
+        queue.accept(3, 3, 1, Priority::Visible).unwrap_err().reason,
+        full
+    );
+    queue.check_capacity(1, Priority::Realtime).unwrap();
     for id in 3..=4 {
         queue.accept(id, id, 1, Priority::Realtime).unwrap();
     }
     let mut order = Vec::new();
     for _ in 0..10 {
         let entry = queue.pop().unwrap();
-        order.push(entry.slot.id);
+        order.push(entry.slot.id());
         queue.requeue(entry);
     }
     assert_eq!(order, [3, 4, 3, 4, 1, 3, 4, 3, 4, 2]);
@@ -45,9 +51,9 @@ fn ordinary_queue_defaults_and_zero_or_single_slot_limits_keep_their_contract() 
         max_bytes: 3,
     });
     for (id, priority) in [
-        (1, Priority::Prefetch),
-        (2, Priority::Normal),
-        (3, Priority::Visible),
+        (1, Priority::Normal),
+        (2, Priority::Visible),
+        (3, Priority::Realtime),
     ] {
         queue.accept(u64::from(id), id, 1, priority).unwrap();
     }
@@ -66,7 +72,15 @@ fn ordinary_queue_defaults_and_zero_or_single_slot_limits_keep_their_contract() 
             2,
         );
         assert_eq!(queue.accept(1, 1, 1, Priority::Normal).is_ok(), slots == 1);
-        assert!(queue.accept(2, 2, 1, Priority::Realtime).is_err());
+        let blocked = queue.accept(2, 2, 1, Priority::Realtime).unwrap_err();
+        let oversized = queue.accept(3, 3, 17, Priority::Normal).unwrap_err();
+        if slots == 0 {
+            assert_eq!(blocked.reason.code, RejectCode::Unsupported);
+            assert_eq!(oversized.reason.code, RejectCode::Unsupported);
+        } else {
+            assert_eq!(blocked.reason.code, RejectCode::Busy);
+            assert_eq!(oversized.reason.code, RejectCode::InvalidRequest);
+        }
     }
 }
 

@@ -1,14 +1,14 @@
-//! Registered finite operations only; never a script closure or borrowed VM value.
+//! Requests and events for the bounded cooperative copy and verification fixture.
 use crate::{
-    budget::{BudgetTicket, OwnedBytes, QueueLimits},
+    budget::{BudgetTicket, OwnedBytes},
     clock::MonoTime,
     identity::{Priority, Scope, WorkId},
-    result::{Rejected, Terminal},
+    result::Terminal,
 };
 
+/// The operation performed by a cooperative test job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkOperation {
-    Decode,
     Encode,
     Verify,
 }
@@ -21,20 +21,7 @@ pub struct WorkKind {
     pub operation: WorkOperation,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkMode {
-    Threaded,
-    Cooperative,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkCaps {
-    pub mode: WorkMode,
-    pub kinds: Vec<WorkKind>,
-    pub queue: QueueLimits,
-}
-
-/// Obtained before submission. Unknown sizes require a separate bounded probe first.
+/// Output, scratch and completion reservations paid before submission.
 #[derive(Debug)]
 pub struct WorkReservations {
     pub output: BudgetTicket,
@@ -42,6 +29,7 @@ pub struct WorkReservations {
     pub completion: BudgetTicket,
 }
 
+/// A fixture request whose buffers are returned intact on rejection.
 #[derive(Debug)]
 pub struct WorkRequest {
     pub kind: WorkKind,
@@ -51,6 +39,7 @@ pub struct WorkRequest {
     pub reservations: WorkReservations,
 }
 
+/// Maximum units and input bytes for one cooperative turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkBudget {
     pub max_units: u32,
@@ -58,6 +47,7 @@ pub struct WorkBudget {
     pub deadline: Option<MonoTime>,
 }
 
+/// Work completed in a single turn and whether a continuation is due.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkProgress {
     pub units: u32,
@@ -67,6 +57,7 @@ pub struct WorkProgress {
     pub has_work: bool,
 }
 
+/// Category of a terminal fixture failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkErrorCode {
     InvalidInput,
@@ -74,33 +65,18 @@ pub enum WorkErrorCode {
     OperationFailed,
 }
 
+/// Failure returned with its original request identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkError {
     pub code: WorkErrorCode,
     pub message: String,
 }
 
+/// One terminal result that owns its reserved slot until drained.
 #[derive(Debug)]
 pub struct WorkEvent {
     pub id: WorkId,
     pub scope: Scope,
     pub result: Terminal<OwnedBytes, WorkError>,
     pub completion: BudgetTicket,
-}
-
-/// Owning bounded admission and at most one terminal event per accepted request.
-/// The business layer revokes waits/subscriptions before calling `cancel`. The
-/// engine checks both wait activity and Scope before restoring business execution.
-/// Settled events remain available for resource accounting after business cancel.
-pub trait WorkExecutor {
-    fn capabilities(&self) -> WorkCaps;
-    fn submit(&mut self, work: WorkRequest) -> Result<WorkId, Rejected<WorkRequest>>;
-    /// Raise queued ordinary work to visible priority without resubmitting it.
-    fn promote_visible(&mut self, id: WorkId);
-    /// Unsettled work produces Cancelled once, even if underlying work cannot stop
-    /// immediately. An already queued terminal keeps its actual result; it must
-    /// not resume a revoked business wait. Repeated cancellation is a no-op.
-    fn cancel(&mut self, id: WorkId);
-    fn advance(&mut self, budget: WorkBudget) -> WorkProgress;
-    fn drain(&mut self, out: &mut Vec<WorkEvent>, limit: usize);
 }

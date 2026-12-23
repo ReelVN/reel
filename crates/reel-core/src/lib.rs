@@ -1,4 +1,4 @@
-//! Shared identities, owned bytes, budgets, resource IO and background work.
+//! Shared identities, owned bytes, budgets, queues and resource IO.
 //!
 //! [`budget::OwnedBytes`] retains its reservation through physical release.
 //! Service results transfer the original request or a completed owned result.
@@ -26,7 +26,6 @@ pub mod text;
 pub mod texture;
 pub mod wake;
 pub mod window;
-pub mod work;
 
 #[cfg(feature = "test-support")]
 pub mod test_support;

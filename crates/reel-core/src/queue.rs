@@ -6,7 +6,6 @@ use crate::{
 };
 use std::{collections::VecDeque, time::Instant};
 
-const VISIBLE_LANE: usize = Priority::Visible as usize;
 const REALTIME_LANE: usize = Priority::Realtime as usize;
 const LANE_COUNT: usize = REALTIME_LANE + 1;
 const REALTIME_BURST: u8 = 4;
@@ -25,14 +24,19 @@ pub struct QueueUsage {
 
 /// Linear permission to enqueue exactly one terminal record.
 pub struct CompletionSlot {
-    pub id: u64,
-    pub bytes: u64,
-    ordinary: bool,
+    id: u64,
+    bytes: u64,
+    priority: Priority,
+}
+impl CompletionSlot {
+    /// The request ID assigned at admission, unchanged through completion.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 pub struct Entry<R> {
     pub slot: CompletionSlot,
     pub request: R,
-    priority: usize,
     deadline: Option<ReadDeadline>,
     started: bool,
 }
@@ -44,8 +48,7 @@ impl<R> Entry<R> {
 }
 struct Finished<E> {
     event: E,
-    bytes: u64,
-    ordinary: bool,
+    slot: CompletionSlot,
 }
 
 /// Settlement follows removal of the owning Entry; no growing tombstone set.
@@ -58,10 +61,12 @@ pub struct Queue<R, E> {
     usage: QueueUsage,
     realtime_slots: u32,
     realtime_burst: u8,
-    ordinary_requests: u32,
+    // Includes running continuations and terminals waiting for their consumer.
+    owners: [u32; LANE_COUNT],
 }
 
 impl<R, E> Queue<R, E> {
+    /// Create a bounded queue. Zero request slots disable admission entirely.
     pub fn new(limits: QueueLimits) -> Self {
         Self {
             limits,
@@ -71,7 +76,7 @@ impl<R, E> Queue<R, E> {
             usage: QueueUsage::default(),
             realtime_slots: 0,
             realtime_burst: 0,
-            ordinary_requests: 0,
+            owners: [0; LANE_COUNT],
         }
     }
     /// Reserve part of the existing request ceiling for streaming IO, including
@@ -83,6 +88,8 @@ impl<R, E> Queue<R, E> {
         queue.realtime_slots = slots.min(limits.max_requests.saturating_sub(1));
         queue
     }
+    /// Reserve one request and its terminal until that terminal is drained.
+    /// Rejection returns the original request and consumes no slot.
     pub fn accept(
         &mut self,
         id: u64,
@@ -102,65 +109,66 @@ impl<R, E> Queue<R, E> {
         priority: Priority,
         deadline: Option<ReadDeadline>,
     ) -> Result<(), Rejected<R>> {
-        let ordinary = priority != Priority::Realtime;
-        let priority = priority as usize;
-        let next = self
-            .usage
-            .bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= self.limits.max_bytes);
-        let reserved =
-            ordinary && self.ordinary_requests >= self.limits.max_requests - self.realtime_slots;
-        let failure =
-            if self.usage.requests >= self.limits.max_requests || reserved || next.is_none() {
-                Some(RejectReason::new(
-                    RejectCode::Busy,
-                    "request/completion queue full",
-                ))
-            } else if self.pending[priority].try_reserve(1).is_err()
-                || self
-                    .events
-                    .try_reserve(self.usage.requests as usize + 1 - self.events.len())
-                    .is_err()
-            {
-                Some(RejectReason::new(
-                    RejectCode::OutOfMemory,
-                    "cannot reserve request and terminal slots",
-                ))
-            } else {
-                None
-            };
-        if let Some(reason) = failure {
+        if let Err(reason) = self.check_capacity(bytes, priority) {
             return Err(Rejected { request, reason });
         }
-        self.deadline_handles[priority] += u32::from(deadline.is_some());
-        self.pending[priority].push_back(Entry {
+        let lane = priority as usize;
+        // An executing request still owns its place when it yields. Reserve
+        // room for all owners before publishing another request to this lane.
+        let pending = &mut self.pending[lane];
+        let needed = self.owners[lane] as usize + 1 - pending.len();
+        if pending.try_reserve(needed).is_err()
+            || self
+                .events
+                .try_reserve(self.usage.requests as usize + 1 - self.events.len())
+                .is_err()
+        {
+            return Err(Rejected {
+                request,
+                reason: RejectReason::new(
+                    RejectCode::OutOfMemory,
+                    "cannot reserve request and terminal slots",
+                ),
+            });
+        }
+        self.deadline_handles[lane] += u32::from(deadline.is_some());
+        pending.push_back(Entry {
             slot: CompletionSlot {
                 id,
                 bytes,
-                ordinary,
+                priority,
             },
             request,
-            priority,
             deadline,
             started: false,
         });
         self.usage.requests += 1;
-        self.ordinary_requests += u32::from(ordinary);
-        self.usage.bytes = next.expect("checked above");
+        self.owners[lane] += 1;
+        self.usage.bytes += bytes;
         self.usage.peak_bytes = self.usage.peak_bytes.max(self.usage.bytes);
         Ok(())
     }
     pub fn pending(&self) -> impl Iterator<Item = &Entry<R>> {
         self.pending.iter().flat_map(|q| q.iter())
     }
-    pub fn check_capacity(&self, bytes: u64) -> Result<(), RejectReason> {
+    /// Check admission, including realtime reservations, without consuming a slot.
+    /// Only `Busy` can be resolved by releasing other entries or their terminals.
+    pub fn check_capacity(&self, bytes: u64, priority: Priority) -> Result<(), RejectReason> {
+        if self.limits.max_requests == 0 {
+            return Err(RejectReason::new(
+                RejectCode::Unsupported,
+                "queue is disabled",
+            ));
+        }
+        if bytes > self.limits.max_bytes {
+            return Err(RejectReason::invalid("request exceeds queue byte limit"));
+        }
+        let ordinary = self.usage.requests - self.owners[REALTIME_LANE];
+        let reserved = priority != Priority::Realtime
+            && ordinary >= self.limits.max_requests - self.realtime_slots;
         if self.usage.requests >= self.limits.max_requests
-            || self
-                .usage
-                .bytes
-                .checked_add(bytes)
-                .is_none_or(|n| n > self.limits.max_bytes)
+            || reserved
+            || bytes > self.limits.max_bytes - self.usage.bytes
         {
             return Err(RejectReason::new(
                 RejectCode::Busy,
@@ -224,7 +232,7 @@ impl<R, E> Queue<R, E> {
     }
     pub fn take(&mut self, id: u64) -> Option<Entry<R>> {
         for (priority, queue) in self.pending.iter_mut().enumerate() {
-            if let Some(index) = queue.iter().position(|e| e.slot.id == id) {
+            if let Some(index) = queue.iter().position(|e| e.slot.id() == id) {
                 let entry = queue.remove(index).unwrap();
                 self.deadline_handles[priority] -= u32::from(entry.deadline.is_some());
                 return Some(entry);
@@ -232,51 +240,22 @@ impl<R, E> Queue<R, E> {
         }
         None
     }
-    /// Move an ordinary queued request into visible FIFO order without changing its slot.
-    pub fn promote_visible(&mut self, id: u64) {
-        let Some((lane, index)) =
-            self.pending[..VISIBLE_LANE]
-                .iter()
-                .enumerate()
-                .find_map(|(lane, queue)| {
-                    let index = queue.iter().position(|entry| entry.slot.id == id)?;
-                    Some((lane, index))
-                })
-        else {
-            return;
-        };
-        if self.pending[VISIBLE_LANE].try_reserve(1).is_ok() {
-            let mut entry = self.pending[lane].remove(index).unwrap();
-            self.deadline_handles[lane] -= u32::from(entry.deadline.is_some());
-            entry.priority = VISIBLE_LANE;
-            self.requeue(entry);
-        }
-    }
+    /// Return a continuation to its original priority using the slot reserved at admission.
     pub fn requeue(&mut self, entry: Entry<R>) {
-        self.deadline_handles[entry.priority] += u32::from(entry.deadline.is_some());
-        self.pending[entry.priority].push_back(entry);
+        let lane = entry.slot.priority as usize;
+        self.deadline_handles[lane] += u32::from(entry.deadline.is_some());
+        self.pending[lane].push_back(entry);
     }
-    /// Put a running continuation back at visible priority if it was promoted in flight.
-    pub fn requeue_visible(&mut self, mut entry: Entry<R>) {
-        if entry.priority < VISIBLE_LANE && self.pending[VISIBLE_LANE].try_reserve(1).is_ok() {
-            entry.priority = VISIBLE_LANE;
-        }
-        self.requeue(entry);
-    }
+    /// Publish one terminal. Its request and byte reservations remain held until consumed.
     pub fn finish(&mut self, event: E, slot: CompletionSlot) {
-        // The slot was reserved at accept, before any ID or effect was published.
-        self.events.push_back(Finished {
-            event,
-            bytes: slot.bytes,
-            ordinary: slot.ordinary,
-        });
+        self.events.push_back(Finished { event, slot });
     }
     pub fn drain(&mut self, out: &mut Vec<E>, limit: usize) {
         for _ in 0..limit {
             let Some(f) = self.events.pop_front() else {
                 break;
             };
-            self.release(f.bytes, f.ordinary);
+            self.release(f.slot);
             out.push(f.event);
         }
     }
@@ -288,17 +267,17 @@ impl<R, E> Queue<R, E> {
             .iter()
             .position(|finished| owns(&finished.event))?;
         let finished = self.events.remove(index).expect("selected terminal exists");
-        self.release(finished.bytes, finished.ordinary);
+        self.release(finished.slot);
         Some(finished.event)
     }
     /// Settles a terminal whose owning consumer has closed, without queuing it.
     pub fn discard(&mut self, slot: CompletionSlot) {
-        self.release(slot.bytes, slot.ordinary);
+        self.release(slot);
     }
-    fn release(&mut self, bytes: u64, ordinary: bool) {
+    fn release(&mut self, slot: CompletionSlot) {
         self.usage.requests -= 1;
-        self.ordinary_requests -= u32::from(ordinary);
-        self.usage.bytes -= bytes;
+        self.owners[slot.priority as usize] -= 1;
+        self.usage.bytes -= slot.bytes;
     }
     pub fn usage(&self) -> QueueUsage {
         QueueUsage {
@@ -309,22 +288,40 @@ impl<R, E> Queue<R, E> {
     }
 }
 
-pub fn charge(parts: &[u64]) -> Result<u64, RejectReason> {
-    parts
-        .iter()
-        .try_fold(0u64, |total, n| total.checked_add(*n))
-        .ok_or_else(|| {
-            RejectReason::new(RejectCode::InvalidRequest, "reservation byte sum overflow")
-        })
-}
-
-pub fn invalid(message: &str) -> RejectReason {
-    RejectReason::new(RejectCode::InvalidRequest, message)
-}
-
 #[cfg(test)]
-mod deadline_handle_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn admission_keeps_room_for_a_running_continuation() {
+        let mut queue = Queue::<(), ()>::new(QueueLimits {
+            max_requests: u32::MAX,
+            max_bytes: u64::MAX,
+        });
+        let lane = Priority::Visible as usize;
+        queue.accept(0, (), 1, Priority::Visible).unwrap();
+        let capacity = queue.pending[lane].capacity() as u64;
+        for id in 1..capacity {
+            queue.accept(id, (), 1, Priority::Visible).unwrap();
+        }
+        let running = queue.pop().unwrap();
+        queue.accept(capacity, (), 1, Priority::Visible).unwrap();
+        let reserved = queue.pending[lane].capacity();
+        queue.requeue(running);
+        assert_eq!(queue.pending[lane].capacity(), reserved);
+        assert_eq!(queue.usage().pending, capacity as usize + 1);
+
+        let done = queue.pop().unwrap();
+        queue.finish((), done.slot);
+        while let Some(entry) = queue.pop() {
+            queue.discard(entry.slot);
+        }
+        assert_eq!(queue.usage().requests, 1);
+        assert_eq!(queue.take_finished(|_| true), Some(()));
+        assert_eq!(queue.usage().bytes, 0);
+        assert_eq!(queue.owners, [0; LANE_COUNT]);
+    }
+
     #[test]
     fn fifo_skips_clock_and_counts_cover_active_cancelled_and_paused_owners() {
         let mut queue = Queue::<u8, u8>::new(QueueLimits {
@@ -339,20 +336,20 @@ mod deadline_handle_tests {
         queue
             .accept_before(3, 3, 1, Priority::Realtime, Some(hint.clone()))
             .unwrap();
-        assert_eq!(queue.deadline_handles, [0, 1, 0, 1]);
+        assert_eq!(queue.deadline_handles, [1, 0, 1]);
         // Cancellation removes a pending handle, and its terminal slot stays owned.
         let cancelled = queue.take(3).unwrap();
-        assert_eq!(queue.deadline_handles, [0, 1, 0, 0]);
+        assert_eq!(queue.deadline_handles, [1, 0, 0]);
         queue.finish(3, cancelled.slot);
         let active = queue.take(2).unwrap();
-        assert_eq!(queue.deadline_handles, [0; 4]);
+        assert_eq!(queue.deadline_handles, [0; LANE_COUNT]);
         let ordinary = queue
             .pop_with_clock(|| panic!("FIFO must not read time"))
             .unwrap();
         assert_eq!(ordinary.request, 1);
         queue.requeue(ordinary);
         queue.requeue(active);
-        assert_eq!(queue.deadline_handles, [0, 1, 0, 0]);
+        assert_eq!(queue.deadline_handles, [1, 0, 0]);
         hint.pause(true);
         let ordinary = queue
             .pop_with_clock(|| panic!("paused hint has no miss time"))
@@ -365,7 +362,7 @@ mod deadline_handle_tests {
             active.request, 2,
             "paused handle dynamically becomes urgent"
         );
-        assert_eq!(queue.deadline_handles, [0; 4]);
+        assert_eq!(queue.deadline_handles, [0; LANE_COUNT]);
         queue.discard(active.slot);
         assert!(queue.earliest_deadline().is_none());
         assert_eq!(

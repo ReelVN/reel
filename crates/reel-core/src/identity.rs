@@ -85,11 +85,13 @@ impl From<ResourceVersion> for AssetSource {
     }
 }
 
+/// Service priority selected at admission and retained across continuations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
-    Prefetch,
+    /// Ordinary background work.
     #[default]
     Normal,
+    /// Work required for presentation.
     Visible,
     /// Time-sensitive streaming IO; adapters may reserve bounded admission and
     /// alternate short urgent bursts with ordinary work.

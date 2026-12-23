@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 mod rate;
-pub use rate::AudioRate;
+pub use rate::{AudioRate, ContentRate};
 
 /// A half-open content interval. An absent end selects the end of the source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

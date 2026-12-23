@@ -3,6 +3,19 @@ pub mod collections;
 use crate::result::{RejectCode, RejectReason, Rejected};
 use std::sync::{Arc, Mutex};
 
+/// Minimum terminal record reservation for asset IO and image work, also used
+/// by the in-memory IO and cooperative work fixtures.
+pub const COMPLETION_BYTES: u64 = 512;
+
+/// Sum the byte charges of one request. A sum outside the representable
+/// range can never be admitted, even when the entire budget is available.
+pub fn checked_bytes(parts: &[u64]) -> Result<u64, RejectReason> {
+    parts
+        .iter()
+        .try_fold(0_u64, |total, bytes| total.checked_add(*bytes))
+        .ok_or_else(|| RejectReason::invalid("reservation byte sum overflow"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueLimits {
     pub max_requests: u32,
@@ -215,6 +228,11 @@ pub struct BudgetTicket {
 }
 
 impl BudgetTicket {
+    /// Whether this reservation belongs to this exact pool, including its clones.
+    pub fn charged_to(&self, pool: &BudgetPool) -> bool {
+        Arc::ptr_eq(&self.account, &pool.0)
+    }
+
     pub fn category(&self) -> BudgetCategory {
         self.category
     }
@@ -222,12 +240,23 @@ impl BudgetTicket {
         self.bytes
     }
 
+    /// Require a completion ticket covering at least [`COMPLETION_BYTES`].
+    /// A larger reservation remains charged in full until the caller releases it.
+    pub fn check_completion(&self) -> Result<(), RejectReason> {
+        if self.category != BudgetCategory::Completion || self.bytes < COMPLETION_BYTES {
+            return Err(RejectReason::invalid(
+                "completion ticket missing or too small",
+            ));
+        }
+        Ok(())
+    }
+
     /// Move this reservation to another local pool while retaining its bytes.
     /// A common group's bytes and peak remain unchanged; destination admission
     /// and the source debit happen together. Rejection preserves the source.
     /// Unrelated groups admit the destination before releasing the source.
     pub fn transfer_to(&mut self, destination: &BudgetPool) -> Result<(), RejectReason> {
-        if Arc::ptr_eq(&self.account, &destination.0) {
+        if self.charged_to(destination) {
             return Ok(());
         }
         // All two-account operations lock in address order. Ordinary account
@@ -328,10 +357,7 @@ impl OwnedBytes {
         if data.capacity() as u64 > ticket.bytes() {
             return Err(Rejected {
                 request: (data, ticket),
-                reason: RejectReason::new(
-                    RejectCode::InvalidRequest,
-                    "byte capacity exceeds ticket",
-                ),
+                reason: RejectReason::invalid("byte capacity exceeds ticket"),
             });
         }
         let range = 0..data.len();
@@ -355,10 +381,7 @@ impl OwnedBytes {
         if range.start > range.end || range.end > self.range.len() {
             return Err(Rejected {
                 request: self,
-                reason: RejectReason::new(
-                    RejectCode::InvalidRequest,
-                    "byte view exceeds owned bytes",
-                ),
+                reason: RejectReason::invalid("byte view exceeds owned bytes"),
             });
         }
         self.range = self.range.start + range.start..self.range.start + range.end;
@@ -381,10 +404,7 @@ impl OwnedBytes {
         if self.data.capacity() as u64 > ticket.bytes() {
             return Err(Rejected {
                 request: (self, ticket),
-                reason: RejectReason::new(
-                    RejectCode::InvalidRequest,
-                    "byte capacity exceeds replacement ticket",
-                ),
+                reason: RejectReason::invalid("byte capacity exceeds replacement ticket"),
             });
         }
         self.ticket = ticket;

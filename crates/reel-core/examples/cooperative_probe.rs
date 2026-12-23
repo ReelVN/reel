@@ -1,6 +1,10 @@
 //! Reproducible fixture cost observation; never a device/frame-rate benchmark.
 use reel_core::{
-    budget::*, identity::*, result::Terminal, test_support::*, wake::WakeSignal, work::*,
+    budget::*,
+    identity::*,
+    result::Terminal,
+    test_support::{work::*, *},
+    wake::WakeSignal,
 };
 use std::time::Instant;
 
@@ -22,7 +26,7 @@ fn observe(label: &str, requests: u32) {
     let temporary_pool = pool(BudgetCategory::Temporary, 256 * u64::from(requests));
     let completion_pool = pool(
         BudgetCategory::Completion,
-        WORK_COMPLETION_BYTES * u64::from(requests),
+        COMPLETION_BYTES * u64::from(requests),
     );
     let mut executor = CooperativeExecutor::new(
         FakeClock::default(),
@@ -46,7 +50,7 @@ fn observe(label: &str, requests: u32) {
             reservations: WorkReservations {
                 output: output_pool.reserve(bytes_per_request as u64).unwrap(),
                 temporary: temporary_pool.reserve(256).unwrap(),
-                completion: completion_pool.reserve(WORK_COMPLETION_BYTES).unwrap(),
+                completion: completion_pool.reserve(COMPLETION_BYTES).unwrap(),
             },
         };
         let start = Instant::now();
