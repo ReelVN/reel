@@ -61,7 +61,7 @@ impl Vm {
             SearchPhase::Next => {
                 let candidate = self.heap.sequence_get(receiver, work.index)?;
                 let value = self.builtin_argument(s, work.call, 0)?;
-                let roots = self.active.equality_roots.unwrap();
+                let roots = self.active.equality_roots;
                 self.put(roots, 0, candidate)?;
                 self.put(roots, 1, value)?;
                 self.active.equality_cursors.data.push(0);
@@ -75,7 +75,7 @@ impl Vm {
             SearchPhase::Cleanup(result) => {
                 if !self.active.equality_cursors.data.is_empty() {
                     let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    let roots = self.active.equality_roots.unwrap();
+                    let roots = self.active.equality_roots;
                     self.clear(roots, depth * 2)?;
                     self.clear(roots, depth * 2 + 1)?;
                     self.active.equality_cursors.data.pop();

@@ -20,6 +20,7 @@ pub struct ResumeCaptureCursor {
     base: usize,
     frames: Vec<FrameId>,
     plan: VerifiedResumePlan,
+    descriptor: ContinuationDescriptor,
     frame: usize,
     binding: usize,
     charge: HeapReservation,
@@ -105,7 +106,8 @@ impl Vm {
             boundary,
             base: proof.base,
             frames,
-            plan: VerifiedResumePlan::from_matching_stack(table.clone(), planned, descriptor),
+            plan: VerifiedResumePlan::from_matching_stack(table, planned),
+            descriptor,
             frame: 0,
             binding: 0,
             charge,
@@ -133,12 +135,12 @@ impl ResumeCaptureCursor {
     }
     /// Stable source identities, with no package-local PCs or author values.
     pub fn descriptor(&self) -> &ContinuationDescriptor {
-        self.plan.descriptor()
+        &self.descriptor
     }
     /// Take the source identities for a detached record, releasing the cursor's
     /// plan and reservation. The record owner accounts for the transferred data.
     pub fn into_descriptor(self) -> ContinuationDescriptor {
-        self.plan.into_descriptor()
+        self.descriptor
     }
     /// Convenience traversal; use `step` to bound empty-activation traversal too.
     pub fn next_binding(&mut self, vm: &Vm) -> Result<Option<CapturedBinding<'_>>, ResumeError> {
@@ -156,7 +158,7 @@ impl ResumeCaptureCursor {
             ));
         }
         let state = vm.task(self.task).map_err(error)?;
-        if state.cancelling
+        if state.is_retiring()
             || state.frames.data.len() != self.base + self.plan.frame_count() + 1
             || !matches!(state.frames.data.get(self.base - 1), Some(Frame::Native(native))
                 if native.id == self.boundary && native.continuation_active)

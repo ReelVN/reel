@@ -220,10 +220,10 @@ impl TypeChecks {
                             accepted = string_equal(heap, value, text)?;
                         }
                         TypeDef::Record(fields) => {
-                            if !heap.accepts_builtin(BuiltinType::Table, value)? {
+                            if !heap.accepts_builtin(BuiltinType::Dict, value)? {
                                 accepted = false;
                             } else {
-                                let len = heap.table_len(value)?;
+                                let len = heap.dict_len(value)?;
                                 accepted = len as usize <= fields.len();
                                 if accepted && !fields.is_empty() {
                                     stack.data.push(Cursor {
@@ -363,18 +363,18 @@ pub(super) fn string_equal_bytes(
 
 pub(super) fn record_field(
     heap: &Heap,
-    table: Value,
+    dict: Value,
     preferred: usize,
     name: &str,
 ) -> Result<Option<Value>, HeapError> {
-    let table = heap.table_read(table)?;
+    let dict = heap.dict_read(dict)?;
     let preferred = preferred as u32;
-    let first = (preferred < table.len()).then_some(preferred);
+    let first = (preferred < dict.len()).then_some(preferred);
     for index in first
         .into_iter()
-        .chain((0..table.len()).filter(|&index| index != preferred))
+        .chain((0..dict.len()).filter(|&index| index != preferred))
     {
-        let (key, value) = table.entry(index)?;
+        let (key, value) = dict.entry(index)?;
         if string_equal(heap, key, name)? {
             return Ok(Some(value));
         }

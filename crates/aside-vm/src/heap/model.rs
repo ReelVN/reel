@@ -1,7 +1,7 @@
 //! Observable data uses ordinary collection identities and the shared property graph.
 use super::*;
 mod adoption;
-mod table;
+mod dict;
 pub(in crate::heap) use adoption::ModelAdoptionProgress;
 
 #[derive(Clone, Copy)]
@@ -14,7 +14,7 @@ enum ModelSlot {
 
 impl ObjectRead<'_> {
     fn uses_model_properties(self) -> bool {
-        self.is_model() && matches!(self.kind(), ObjectKind::Table | ObjectKind::Cell)
+        self.is_model() && matches!(self.kind(), ObjectKind::Dict | ObjectKind::Cell)
     }
 
     pub(super) fn property_fields(self, host: Value) -> Result<Value, HeapError> {
@@ -41,12 +41,13 @@ impl Heap {
         Ok(object.kind == ObjectKind::Cell && object.model)
     }
 
-    pub fn is_model_table(&self, value: Value) -> Result<bool, HeapError> {
+    /// Whether the heap object is a dictionary adopted by an observable model.
+    pub fn is_model_dict(&self, value: Value) -> Result<bool, HeapError> {
         let object = self.object(self.key(value)?)?;
-        Ok(object.kind == ObjectKind::Table && object.model)
+        Ok(object.kind == ObjectKind::Dict && object.model)
     }
 
-    /// Resolve a stable property container without changing ordinary table semantics.
+    /// Resolve a stable property container without changing ordinary dictionary semantics.
     pub fn property_fields(&self, value: Value) -> Result<Value, HeapError> {
         self.read_object(value)?.property_fields(value)
     }
@@ -68,7 +69,7 @@ impl Heap {
 
     pub(in crate::heap) fn property_storage_len(&self, host: Value) -> Result<u32, HeapError> {
         let receiver = self.read_object(host)?;
-        if receiver.is_model() && receiver.kind() == ObjectKind::Table {
+        if receiver.is_model() && receiver.kind() == ObjectKind::Dict {
             Ok(receiver.len())
         } else {
             Ok(receiver.object.observable_fields)
@@ -130,7 +131,7 @@ impl Heap {
         object.observable_fields = 0;
         object.observable_writable = 0;
         object.model_metadata = Value::NULL;
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
 
@@ -140,7 +141,7 @@ impl Heap {
         let key = self.key(value)?;
         let object = self.objects.get_mut(key).unwrap();
         object.model = true;
-        if object.kind == ObjectKind::Table {
+        if object.kind == ObjectKind::Dict {
             object.property_owner = Some(key);
             object.observable_fields = object.payload.len() / 2;
             object.observable_writable = object.observable_fields;
@@ -149,7 +150,7 @@ impl Heap {
             object.observable_fields = 1;
             object.observable_writable = u32::from(cell.contract.mutable);
         }
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
 
@@ -235,7 +236,7 @@ impl Heap {
         if object.model
             || !matches!(
                 object.kind,
-                ObjectKind::Table
+                ObjectKind::Dict
                     | ObjectKind::Array
                     | ObjectKind::Tuple
                     | ObjectKind::TextBuffer
@@ -307,7 +308,7 @@ mod tests {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
         let owner = heap.alloc_array(&[]).unwrap();
         heap.observe_model_object(owner).unwrap();
-        let child = heap.alloc_table().unwrap();
+        let child = heap.alloc_dict().unwrap();
         let nested = heap.alloc_array(&[child]).unwrap();
         let array = heap.alloc_array(&[Value::int(0); 140]).unwrap();
         heap.set_field(array, 31, nested).unwrap();
@@ -324,8 +325,8 @@ mod tests {
     #[test]
     fn model_updates_reuse_the_property_graph_without_allocating() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let model = heap.alloc_table().unwrap();
-        heap.table_store(model, 0, Value::int(0), Value::int(0))
+        let model = heap.alloc_dict().unwrap();
+        heap.dict_store(model, 0, Value::int(0), Value::int(0))
             .unwrap();
         heap.observe_model_object(model).unwrap();
         let reference = heap
@@ -337,8 +338,8 @@ mod tests {
                 true,
             )
             .unwrap();
-        let fields = heap.alloc_table().unwrap();
-        heap.table_store(fields, 0, Value::int(0), Value::int(0))
+        let fields = heap.alloc_dict().unwrap();
+        heap.dict_store(fields, 0, Value::int(0), Value::int(0))
             .unwrap();
         let view = heap.alloc_host(fields, &[], None).unwrap();
         heap.observe_host_properties(view, 1, 0).unwrap();
@@ -364,8 +365,8 @@ mod tests {
                 true,
             )
             .unwrap();
-        let cell_fields = heap.alloc_table().unwrap();
-        heap.table_store(cell_fields, 0, Value::int(0), Value::int(0))
+        let cell_fields = heap.alloc_dict().unwrap();
+        heap.dict_store(cell_fields, 0, Value::int(0), Value::int(0))
             .unwrap();
         let cell_view = heap.alloc_host(cell_fields, &[], None).unwrap();
         heap.observe_host_properties(cell_view, 1, 0).unwrap();
@@ -388,17 +389,17 @@ mod tests {
         let before = heap.stats();
         let started = std::time::Instant::now();
         for i in 0..2_000 {
-            heap.table_store(model, 0, Value::int(0), Value::int(i))
+            heap.dict_store(model, 0, Value::int(0), Value::int(i))
                 .unwrap();
             heap.cell_write(cell, Value::int(i)).unwrap();
         }
         println!(
-            "2000 table and class-field model-to-view updates: {:?}; no heap growth",
+            "2000 dict and class-field model-to-view updates: {:?}; no heap growth",
             started.elapsed()
         );
-        assert_eq!(heap.table_entry(fields, 0).unwrap().1.as_int(), Some(1999));
+        assert_eq!(heap.dict_entry(fields, 0).unwrap().1.as_int(), Some(1999));
         assert_eq!(
-            heap.table_entry(cell_fields, 0).unwrap().1.as_int(),
+            heap.dict_entry(cell_fields, 0).unwrap().1.as_int(),
             Some(1999)
         );
         assert_eq!(heap.stats().chunk_allocations, before.chunk_allocations);

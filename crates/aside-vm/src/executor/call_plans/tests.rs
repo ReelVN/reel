@@ -86,7 +86,7 @@ fn loaded(case: u8, encoded: bool) -> (Vm, TaskId, Value) {
             )
             .unwrap()
     } else {
-        let fields = vm.heap.alloc_table().unwrap();
+        let fields = vm.heap.alloc_dict().unwrap();
         vm.heap.alloc_host(fields, &[], None).unwrap()
     };
     let target = match case {
@@ -224,7 +224,6 @@ fn only_valid_non_initializer_calls_prepare_and_quotas_precede_receiver_errors()
             Some(Value::NULL),
             ArgSource::None,
             0,
-            frame.owner,
             frame.context,
             frame.effects,
             frame.ret
@@ -239,7 +238,6 @@ fn only_valid_non_initializer_calls_prepare_and_quotas_precede_receiver_errors()
             Some(Value::NULL),
             ArgSource::None,
             1,
-            frame.owner,
             frame.context,
             frame.effects,
             frame.ret

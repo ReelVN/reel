@@ -6,13 +6,13 @@ impl Vm {
         &mut self,
         s: &ScriptFrame,
         property: crate::PropertyId,
-        action: TableAction,
+        action: DictAction,
     ) -> Result<Value, FaultKind> {
         match action {
-            TableAction::PropertyRef { writable, .. } => {
+            DictAction::PropertyRef { writable, .. } => {
                 self.heap.alloc_property_ref(property, writable)
             }
-            TableAction::NumericPropertyRef { scale, offset, .. } => {
+            DictAction::NumericPropertyRef { scale, offset, .. } => {
                 let (scale, offset) = self.read_pair(s.regs, scale.0, offset.0)?;
                 self.heap
                     .alloc_numeric_property_ref(property, scale, offset)
@@ -88,14 +88,14 @@ impl Vm {
                 | Opcode::MakeTuple
                 | Opcode::MakeArray
                 | Opcode::MakeTypedArray
-                | Opcode::MakeTable
+                | Opcode::MakeDict
                 | Opcode::ArgsNew
                 | Opcode::ArgsPush
                 | Opcode::ArgsNamed
                 | Opcode::ArgsSpread
                 | Opcode::ArraySpread
                 | Opcode::ChildrenSpread
-                | Opcode::TableSpread
+                | Opcode::DictSpread
                 | Opcode::ArrayPush
                 | Opcode::ChildrenPush
                 | Opcode::TextNew
@@ -158,9 +158,9 @@ impl Vm {
                 let (array, value) = self.read_pair(s.regs, a, b)?;
                 self.heap.array_push(array, value).map_err(heap_fault)?;
             }
-            Opcode::TableSpread => {
-                let table = self.read(s.regs, r(a))?;
-                self.start_table_spread(s, table, r(b), collections::TableFinish::Instruction)?;
+            Opcode::DictSpread => {
+                let dict = self.read(s.regs, r(a))?;
+                self.start_dict_spread(s, dict, r(b), collections::DictFinish::Instruction)?;
                 return Ok(false);
             }
             Opcode::MakeRange | Opcode::MakeRangeInclusive => {
@@ -251,10 +251,10 @@ impl Vm {
                 };
                 return Ok(false);
             }
-            Opcode::MakeTable => {
-                let table = self.heap.alloc_table().map_err(heap_fault)?;
-                self.put(s.env, 1, table).map_err(vm_fault)?;
-                self.next_table_field(s, r(a), DescriptorId(b), 0)
+            Opcode::MakeDict => {
+                let dict = self.heap.alloc_dict().map_err(heap_fault)?;
+                self.put(s.env, 1, dict).map_err(vm_fault)?;
+                self.next_dict_field(s, r(a), DescriptorId(b), 0)
                     .map_err(vm_fault)?;
                 return Ok(false);
             }
@@ -265,7 +265,7 @@ impl Vm {
                 {
                     Descriptor::Property { key, writable } => (
                         key,
-                        TableAction::PropertyRef {
+                        DictAction::PropertyRef {
                             dest: r(a),
                             object: r(b),
                             writable,
@@ -273,7 +273,7 @@ impl Vm {
                     ),
                     Descriptor::NumericProperty { key, scale, offset } => (
                         key,
-                        TableAction::NumericPropertyRef {
+                        DictAction::NumericPropertyRef {
                             dest: r(a),
                             object: r(b),
                             scale,
@@ -294,7 +294,7 @@ impl Vm {
                     return Ok(true);
                 }
                 let fields = self.heap.property_fields(host).map_err(heap_fault)?;
-                self.start_table(s, fields, key, action)?;
+                self.start_dict(s, fields, key, action)?;
                 return Ok(false);
             }
             Opcode::MemberGet | Opcode::MemberSet => {
@@ -387,25 +387,25 @@ impl Vm {
                 let key = self.value(self.constants, c).map_err(vm_fault)?;
                 let action = if op == Opcode::MemberGet {
                     if host {
-                        TableAction::GetHost {
+                        DictAction::GetHost {
                             object: r(b),
                             dest: r(a),
                         }
                     } else {
-                        TableAction::MemberGet {
+                        DictAction::MemberGet {
                             dest: r(a),
                             symbol: SymbolId(c),
                         }
                     }
                 } else if host {
-                    TableAction::SetHost {
+                    DictAction::SetHost {
                         object: r(a),
                         value: r(b),
                     }
                 } else {
-                    TableAction::Set(r(b))
+                    DictAction::Set(r(b))
                 };
-                self.start_table(s, object, key, action)?;
+                self.start_dict(s, object, key, action)?;
                 return Ok(false);
             }
             Opcode::IndexGet => {
@@ -419,19 +419,19 @@ impl Vm {
                         }
                         Err(error) => return Err(heap_fault(error)),
                     };
-                    self.start_table(
+                    self.start_dict(
                         s,
                         fields,
                         index,
-                        TableAction::GetHost {
+                        DictAction::GetHost {
                             object: r(b),
                             dest: r(a),
                         },
                     )?;
                     return Ok(false);
                 }
-                if self.is_text(object, ObjectKind::Table) {
-                    self.start_table(s, object, index, TableAction::Get(r(a)))?;
+                if self.is_text(object, ObjectKind::Dict) {
+                    self.start_dict(s, object, index, DictAction::Get(r(a)))?;
                     return Ok(false);
                 }
                 let value = self.sequence_get(object, index)?;
@@ -441,19 +441,19 @@ impl Vm {
                 let (object, index) = self.read_pair(s.regs, a, b)?;
                 if self.is_text(object, ObjectKind::Host) {
                     let fields = self.heap.host_fields(object).map_err(heap_fault)?;
-                    self.start_table(
+                    self.start_dict(
                         s,
                         fields,
                         index,
-                        TableAction::SetHost {
+                        DictAction::SetHost {
                             object: r(a),
                             value: r(c),
                         },
                     )?;
                     return Ok(false);
                 }
-                if self.is_text(object, ObjectKind::Table) {
-                    self.start_table(s, object, index, TableAction::Set(r(c)))?;
+                if self.is_text(object, ObjectKind::Dict) {
+                    self.start_dict(s, object, index, DictAction::Set(r(c)))?;
                     return Ok(false);
                 }
                 let value = self.read(s.regs, r(c))?;
@@ -617,9 +617,9 @@ impl Vm {
                     )
                 {
                     self.active.equality_cursors.data.clear();
-                    self.put(self.active.equality_roots.unwrap(), 0, left)
+                    self.put(self.active.equality_roots, 0, left)
                         .map_err(vm_fault)?;
-                    self.put(self.active.equality_roots.unwrap(), 1, right)
+                    self.put(self.active.equality_roots, 1, right)
                         .map_err(vm_fault)?;
                     self.active.equality_cursors.data.push(0);
                     s.phase = ScriptPhase::Equality {
@@ -714,7 +714,7 @@ impl Vm {
             Opcode::ArgsSpread | Opcode::ArraySpread | Opcode::ChildrenSpread => {
                 let (packed, source) = self.read_pair(s.regs, a, b)?;
                 let arguments = op == Opcode::ArgsSpread;
-                let named = arguments && self.is_text(source, ObjectKind::Table);
+                let named = arguments && self.is_text(source, ObjectKind::Dict);
                 if !named
                     && !self.is_text(source, ObjectKind::Array)
                     && !self.is_text(source, ObjectKind::Tuple)
@@ -786,16 +786,16 @@ impl Vm {
                 }
             }
             Opcode::PatternField => {
-                let (table, key) = self.read_pair(s.regs, b, a)?;
+                let (dict, key) = self.read_pair(s.regs, b, a)?;
                 let action = if a == c {
-                    TableAction::HasOwn(r(a))
+                    DictAction::HasOwn(r(a))
                 } else {
-                    TableAction::PatternRead {
+                    DictAction::PatternRead {
                         present: r(a),
                         dest: r(c),
                     }
                 };
-                self.start_table(s, table, key, action)?;
+                self.start_dict(s, dict, key, action)?;
                 return Ok(false);
             }
             Opcode::MatchFail => return Err(FaultKind::MatchError),

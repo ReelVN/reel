@@ -37,7 +37,7 @@ pub const LIFECYCLE_NAMES: [&str; 30] = [
     "native_commit",
     "native_release",
     "class_field_value",
-    "other_table",
+    "other_dict",
     "native_leaf_invoke",
 ];
 
@@ -71,7 +71,7 @@ pub(crate) enum Part {
     NativeCommit,
     NativeRelease,
     ClassFieldValue,
-    OtherTable,
+    OtherDict,
     NativeLeafInvoke,
 }
 

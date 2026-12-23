@@ -42,14 +42,14 @@ impl Vm {
         // the cursor/cache and roots; changes to roots use the existing slots.
         // Continuations, faults and variant replacement retain full publication.
         if matches!(source.phase, ScriptPhase::Body)
-            && source.table_work.is_none()
+            && source.dict_work.is_none()
             && let Frame::Script(stored) = &mut self.active.frames.data[index]
         {
             // Only this instruction's captured top slot is published; calls
             // can push a successor without replacing their originating frame.
             debug_assert!(stored.id == source.id);
             debug_assert!(matches!(stored.phase, ScriptPhase::Body));
-            debug_assert!(stored.table_work.is_none());
+            debug_assert!(stored.dict_work.is_none());
             copy_cursor(source, stored);
             return;
         }

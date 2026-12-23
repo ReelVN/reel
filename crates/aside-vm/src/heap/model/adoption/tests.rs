@@ -1,8 +1,8 @@
 use super::*;
 
-fn table(heap: &mut Heap) -> Value {
-    let value = heap.alloc_table().unwrap();
-    heap.table_store(value, 0, Value::int(0), Value::int(1))
+fn dict(heap: &mut Heap) -> Value {
+    let value = heap.alloc_dict().unwrap();
+    heap.dict_store(value, 0, Value::int(0), Value::int(1))
         .unwrap();
     value
 }
@@ -45,17 +45,17 @@ fn proofs_valid(heap: &Heap, plan: Value) -> bool {
 #[test]
 fn adoption_scans_each_shared_data_identity_and_publishes_without_walking_edges() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let leaf = table(&mut heap);
+    let leaf = dict(&mut heap);
     let items = heap.alloc_array(&[leaf, leaf]).unwrap();
-    let root = table(&mut heap);
-    heap.table_store(root, 0, Value::int(0), items).unwrap();
+    let root = dict(&mut heap);
+    heap.dict_store(root, 0, Value::int(0), items).unwrap();
     heap.array_push(items, root).unwrap();
     let cell = heap
         .alloc_language_cell(crate::CellContract::untyped_mutable())
         .unwrap();
     heap.cell_initialize(cell, leaf).unwrap();
     heap.array_push(items, cell).unwrap();
-    let host_fields = table(&mut heap);
+    let host_fields = dict(&mut heap);
     let host = heap.alloc_host(host_fields, &[], None).unwrap();
     heap.array_push(items, host).unwrap();
     let plan = heap.begin_model_adoption(root).unwrap();
@@ -95,21 +95,21 @@ fn adoption_scans_each_shared_data_identity_and_publishes_without_walking_edges(
 #[test]
 fn adoption_proofs_detect_raw_graph_changes_and_accept_already_observed_graphs() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let leaf = table(&mut heap);
+    let leaf = dict(&mut heap);
     let root = heap.alloc_array(&[leaf]).unwrap();
     let plan = heap.begin_model_adoption(root).unwrap();
     finish(&mut heap, plan);
     assert!(proofs_valid(&heap, plan));
-    heap.table_store(leaf, 0, Value::int(0), Value::int(2))
+    heap.dict_store(leaf, 0, Value::int(0), Value::int(2))
         .unwrap();
     assert!(!proofs_valid(&heap, plan));
-    assert!(!heap.is_model_table(leaf).unwrap());
-    let owner = table(&mut heap);
+    assert!(!heap.is_model_dict(leaf).unwrap());
+    let owner = dict(&mut heap);
     heap.observe_model_object(owner).unwrap();
     heap.adopt_model_value(owner, root).unwrap();
-    let later = table(&mut heap);
+    let later = dict(&mut heap);
     heap.array_push(root, later).unwrap();
-    assert!(heap.is_model_table(later).unwrap());
+    assert!(heap.is_model_dict(later).unwrap());
     assert!(proofs_valid(&heap, plan));
     heap.publish_model_adoption(plan).unwrap();
 }
@@ -117,7 +117,7 @@ fn adoption_proofs_detect_raw_graph_changes_and_accept_already_observed_graphs()
 #[test]
 fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let leaf = table(&mut heap);
+    let leaf = dict(&mut heap);
     let source = heap.alloc_array(&[leaf]).unwrap();
     heap.add_root(RootOwner(1), RootKind::Host, source).unwrap();
     let before = heap.stats().live_objects;
@@ -131,7 +131,7 @@ fn abandoning_an_adoption_releases_its_roots_without_observing_user_data() {
     }
     assert_eq!(heap.stats().live_objects, before);
     assert!(!heap.object(heap.key(source).unwrap()).unwrap().model);
-    assert!(!heap.is_model_table(leaf).unwrap());
+    assert!(!heap.is_model_dict(leaf).unwrap());
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn adoption_cursor_keeps_pending_edges_and_identity_index_across_gc_and_snapshot
     use crate::snapshot::SnapshotRegistry;
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let slots = frame_slots(&mut heap);
-    let mut source = table(&mut heap);
+    let mut source = dict(&mut heap);
     for _ in 0..32 {
         source = heap.alloc_array(&[source, source]).unwrap();
     }

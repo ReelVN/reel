@@ -1,5 +1,7 @@
 //! Bounded, non-owning mutation history for host projections.
-use super::{Heap, HeapError, HeapHandle, HeapId, HeapKey, Object, SessionEpoch, Value};
+use super::{
+    Heap, HeapBudgetUsage, HeapError, HeapHandle, HeapId, HeapKey, Object, SessionEpoch, Value,
+};
 use slotmap::Key;
 
 const CAPACITY: usize = 512;
@@ -14,55 +16,115 @@ pub struct ChangeCursor {
 }
 
 struct Log {
-    keys: [u64; CAPACITY],
+    keys: [HeapKey; CAPACITY],
     revision: u64,
     _charge: crate::HeapReservation,
 }
+
+/// All mutations invalidate conservative caches. Only watched object writes
+/// and retirement consume space in the projection history.
 #[derive(Default)]
-pub(crate) struct Changes(Option<Box<Log>>);
+pub(crate) struct Changes {
+    mutation_revision: u64,
+    watched: Option<Box<Log>>,
+}
+
 impl Changes {
-    /// Record one content write using the slot already borrowed by the writer.
-    /// The writer owns structural changes and reactive invalidation.
+    /// Advance the conservative watermark for metadata or liveness changes.
     #[inline]
-    pub(crate) fn record_content_write(
-        &mut self,
-        key: HeapKey,
-        object: &mut Object,
-        mutation_revision: &mut u64,
-    ) {
-        object.content_version = object.content_version.wrapping_add(1);
-        self.record(key, object.watched);
-        *mutation_revision = mutation_revision.wrapping_add(1);
+    pub(crate) fn invalidate(&mut self) {
+        self.mutation_revision = self.mutation_revision.wrapping_add(1);
     }
 
-    pub(super) fn record(&mut self, key: HeapKey, watched: bool) {
-        if watched {
+    /// Private arrays and unpublished metadata only need these two versions.
+    #[inline]
+    pub(super) fn advance_content_version(&mut self, object: &mut Object) {
+        object.content_version = object.content_version.wrapping_add(1);
+        self.invalidate();
+    }
+
+    /// A new ordered dictionary starts at the same versions as individual appends.
+    pub(super) fn initialize_dict(&mut self, object: &mut Object, entries: u32) {
+        let count = u64::from(entries);
+        object.content_version = count;
+        object.structure_version = count;
+        self.mutation_revision = self.mutation_revision.wrapping_add(count);
+    }
+
+    /// The writer owns structural changes and reactive invalidation.
+    #[inline]
+    pub(crate) fn record_content_write(&mut self, key: HeapKey, object: &mut Object) {
+        self.advance_content_version(object);
+        self.notify_watchers(key, object);
+    }
+
+    /// Report the old generation before its slot becomes available for reuse.
+    pub(super) fn record_retirement(&mut self, key: HeapKey, object: &Object) {
+        self.invalidate();
+        self.notify_watchers(key, object);
+    }
+
+    fn watch(&mut self, object: &mut Object, usage: &HeapBudgetUsage) -> Result<(), HeapError> {
+        if self.watched.is_none() {
+            let charge = usage.reserve(size_of::<Log>() as u64)?;
+            self.watched = Some(Box::new(Log {
+                keys: [HeapKey::null(); CAPACITY],
+                revision: 0,
+                _charge: charge,
+            }));
+        }
+        object.watched = true;
+        Ok(())
+    }
+
+    fn notify_watchers(&mut self, key: HeapKey, object: &Object) {
+        if object.watched {
             let log = self
-                .0
+                .watched
                 .as_mut()
                 .expect("watch admission precedes publication");
-            log.keys[log.revision as usize % CAPACITY] = key.data().as_ffi();
+            log.keys[log.revision as usize % CAPACITY] = key;
             log.revision = log.revision.wrapping_add(1);
         }
     }
+
+    fn watched_revision(&self) -> u64 {
+        self.watched.as_ref().map_or(0, |log| log.revision)
+    }
+
+    fn keys_since(&self, revision: u64) -> Option<impl Iterator<Item = HeapKey> + '_> {
+        let count = self.watched_revision().checked_sub(revision)?;
+        if count > CAPACITY as u64 {
+            return None;
+        }
+        let keys = self
+            .watched
+            .as_ref()
+            .map_or(&[][..], |log| log.keys.as_slice());
+        let (head, tail) = keys.split_at(revision as usize % CAPACITY);
+        Some(tail.iter().chain(head).take(count as usize).copied())
+    }
 }
+
 impl Heap {
+    /// Conservative watermark for cached projections of fields, collections,
+    /// private host payloads and object liveness. Unrelated writes and observer
+    /// changes may advance it. Pair it with `id()` and `epoch()` and discard
+    /// cached stamps on reconstruction.
+    pub fn mutation_revision(&self) -> u64 {
+        self.changes.mutation_revision
+    }
+
     /// Observe content writes and retirement of an object without retaining it.
     /// The shared 512-entry history is charged to the heap on first use. Repeated
     /// observation is allocation-free; observation ends when the object retires.
     pub fn watch_object(&mut self, value: Value) -> Result<HeapHandle, HeapError> {
         let key = self.key(value)?;
-        self.object(key)?;
-        if self.changes.0.is_none() {
-            let charge = self.budget_usage().reserve(size_of::<Log>() as u64)?;
-            self.changes.0 = Some(Box::new(Log {
-                keys: [0; CAPACITY],
-                revision: 0,
-                _charge: charge,
-            }));
+        if !self.object(key)?.watched {
+            let object = self.objects.get_mut(key).expect("validated object");
+            self.changes.watch(object, &self.usage)?;
         }
-        self.objects.get_mut(key).unwrap().watched = true;
-        self.handle(value)
+        Ok(self.scoped_handle(key))
     }
 
     /// Capture a position after publishing a host projection's dependencies.
@@ -70,7 +132,7 @@ impl Heap {
         ChangeCursor {
             heap: self.id,
             epoch: self.epoch,
-            revision: self.changes.0.as_ref().map_or(0, |log| log.revision),
+            revision: self.changes.watched_revision(),
         }
     }
 
@@ -81,23 +143,14 @@ impl Heap {
         &self,
         cursor: ChangeCursor,
     ) -> Option<impl Iterator<Item = HeapHandle> + '_> {
-        let current = self.change_cursor();
-        if cursor.heap != current.heap || cursor.epoch != current.epoch {
+        if cursor.heap != self.id || cursor.epoch != self.epoch {
             return None;
         }
-        let count = current.revision.checked_sub(cursor.revision)?;
-        if count > CAPACITY as u64 {
-            return None;
-        }
-        Some((0..count).map(move |offset| {
-            let log = self.changes.0.as_ref().expect("nonempty watched history");
-            HeapHandle {
-                heap: self.id,
-                epoch: self.epoch,
-                key: log.keys[(cursor.revision.wrapping_add(offset) as usize) % CAPACITY],
-                _thread: Default::default(),
-            }
-        }))
+        Some(
+            self.changes
+                .keys_since(cursor.revision)?
+                .map(move |key| self.scoped_handle(key)),
+        )
     }
 }
 

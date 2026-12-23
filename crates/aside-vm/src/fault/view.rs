@@ -189,12 +189,12 @@ impl Heap {
     }
 
     fn fault_record(&mut self, fields: &[(&str, Value)]) -> Result<Value, HeapError> {
-        let table = self.alloc_table()?;
+        let dict = self.alloc_dict()?;
         for (index, (name, value)) in fields.iter().enumerate() {
             let key = self.alloc_string(name)?;
-            self.table_store(table, index as u32, key, *value)?;
+            self.dict_store(dict, index as u32, key, *value)?;
         }
-        self.alloc_immutable_host(table, &[])
+        self.alloc_immutable_host(dict, &[])
     }
     fn fault_location(&mut self, location: Location) -> Result<Value, HeapError> {
         let source = if let Some(span) = location.source {

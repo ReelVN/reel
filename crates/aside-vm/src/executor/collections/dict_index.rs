@@ -1,12 +1,12 @@
-//! Budgeted access to the table-owned standard-library index.
+//! Budgeted access to the dictionary-owned standard-library index.
 use super::*;
-use crate::payload::table::{KEY_BYTES, MIN_INDEX_LEN};
+use crate::payload::dict::{KEY_BYTES, MIN_INDEX_LEN};
 
 impl Vm {
-    pub(super) fn indexed_table_candidate(
+    pub(super) fn indexed_dict_candidate(
         &mut self,
         frame: &ScriptFrame,
-        table: Value,
+        dict: Value,
         len: u32,
         meter: &mut Meter,
     ) -> Result<Option<u32>, VmError> {
@@ -23,12 +23,12 @@ impl Vm {
         {
             return Ok(None);
         }
-        let allocation = self.heap.table_index_bytes(table)?;
+        let allocation = self.heap.dict_index_bytes(dict)?;
         // Tree node searches and an optional insertion are logarithmic. Bound
         // both text reads before hashing; collision equality is charged normally.
         let work = 1
             + 2 * u64::from(info.len)
-            + crate::payload::table::search_work(len)
+            + crate::payload::dict::search_work(len)
             + if allocation != 0 {
                 2 * KEY_BYTES as u64
             } else {
@@ -41,7 +41,7 @@ impl Vm {
         }
         assert!(meter.take(0, work, allocation));
         let hash = self.heap.text_key_hash(key)?.unwrap();
-        let from = frame.table_work.unwrap().entry;
-        Ok(Some(self.heap.table_index_candidate(table, hash, from)?))
+        let from = frame.dict_work.unwrap().entry;
+        Ok(Some(self.heap.dict_index_candidate(dict, hash, from)?))
     }
 }

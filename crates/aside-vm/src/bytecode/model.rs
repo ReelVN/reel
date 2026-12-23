@@ -107,7 +107,7 @@ pub enum BuiltinType {
     String,
     Bytes,
     Array,
-    Table,
+    Dict,
     Tuple,
     Class,
     Instance,
@@ -136,7 +136,7 @@ pub enum TypeDef {
     },
     /// Type metadata stays inline when the executable's strings use an external pool.
     StringLiteral(String),
-    /// The exact own string keys of an ordinary table and their value contracts.
+    /// The exact own string keys of an ordinary dictionary and their value contracts.
     Record(Vec<RecordFieldType>),
     /// A mutable array carrying the exact element type contract.
     Array(TypeId),
@@ -407,9 +407,12 @@ pub struct PatternDesc {
     pub nodes: Vec<PatternNode>,
     pub root: u32,
 }
+/// One source in the evaluation order of a dictionary literal with spreads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TableSource {
+pub enum DictSource {
+    /// Registers holding a key and its value.
     Pair([Reg; 2]),
+    /// Register holding the spread snapshot.
     Spread(Reg),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -424,8 +427,8 @@ pub enum Descriptor {
     },
     Call(CallDesc),
     Sequence(RegWindow),
-    Table(Vec<[Reg; 2]>),
-    TableSources(Vec<TableSource>),
+    Dict(Vec<[Reg; 2]>),
+    DictSources(Vec<DictSource>),
     Class(ClassDesc),
     Super {
         base: Reg,
@@ -453,7 +456,7 @@ pub enum DescriptorKind {
     Closure,
     Call,
     Sequence,
-    Table,
+    Dict,
     Class,
     Super,
     Property,
@@ -467,7 +470,7 @@ impl Descriptor {
             Self::Closure { .. } => DescriptorKind::Closure,
             Self::Call(_) => DescriptorKind::Call,
             Self::Sequence(_) => DescriptorKind::Sequence,
-            Self::Table(_) | Self::TableSources(_) => DescriptorKind::Table,
+            Self::Dict(_) | Self::DictSources(_) => DescriptorKind::Dict,
             Self::Class(_) => DescriptorKind::Class,
             Self::Super { .. } => DescriptorKind::Super,
             Self::Property { .. } | Self::NumericProperty { .. } => DescriptorKind::Property,
@@ -519,6 +522,8 @@ pub struct SourceMapEntry {
 pub struct RuntimeSupport {
     pub opcodes: Vec<super::Opcode>,
     pub capabilities: Vec<String>,
+    /// Trusted support for exactly the program's registrations, in NativeId order.
+    /// The VM checks each slot's symbol, ABI, signature and capabilities.
     pub natives: Vec<NativeSupport>,
     /// Trusted nominal host declarations, supplied independently of the package.
     pub host_types: Vec<crate::HostTypeSupport>,
@@ -529,7 +534,7 @@ pub struct NativeSupport {
     pub abi_version: u32,
     /// Exact signature including parameter mutability and effect contract.
     /// The trusted adapter resolves parameter names and types against this
-    /// program's tables using its independent native registration metadata.
+    /// program's dictionaries using its independent native registration metadata.
     /// Copying an untrusted package signature is not registry validation.
     pub signature: Signature,
     /// Required by the trusted host registration, independent of package claims.

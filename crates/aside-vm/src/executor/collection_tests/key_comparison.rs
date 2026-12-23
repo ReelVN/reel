@@ -3,7 +3,7 @@ use super::*;
 
 fn construction(count: u32) -> BytecodePackage {
     let mut constants = Vec::new();
-    let mut code = vec![op(Opcode::MakeTable, 0, 0, 0)];
+    let mut code = vec![op(Opcode::MakeDict, 0, 0, 0)];
     // Include equal prefixes, unequal lengths, UTF-8, empty keys and keys that
     // span the bounded fast comparison. The second pass overwrites every value.
     for pass in 0..2 {
@@ -31,7 +31,7 @@ fn construction(count: u32) -> BytecodePackage {
         }
     }
     code.extend([op(Opcode::IndexGet, 3, 0, 1), op(Opcode::Return, 3, 0, 0)]);
-    package(constants, code, vec![Descriptor::Table(vec![])], 4)
+    package(constants, code, vec![Descriptor::Dict(vec![])], 4)
 }
 
 fn run(vm: &mut Vm, work: u64, deadline: bool, collect: bool) -> (i64, u64, u64) {
@@ -74,7 +74,7 @@ fn run(vm: &mut Vm, work: u64, deadline: bool, collect: bool) -> (i64, u64, u64)
             other => panic!("{other:?}"),
         }
     }
-    panic!("table construction did not make bounded progress");
+    panic!("dict construction did not make bounded progress");
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn text_key_comparison_preserves_results_work_gc_and_deadline_boundaries() {
 }
 
 #[test]
-fn dynamic_table_index_matches_the_scan_under_gc_and_small_budgets() {
+fn dynamic_dict_index_matches_the_scan_under_gc_and_small_budgets() {
     for count in [32, 128] {
         for work in [1, 64, 4096] {
             let mut vm = load(construction(count));

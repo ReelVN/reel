@@ -742,7 +742,7 @@ fn readonly(
             | bc::Opcode::TextFinish
             | bc::Opcode::MakeTuple
             | bc::Opcode::MakeArray
-            | bc::Opcode::MakeTable
+            | bc::Opcode::MakeDict
             | bc::Opcode::Jump
             | bc::Opcode::BranchBool
             | bc::Opcode::BranchNull

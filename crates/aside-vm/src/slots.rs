@@ -243,7 +243,7 @@ impl<K: Key, T> Slots<K, T> {
         self.map.as_ref().unwrap().len() + additional <= self.limit
     }
     /// The pinned slotmap delegates growth to Vec, including its sentinel.
-    /// Callers prepare all side tables before allowing insertion to grow.
+    /// Callers prepare all side dictionaries before allowing insertion to grow.
     pub fn reserve_one(&mut self, usage: &HeapBudgetUsage) -> Result<u64, HeapError> {
         self.reserve(usage, 1)
     }

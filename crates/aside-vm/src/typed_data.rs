@@ -209,7 +209,7 @@ pub fn data_type<C, S, D>(
                 | BuiltinType::Bytes
                 | BuiltinType::Array
                 | BuiltinType::Tuple
-                | BuiltinType::Table
+                | BuiltinType::Dict
                 | BuiltinType::Instance),
             ) => DataType::Builtin(*kind),
             TypeDef::Tuple(v) => DataType::Tuple(

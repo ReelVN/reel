@@ -1,5 +1,5 @@
 //! Joint proposals borrow rooted input values; reusable plans retain identities
-//! and unpublished binding edges instead of copying a host or parameter table.
+//! and unpublished binding edges instead of copying a host or parameter dictionary.
 use super::*;
 use std::cell::Cell;
 
@@ -52,7 +52,7 @@ enum ReadPlan<'a> {
 }
 
 /// A host's final proposed configuration. Cross-field validators use read,
-/// host_property or table_entry; other heap operations retain their usual view.
+/// host_property or dict_entry; other heap operations retain their usual view.
 pub struct PropertyRead<'a> {
     heap: &'a Heap,
     plan: ReadPlan<'a>,
@@ -320,10 +320,10 @@ impl<'a> PropertyRead<'a> {
     pub fn host_property(&self, property: PropertyId) -> Result<Value, HeapError> {
         self.read(property)
     }
-    /// Read a host field table through the same complete proposal.
-    pub fn table_entry(&self, table: Value, index: u32) -> Result<(Value, Value), HeapError> {
-        let (key, value) = self.heap.table_entry(table, index)?;
-        let Some(owner) = self.heap.object(self.heap.key(table)?)?.property_owner else {
+    /// Read a host field dictionary through the same complete proposal.
+    pub fn dict_entry(&self, dict: Value, index: u32) -> Result<(Value, Value), HeapError> {
+        let (key, value) = self.heap.dict_entry(dict, index)?;
+        let Some(owner) = self.heap.object(self.heap.key(dict)?)?.property_owner else {
             return Ok((key, value));
         };
         let host = Value::object(self.heap.id, owner.data().as_ffi());

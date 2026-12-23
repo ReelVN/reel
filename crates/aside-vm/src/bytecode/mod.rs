@@ -8,6 +8,7 @@ mod compact;
 mod compression;
 mod descriptors;
 mod encoded;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod model;
 mod source_map;

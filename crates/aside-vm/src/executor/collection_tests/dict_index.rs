@@ -23,9 +23,9 @@ fn literal(count: u32, long: bool) -> BytecodePackage {
         fields.push([Reg(register), Reg(register + 1)]);
     }
     let result = constants.len() as u32;
-    code.push(op(Opcode::MakeTable, result, 0, 0));
+    code.push(op(Opcode::MakeDict, result, 0, 0));
     code.push(op(Opcode::Return, result, 0, 0));
-    package(constants, code, vec![Descriptor::Table(fields)], result + 1)
+    package(constants, code, vec![Descriptor::Dict(fields)], result + 1)
 }
 
 fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
@@ -55,9 +55,9 @@ fn execute(vm: &mut Vm, count: u32, work: u64, collect: bool) -> u64 {
             gc(vm);
         }
     };
-    assert_eq!(vm.heap.table_len(result).unwrap(), count);
+    assert_eq!(vm.heap.dict_len(result).unwrap(), count);
     for i in 0..count {
-        let (_, value) = vm.heap.table_entry(result, i).unwrap();
+        let (_, value) = vm.heap.dict_entry(result, i).unwrap();
         assert_eq!(
             value.as_int(),
             Some(if i == 7 { count as i64 } else { i as i64 })
@@ -95,7 +95,7 @@ fn indexed_literals_keep_subquadratic_work_across_budget_yields() {
 }
 
 #[test]
-fn partially_indexed_table_restores_and_finishes_with_the_same_order() {
+fn partially_indexed_dict_restores_and_finishes_with_the_same_order() {
     use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
     let mut vm = load(literal(64, false));
     let task = vm
@@ -118,10 +118,10 @@ fn partially_indexed_table_restores_and_finishes_with_the_same_order() {
             RunOutcome::BudgetYield(_)
         ));
         if let Some(Frame::Script(frame)) = vm.active.frames.data.last()
-            && frame.table_work.is_some()
+            && frame.dict_work.is_some()
         {
-            let table = vm.value(frame.env, 1).unwrap();
-            if vm.heap.table_index_bytes(table).unwrap() < crate::payload::table::INDEX_BASE_BYTES {
+            let dict = vm.value(frame.env, 1).unwrap();
+            if vm.heap.dict_index_bytes(dict).unwrap() < crate::payload::dict::INDEX_BASE_BYTES {
                 indexed = true;
                 break;
             }
@@ -144,12 +144,12 @@ fn partially_indexed_table_restores_and_finishes_with_the_same_order() {
     while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
     let (mut restored, map) = restore.finish().unwrap();
     let result = returned(&mut restored, map.task(task).unwrap());
-    assert_eq!(restored.heap.table_len(result).unwrap(), 64);
+    assert_eq!(restored.heap.dict_len(result).unwrap(), 64);
     for position in 0..64 {
         assert_eq!(
             restored
                 .heap
-                .table_entry(result, position)
+                .dict_entry(result, position)
                 .unwrap()
                 .1
                 .as_int(),

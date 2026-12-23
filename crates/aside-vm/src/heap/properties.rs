@@ -168,8 +168,7 @@ impl Heap {
         {
             values.set(i as u32, value);
         }
-        object.content_version = object.content_version.wrapping_add(1);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.advance_content_version(object);
         Ok(())
     }
     /// Register a writable prefix followed by read-only observable outputs. Other fields
@@ -184,7 +183,7 @@ impl Heap {
             .checked_add(readonly)
             .ok_or(HeapError::OutOfBounds)?;
         let fields = self.host_fields(host)?;
-        if count > self.table_len(fields)? {
+        if count > self.dict_len(fields)? {
             return Err(HeapError::OutOfBounds);
         }
         let owner = self.key(host)?;
@@ -193,7 +192,7 @@ impl Heap {
         object.observable_writable = writable;
         let key = self.key(fields)?;
         self.objects.get_mut(key).unwrap().property_owner = Some(owner);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
 
@@ -333,18 +332,18 @@ impl Heap {
 
     pub fn host_property(&self, property: PropertyId) -> Result<Value, HeapError> {
         let receiver = self.read_object(property.host)?;
-        let (table, position) = match receiver.kind() {
+        let (dict, position) = match receiver.kind() {
             ObjectKind::Cell if receiver.is_model() => {
                 self.property_access(property)?;
                 return self.cell_read(property.host);
             }
-            ObjectKind::Table if receiver.is_model() => (
+            ObjectKind::Dict if receiver.is_model() => (
                 property.host,
                 receiver.model_position(self, property.field)?,
             ),
             _ => (receiver.host_fields()?, property.field),
         };
-        self.table_read(table)?.value(position)
+        self.dict_read(dict)?.value(position)
     }
 
     fn property_metadata(&self, property: PropertyId) -> Result<Value, HeapError> {
@@ -553,11 +552,11 @@ impl Heap {
         Ok(())
     }
 
-    pub(crate) fn proposed_property(&self, table: Value, field: u32) -> Option<Value> {
+    pub(crate) fn proposed_property(&self, dict: Value, field: u32) -> Option<Value> {
         if !self.validating_properties {
             return None;
         }
-        let owner = self.object(self.key(table).ok()?).ok()?.property_owner?;
+        let owner = self.object(self.key(dict).ok()?).ok()?.property_owner?;
         let host = Value::object(self.id, owner.data().as_ffi());
         let field = self.model_field(host, field).ok()?;
         let property = PropertyId { host, field };
@@ -632,7 +631,7 @@ impl Heap {
             }
         } else {
             let position = receiver.model_position(self, property.field)?;
-            let old = self.table_read(fields)?.value(position)?;
+            let old = self.dict_read(fields)?.value(position)?;
             if !old.same_bits(value) {
                 self.store_prepared_property_value(fields, position, value)?;
             }
@@ -689,8 +688,8 @@ impl Heap {
         if property.field >= self.object(self.key(property.host)?)?.observable_fields {
             self.validate_host_property(property.host, property.field, value)?;
             let fields = self.property_fields(property.host)?;
-            let key = self.table_entry(fields, property.field)?.0;
-            self.store_table_entry(fields, property.field, key, value)?;
+            let key = self.dict_entry(fields, property.field)?.0;
+            self.store_dict_entry(fields, property.field, key, value)?;
             return self.record_host_write(property.host, property.field);
         }
         let (source, writable) = self.property_source(property)?;
@@ -876,9 +875,9 @@ mod tests {
     use super::*;
 
     fn host(heap: &mut Heap, values: &[Value], writable: bool) -> Value {
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         for (i, &value) in values.iter().enumerate() {
-            heap.table_store(fields, i as u32, Value::int(i as i64), value)
+            heap.dict_store(fields, i as u32, Value::int(i as i64), value)
                 .unwrap();
         }
         let host = heap.alloc_host(fields, &[], None).unwrap();
@@ -971,8 +970,8 @@ mod tests {
         static PAIR: HostPropertyValidator =
             HostPropertyValidator::new("test.pair", 1, |heap, host, _, _| {
                 let fields = heap.host_fields(host)?;
-                let a = heap.table_entry(fields, 0)?.1.as_int().unwrap();
-                let b = heap.table_entry(fields, 1)?.1.as_int().unwrap();
+                let a = heap.dict_entry(fields, 0)?.1.as_int().unwrap();
+                let b = heap.dict_entry(fields, 1)?.1.as_int().unwrap();
                 if a != b {
                     Err(HeapError::TypeMismatch)
                 } else {
@@ -1018,7 +1017,7 @@ mod tests {
         assert_eq!(heap.stats().chunk_allocations, chunks);
         assert_eq!(heap.stats().charged_bytes, charged);
         assert_eq!(
-            heap.table_entry(heap.host_fields(pair).unwrap(), 1)
+            heap.dict_entry(heap.host_fields(pair).unwrap(), 1)
                 .unwrap()
                 .1
                 .as_int(),

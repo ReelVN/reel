@@ -3,11 +3,11 @@ use super::*;
 mod direct;
 mod host_methods;
 
-/// Current table metadata for one literal MemberGet admission only. The caller's
-/// receiver register retains the table; neither values nor borrowed storage are
+/// Current dictionary metadata for one literal MemberGet admission only. The caller's
+/// receiver register retains the dictionary; neither values nor borrowed storage are
 /// cached, and budget suspension discards this plan.
 pub(super) struct NamedRead {
-    table: Value,
+    dict: Value,
     version: u64,
     host: bool,
     len: u32,
@@ -31,8 +31,8 @@ enum Phase {
 impl Phase {
     fn capture(phase: &ScriptPhase) -> Option<Self> {
         Some(match *phase {
-            ScriptPhase::TableValidate => Self::Validate,
-            ScriptPhase::TableScan => Self::Scan,
+            ScriptPhase::DictValidate => Self::Validate,
+            ScriptPhase::DictScan => Self::Scan,
             ScriptPhase::Equality { dest, negated } => Self::Equality { dest, negated },
             ScriptPhase::EqualityCleanup {
                 dest,
@@ -51,8 +51,8 @@ impl Phase {
         // Reconstruct only the active small variant. Copying ScriptPhase by
         // value would also copy storage for unrelated large continuation arms.
         *phase = match self {
-            Self::Validate => ScriptPhase::TableValidate,
-            Self::Scan => ScriptPhase::TableScan,
+            Self::Validate => ScriptPhase::DictValidate,
+            Self::Scan => ScriptPhase::DictScan,
             Self::Equality { dest, negated } => ScriptPhase::Equality { dest, negated },
             Self::Cleanup {
                 dest,
@@ -84,7 +84,7 @@ impl Phase {
 pub(super) fn eligible(frame: &ScriptFrame, meter: &Meter) -> bool {
     // A one-step remainder retains the ordinary single-step dispatch.
     frame
-        .table_work
+        .dict_work
         .as_ref()
         .is_some_and(|work| work.named_read(frame.member_symbol))
         && meter.budget.work - meter.usage.work >= 2
@@ -93,19 +93,19 @@ pub(super) fn eligible(frame: &ScriptFrame, meter: &Meter) -> bool {
 
 impl Vm {
     pub(super) fn prepare_named_read(&self, object: Value, info: ObjectInfo) -> Option<NamedRead> {
-        let (table, info, host) = match info.kind {
-            ObjectKind::Table => (object, info, false),
+        let (dict, info, host) = match info.kind {
+            ObjectKind::Dict => (object, info, false),
             ObjectKind::Host => {
-                let table = self.heap.host_fields(object).ok()?;
-                (table, self.heap.info(table).ok()?, true)
+                let dict = self.heap.host_fields(object).ok()?;
+                (dict, self.heap.info(dict).ok()?, true)
             }
             _ => return None,
         };
-        if info.kind != ObjectKind::Table {
+        if info.kind != ObjectKind::Dict {
             return None;
         }
         Some(NamedRead {
-            table,
+            dict,
             version: info.structure_version,
             host,
             len: info.len,
@@ -129,11 +129,11 @@ impl Vm {
             return Ok(true);
         }
         let action = if plan.host {
-            collections::TableAction::GetHost { object, dest }
+            collections::DictAction::GetHost { object, dest }
         } else {
-            collections::TableAction::MemberGet { dest, symbol }
+            collections::DictAction::MemberGet { dest, symbol }
         };
-        self.start_table_at_version(frame, plan.table, key, action, plan.version)?;
+        self.start_dict_at_version(frame, plan.dict, key, action, plan.version)?;
         Ok(false)
     }
 
@@ -151,7 +151,7 @@ impl Vm {
             Script,
             phase.point(frame),
             match phase {
-                Phase::Validate | Phase::Scan => self.table_step(frame, meter),
+                Phase::Validate | Phase::Scan => self.dict_step(frame, meter),
                 Phase::Equality { .. } | Phase::Cleanup { .. } =>
                     self.equality_phase_step(frame, meter),
             }
@@ -163,9 +163,9 @@ impl Vm {
         };
         if let Some(phase) = Phase::capture(&frame.phase) {
             phase.publish(&mut stored.phase);
-            match (&frame.table_work, &mut stored.table_work) {
+            match (&frame.dict_work, &mut stored.dict_work) {
                 (Some(current), Some(stored)) => current.publish_named_cursor(stored),
-                _ => stored.table_work = frame.table_work,
+                _ => stored.dict_work = frame.dict_work,
             }
         } else {
             *stored = *frame;

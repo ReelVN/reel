@@ -11,13 +11,14 @@ pub(crate) use read::ObjectRead;
 pub(crate) mod snapshot;
 mod storage;
 pub(crate) use reactive::DerivedSlot;
-mod table;
+mod dict;
 use crate::HeapBudgetUsage;
 use crate::gc::Collector;
-use crate::payload::{BYTE_CHUNK_BYTES, Bytes, Payload, Table, Values};
+use crate::payload::{BYTE_CHUNK_BYTES, Bytes, Dict, Payload, Values};
 use crate::root_ranges::{BOOK_BYTES, RangeDescriptor};
 use crate::slots::{HeapKey, RangeKey, RootKey, Slots, heap_key, index};
 use crate::{GcPhase, HeapHandle, HeapId, SessionEpoch, Value, WeakHandle};
+pub use dict::*;
 pub use properties::{
     PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites,
 };
@@ -25,14 +26,13 @@ use slotmap::Key;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::rc::Rc;
-pub use table::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectKind {
     Cell,
     Array,
     Tuple,
-    Table,
+    Dict,
     String,
     Bytes,
     TextBuffer,
@@ -78,7 +78,7 @@ impl ObjectKind {
     fn record(self) -> bool {
         matches!(
             self,
-            Self::Table
+            Self::Dict
                 | Self::Class
                 | Self::Instance
                 | Self::Closure
@@ -327,7 +327,7 @@ pub(crate) struct Object {
     pub dying: bool,
     pub content_version: u64,
     pub structure_version: u64,
-    pub watched: bool,
+    watched: bool,
     pub charged: u64,
 }
 impl Object {
@@ -391,7 +391,6 @@ pub struct Heap {
     evaluation: u64,
     binding_revision: u64,
     freshness_walk: u64,
-    pub(crate) mutation_revision: u64,
     pub(crate) changes: changes::Changes,
     host_retirement_revision: u64,
     host_write_revision: u64,
@@ -496,7 +495,6 @@ impl Heap {
             evaluation: 0,
             binding_revision: 1,
             freshness_walk: 0,
-            mutation_revision: 0,
             changes: Default::default(),
             host_retirement_revision: 0,
             host_write_revision: 0,
@@ -530,15 +528,6 @@ impl Heap {
     }
     pub fn id(&self) -> HeapId {
         self.id
-    }
-    /// Conservative invalidation watermark for cached host projections of stored
-    /// fields, collections, private host payloads and object liveness. Unrelated
-    /// writes and property-observer changes may also advance it; this is
-    /// not an exact edit count. Pair it with `id()` and `epoch()` and discard
-    /// cached stamps on reconstruction: the watermark has no persistent or
-    /// snapshot identity semantics.
-    pub fn mutation_revision(&self) -> u64 {
-        self.mutation_revision
     }
     pub fn epoch(&self) -> SessionEpoch {
         self.epoch
@@ -669,7 +658,7 @@ impl Heap {
     ) -> Value {
         // All capacity/budget/type validation and initial-edge barriers preceded this.
         let chunks = match &payload {
-            Payload::Values(v) | Payload::Table(Table { values: v, .. }) => v.owned_chunks(),
+            Payload::Values(v) | Payload::Dict(Dict { values: v, .. }) => v.owned_chunks(),
             Payload::Bytes(b) => b.owned_chunks(),
             _ => 0,
         };
@@ -770,7 +759,7 @@ impl Heap {
             return Err(HeapError::WrongKind);
         }
         self.objects.get_mut(key).unwrap().kind = ObjectKind::Tuple;
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
     pub fn alloc_tuple(&mut self, values: &[Value]) -> Result<Value, HeapError> {
@@ -825,7 +814,7 @@ impl Heap {
         composable: bool,
         validator: Option<&'static HostPropertyValidator>,
     ) -> Result<Value, HeapError> {
-        self.table_len(fields)?;
+        self.dict_len(fields)?;
         let header = [
             fields,
             Value::int(i64::from(composable)),
@@ -887,7 +876,7 @@ impl Heap {
             return Err(HeapError::OutOfBounds);
         }
         // Private continuation/scheduling state is a traced edge, not an
-        // observable property write. Public host fields live in their own table.
+        // observable property write. Public host fields live in their own dictionary.
         self.barrier(value)?;
         let key = self.key(host)?;
         let object = self.objects.get_mut(key).unwrap();
@@ -895,8 +884,7 @@ impl Heap {
             unreachable!("validated host storage")
         };
         values.set(index + 4, value);
-        self.changes
-            .record_content_write(key, object, &mut self.mutation_revision);
+        self.changes.record_content_write(key, object);
         Ok(())
     }
     pub(crate) fn validate_host_property(
@@ -954,8 +942,7 @@ impl Heap {
                 values.set(index, Value::NULL);
             }
         }
-        self.changes
-            .record_content_write(key, object, &mut self.mutation_revision);
+        self.changes.record_content_write(key, object);
         self.host_retirement_revision = self.host_retirement_revision.wrapping_add(1);
         self.invalidate_reactive(host, None)
     }
@@ -983,13 +970,13 @@ impl Heap {
         let fields = receiver.property_fields(host)?;
         match receiver.kind() {
             ObjectKind::Cell => Ok(1),
-            ObjectKind::Table => Ok(receiver.len()),
-            _ => self.table_len(fields),
+            ObjectKind::Dict => Ok(receiver.len()),
+            _ => self.dict_len(fields),
         }
     }
 
     /// Opt into per-field script write tracking. Storage is a traced, budgeted
-    /// array; a host's own table_store updates do not count as script writes.
+    /// array; a host's own dict_store updates do not count as script writes.
     pub fn track_host_writes(&mut self, host: Value) -> Result<(), HeapError> {
         let count = self.host_write_count(host)?;
         let mut versions = self.property_versions(host)?;
@@ -1063,7 +1050,7 @@ impl Heap {
             return Err(HeapError::WrongKind);
         }
         self.objects.get_mut(key).unwrap().kind = ObjectKind::String;
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
     /// Freeze an unpublished byte builder without copying its payload.
@@ -1073,7 +1060,7 @@ impl Heap {
             return Err(HeapError::WrongKind);
         }
         self.objects.get_mut(key).unwrap().kind = ObjectKind::Bytes;
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
     pub fn info(&self, value: Value) -> Result<ObjectInfo, HeapError> {
@@ -1085,7 +1072,7 @@ impl Heap {
     fn editable_values(&self, key: HeapKey) -> Result<&Object, HeapError> {
         let obj = self.object(key)?;
         if !obj.kind.values()
-            || matches!(obj.payload, Payload::Table(_))
+            || matches!(obj.payload, Payload::Dict(_))
             || matches!(
                 obj.kind,
                 ObjectKind::Tuple
@@ -1131,8 +1118,7 @@ impl Heap {
             Payload::Cell(_) => unreachable!(),
             _ => unreachable!(),
         }
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         self.invalidate_reactive(target, None)?;
         Ok(())
     }
@@ -1166,8 +1152,7 @@ impl Heap {
             values.push(value);
         }
         obj.charged += extra;
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1211,8 +1196,7 @@ impl Heap {
         values.push(name);
         values.push(value);
         obj.charged += extra;
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         Ok(())
     }
@@ -1239,8 +1223,7 @@ impl Heap {
             return Ok(None);
         };
         obj.charged -= freed;
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.freed(freed);
         self.invalidate_reactive(target, None)?;
@@ -1261,8 +1244,7 @@ impl Heap {
             values.set(a, right);
             values.set(b, left);
         }
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         obj.structure_version = obj.structure_version.wrapping_add(1);
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1295,8 +1277,7 @@ impl Heap {
         }
         obj.charged += chunks * BYTE_CHUNK_BYTES;
         if !input.is_empty() {
-            self.changes
-                .record_content_write(key, obj, &mut self.mutation_revision);
+            self.changes.record_content_write(key, obj);
         }
         self.invalidate_reactive(target, None)?;
         Ok(())
@@ -1339,12 +1320,17 @@ impl Heap {
     pub fn handle(&self, value: Value) -> Result<HeapHandle, HeapError> {
         let key = self.key(value)?;
         self.object(key)?;
-        Ok(HeapHandle {
+        Ok(self.scoped_handle(key))
+    }
+    // History also reports retired identities. Validate liveness when a live
+    // object is needed, never while translating a recorded full slot key.
+    fn scoped_handle(&self, key: HeapKey) -> HeapHandle {
+        HeapHandle {
             heap: self.id,
             epoch: self.epoch,
             key: key.data().as_ffi(),
             _thread: PhantomData,
-        })
+        }
     }
     pub fn import_handle(&self, handle: HeapHandle) -> Result<Value, HeapError> {
         self.scope(handle)?;

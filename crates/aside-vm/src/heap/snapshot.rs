@@ -39,7 +39,7 @@ enum Layout {
     Fault(crate::fault::FaultData),
     Values,
     Dependencies,
-    Table,
+    Dict,
     Bytes,
     Constant(crate::bytecode::ConstId),
     Empty,
@@ -239,7 +239,7 @@ impl GraphCapture {
                         })
                 }),
                 Payload::Dependencies(_) => Layout::Dependencies,
-                Payload::Table(_) => Layout::Table,
+                Payload::Dict(_) => Layout::Dict,
                 Payload::Bytes(bytes) => {
                     bytes.constant_id().map_or(Layout::Bytes, Layout::Constant)
                 }
@@ -390,7 +390,7 @@ pub(crate) fn allocate(
                     heap.ensure_bytes(crate::dependencies::BASE_BYTES)?;
                     Payload::Dependencies(Box::default())
                 }
-                Layout::Table if meta.kind == ObjectKind::Table => Payload::Table(Table::default()),
+                Layout::Dict if meta.kind == ObjectKind::Dict => Payload::Dict(Dict::default()),
                 Layout::Bytes
                     if matches!(
                         meta.kind,
@@ -584,7 +584,7 @@ pub(crate) fn connect(
                         heap.validate_host_flags(value)?;
                     }
                     let extra = match &heap.object(key)?.payload {
-                        Payload::Values(v) | Payload::Table(Table { values: v, .. })
+                        Payload::Values(v) | Payload::Dict(Dict { values: v, .. })
                             if v.len == offset =>
                         {
                             Values::growth_bytes(v.len.into(), 1)
@@ -604,9 +604,7 @@ pub(crate) fn connect(
                     heap.charge(extra, chunks);
                     let obj = heap.objects.get_mut(key).unwrap();
                     match &mut obj.payload {
-                        Payload::Values(v) | Payload::Table(Table { values: v, .. }) => {
-                            v.push(value)
-                        }
+                        Payload::Values(v) | Payload::Dict(Dict { values: v, .. }) => v.push(value),
                         Payload::Dependencies(d) => d.restore_push(value),
                         Payload::Cell(cell) => cell.value = Some(value),
                         Payload::Fault(fault) => fault.edges[offset as usize] = value,
@@ -641,10 +639,10 @@ pub(crate) fn validate(
             record.key
         )));
     }
-    if let Payload::Table(v) = &obj.payload
+    if let Payload::Dict(v) = &obj.payload
         && v.values.len % 2 != 0
     {
-        return Err(SnapshotError::Invalid("odd table payload".into()));
+        return Err(SnapshotError::Invalid("odd dict payload".into()));
     }
     Ok(())
 }

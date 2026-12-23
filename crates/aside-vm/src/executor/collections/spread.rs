@@ -20,7 +20,7 @@ pub(in crate::executor) struct SpreadCapture {
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(in crate::executor) enum TableFinish {
+pub(in crate::executor) enum DictFinish {
     Instruction,
     Build {
         dest: Reg,
@@ -30,14 +30,14 @@ pub(in crate::executor) enum TableFinish {
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(in crate::executor) struct TableSpread {
+pub(in crate::executor) struct DictSpread {
     pub source: Reg,
     pub index: u32,
     pub len: u32,
     pub version: u64,
     pub destination_version: u64,
     pub prefix_len: u32,
-    finish: TableFinish,
+    finish: DictFinish,
 }
 
 impl Vm {
@@ -106,7 +106,7 @@ impl Vm {
             s.phase = ScriptPhase::Body;
         } else {
             let (name, value) = if matches!(work.kind, CaptureKind::NamedArguments) {
-                let pair = self.heap.table_entry(source, work.index)?;
+                let pair = self.heap.dict_entry(source, work.index)?;
                 if !self.is_text(pair.0, ObjectKind::String) {
                     self.collection_fault(s, FaultKind::Type)?;
                     return Ok(true);
@@ -141,24 +141,24 @@ impl Vm {
         Ok(true)
     }
 
-    pub(in crate::executor) fn start_table_spread(
+    pub(in crate::executor) fn start_dict_spread(
         &mut self,
         s: &mut ScriptFrame,
-        table: Value,
+        dict: Value,
         source: Reg,
-        finish: TableFinish,
+        finish: DictFinish,
     ) -> Result<(), FaultKind> {
         let value = self.read(s.regs, source)?;
-        if !self.is_text(table, ObjectKind::Table) || !self.is_text(value, ObjectKind::Table) {
+        if !self.is_text(dict, ObjectKind::Dict) || !self.is_text(value, ObjectKind::Dict) {
             return Err(FaultKind::Type);
         }
         let info = self.heap.info(value).map_err(heap_fault)?;
-        let destination = self.heap.info(table).map_err(heap_fault)?;
-        self.put(s.env, 1, table).map_err(vm_fault)?;
-        s.phase = ScriptPhase::TableSpread(TableSpread {
+        let destination = self.heap.info(dict).map_err(heap_fault)?;
+        self.put(s.env, 1, dict).map_err(vm_fault)?;
+        s.phase = ScriptPhase::DictSpread(DictSpread {
             source,
             index: 0,
-            len: if value.same_bits(table) { 0 } else { info.len },
+            len: if value.same_bits(dict) { 0 } else { info.len },
             version: info.content_version,
             destination_version: destination.content_version,
             prefix_len: destination.len,
@@ -167,10 +167,10 @@ impl Vm {
         Ok(())
     }
 
-    pub(in crate::executor) fn table_spread_step(
+    pub(in crate::executor) fn dict_spread_step(
         &mut self,
         s: &mut ScriptFrame,
-        mut work: TableSpread,
+        mut work: DictSpread,
         meter: &mut Meter,
     ) -> Result<bool, VmError> {
         let target = self.value(s.env, 1)?;
@@ -191,41 +191,41 @@ impl Vm {
         } else if work.index == work.len {
             self.clear(s.env, 2)?;
             match work.finish {
-                TableFinish::Instruction => {
+                DictFinish::Instruction => {
                     self.clear(s.env, 1)?;
                     s.pc = s.instruction_end;
                     s.phase = ScriptPhase::Body;
                 }
-                TableFinish::Build {
+                DictFinish::Build {
                     dest,
                     descriptor,
                     field,
                 } => {
-                    self.next_table_field(s, dest, descriptor, field)?;
+                    self.next_dict_field(s, dest, descriptor, field)?;
                 }
             }
         } else {
-            let (key, value) = self.heap.table_entry(source, work.index)?;
+            let (key, value) = self.heap.dict_entry(source, work.index)?;
             if work.prefix_len == 0 {
-                // A table already contains unique, valid keys. Copy into an
+                // A dictionary already contains unique, valid keys. Copy into an
                 // empty destination without scanning its growing prefix.
-                match self.heap.table_store(target, work.index, key, value) {
+                match self.heap.dict_store(target, work.index, key, value) {
                     Ok(()) => {
                         work.index += 1;
                         work.destination_version = self.heap.info(target)?.content_version;
-                        s.phase = ScriptPhase::TableSpread(work);
+                        s.phase = ScriptPhase::DictSpread(work);
                     }
                     Err(error) => self.collection_fault(s, heap_fault(error))?,
                 }
             } else {
                 self.put(s.env, 2, key)?;
-                s.table_work = Some(TableWork {
-                    action: TableAction::Spread(work),
+                s.dict_work = Some(DictWork {
+                    action: DictAction::Spread(work),
                     entry: 0,
                     version: destination.content_version,
                     matched: false,
                 });
-                s.phase = ScriptPhase::TableScan;
+                s.phase = ScriptPhase::DictScan;
             }
         }
         Ok(true)

@@ -2,13 +2,13 @@
 use super::*;
 
 #[test]
-fn direct_reads_use_current_host_and_table_values_and_restore_after_commit() {
+fn direct_reads_use_current_host_and_dict_values_and_restore_after_commit() {
     for host in [false, true] {
         for model in [false, true] {
-            let (mut vm, target, table) = load(host, model, false, true);
+            let (mut vm, target, dict) = load(host, model, false, true);
             assert_eq!(run(&mut vm, target).as_int(), Some(42));
-            let key = vm.heap.table_entry(table, 5).unwrap().0;
-            vm.heap.table_store(table, 5, key, Value::int(93)).unwrap();
+            let key = vm.heap.dict_entry(dict, 5).unwrap().0;
+            vm.heap.dict_store(dict, 5, key, Value::int(93)).unwrap();
             let task = vm
                 .start(FunctionId(0), &[target], RootOwner(1), Context::Ordinary)
                 .unwrap();
@@ -29,7 +29,7 @@ fn direct_reads_use_current_host_and_table_values_and_restore_after_commit() {
                 unreachable!()
             };
             assert!(matches!(frame.phase, ScriptPhase::Body));
-            assert!(frame.table_work.is_none());
+            assert!(frame.dict_work.is_none());
             assert_eq!(vm.value(frame.regs, 1).unwrap().as_int(), Some(93));
             assert!(vm.active.equality_cursors.data.is_empty());
             review_tests::gc(&mut vm);
@@ -69,7 +69,7 @@ fn direct_reads_use_current_host_and_table_values_and_restore_after_commit() {
 #[test]
 fn hard_observation_failure_keeps_original_matched_cursor_and_work() {
     let trace = || {
-        let (mut vm, target, table) = load(false, true, false, true);
+        let (mut vm, target, dict) = load(false, true, false, true);
         assert_eq!(run(&mut vm, target).as_int(), Some(42));
         let task = vm
             .start(FunctionId(0), &[target], RootOwner(1), Context::Ordinary)
@@ -94,7 +94,7 @@ fn hard_observation_failure_keeps_original_matched_cursor_and_work() {
             .unwrap();
         vm.heap.begin_derived(output).unwrap();
         for field in 0..4 {
-            vm.heap.observe_read(table, Some(field)).unwrap();
+            vm.heap.observe_read(dict, Some(field)).unwrap();
         }
         let usage = vm.heap.budget_usage();
         let deny_growth = usage.reserve(usage.remaining_bytes()).unwrap();
@@ -113,9 +113,9 @@ fn hard_observation_failure_keeps_original_matched_cursor_and_work() {
         let Frame::Script(frame) = *vm.active.frames.data.last().unwrap() else {
             unreachable!()
         };
-        assert!(matches!(frame.phase, ScriptPhase::TableScan));
-        assert!(frame.table_work.unwrap().matched());
-        let roots: Vec<_> = [frame.regs, frame.env, vm.active.equality_roots.unwrap()]
+        assert!(matches!(frame.phase, ScriptPhase::DictScan));
+        assert!(frame.dict_work.unwrap().matched());
+        let roots: Vec<_> = [frame.regs, frame.env, vm.active.equality_roots]
             .into_iter()
             .map(|range| {
                 (0..vm.slots.len(range).unwrap())

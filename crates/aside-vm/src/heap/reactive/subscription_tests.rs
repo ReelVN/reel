@@ -2,9 +2,9 @@
 use super::*;
 
 fn shared(heap: &mut Heap, count: usize) -> (Value, Vec<Value>) {
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     let name = heap.alloc_string("value").unwrap();
-    heap.table_store(fields, 0, name, Value::int(0)).unwrap();
+    heap.dict_store(fields, 0, name, Value::int(0)).unwrap();
     let source = heap.alloc_host(fields, &[], None).unwrap();
     heap.observe_host_properties(source, 0, 1).unwrap();
     let outputs = (0..count)
@@ -121,9 +121,9 @@ fn exhausted_large_index_admission_keeps_committed_dependencies_and_reusable_sma
         },
     )
     .unwrap();
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     for field in 0..5 {
-        heap.table_store(fields, field, Value::int(field.into()), Value::int(0))
+        heap.dict_store(fields, field, Value::int(field.into()), Value::int(0))
             .unwrap();
     }
     let source = heap.alloc_host(fields, &[], None).unwrap();

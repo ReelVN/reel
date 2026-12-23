@@ -149,6 +149,19 @@ impl VerifiedProgram {
     pub fn writes_linked_globals(&self) -> bool {
         self.0.writes_linked_globals
     }
+    /// Iterate the program's registrations in NativeId order, including natives
+    /// with no callable function entry or direct call site.
+    pub fn natives(&self) -> impl ExactSizeIterator<Item = (NativeId, &str, &NativeDef)> {
+        let package = self.package();
+        package
+            .natives
+            .iter()
+            .enumerate()
+            .map(move |(index, native)| {
+                let symbol = package.symbols[native.symbol.index()].as_str();
+                (NativeId(index as u32), symbol, native)
+            })
+    }
     /// Return the first function in this program's function table bound to `native`.
     /// A registration used only for direct calls or an unknown ID returns `None`.
     pub fn native_function(&self, native: NativeId) -> Option<FunctionId> {
@@ -511,31 +524,41 @@ impl VerifiedProgram {
                 ));
             }
         }
-        for (index, native) in p.natives.iter().enumerate() {
-            let name = &p.symbols[native.symbol.index()];
-            let mut registered = None;
-            for n in &support.natives {
-                b.work(1)?;
-                if b.text_equal(&n.symbol, name)? && n.abi_version == native.abi_version {
-                    // Parameters contain fixed-size fields; the rest and tail are
-                    // fixed-size optional records. Charge before derived equality.
-                    let signature = &p.signatures[native.signature.index()];
-                    b.work(signature.parameters.len() as u64 + 1)?;
-                    if n.signature == *signature {
-                        registered = Some(n);
-                        break;
-                    }
-                }
-            }
-            let Some(registered) = registered else {
+        if support.natives.len() != p.natives.len() {
+            return Err(Error::new(
+                ErrorKind::Capability,
+                format!(
+                    "program requires {} native registrations, host supplied {}",
+                    p.natives.len(),
+                    support.natives.len()
+                ),
+            ));
+        }
+        for ((id, name, native), registered) in self.natives().zip(&support.natives) {
+            b.work(1)?;
+            if !b.text_equal(&registered.symbol, name)?
+                || registered.abi_version != native.abi_version
+            {
                 return Err(Error::new(
                     ErrorKind::Capability,
                     format!(
-                        "missing native {name}@{} with exact signature",
+                        "native slot {} requires {name}@{}, host supplied {}@{}",
+                        id.0, native.abi_version, registered.symbol, registered.abi_version
+                    ),
+                ));
+            }
+            // Parameters contain fixed-size fields. Charge before derived equality.
+            let signature = &p.signatures[native.signature.index()];
+            b.work(signature.parameters.len() as u64 + 1)?;
+            if registered.signature != *signature {
+                return Err(Error::new(
+                    ErrorKind::Capability,
+                    format!(
+                        "signature mismatch for native {name}@{}",
                         native.abi_version
                     ),
                 ));
-            };
+            }
             if let Some(leaf) = registered.read_only_leaf {
                 check(
                     leaf.work != 0 && registered.signature.effects.0 == 0,
@@ -557,7 +580,7 @@ impl VerifiedProgram {
                     "package omitted a capability required by trusted native registration",
                 )?;
             }
-            bind_native(NativeId(index as u32), registered)?;
+            bind_native(id, registered)?;
         }
         // Typed Opcode entries share the frozen u16 domain. Normalize once;
         // dispatch admission does not rescan the host list per instruction.

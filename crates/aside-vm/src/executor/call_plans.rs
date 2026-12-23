@@ -128,7 +128,6 @@ impl Vm {
         match target {
             CallTarget::Native(native) => {
                 let site = NativeSite {
-                    owner: s.owner,
                     module: s.module,
                     context,
                     effects: s.effects,
@@ -150,7 +149,6 @@ impl Vm {
                     None,
                     source,
                     count,
-                    s.owner,
                     context,
                     s.effects,
                     ReturnTo::Register {
@@ -170,7 +168,6 @@ impl Vm {
                     Some(closure),
                     source,
                     count,
-                    s.owner,
                     context,
                     s.effects,
                     ReturnTo::Register {

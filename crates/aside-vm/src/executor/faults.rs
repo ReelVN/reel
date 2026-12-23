@@ -1,13 +1,16 @@
 //! FaultBuild, native retention and catch lifetime state machines.
 use super::*;
 
+impl FaultSeed {
+    // The completed envelope replaces its source in the pending fault root.
+    pub(super) fn pending_root(self) -> Option<FaultId> {
+        self.fault
+            .or(self.explicit)
+            .or_else(|| self.awaited.map(|(id, _)| id))
+    }
+}
+
 impl Vm {
-    pub(super) fn native_pending_slot(&self) -> u32 {
-        2 + self.limits.max_continuation_values + self.limits.max_arguments
-    }
-    pub(super) fn native_fault_base(&self) -> u32 {
-        self.native_pending_slot() + 1
-    }
     pub(super) fn initialized_prefix(
         &self,
         range: RootRangeToken,
@@ -29,7 +32,7 @@ impl Vm {
     }
     pub(super) fn native_fault_slot_holds(
         &self,
-        n: NativeFrame,
+        n: &NativeFrame,
         id: FaultId,
     ) -> Result<bool, VmError> {
         for i in 0..n.fault_count {
@@ -43,38 +46,24 @@ impl Vm {
         }
         Ok(false)
     }
-    pub(super) fn native_holds(&self, n: NativeFrame, id: FaultId) -> Result<bool, VmError> {
-        self.heap.fault_info(id)?;
-        if self.native_fault_slot_holds(n, id)? {
-            return Ok(true);
+    pub(super) fn held_native_fault(
+        &self,
+        native: NativeFrame,
+        id: FaultId,
+    ) -> Result<(FaultInfo, Value), VmError> {
+        let (info, value) = self.heap.fault_info_and_value(id)?;
+        if self.native_fault_slot_holds(&native, id)? {
+            return Ok((info, *value));
         }
-        for i in 0..n.continuation_len {
-            if self.value(n.roots, 2 + i)?.same_bits(id.as_value()) {
-                return Ok(true);
+        for i in 0..native.continuation_len {
+            if self
+                .value(native.roots, NativeFrame::CONTINUATION_START + i)?
+                .same_bits(id.as_value())
+            {
+                return Ok((info, *value));
             }
         }
-        Ok(false)
-    }
-    pub(super) fn push_native_fault(
-        &mut self,
-        n: &mut NativeFrame,
-        id: FaultId,
-    ) -> Result<(), VmError> {
-        if self.native_fault_slot_holds(*n, id)? {
-            return Ok(());
-        }
-        if n.fault_count == self.limits.max_native_faults {
-            return Err(VmError::Limit);
-        };
-        let len = self.native_fault_base() + n.fault_count + 1;
-        self.slots.grow(&mut self.heap, n.roots, len)?;
-        self.put(
-            n.roots,
-            self.native_fault_base() + n.fault_count,
-            id.as_value(),
-        )?;
-        n.fault_count += 1;
-        Ok(())
+        Err(VmError::InvalidFault)
     }
     pub(super) fn retain_native_faults(
         &mut self,
@@ -161,10 +150,10 @@ impl Vm {
     }
     pub fn cancel_cooperatively(&mut self, task: TaskId) -> Result<(), VmError> {
         self.select_task(task)?;
-        if self.active.terminal.is_some() || self.active.cancelling {
+        if self.active.terminal.is_some() || self.active.is_retiring() {
             return Err(VmError::Idle);
         }
-        self.active.cooperative_cancel = true;
+        self.active.cancellation = Cancellation::Cooperative;
         Ok(())
     }
     pub(super) fn seed_cancellation(&mut self) -> Result<(), VmError> {
@@ -187,7 +176,7 @@ impl Vm {
                     ScriptPhase::Equality { .. }
                         | ScriptPhase::Search(_)
                         | ScriptPhase::EqualityCleanup { .. }
-                        | ScriptPhase::TableValidate
+                        | ScriptPhase::DictValidate
                         | ScriptPhase::KeyPath { .. }
                 );
                 let explicit = match s.phase {
@@ -204,7 +193,7 @@ impl Vm {
                     } => seed.fault,
                     _ => None,
                 };
-                s.table_work = None;
+                s.dict_work = None;
                 self.abort_class(&s)?;
                 self.clear(s.env, 3)?;
                 self.put(s.env, 1, Value::NULL)?;
@@ -296,12 +285,28 @@ impl Vm {
             Frame::Native(n) => Ok((n.roots, 0, self.native_pending_slot())),
         }
     }
+    // A failed step may have paid its full cost, or may fail during admission.
+    // Measure at the individual continuation, inside any fused dispatch loop.
+    pub(super) fn track_capacity_step<T>(
+        &mut self,
+        meter: &mut Meter,
+        step: impl FnOnce(&mut Self, &mut Meter) -> T,
+    ) -> T {
+        let before = meter.usage;
+        let result = step(self, meter);
+        if let Some(blocked) = &mut self.active.blocked {
+            blocked.progressed = before.consumed_budget();
+        }
+        result
+    }
+
     pub(super) fn block(&mut self, resource: BlockedResource, current: u64, required: u64) {
         self.active.blocked = Some(ResourceBlocked {
-            task: self.active.task_id.unwrap(),
+            task: self.active.identity.unwrap().id,
             resource,
             current,
             required,
+            progressed: false,
         });
     }
     pub(super) fn block_heap(&mut self, error: HeapError) -> Result<(), VmError> {
@@ -476,7 +481,7 @@ impl Vm {
                     [value, Value::NULL, Value::NULL],
                     self.program.clone(),
                 ) {
-                    Ok(envelope) => self.put(self.active.delivery.unwrap(), 0, envelope)?,
+                    Ok(envelope) => self.put(self.active.delivery, 0, envelope)?,
                     Err(e) => {
                         self.block_heap(e)?;
                         return Ok(true);
@@ -488,7 +493,7 @@ impl Vm {
                 if cursor as usize == self.active.frames.data.len() {
                     build.phase = BuildPhase::Cause;
                 } else {
-                    let envelope = self.value(self.active.delivery.unwrap(), 0)?;
+                    let envelope = self.value(self.active.delivery, 0)?;
                     let tail = self.heap.unfinished_stack(envelope)?;
                     let compact = if matches!(build.phase, BuildPhase::Stack(_)) {
                         match self.active.frames.data[cursor as usize] {
@@ -524,7 +529,7 @@ impl Vm {
             }
             BuildPhase::Cause => {
                 if let Some(cause) = build.seed.explicit.or(build.implicit) {
-                    let value = self.value(self.active.delivery.unwrap(), 0)?;
+                    let value = self.value(self.active.delivery, 0)?;
                     let id = FaultId(self.heap.handle(value)?);
                     let kind = if build.seed.explicit.is_some() {
                         CauseKind::ExplicitCause
@@ -554,7 +559,7 @@ impl Vm {
             }
             BuildPhase::Awaited => {
                 if let Some((source, activation)) = build.seed.awaited {
-                    let envelope = self.value(self.active.delivery.unwrap(), 0)?;
+                    let envelope = self.value(self.active.delivery, 0)?;
                     let id = FaultId(self.heap.handle(envelope)?);
                     if let Err(error) = self.heap.append_fault_cause(
                         id,
@@ -574,7 +579,7 @@ impl Vm {
                 build.phase = BuildPhase::Complete;
             }
             BuildPhase::Complete => {
-                let envelope = self.value(self.active.delivery.unwrap(), 0)?;
+                let envelope = self.value(self.active.delivery, 0)?;
                 let id = self.heap.finish_fault(envelope)?;
                 self.put(roots, fault_slot, envelope)?;
                 build.seed.fault = Some(id);
@@ -599,7 +604,7 @@ impl Vm {
                         self.active.frames.data[top] = Frame::Native(n);
                     }
                 }
-                self.clear(self.active.delivery.unwrap(), 0)?;
+                self.clear(self.active.delivery, 0)?;
                 self.active.fault_build = None;
                 self.active.blocked = None;
                 return Ok(true);

@@ -1,10 +1,11 @@
 //! Frozen, incremental VM checkpoints. Files and device resources belong to the host.
-use crate::executor::{TaskId, WaitId};
+use crate::executor::{TaskId, VmLimits, WaitId};
 use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub(crate) const VERSION: u32 = 1;
+// MAGIC identifies the standalone postcard envelope. Embedded snapshots
+// share the same record version without carrying this prefix.
 const MAGIC: &[u8; 8] = b"ASIDSN01";
 
 #[derive(Debug)]
@@ -128,13 +129,22 @@ pub struct SnapshotProgress {
     pub complete: bool,
 }
 
+// Only these two limits affect the positions of live native roots. Other
+// capacities can change when restoring into a new heap or task pool.
+#[derive(Serialize, Deserialize)]
+struct SnapshotIdentity {
+    code: [u8; 32],
+    max_continuation_values: u32,
+    max_arguments: u32,
+    source_heap: u32,
+    source_epoch: u64,
+}
+
 /// Detached records contain no process handles and may be encoded/written on a worker.
 #[derive(Serialize)]
 pub struct VmSnapshot {
     pub(crate) version: u32,
-    pub(crate) code: [u8; 32],
-    pub(crate) source_heap: u32,
-    pub(crate) source_epoch: u64,
+    identity: SnapshotIdentity,
     pub(crate) records: Vec<Record>,
     pub(crate) bytes: u64,
 }
@@ -142,10 +152,9 @@ impl<'de> Deserialize<'de> for VmSnapshot {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Image {
+            #[serde(deserialize_with = "VmSnapshot::read_version")]
             version: u32,
-            code: [u8; 32],
-            source_heap: u32,
-            source_epoch: u64,
+            identity: SnapshotIdentity,
             records: Vec<Record>,
             bytes: u64,
         }
@@ -153,21 +162,12 @@ impl<'de> Deserialize<'de> for VmSnapshot {
         let actual = image.records.iter().try_fold(0u64, |total, record| {
             total.checked_add(record.data.len() as u64)
         });
-        if image.version != VERSION {
-            return Err(serde::de::Error::custom(SnapshotError::Version {
-                format: "VM",
-                expected: VERSION,
-                actual: image.version,
-            }));
-        }
         if actual != Some(image.bytes) {
             return Err(serde::de::Error::custom("snapshot record length"));
         }
         Ok(Self {
             version: image.version,
-            code: image.code,
-            source_heap: image.source_heap,
-            source_epoch: image.source_epoch,
+            identity: image.identity,
             records: image.records,
             bytes: image.bytes,
         })
@@ -175,8 +175,64 @@ impl<'de> Deserialize<'de> for VmSnapshot {
 }
 impl VmSnapshot {
     /// Version of the VM records, also checked by embedding snapshot containers.
-    pub const FORMAT_VERSION: u32 = VERSION;
+    pub const FORMAT_VERSION: u32 = 3;
 
+    pub(crate) fn new(heap: &Heap, code: [u8; 32], limits: &VmLimits) -> Self {
+        Self {
+            version: Self::FORMAT_VERSION,
+            identity: SnapshotIdentity {
+                code,
+                max_continuation_values: limits.max_continuation_values,
+                max_arguments: limits.max_arguments,
+                source_heap: heap.id().get(),
+                source_epoch: heap.epoch().0,
+            },
+            records: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    fn check_version(actual: u32) -> Result<(), SnapshotError> {
+        if actual != Self::FORMAT_VERSION {
+            return Err(SnapshotError::Version {
+                format: "VM",
+                expected: Self::FORMAT_VERSION,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    fn read_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let version = u32::deserialize(d)?;
+        Self::check_version(version).map_err(serde::de::Error::custom)?;
+        Ok(version)
+    }
+
+    pub(crate) fn validate_restore(
+        &self,
+        code: [u8; 32],
+        limits: &VmLimits,
+        epoch: SessionEpoch,
+    ) -> Result<(), SnapshotError> {
+        Self::check_version(self.version)?;
+        if self.identity.code != code {
+            return Err(SnapshotError::CodeMismatch);
+        }
+        if self.identity.max_continuation_values != limits.max_continuation_values
+            || self.identity.max_arguments != limits.max_arguments
+        {
+            return Err(SnapshotError::Invalid("native root layout changed".into()));
+        }
+        if self.identity.source_epoch == epoch.0 {
+            return Err(SnapshotError::Invalid(
+                "restore requires a fresh session epoch".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Bytes of captured record data, excluding the snapshot header and framing.
     pub fn recorded_bytes(&self) -> u64 {
         self.bytes
     }
@@ -191,13 +247,7 @@ impl VmSnapshot {
             .strip_prefix(MAGIC)
             .ok_or_else(|| SnapshotError::Invalid("snapshot magic".into()))?;
         let (version, _): (u32, _) = postcard::take_from_bytes(bytes)?;
-        if version != VERSION {
-            return Err(SnapshotError::Version {
-                format: "VM",
-                expected: VERSION,
-                actual: version,
-            });
-        }
+        Self::check_version(version)?;
         let (image, tail): (Self, _) = postcard::take_from_bytes(bytes)?;
         if !tail.is_empty() {
             return Err(SnapshotError::Invalid("snapshot format".into()));
@@ -272,8 +322,8 @@ impl SnapshotMap {
         Self {
             heap: heap.id(),
             epoch: heap.epoch(),
-            source_heap: image.source_heap,
-            source_epoch: image.source_epoch,
+            source_heap: image.identity.source_heap,
+            source_epoch: image.identity.source_epoch,
             objects: HashMap::new(),
             roots: HashMap::new(),
             ranges: HashMap::new(),

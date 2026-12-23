@@ -132,7 +132,7 @@ impl Block<'_> {
         let [destination, source, name] = decoded.instruction.operands;
         let opcode = decoded.opcode;
         // Speculation is read-only and uncounted. The checked general path owns
-        // errors, methods, tables and refreshes that require another script frame.
+        // errors, methods, dictionaries and refreshes that require another script frame.
         let Ok(object) = self.registers.peek(source) else {
             return Ok(Exit::General(opcode));
         };

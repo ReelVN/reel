@@ -1,4 +1,4 @@
-//! A trusted literal position completes its original three short table phases.
+//! A trusted literal position completes its original three short dictionary phases.
 use super::*;
 
 impl Vm {
@@ -21,13 +21,13 @@ impl Vm {
         }
         let Some((entry, true)) =
             self.member_hints
-                .get(frame.code.function, frame.pc, plan.table, plan.version)
+                .get(frame.code.function, frame.pc, plan.dict, plan.version)
         else {
             return Ok(false);
         };
         // The plan and full-generation hint were both checked in this same
         // synchronous instruction. No callback, collection or mutation of the
-        // table's structure can intervene before its current value is read.
+        // dictionary's structure can intervene before its current value is read.
         if entry >= plan.len {
             return Ok(false);
         }
@@ -41,12 +41,12 @@ impl Vm {
         };
         let property = if let Some(host) = host {
             Some(crate::PropertyId { host, field: entry })
-        } else if self.heap.is_model_table(plan.table).unwrap_or(false) {
-            let Ok(field) = self.heap.model_field(plan.table, entry) else {
+        } else if self.heap.is_model_dict(plan.dict).unwrap_or(false) {
+            let Ok(field) = self.heap.model_field(plan.dict, entry) else {
                 return Ok(false);
             };
             Some(crate::PropertyId {
-                host: plan.table,
+                host: plan.dict,
                 field,
             })
         } else {
@@ -59,7 +59,7 @@ impl Vm {
                 return Ok(false);
             }
         }
-        // Original TableValidate, trusted TableScan and matched commit grants.
+        // Original DictValidate, trusted DictScan and matched commit grants.
         // Keep their separate clock steps, including the instruction's prior
         // clock boundary, and leave insufficient grants to the ordinary cursor.
         for work in [1, 2, 1] {
@@ -68,26 +68,26 @@ impl Vm {
         }
         #[cfg(feature = "execution-counts")]
         {
-            self.execution_counts.step(&ScriptPhase::TableValidate);
-            self.execution_counts.step(&ScriptPhase::TableScan);
-            self.execution_counts.step(&ScriptPhase::TableScan);
+            self.execution_counts.step(&ScriptPhase::DictValidate);
+            self.execution_counts.step(&ScriptPhase::DictScan);
+            self.execution_counts.step(&ScriptPhase::DictScan);
         }
-        execution_count!(self, NamedTableStarts, 1);
-        execution_count!(self, NamedTableSteps, 3);
-        execution_count!(self, NamedTableHintTrusted, 1);
+        execution_count!(self, NamedDictStarts, 1);
+        execution_count!(self, NamedDictSteps, 3);
+        execution_count!(self, NamedDictHintTrusted, 1);
         self.member_hints.remember(
             frame.code.function,
             frame.pc,
             entry,
-            plan.table,
+            plan.dict,
             plan.version,
         );
         let result = (|| -> Result<(), VmError> {
             // Key validation normally leaves both work slots uninitialized.
-            let roots = self.active.equality_roots.unwrap();
+            let roots = self.active.equality_roots;
             self.clear(roots, 0)?;
             self.clear(roots, 1)?;
-            let Some(value) = self.read_matched_member(frame, plan.table, entry, host)? else {
+            let Some(value) = self.read_matched_member(frame, plan.dict, entry, host)? else {
                 return Ok(());
             };
             self.put(frame.regs, dest.0, value)?;
@@ -99,20 +99,20 @@ impl Vm {
         })();
         if let Err(error) = result {
             // A hard observation/publication failure keeps the same already-
-            // admitted matched cursor as ordinary TableScan, including its roots.
+            // admitted matched cursor as ordinary DictScan, including its roots.
             let key = self.value(self.constants, symbol.0)?;
-            self.put(frame.env, 1, plan.table)?;
+            self.put(frame.env, 1, plan.dict)?;
             self.put(frame.env, 2, key)?;
-            frame.table_work = Some(TableWork::matched_read(
+            frame.dict_work = Some(DictWork::matched_read(
                 if plan.host {
-                    collections::TableAction::GetHost { object, dest }
+                    collections::DictAction::GetHost { object, dest }
                 } else {
-                    collections::TableAction::MemberGet { dest, symbol }
+                    collections::DictAction::MemberGet { dest, symbol }
                 },
                 entry,
                 plan.version,
             ));
-            frame.phase = ScriptPhase::TableScan;
+            frame.phase = ScriptPhase::DictScan;
             self.publish_script_frame(self.active.frames.data.len() - 1, frame);
             return Err(error);
         }
@@ -124,7 +124,7 @@ impl Vm {
     pub(in crate::executor) fn read_matched_member(
         &mut self,
         frame: &mut ScriptFrame,
-        table: Value,
+        dict: Value,
         entry: u32,
         host: Option<Value>,
     ) -> Result<Option<Value>, VmError> {
@@ -143,8 +143,8 @@ impl Vm {
             Ok(Some(value))
         } else {
             self.heap
-                .observe_read(table, Some(self.heap.model_field(table, entry)?))?;
-            Ok(Some(self.heap.table_entry(table, entry)?.1))
+                .observe_read(dict, Some(self.heap.model_field(dict, entry)?))?;
+            Ok(Some(self.heap.dict_entry(dict, entry)?.1))
         }
     }
 }

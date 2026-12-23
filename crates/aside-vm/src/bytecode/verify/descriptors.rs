@@ -50,7 +50,7 @@ mod tests {
         let slots = 64 * size_of::<std::sync::Arc<Descriptor>>();
         let header = size_of::<Descriptor>() + 2 * size_of::<usize>();
         for reserve_interner in [false, true] {
-            let values = vec![Descriptor::Table(Vec::new()); 64];
+            let values = vec![Descriptor::Dict(Vec::new()); 64];
             let original = values.capacity() * size_of::<Descriptor>();
             let mut interner = DescriptorInterner::default();
             let extra = if reserve_interner {
@@ -71,7 +71,7 @@ mod tests {
             assert_eq!(interner.scratch_bytes(), 0);
         }
 
-        let values = vec![Descriptor::Table(Vec::new()); 64];
+        let values = vec![Descriptor::Dict(Vec::new()); 64];
         let original = values.capacity() * size_of::<Descriptor>();
         let mut interner = DescriptorInterner::default();
         let mut budget = Budget::new(Limits::default(), original);

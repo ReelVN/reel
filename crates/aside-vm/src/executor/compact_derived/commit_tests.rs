@@ -172,10 +172,10 @@ fn inline_commit_publication_failure_preserves_connected_properties() {
 
     let (mut vm, task, output, _) = ready();
     let previous = value(&vm, output);
-    let fields = vm.heap.alloc_table().unwrap();
+    let fields = vm.heap.alloc_dict().unwrap();
     for (field, value) in [(0, previous), (1, 30)] {
         vm.heap
-            .table_store(fields, field, Value::int(field.into()), Value::int(value))
+            .dict_store(fields, field, Value::int(field.into()), Value::int(value))
             .unwrap();
     }
     let follower = vm.heap.alloc_host(fields, &[], Some(&SELECTION)).unwrap();

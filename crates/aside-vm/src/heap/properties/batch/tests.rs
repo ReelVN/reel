@@ -6,9 +6,9 @@ fn host(
     writable: bool,
     validator: Option<&'static HostPropertyValidator>,
 ) -> Value {
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     for (index, &value) in values.iter().enumerate() {
-        heap.table_store(
+        heap.dict_store(
             fields,
             index as u32,
             Value::int(index as i64),
@@ -194,15 +194,15 @@ fn prepared_read_admits_and_settles_each_index_query_even_when_the_read_fails() 
 fn a_model_follower_defers_object_adoption_before_fast_publication() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let source = host(&mut heap, &[0], true, None);
-    let follower = heap.alloc_table().unwrap();
-    heap.table_store(follower, 0, Value::int(0), Value::int(0))
+    let follower = heap.alloc_dict().unwrap();
+    heap.dict_store(follower, 0, Value::int(0), Value::int(0))
         .unwrap();
     heap.observe_model_object(follower).unwrap();
     let reference = heap.alloc_property_ref(id(source, 0), true).unwrap();
     heap.bind_host_property(id(follower, 0), reference).unwrap();
     let nested = heap.alloc_array(&[Value::int(7)]).unwrap();
-    let value = heap.alloc_table().unwrap();
-    heap.table_store(value, 0, Value::int(0), nested).unwrap();
+    let value = heap.alloc_dict().unwrap();
+    heap.dict_store(value, 0, Value::int(0), nested).unwrap();
     let writes = [(id(source, 0), value)];
     assert!(matches!(
         heap.try_write_host_properties(&writes, true, 4096).unwrap(),
@@ -210,7 +210,7 @@ fn a_model_follower_defers_object_adoption_before_fast_publication() {
     ));
     assert_eq!(get(&heap, source, 0), 0);
     assert_eq!(get(&heap, follower, 0), 0);
-    assert!(!heap.is_model_table(value).unwrap());
+    assert!(!heap.is_model_dict(value).unwrap());
     let plan = heap.begin_property_batch(true).unwrap();
     while !matches!(
         heap.step_property_batch(plan, &writes, 4096).unwrap(),
@@ -225,7 +225,7 @@ fn a_model_follower_defers_object_adoption_before_fast_publication() {
             .unwrap()
             .same_bits(value)
     );
-    assert!(heap.is_model_table(value).unwrap());
+    assert!(heap.is_model_dict(value).unwrap());
     assert!(heap.object(heap.key(nested).unwrap()).unwrap().model);
 }
 static RANGE: HostPropertyValidator = HostPropertyValidator::new("test.range", 1, range);
@@ -233,17 +233,17 @@ static RANGE: HostPropertyValidator = HostPropertyValidator::new("test.range", 1
 fn range(view: &PropertyRead<'_>, host: Value, _: u32, _: Value) -> Result<(), HeapError> {
     let fields = view.host_fields(host)?;
     let low = view
-        .table_entry(fields, 0)?
+        .dict_entry(fields, 0)?
         .1
         .as_int()
         .ok_or(HeapError::TypeMismatch)?;
     let high = view
-        .table_entry(fields, 1)?
+        .dict_entry(fields, 1)?
         .1
         .as_int()
         .ok_or(HeapError::TypeMismatch)?;
     let value = view
-        .table_entry(fields, 2)?
+        .dict_entry(fields, 2)?
         .1
         .as_int()
         .ok_or(HeapError::TypeMismatch)?;

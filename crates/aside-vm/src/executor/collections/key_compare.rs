@@ -4,7 +4,7 @@ use super::*;
 const KEY_BYTES: usize = 32;
 
 impl Vm {
-    pub(super) fn compare_table_text_key(
+    pub(super) fn compare_dict_text_key(
         &mut self,
         frame: &mut ScriptFrame,
         left: Value,
@@ -54,12 +54,12 @@ impl Vm {
             assert!(meter.next_short_step());
             assert!(meter.take(0, 1, 0));
         }
-        if frame.table_work.unwrap().named_read(frame.member_symbol) {
-            execution_count!(self, NamedTableEqualitySteps, steps as u64);
+        if frame.dict_work.unwrap().named_read(frame.member_symbol) {
+            execution_count!(self, NamedDictEqualitySteps, steps as u64);
         }
-        // Both keys remain owned by the query/table throughout this synchronous
+        // Both keys remain owned by the query/dictionary throughout this synchronous
         // comparison. The general equality walk's temporary roots are unnecessary.
-        self.table_comparison_done(frame, Ok(equal))?;
+        self.dict_comparison_done(frame, Ok(equal))?;
         Ok(true)
     }
 }

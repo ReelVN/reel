@@ -181,7 +181,7 @@ impl Heap {
         work: &mut u64,
     ) -> Result<bool, HeapError> {
         let revision = [
-            self.mutation_revision,
+            self.mutation_revision(),
             self.binding_revision,
             self.evaluation,
         ];

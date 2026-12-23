@@ -72,8 +72,8 @@ impl Vm {
             Builtin::Reverse | Builtin::Keys | Builtin::Values | Builtin::Entries => {}
             _ => unreachable!("bulk method dispatch"),
         }
-        let buffer = if info.kind == ObjectKind::Table && matches!(call.method, Builtin::Clear) {
-            self.heap.alloc_table()
+        let buffer = if info.kind == ObjectKind::Dict && matches!(call.method, Builtin::Clear) {
+            self.heap.alloc_dict()
         } else {
             self.heap.alloc_array_like(receiver)
         }
@@ -83,7 +83,7 @@ impl Vm {
         Ok(())
     }
 
-    pub(in crate::executor) fn start_table_remove(
+    pub(in crate::executor) fn start_dict_remove(
         &mut self,
         s: &mut ScriptFrame,
         call: BuiltinCall,
@@ -94,11 +94,11 @@ impl Vm {
         }
         let receiver = self.value(s.env, 1).map_err(vm_fault)?;
         let info = self.heap.info(receiver).map_err(heap_fault)?;
-        let buffer = self.heap.alloc_table().map_err(heap_fault)?;
+        let buffer = self.heap.alloc_dict().map_err(heap_fault)?;
         self.put(s.env, 2, buffer).map_err(vm_fault)?;
         let model_fields = self
             .heap
-            .prepare_model_table_remove(receiver, buffer)
+            .prepare_model_dict_remove(receiver, buffer)
             .map_err(heap_fault)?;
         s.phase = ScriptPhase::Bulk(BulkWork {
             call,
@@ -157,8 +157,8 @@ impl Vm {
                 return Ok(true);
             }
         }
-        let removing_table = matches!(work.call.method, Builtin::TableRemove);
-        let extra = if !changed && work.index < work.len && removing_table {
+        let removing_dict = matches!(work.call.method, Builtin::DictRemove);
+        let extra = if !changed && work.index < work.len && removing_dict {
             let copying = work.index < work.original_len - 1;
             (if copying {
                 Values::growth_bytes(u64::from(work.index) * 2, 2)
@@ -181,10 +181,10 @@ impl Vm {
         };
         let validation = if !changed && work.index < work.len {
             item_work
-        } else if !changed && removing_table {
+        } else if !changed && removing_dict {
             // Compact the private connection/version arrays at publication, after
-            // bindings added during the sliced table copy have been accounted for.
-            self.heap.model_table_remove_work(receiver, work.offset)?
+            // bindings added during the sliced dictionary copy have been accounted for.
+            self.heap.model_dict_remove_work(receiver, work.offset)?
         } else {
             0
         };
@@ -194,12 +194,12 @@ impl Vm {
         if changed {
             self.collection_fault(s, FaultKind::ConcurrentModification)?;
         } else if work.index == work.len {
-            let result = if removing_table {
-                let removed = self.heap.table_entry(receiver, work.offset)?.1;
+            let result = if removing_dict {
+                let removed = self.heap.dict_entry(receiver, work.offset)?.1;
                 // Single removals use normal allocation pressure; bulk clear
                 // explicitly requests reclamation in the branch below.
                 self.heap
-                    .commit_table_remove(receiver, buffer, work.offset)
+                    .commit_dict_remove(receiver, buffer, work.offset)
                     .map(|()| removed)
                     .map_err(heap_fault)
             } else if work.call.method.mutates() {
@@ -225,15 +225,15 @@ impl Vm {
             };
             self.builtin_finish(s, work.call, result)?;
         } else {
-            let result = if removing_table {
+            let result = if removing_dict {
                 (|| {
                     if work.index < work.original_len - 1 {
                         let source = work.index + u32::from(work.index >= work.offset);
-                        let (key, value) = self.heap.table_entry(receiver, source)?;
-                        self.heap.table_store(buffer, work.index, key, value)?;
+                        let (key, value) = self.heap.dict_entry(receiver, source)?;
+                        self.heap.dict_store(buffer, work.index, key, value)?;
                     }
                     self.heap
-                        .model_table_remove_step(receiver, buffer, work.offset, work.index)
+                        .model_dict_remove_step(receiver, buffer, work.offset, work.index)
                 })()
                 .map_err(heap_fault)
             } else {
@@ -278,7 +278,7 @@ impl Vm {
             Builtin::Keys | Builtin::Values | Builtin::Entries => {
                 let (key, value) = self
                     .heap
-                    .table_entry(receiver, work.index)
+                    .dict_entry(receiver, work.index)
                     .map_err(heap_fault)?;
                 return match work.call.method {
                     Builtin::Keys => Ok(key),

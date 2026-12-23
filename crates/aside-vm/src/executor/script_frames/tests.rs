@@ -19,7 +19,7 @@ fn observe(vm: &Vm, clocks: u32) -> Observation {
     for frame in &vm.active.frames.data {
         let ranges = match frame {
             Frame::Script(frame) => {
-                assert_snapshot_v1_field_stream(frame);
+                assert_snapshot_resets_caches(frame);
                 caches.push((
                     frame.instruction_end,
                     frame.instruction_pc,
@@ -297,78 +297,8 @@ fn body_publication_retains_task_switch_snapshot_and_cancellation_boundaries() {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-struct SnapshotV1ScriptFrame {
-    // The original native bridge keeps its logical stack identity while its roots
-    // are deferred until the standard derived commit boundary. env[3] owns output.
-    derived_bridge: Option<(FrameId, ModuleInstanceId, Effects)>,
-    id: FrameId,
-    code: CodeRef,
-    module: ModuleInstanceId,
-    pc: Pc,
-    #[serde(skip)]
-    instruction_end: Pc,
-    #[serde(skip)]
-    member_symbol: Option<SymbolId>,
-    #[serde(skip)]
-    instruction: Option<Instruction>,
-    #[serde(skip)]
-    instruction_pc: Pc,
-    regs: RootRangeToken,
-    env: RootRangeToken,
-    args: RootRangeToken,
-    bound: RootRangeToken,
-    argument_count: u32,
-    closure: bool,
-    shared_parameters: bool,
-    // Shared prefix Cells belong to the binder that prepared them, while this
-    // frame's code, captures, locals and diagnostics retain its lexical module.
-    parameter_module: ModuleInstanceId,
-    effects: Effects,
-    context: ContextFlags,
-    owner: RootOwner,
-    ret: ReturnTo,
-    phase: ScriptPhase,
-    table_work: Option<TableWork>,
-    generator: bool,
-}
-
-// Retained execution must keep the original snapshot v1 field stream,
-// including cache fields that reset when an execution frame is restored.
-fn assert_snapshot_v1_field_stream(frame: &ScriptFrame) {
-    let original_fields = SnapshotV1ScriptFrame {
-        derived_bridge: frame.derived_bridge,
-        id: frame.id,
-        code: frame.code,
-        module: frame.module,
-        pc: frame.pc,
-        instruction_end: frame.instruction_end,
-        member_symbol: frame.member_symbol,
-        instruction: frame.instruction,
-        instruction_pc: frame.instruction_pc,
-        regs: frame.regs,
-        env: frame.env,
-        args: frame.args,
-        bound: frame.bound,
-        argument_count: frame.argument_count,
-        closure: frame.closure,
-        shared_parameters: frame.shared_parameters,
-        parameter_module: frame.parameter_module,
-        effects: frame.effects,
-        context: frame.context,
-        owner: frame.owner,
-        ret: frame.ret,
-        phase: frame.phase,
-        table_work: frame.table_work,
-        generator: frame.generator,
-    };
-    let original = postcard::to_allocvec(&original_fields).unwrap();
-    assert_eq!(postcard::to_allocvec(frame).unwrap(), original);
-    let original_restored: SnapshotV1ScriptFrame = postcard::from_bytes(&original).unwrap();
-    assert!(original_restored.instruction.is_none());
-    assert!(original_restored.member_symbol.is_none());
-    assert_eq!(original_restored.instruction_end, Pc(0));
-    assert_eq!(original_restored.instruction_pc, Pc(0));
+fn assert_snapshot_resets_caches(frame: &ScriptFrame) {
+    let original = postcard::to_allocvec(frame).unwrap();
     let restored: ScriptFrame = postcard::from_bytes(&original).unwrap();
     assert_eq!(postcard::to_allocvec(&restored).unwrap(), original);
     assert!(restored.instruction.is_none());

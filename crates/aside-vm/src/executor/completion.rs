@@ -66,7 +66,7 @@ impl Vm {
     ) -> Result<bool, VmError> {
         #[cfg(feature = "profiling")]
         let span = self.step_costs.start_part(
-            if s.table_work
+            if s.dict_work
                 .as_ref()
                 .is_some_and(|work| work.named_read(s.member_symbol))
             {
@@ -89,11 +89,11 @@ impl Vm {
             return Ok(false);
         }
         #[cfg(feature = "execution-counts")]
-        if s.table_work
+        if s.dict_work
             .as_ref()
             .is_some_and(|work| work.named_read(s.member_symbol))
         {
-            execution_count!(self, NamedTableEqualitySteps, 1);
+            execution_count!(self, NamedDictEqualitySteps, 1);
         }
         match s.phase {
             ScriptPhase::Equality { dest, negated } => {
@@ -106,12 +106,12 @@ impl Vm {
             } => {
                 if !self.active.equality_cursors.data.is_empty() {
                     let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2)?;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2 + 1)?;
+                    self.clear(self.active.equality_roots, depth * 2)?;
+                    self.clear(self.active.equality_roots, depth * 2 + 1)?;
                     self.active.equality_cursors.data.pop();
                 } else {
-                    if s.table_work.is_some() {
-                        self.table_comparison_done(s, result)?;
+                    if s.dict_work.is_some() {
+                        self.dict_comparison_done(s, result)?;
                     } else {
                         match result {
                             Ok(equal) => {
@@ -152,7 +152,7 @@ impl Vm {
         negated: bool,
         meter: &mut Meter,
     ) -> Result<(), VmError> {
-        if self.table_changed(s)? {
+        if self.dict_changed(s)? {
             s.phase = ScriptPhase::EqualityCleanup {
                 dest,
                 negated,
@@ -182,8 +182,8 @@ impl Vm {
     ) -> Result<Option<Result<bool, FaultKind>>, VmError> {
         let depth = self.active.equality_cursors.data.len() as u32 - 1;
         let offset = self.active.equality_cursors.data[depth as usize];
-        let left = self.value(self.active.equality_roots.unwrap(), depth * 2)?;
-        let right = self.value(self.active.equality_roots.unwrap(), depth * 2 + 1)?;
+        let left = self.value(self.active.equality_roots, depth * 2)?;
+        let right = self.value(self.active.equality_roots, depth * 2 + 1)?;
         let result = if left.tag() == ValueTag::Object && right.tag() == ValueTag::Object {
             let l = self.heap.info(left)?;
             let r = self.heap.info(right)?;
@@ -221,8 +221,8 @@ impl Vm {
                             let a = self.heap.get_field(left, offset)?;
                             let b = self.heap.get_field(right, offset)?;
                             self.active.equality_cursors.data[depth as usize] += 1;
-                            self.put(self.active.equality_roots.unwrap(), (depth + 1) * 2, a)?;
-                            self.put(self.active.equality_roots.unwrap(), (depth + 1) * 2 + 1, b)?;
+                            self.put(self.active.equality_roots, (depth + 1) * 2, a)?;
+                            self.put(self.active.equality_roots, (depth + 1) * 2 + 1, b)?;
                             self.active.equality_cursors.data.push(0);
                             None
                         }
@@ -242,8 +242,8 @@ impl Vm {
             if !equal {
                 return Ok(Some(Ok(false)));
             } else {
-                self.clear(self.active.equality_roots.unwrap(), depth * 2)?;
-                self.clear(self.active.equality_roots.unwrap(), depth * 2 + 1)?;
+                self.clear(self.active.equality_roots, depth * 2)?;
+                self.clear(self.active.equality_roots, depth * 2 + 1)?;
                 self.active.equality_cursors.data.pop();
                 if self.active.equality_cursors.data.is_empty() {
                     return Ok(Some(Ok(true)));
@@ -475,7 +475,7 @@ impl Vm {
                         .slots
                         .admit_windows(&mut self.heap, 1, 2)
                         .map_err(VmError::Heap)
-                        .and_then(|()| self.open(s.owner, RootKind::Exception, 2))
+                        .and_then(|()| self.open(RootKind::Exception, 2))
                     {
                         Ok(r) => r,
                         Err(e) => {
@@ -486,10 +486,16 @@ impl Vm {
                             return Ok(true);
                         }
                     };
-                    self.put(root, 0, value)?;
-                    if matches!(reason,ExitReason::Throw(info) if info.fault.is_some()) {
-                        let cause = self.value(s.env, 2)?;
-                        self.put(root, 1, cause)?;
+                    let publish = self.put(root, 0, value).and_then(|()| {
+                        if matches!(reason, ExitReason::Throw(info) if info.fault.is_some()) {
+                            let cause = self.value(s.env, 2)?;
+                            self.put(root, 1, cause)?;
+                        }
+                        Ok(())
+                    });
+                    if let Err(error) = publish {
+                        self.slots.release(&mut self.heap, root)?;
+                        return Err(error);
                     }
                     self.active.unwinds.data.push(Unwind {
                         frame: s.id,
@@ -523,41 +529,21 @@ impl Vm {
         cause: Option<Value>,
         error: Option<FaultSeed>,
     ) -> Result<bool, VmError> {
-        if let (ReturnTo::Native { frame }, Some(seed)) = (ret, error)
-            && let Some(id) = seed.fault
-        {
-            let Frame::Native(n) = self.active.frames.data[self.index(frame)?] else {
-                return Err(VmError::Contract("callback target"));
-            };
-            if !self.native_fault_slot_holds(n, id)?
-                && n.fault_count == self.limits.max_native_faults
-            {
-                self.block(
-                    BlockedResource::NativeFaultSlots { frame },
-                    n.fault_count as u64,
-                    n.fault_count as u64 + 1,
-                );
-                return Ok(false);
-            }
-        }
-        if !self.grow_commit_roots(ret, error)? {
-            return Ok(false);
-        }
         match ret {
             ReturnTo::Generator { .. } => {
                 return self.generator_commit_error(ret, value, cause, error);
             }
             ReturnTo::Delivery => {
-                self.put(self.active.delivery.unwrap(), 0, value)?;
+                self.put(self.active.delivery, 0, value)?;
                 if let Some(c) = cause {
-                    self.put(self.active.delivery.unwrap(), 1, c)?;
+                    self.put(self.active.delivery, 1, c)?;
                 } else {
-                    self.clear(self.active.delivery.unwrap(), 1)?;
+                    self.clear(self.active.delivery, 1)?;
                 }
                 let serial = self.serial()?;
                 self.active.terminal = Some(Terminal {
                     id: DeliveryId {
-                        task: self.active.task_id.unwrap(),
+                        task: self.active.identity.unwrap().id,
                         heap: self.heap.id(),
                         epoch: self.heap.epoch(),
                         serial,
@@ -615,15 +601,22 @@ impl Vm {
                 let Frame::Native(mut n) = self.active.frames.data[i] else {
                     return Err(VmError::Contract("native callback return target"));
                 };
-                self.put(n.roots, 0, value)?;
-                let cause_slot =
-                    2 + self.limits.max_continuation_values + self.limits.max_arguments;
-                if let Some(cause) = cause {
-                    self.put(n.roots, cause_slot, cause)?;
-                }
                 n.callback_fault = error.and_then(|s| s.fault);
-                if let Some(id) = n.callback_fault {
-                    self.push_native_fault(&mut n, id)?;
+                let growth = if error.is_some() {
+                    let plan = self.native_fault_growth(&n, n.callback_fault)?;
+                    if !self.grow_native_faults(&n, &plan)? {
+                        return Ok(false);
+                    }
+                    Some(plan)
+                } else {
+                    None
+                };
+                self.put(n.roots, 0, value)?;
+                if let Some(cause) = cause {
+                    self.put(n.roots, self.native_pending_slot(), cause)?;
+                }
+                if let Some(plan) = growth {
+                    self.publish_native_fault(&mut n, plan)?;
                 }
                 self.clear_native_pending(n.roots)?;
                 n.phase = NativePhase::Resume(if error.is_some() {
@@ -639,6 +632,10 @@ impl Vm {
                     return Err(VmError::Contract("native default target"));
                 };
                 if let Some(seed) = error {
+                    let growth = self.native_fault_growth(&n, None)?;
+                    if !self.grow_native_faults(&n, &growth)? {
+                        return Ok(false);
+                    }
                     self.put(n.roots, 0, value)?;
                     self.put(
                         n.roots,
@@ -669,7 +666,7 @@ impl Vm {
             NativePhase::Release(_) => step_costs::Part::NativeRelease,
             _ => step_costs::Part::NativePrepare,
         });
-        let result = self.native_step_inner(n, m);
+        let result = self.track_capacity_step(m, |vm, meter| vm.native_step_inner(n, meter));
         #[cfg(feature = "profiling")]
         self.step_costs.finish_part(span, None);
         result
@@ -937,7 +934,7 @@ impl Vm {
                     }
                 }
                 let serial = self.serial()?;
-                let ticket = self.make_ticket(&n, self.active.task_id.unwrap(), serial, input);
+                let ticket = self.make_ticket(&n, self.active.identity.unwrap(), serial, input);
                 if input == NativeInput::Entry {
                     self.native_entries += 1;
                 } else {
@@ -950,7 +947,7 @@ impl Vm {
             NativePhase::Issued { serial, input } => {
                 return Ok(Some(RunOutcome::HostCall(self.make_ticket(
                     &n,
-                    self.active.task_id.unwrap(),
+                    self.active.identity.unwrap(),
                     serial,
                     input,
                 ))));
@@ -978,7 +975,6 @@ impl Vm {
                     Some(closure),
                     ArgSource::Native { frame: n.id },
                     count,
-                    n.owner,
                     n.context,
                     n.effects,
                     ReturnTo::Native { frame: n.id },
@@ -1005,10 +1001,8 @@ impl Vm {
                     .pending_fault
                     .and_then(|f| f.fault)
                     .ok_or(VmError::Contract("unbuilt callback fault"))?;
-                let retained = self.native_fault_slot_holds(n, id)?;
-                let required = self.native_fault_base()
-                    + (n.fault_count + u32::from(!retained)).min(self.limits.max_native_faults);
-                let Some(growth) = self.native_root_admission(n.roots, required)? else {
+                let plan = self.native_fault_growth(&n, Some(id))?;
+                let Some(growth) = self.native_root_admission(n.roots, plan.len)? else {
                     return Ok(None);
                 };
                 if !m.take(
@@ -1018,19 +1012,10 @@ impl Vm {
                 ) {
                     return Ok(Some(RunOutcome::BudgetYield(m.usage)));
                 }
-                if !retained && n.fault_count == self.limits.max_native_faults {
-                    self.block(
-                        BlockedResource::NativeFaultSlots { frame: n.id },
-                        n.fault_count as u64,
-                        n.fault_count as u64 + 1,
-                    );
+                if !self.grow_native_faults(&n, &plan)? {
                     return Ok(None);
                 }
-                if let Err(error) = self.slots.grow(&mut self.heap, n.roots, required) {
-                    self.block_heap(error)?;
-                    return Ok(None);
-                }
-                self.push_native_fault(&mut n, id)?;
+                self.publish_native_fault(&mut n, plan)?;
                 n.callback_fault = Some(id);
                 n.pending_fault = None;
                 self.clear_native_pending(n.roots)?;

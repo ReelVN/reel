@@ -2,7 +2,6 @@
 use super::*;
 
 pub(super) struct NativeSite {
-    pub owner: RootOwner,
     pub module: ModuleInstanceId,
     pub context: ContextFlags,
     pub effects: Effects,
@@ -14,7 +13,6 @@ impl Vm {
     pub(super) fn native_site(
         &self,
         function: FunctionId,
-        owner: RootOwner,
         context: ContextFlags,
         effects: Effects,
         ret: ReturnTo,
@@ -40,7 +38,6 @@ impl Vm {
             )
         };
         Ok(NativeSite {
-            owner,
             module,
             context,
             effects,

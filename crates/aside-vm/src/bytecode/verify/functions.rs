@@ -256,22 +256,22 @@ pub(super) fn validate_descriptor(
         }
         Descriptor::Call(c) => validate_call(p, f, c, b)?,
         Descriptor::Sequence(w) => window(f, *w)?,
-        Descriptor::Table(pairs) => {
+        Descriptor::Dict(pairs) => {
             for pair in pairs {
                 b.work(1)?;
                 reg(f, pair[0])?;
                 reg(f, pair[1])?;
             }
         }
-        Descriptor::TableSources(sources) => {
+        Descriptor::DictSources(sources) => {
             for source in sources {
                 b.work(1)?;
                 match source {
-                    TableSource::Pair(pair) => {
+                    DictSource::Pair(pair) => {
                         reg(f, pair[0])?;
                         reg(f, pair[1])?;
                     }
-                    TableSource::Spread(source) => reg(f, *source)?,
+                    DictSource::Spread(source) => reg(f, *source)?,
                 }
             }
         }

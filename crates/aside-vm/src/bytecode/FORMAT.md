@@ -24,10 +24,10 @@ Record layouts follow `model.rs`:
 | `FunctionKind` | `0 Plain`, `1 Async` (reserved), `2 Generator`, `3 Native(u32 NativeId)` |
 | `Context` | `0 Ordinary`, `1 NoWait`, `2 Derived`, `3 Init` |
 | `CaptureKind` | `0 Value`, `1 Cell` |
-| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Table`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 TableSources`, `11 NumericProperty` |
+| `Descriptor` | `0 Global`, `1 Closure`, `2 Call`, `3 Sequence`, `4 Dict`, `5 Class`, `6 Super`, `7 Property`, `8 Pattern`, `9 Spawn`, `10 DictSources`, `11 NumericProperty` |
 | `BindingInitialization` | `0 Explicit`, `1 Parameter(u32)` |
 | `ParameterDefault` | `0 Constant(u32 ConstId)`, `1 Function(u32 FunctionId)` (inside `Option`) |
-| `TableSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
+| `DictSources` entry | `0 Pair([Reg; 2])`, `1 Spread(Reg)` |
 
 Tuple constants and structural tuple/union/function types reference earlier records (finite DAGs). Named types carry recursive nominal identity.
 
@@ -38,7 +38,7 @@ Tuple constants and structural tuple/union/function types reference earlier reco
 - Parameter registers form a prefix (`0..n`). Parameters read by later defaults or mutable captures allocate shared `Cell`s; `VerifiedProgram` retains sparse derived `Cell` metadata for allocation-free layout queries.
 - `CellNew` addresses an `Explicit` `BindingId`. `BindInit` initializes once; `BindWrite`/`CellWrite` validate initialization, type, and mutability. Uninitialized, initialized `null`, and GC-released states are distinct.
 - `NativeDef` declares canonical symbol, signature, ABI, and capabilities; `Native` `FunctionDef`s reuse that signature with `Ordinary` context.
-- `rest` packs surplus positional values into a fresh array; packed name entries hold `-1`, a static `SymbolId`, or a GC-traced immutable string. `ArgsSpread` captures sequences positionally and `ArgsNamedSpread` captures string-keyed own table slots.
+- `rest` packs surplus positional values into a fresh array; packed name entries hold `-1`, a static `SymbolId`, or a GC-traced immutable string. `ArgsSpread` captures sequences positionally and `ArgsNamedSpread` captures string-keyed own dictionary slots.
 
 ## Instructions
 
@@ -87,12 +87,12 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0048 | CallNoWait | d,q:Call | next after synchronous return; callees inherit NoWait | yes | - |
 | 0050 | MakeTuple | d,q:Sequence(window) | next | yes | - |
 | 0051 | MakeArray | d,q:Sequence | next | yes | - |
-| 0052 | MakeTable | d,q:Table/TableSources(ordered entries) | next | yes | - |
+| 0052 | MakeDict | d,q:Dict/DictSources(ordered entries) | next | yes | - |
 | 0053 | IndexGet | d,x,y | next | yes | - |
 | 0054 | IndexSet | x,y,z | next | yes | - |
-| 0055 | MemberGet | d,x,s | next (bind class methods only; table closures remain plain functions) | yes | - |
+| 0055 | MemberGet | d,x,s | next (bind class methods only; dictionary closures remain plain functions) | yes | - |
 | 0056 | MemberSet | x,y,s | next | yes | - |
-| 0057 | TableSpread | x,y | next (own slots snapshot) | yes | - |
+| 0057 | DictSpread | x,y | next (own slots snapshot) | yes | - |
 | 0058 | ArraySpread | x,y | next (elements snapshot) | yes | - |
 | 0059 | MakeClass | d,q:Class(nominal type,base,fields,methods,initializers) | next | yes | - |
 | 005a | SuperGet | d,x,q:Super(lexical base,symbol) | next | yes | - |
@@ -113,7 +113,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 | 0069 | MatchFail | - | throw MatchError | yes | - |
 | 006a | SuperRef | d (captures current method's receiver and lexical base) | next | yes | - |
 | 006b | ChildrenSpread | x,y | next (capture composable children and skip null) | yes | - |
-| 006c | PatternField | k,x,d | next (read own key `k` of table `x`, write presence to `k` and field/null to `d`; `d = k` checks presence) | yes | - |
+| 006c | PatternField | k,x,d | next (read own key `k` of dictionary `x`, write presence to `k` and field/null to `d`; `d = k` checks presence) | yes | - |
 | 006d | MakeTypedArray | d,q:Sequence,t (element type) | next | yes | - |
 | 0070 | Throw | x | throw/unwind | yes | - |
 | 0071 | Rethrow | — | throw (catch only) | yes | - |
@@ -138,7 +138,7 @@ Notation: `d` write `Reg`, `x/y/z` read `Reg`, `k` `ConstId`, `s` `SymbolId`, `b
 ## Literals and collection capture
 
 - **Text pools**: Release builds externalize UTF-8 constants via `Text{offset, len}`. `VerifiedProgram::bind_text_pool` verifies the descriptor digest, UTF-8, and character boundaries, sharing one immutable `Arc<Vec<u8>>` across sessions under each VM's allocation ledger.
-- **Spreads**: `ArraySpread` and `TableSpread` capture at source position across slices under content-version checks. `MakeTable` preserves first-seen key insertion order across overwrites; self-array spread duplicates its initial prefix once, and self-table spread preserves its entries.
+- **Spreads**: `ArraySpread` and `DictSpread` capture at source position across slices under content-version checks. `MakeDict` preserves first-seen key insertion order across overwrites; self-array spread duplicates its initial prefix once, and self-dictionary spread preserves its entries.
 - **Generators**: Return `(false, value)` per `Yield` and `(true, final_value)` once on completion, then `(true, null)`. `IterClose` runs entered `finally` blocks (unstarted generators close immediately). Generators execute in `NoWait` under the caller's budget.
 
 ## Validation and execution admission

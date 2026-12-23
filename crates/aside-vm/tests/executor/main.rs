@@ -1,6 +1,9 @@
 use aside_vm::{bytecode::*, executor::*, *};
 const OWNER: RootOwner = RootOwner(17);
-fn support(_p: &BytecodePackage) -> RuntimeSupport {
+fn support(p: &BytecodePackage) -> RuntimeSupport {
+    if p.natives.is_empty() {
+        return RuntimeSupport::default();
+    }
     // This fixture adapter is declared independently of package native metadata.
     // Its fixed fixture symbol/type table is Any=0, Int=1, x=4.
     RuntimeSupport {

@@ -234,7 +234,7 @@ impl Vm {
             };
             frame
         });
-        let synchronous = frame.table_work.is_none();
+        let synchronous = frame.dict_work.is_none();
         let fetched = cursor.fetch(
             &self.program,
             &mut self.code_window,

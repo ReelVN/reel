@@ -59,14 +59,14 @@ macro_rules! methods {
 }
 
 methods! {
-    Len: "len" [Array,Tuple,Table,Bytes] (), None => "int", false,
-        "Return the number of sequence elements, table entries or immutable bytes.";
+    Len: "len" [Array,Tuple,Dict,Bytes] (), None => "int", false,
+        "Return the number of sequence elements, dictionary entries or immutable bytes.";
     Append: "append" [Array] (), Some(BuiltinParameter {name:"values",ty:"any",default:None}) => "array", true,
         "Append positional values in order and return this array. An empty call preserves it.";
     Pop: "pop" [Array] (), None => "any", true,
         "Remove and return the last value. An empty array raises OutOfBounds.";
-    HasOwn: "has_own" [Table] ("key":"any"=None), None => "bool", false,
-        "Return whether this table contains its own key. Reactive reads observe the matched field, or the collection when the key is missing.";
+    HasOwn: "has_own" [Dict] ("key":"any"=None), None => "bool", false,
+        "Return whether this dictionary contains its own key. Reactive reads observe the matched field, or the collection when the key is missing.";
     Slice: "slice" [Array,Tuple] ("range":"Range"=None), None => "Self", false,
         "Copy the selected range into a new sequence of the same kind.";
     Insert: "insert" [Array] ("index":"int"=None,"value":"any"=None), None => "array", true,
@@ -79,18 +79,18 @@ methods! {
         "Reverse the elements and return this array.";
     Extend: "extend" [Array] ("items":"array | tuple"=None), None => "array", true,
         "Append an array or tuple's elements and return this array.";
-    Clear: "clear" [Array,Table] (), None => "Self", true,
+    Clear: "clear" [Array,Dict] (), None => "Self", true,
         "Remove all elements or entries and return this collection.";
     Top: "top" [Array] (), None => "any", false,
         "Return the last value without removing it. An empty array raises OutOfBounds.";
     Swap: "swap" [Array] ("a":"int"=None,"b":"int"=None), None => "array", true,
         "Exchange two existing elements and return this array.";
-    Keys: "keys" [Table] (), None => "array", false,
-        "Copy table keys into an array in entry order.";
-    Values: "values" [Table] (), None => "array", false,
-        "Copy table values into an array in entry order.";
-    Entries: "entries" [Table] (), None => "array", false,
-        "Copy table entries into an array of key/value tuples in entry order.";
+    Keys: "keys" [Dict] (), None => "array", false,
+        "Copy dictionary keys into an array in entry order.";
+    Values: "values" [Dict] (), None => "array", false,
+        "Copy dictionary values into an array in entry order.";
+    Entries: "entries" [Dict] (), None => "array", false,
+        "Copy dictionary entries into an array of key/value tuples in entry order.";
     ByteLen: "byte_len" [String] (), None => "int", false,
         "Return the UTF-8 byte length.";
     ScalarCount: "scalar_count" [String] (), None => "int", false,
@@ -115,13 +115,13 @@ methods! {
         "Remove leading Unicode whitespace.";
     TrimEnd: "trim_end" [String] (), None => "string", false,
         "Remove trailing Unicode whitespace.";
-    Get: "get" [Table] ("key":"any"=None,"default":"any"=Some("null")), None => "any", false,
+    Get: "get" [Dict] ("key":"any"=None,"default":"any"=Some("null")), None => "any", false,
         "Return the stored value, or default when the key is absent. Reactive reads observe the matched field, or the collection when the key is missing.";
     Split: "split" [String] ("separator":"string"=None), None => "array", false,
         "Split at a string separator, preserving empty fields. An empty separator splits at Unicode scalar boundaries.";
     Sort: "sort" [Array] ("compare":"any"=Some("null")), None => "array", true,
         "Sort stably and return this array. A supplied callable returns a negative, zero or positive int and cannot wait; null uses the default order.";
-    TableRemove: "remove" [Table] ("key":"any"=None), None => "any", true,
+    DictRemove: "remove" [Dict] ("key":"any"=None), None => "any", true,
         "Remove and return an existing entry's value. A missing key raises MissingKey.";
     Find: "find" [Array,Tuple] ("value":"any"=None), None => "int | null", false,
         "Return the first index equal to value, or null when absent. Comparisons use ordinary Aside equality.";
@@ -135,7 +135,7 @@ methods! {
         "Return the first item accepted by the predicate, or null. Visit items in order and stop at the first match. The predicate cannot wait or change the source.";
     Any: "any" [Array,Tuple] ("predicate":"fn(any) -> bool"=None), None => "bool", false,
         "Return whether the predicate accepts any item. Visit items in order and stop at the first match. The predicate cannot wait or change the source.";
-    GetOrInsertWith: "get_or_insert_with" [Table] ("key":"any"=None,"factory":"fn() -> any"=None), None => "any", true,
+    GetOrInsertWith: "get_or_insert_with" [Dict] ("key":"any"=None,"factory":"fn() -> any"=None), None => "any", true,
         "Return the existing value, including null, or insert the result of calling factory(). The factory cannot wait. An entry inserted during the factory takes precedence.";
     Replace: "replace" [String] ("pattern":"string"=None,"replacement":"string"=None), None => "string", false,
         "Replace all non-overlapping matches. An empty pattern inserts the replacement at each Unicode scalar boundary.";

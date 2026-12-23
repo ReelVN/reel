@@ -8,8 +8,8 @@ mod search;
 pub(super) use search::SearchWork;
 mod predicate;
 pub(super) use predicate::PredicateWork;
+mod dict_entry;
 mod strings;
-mod table_entry;
 pub(super) use strings::TextWork;
 
 pub(super) use crate::BuiltinMethod as Builtin;
@@ -54,7 +54,6 @@ impl Vm {
             Some(callback),
             ArgSource::BuiltinCallback { frame: s.id },
             argc,
-            s.owner,
             inherit(s.context, Context::NoWait),
             s.effects,
             ReturnTo::BuiltinCallback {
@@ -363,25 +362,25 @@ impl Vm {
                     })
                     .map(|()| receiver)
             }
-            Builtin::HasOwn | Builtin::Get | Builtin::TableRemove | Builtin::GetOrInsertWith => {
+            Builtin::HasOwn | Builtin::Get | Builtin::DictRemove | Builtin::GetOrInsertWith => {
                 let key = self.builtin_argument(s, call, 0)?;
                 let action = if matches!(call.method, Builtin::Get) {
-                    TableAction::GetDefault {
+                    DictAction::GetDefault {
                         dest: call.dest,
                         descriptor: call.descriptor,
                         fallback: call.arguments[1],
                     }
-                } else if matches!(call.method, Builtin::TableRemove) {
-                    TableAction::Remove(call)
+                } else if matches!(call.method, Builtin::DictRemove) {
+                    DictAction::Remove(call)
                 } else if matches!(call.method, Builtin::GetOrInsertWith) {
-                    TableAction::EntryOrInsert {
+                    DictAction::EntryOrInsert {
                         call,
                         filled: false,
                     }
                 } else {
-                    TableAction::HasOwn(call.dest)
+                    DictAction::HasOwn(call.dest)
                 };
-                if let Err(kind) = self.start_table(s, receiver, key, action) {
+                if let Err(kind) = self.start_dict(s, receiver, key, action) {
                     self.collection_fault(s, kind)?;
                 }
                 return Ok(true);

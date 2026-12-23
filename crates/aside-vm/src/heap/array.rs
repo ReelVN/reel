@@ -252,9 +252,8 @@ impl Heap {
             }
         }
         values.set(end, item);
-        object.content_version = object.content_version.wrapping_add(1);
+        self.changes.advance_content_version(object);
         object.structure_version = object.structure_version.wrapping_add(1);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
         Ok(end)
     }
 
@@ -304,11 +303,10 @@ impl Heap {
             ArrayWrite::AppendRepeated { value, .. } => values.extend_repeated(value, count),
         }
         object.charged += extra;
-        object.content_version = object.content_version.wrapping_add(1);
+        self.changes.advance_content_version(object);
         if end > old {
             object.structure_version = object.structure_version.wrapping_add(1);
         }
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
         Ok(count)
     }
 }

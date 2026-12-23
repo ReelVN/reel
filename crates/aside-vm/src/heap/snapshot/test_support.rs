@@ -21,14 +21,7 @@ pub(in crate::heap) fn roundtrip_heap(
     slots: &FrameSlots,
     registry: &SnapshotRegistry,
 ) -> (Heap, FrameSlots, SnapshotMap) {
-    let mut image = VmSnapshot {
-        version: VmSnapshot::FORMAT_VERSION,
-        code: [0; 32],
-        source_heap: heap.id().get(),
-        source_epoch: heap.epoch().0,
-        records: Vec::new(),
-        bytes: 0,
-    };
+    let mut image = VmSnapshot::new(heap, [0; 32], &crate::executor::VmLimits::default());
     let mut capture = GraphCapture::new(heap).unwrap();
     while !capture.step(heap, slots, registry, &mut image).unwrap() {}
     let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();

@@ -3,6 +3,11 @@
 use super::*;
 use crate::heap::DerivedSlot;
 
+impl NativeFrame {
+    // Standard derive resumes with the output and the recomputation flag.
+    pub(super) const DERIVE_CONTINUATION_LEN: u32 = 2;
+}
+
 impl Vm {
     pub(super) fn commit_standard_derived(
         &mut self,
@@ -36,19 +41,8 @@ impl Vm {
         let Frame::Script(mut script) = self.active.frames.data[top] else {
             unreachable!()
         };
-        let id = match self.serial() {
-            Ok(id) => FrameId(id),
-            Err(error) => {
-                self.release_frame(Frame::Script(script))?;
-                self.active.frames.data.pop();
-                return Err(error);
-            }
-        };
-        if let Err(error) = self.put(script.env, 4, output) {
-            self.release_frame(Frame::Script(script))?;
-            self.active.frames.data.pop();
-            return Err(error);
-        }
+        let id = FrameId(self.serial()?);
+        self.put(script.env, 4, output)?;
         script.derived_bridge = Some((script.id, module, effects));
         script.id = id;
         script.effects = Effects(script.effects.0 & effects.0);
@@ -101,8 +95,12 @@ impl Vm {
         // destination before overwriting its old environment slot.
         self.put(script.env, 1, closure)?;
         self.put(script.env, 0, value)?;
-        self.put(script.env, 2, output)?;
-        self.put(script.env, 3, Value::bool(true))?;
+        self.put(script.env, NativeFrame::CONTINUATION_START, output)?;
+        self.put(
+            script.env,
+            NativeFrame::CONTINUATION_START + 1,
+            Value::bool(true),
+        )?;
         self.clear(script.env, 4)?;
         let signature = self.program.package().natives[native.index()].signature;
         let frame = NativeFrame {
@@ -119,13 +117,12 @@ impl Vm {
             roots: script.env,
             argument_count: 1,
             receiver: false,
-            continuation_len: 2,
+            continuation_len: NativeFrame::DERIVE_CONTINUATION_LEN,
             continuation_active: true,
             continuation_version: 1,
             continuation_stage: 0,
             effects: script.derived_bridge.unwrap().2,
             context: script.context,
-            owner: script.owner,
             location,
             ret: script.ret,
             callback_fault: None,

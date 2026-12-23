@@ -516,6 +516,9 @@ fn runtime_must_explicitly_support_all_opcodes_natives_and_capabilities() {
         0,
         "capability admission reads the derived opcode sites without loading code pages"
     );
+    runtime.natives.push(runtime.natives[0].clone());
+    assert!(p.require_runtime(&runtime).is_err());
+    runtime.natives.pop();
     runtime.natives[0].abi_version = 2;
     assert!(p.require_runtime(&runtime).is_err());
     runtime.natives[0].abi_version = 1;
@@ -693,7 +696,7 @@ fn gallery(op: Opcode) -> BytecodePackage {
             start: Reg(1),
             len: 2,
         }),
-        Descriptor::Table(vec![[Reg(1), Reg(2)]]),
+        Descriptor::Dict(vec![[Reg(1), Reg(2)]]),
         Descriptor::Class(ClassDesc {
             nominal: None,
             base: Some(Reg(1)),

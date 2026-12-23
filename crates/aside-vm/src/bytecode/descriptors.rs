@@ -153,8 +153,8 @@ pub(super) fn descriptor_bytes(value: &Descriptor) -> usize {
     let nested = match value {
         Descriptor::Closure { captures, .. } => bytes(captures),
         Descriptor::Call(call) | Descriptor::Spawn { call, .. } => bytes(&call.names),
-        Descriptor::Table(items) => bytes(items),
-        Descriptor::TableSources(items) => bytes(items),
+        Descriptor::Dict(items) => bytes(items),
+        Descriptor::DictSources(items) => bytes(items),
         Descriptor::Class(class) => {
             bytes(&class.fields)
                 + bytes(&class.methods)
@@ -203,7 +203,7 @@ mod tests {
         for function in &mut package.functions {
             function
                 .descriptors
-                .extend(std::iter::repeat_n(Descriptor::Table(vec![]), 4000));
+                .extend(std::iter::repeat_n(Descriptor::Dict(vec![]), 4000));
             function.source_map.clear();
         }
         package.sources.clear();
@@ -303,11 +303,11 @@ mod tests {
         let source = repeated();
         let wire = bc::encode(&source, bc::Limits::default()).unwrap();
         let mut decoded = bc::decode(&wire, bc::Limits::default()).unwrap();
-        let table = &decoded.functions[0].descriptors[4001] as *const Descriptor;
+        let dict = &decoded.functions[0].descriptors[4001] as *const Descriptor;
         decoded.functions[0].descriptors = decoded.functions[1].descriptors.clone();
         assert_eq!(
             std::ptr::from_ref(&decoded.functions[0].descriptors[1]),
-            table
+            dict
         );
         let bytes = super::super::codec::shared_descriptor_capacity(&decoded, |_| Ok(())).unwrap();
         let expected = descriptor_bytes(&decoded.functions[0].descriptors[0])

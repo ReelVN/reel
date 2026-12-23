@@ -71,8 +71,8 @@ fn restoration_preserves_handle_order_across_slot_reuse_and_single_unit_steps() 
             SessionEpoch(1),
         )
         .unwrap();
-        let dead = vm.heap_mut().alloc_table().unwrap();
-        let live = vm.heap_mut().alloc_table().unwrap();
+        let dead = vm.heap_mut().alloc_dict().unwrap();
+        let live = vm.heap_mut().alloc_dict().unwrap();
         vm.heap_mut()
             .add_root(RootOwner(7), RootKind::Host, live)
             .unwrap();
@@ -81,11 +81,11 @@ fn restoration_preserves_handle_order_across_slot_reuse_and_single_unit_steps() 
             vm.gc_step(GcBudget::default()).unwrap();
         }
         assert!(vm.heap().handle(dead).is_err());
-        let reused = vm.heap_mut().alloc_table().unwrap();
+        let reused = vm.heap_mut().alloc_dict().unwrap();
         vm.heap_mut()
             .add_root(RootOwner(7), RootKind::Host, reused)
             .unwrap();
-        let fresh = vm.heap_mut().alloc_table().unwrap();
+        let fresh = vm.heap_mut().alloc_dict().unwrap();
         vm.heap_mut()
             .add_root(RootOwner(7), RootKind::Host, fresh)
             .unwrap();
@@ -96,7 +96,7 @@ fn restoration_preserves_handle_order_across_slot_reuse_and_single_unit_steps() 
         assert!(vm.heap().handle(reused).unwrap().key > vm.heap().handle(fresh).unwrap().key);
         let mut identities = vec![live, fresh];
         for _ in 0..additional {
-            identities.push(vm.heap_mut().alloc_table().unwrap());
+            identities.push(vm.heap_mut().alloc_dict().unwrap());
         }
         identities.push(reused);
         let index = vm.heap_mut().alloc_array(&[]).unwrap();

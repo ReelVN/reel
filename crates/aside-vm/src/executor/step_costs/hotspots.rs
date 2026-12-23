@@ -24,7 +24,7 @@ pub const STEP_MODES: [&str; 24] = [
     "class",
     "constant",
     "spread",
-    "table",
+    "dict",
     "host_method",
     "builtin",
     "text",

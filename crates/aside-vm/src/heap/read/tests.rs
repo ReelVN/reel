@@ -3,7 +3,7 @@ use super::*;
 // The pre-view accessor is an independent error-order oracle for this boundary.
 fn checked_field(heap: &Heap, value: Value, position: u32) -> Result<Value, HeapError> {
     let object = heap.object(heap.key(value)?)?;
-    if !object.kind.values() || matches!(object.payload, Payload::Table(_)) {
+    if !object.kind.values() || matches!(object.payload, Payload::Dict(_)) {
         return Err(HeapError::WrongKind);
     }
     if let Payload::Cell(cell) = &object.payload {
@@ -23,7 +23,7 @@ fn compare(heap: &Heap, value: Value) {
             (
                 object.kind,
                 match &object.payload {
-                    Payload::Table(table) => table.values.len / 2,
+                    Payload::Dict(dict) => dict.values.len / 2,
                     _ => object.payload.len(),
                 },
                 object.content_version,
@@ -78,7 +78,7 @@ fn read_views_preserve_kind_bounds_cell_initialization_and_full_handle_checks() 
         .alloc_language_cell(crate::CellContract::untyped_mutable())
         .unwrap();
     let text = heap.alloc_string("view").unwrap();
-    let table = heap.alloc_table().unwrap();
+    let dict = heap.alloc_dict().unwrap();
     let foreign = other.alloc_array(&[]).unwrap();
     let (_, bits) = inline.object_parts().unwrap();
     let stale = Value::object(heap.id(), bits ^ (1 << 32));
@@ -91,7 +91,7 @@ fn read_views_preserve_kind_bounds_cell_initialization_and_full_handle_checks() 
         cell,
         uninitialized,
         text,
-        table,
+        dict,
         foreign,
         stale,
     ] {
@@ -205,7 +205,7 @@ fn insertion_matches_validate_then_shade_in_every_collection_phase() {
 #[test]
 fn callable_view_keeps_host_retirement_and_kind_error_priority() {
     let mut heap = Heap::new(SessionEpoch(5), HeapLimits::default()).unwrap();
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     let host = heap.alloc_host(fields, &[], None).unwrap();
     let ordinary = heap.alloc_array(&[]).unwrap();
     for value in [Value::NULL, ordinary, host] {
@@ -272,13 +272,13 @@ fn host_views_preserve_fields_payload_bounds_and_retired_payload_reads() {
     }
     let mut heap = Heap::new(SessionEpoch(6), HeapLimits::default()).unwrap();
     let mut other = Heap::new(SessionEpoch(6), HeapLimits::default()).unwrap();
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     let empty = heap.alloc_host(fields, &[], None).unwrap();
     let host = heap
         .alloc_host(fields, &[Value::int(9); 130], None)
         .unwrap();
     let array = heap.alloc_array(&[]).unwrap();
-    let foreign_fields = other.alloc_table().unwrap();
+    let foreign_fields = other.alloc_dict().unwrap();
     let foreign = other.alloc_host(foreign_fields, &[], None).unwrap();
     let (_, bits) = host.object_parts().unwrap();
     let stale = Value::object(heap.id(), bits ^ (1 << 32));

@@ -31,8 +31,7 @@ pub(crate) struct Site<'a> {
 #[derive(Clone, Debug)]
 pub struct VerifiedResumePlan {
     pub(crate) verified: VerifiedResumeTable,
-    pub(crate) frames: Vec<PlannedFrame>,
-    descriptor: ContinuationDescriptor,
+    frames: Vec<PlannedFrame>,
 }
 impl VerifiedResumeTable {
     pub(crate) fn new(
@@ -117,31 +116,24 @@ impl VerifiedResumeTable {
             }
             frames.push(current);
         }
-        Ok(VerifiedResumePlan {
-            verified: self.clone(),
-            frames,
-            descriptor: descriptor.clone(),
-        })
+        Ok(VerifiedResumePlan::from_matching_stack(self, frames))
     }
 }
 impl VerifiedResumePlan {
     pub(crate) fn from_matching_stack(
-        verified: VerifiedResumeTable,
+        table: &VerifiedResumeTable,
         frames: Vec<PlannedFrame>,
-        descriptor: ContinuationDescriptor,
     ) -> Self {
         Self {
-            verified,
+            verified: table.clone(),
             frames,
-            descriptor,
         }
     }
-    /// Stable source identities selected by this verified plan.
-    pub fn descriptor(&self) -> &ContinuationDescriptor {
-        &self.descriptor
-    }
-    pub(crate) fn into_descriptor(self) -> ContinuationDescriptor {
-        self.descriptor
+
+    /// Heap capacity of the frame indices, excluding the plan itself and
+    /// the verified program and table shared with the caller.
+    pub fn allocated_bytes(&self) -> usize {
+        self.frames.capacity() * size_of::<PlannedFrame>()
     }
     /// Number of ordinary business activations to rebuild.
     pub fn frame_count(&self) -> usize {

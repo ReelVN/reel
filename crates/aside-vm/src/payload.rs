@@ -1,7 +1,7 @@
 use crate::Value;
 use std::collections::BTreeMap;
-pub(crate) mod table;
-pub(crate) use table::Table;
+pub(crate) mod dict;
+pub(crate) use dict::Dict;
 
 pub const VALUE_CHUNK_LEN: usize = 64;
 pub const BYTE_CHUNK_LEN: usize = 1024;
@@ -469,7 +469,7 @@ pub(crate) enum Payload {
     Cell(crate::cell::CellState),
     Fault(crate::fault::FaultPayload),
     Values(Values),
-    Table(Table),
+    Dict(Dict),
     Dependencies(Box<crate::dependencies::Dependencies>),
     Bytes(Bytes),
     Empty,
@@ -480,7 +480,7 @@ impl Payload {
             Self::Cell(cell) => cell
                 .value
                 .is_some_and(|value| value.tag() == crate::ValueTag::Object),
-            Self::Values(values) | Self::Table(Table { values, .. }) => values.len != 0,
+            Self::Values(values) | Self::Dict(Dict { values, .. }) => values.len != 0,
             Self::Dependencies(dependencies) => dependencies.values.len != 0,
             Self::Fault(_) => true,
             Self::Bytes(_) | Self::Empty => false,
@@ -489,7 +489,7 @@ impl Payload {
 
     pub fn edge_segment(&self, cursor: u32) -> Option<&[Value]> {
         let values = match self {
-            Self::Values(values) | Self::Table(Table { values, .. }) => values,
+            Self::Values(values) | Self::Dict(Dict { values, .. }) => values,
             Self::Dependencies(dependencies) => &dependencies.values,
             _ => return None,
         };
@@ -499,7 +499,7 @@ impl Payload {
     pub fn edge(&self, cursor: u32) -> Option<Value> {
         match self {
             Self::Cell(v) if cursor == 0 => v.value,
-            Self::Values(v) | Self::Table(Table { values: v, .. }) => v.get(cursor),
+            Self::Values(v) | Self::Dict(Dict { values: v, .. }) => v.get(cursor),
             Self::Dependencies(d) => d.values.get(cursor),
             Self::Fault(p) => p.edges.get(cursor as usize).copied(),
             _ => None,
@@ -508,7 +508,7 @@ impl Payload {
     pub fn len(&self) -> u32 {
         match self {
             Self::Cell(v) => u32::from(v.value.is_some()),
-            Self::Values(v) | Self::Table(Table { values: v, .. }) => v.len,
+            Self::Values(v) | Self::Dict(Dict { values: v, .. }) => v.len,
             Self::Dependencies(d) => d.values.len,
             Self::Fault(_) => 3,
             Self::Bytes(b) => b.len,

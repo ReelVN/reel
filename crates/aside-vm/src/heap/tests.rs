@@ -4,10 +4,10 @@ use crate::GcBudget;
 #[test]
 fn projection_watermark_covers_value_writes_private_payload_and_collection() {
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-    let table = heap.alloc_table().unwrap();
+    let dict = heap.alloc_dict().unwrap();
     let name = heap.alloc_string("value").unwrap();
-    heap.table_store(table, 0, name, Value::int(1)).unwrap();
-    let host = heap.alloc_host(table, &[Value::NULL], None).unwrap();
+    heap.dict_store(dict, 0, name, Value::int(1)).unwrap();
+    let host = heap.alloc_host(dict, &[Value::NULL], None).unwrap();
     heap.observe_host_properties(host, 1, 0).unwrap();
     let array = heap.alloc_array(&[Value::int(1)]).unwrap();
     let cell = heap.alloc_cell(Value::int(1)).unwrap();
@@ -17,7 +17,7 @@ fn projection_watermark_covers_value_writes_private_payload_and_collection() {
         edit(&mut heap).unwrap();
         assert_ne!(heap.mutation_revision(), before);
     };
-    changed(&mut |h| h.table_store(table, 0, name, Value::int(2)));
+    changed(&mut |h| h.dict_store(dict, 0, name, Value::int(2)));
     changed(&mut |h| h.observe_host_properties(host, 1, 0));
     changed(&mut |h| h.write_host_property(PropertyId { host, field: 0 }, Value::int(3), true));
     changed(&mut |h| h.set_host_payload(host, 0, Value::int(4)));
@@ -31,7 +31,7 @@ fn projection_watermark_covers_value_writes_private_payload_and_collection() {
     changed(&mut |h| h.seal_bytes(buffer));
     changed(&mut |h| h.observe_readonly_collection(array));
     let before = heap.mutation_revision();
-    assert_eq!(heap.table_entry(table, 0).unwrap().1.as_int(), Some(3));
+    assert_eq!(heap.dict_entry(dict, 0).unwrap().1.as_int(), Some(3));
     assert_eq!(heap.host_payload(host, 0).unwrap().as_int(), Some(4));
     assert_eq!(
         heap.mutation_revision(),

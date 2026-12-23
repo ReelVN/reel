@@ -40,8 +40,8 @@ fn configuration_index_handles_branch_writes_split_at_each_byte_limit() {
 }
 
 pub(super) fn host(heap: &mut Heap, value: i64) -> PropertyId {
-    let fields = heap.alloc_table().unwrap();
-    heap.table_store(fields, 0, Value::int(0), Value::int(value))
+    let fields = heap.alloc_dict().unwrap();
+    heap.dict_store(fields, 0, Value::int(0), Value::int(value))
         .unwrap();
     let host = heap.alloc_host(fields, &[], None).unwrap();
     heap.observe_host_properties(host, 1, 0).unwrap();

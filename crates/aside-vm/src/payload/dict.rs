@@ -1,4 +1,4 @@
-//! Ordered table edges with an incremental, non-owning text-key index.
+//! Ordered dictionary edges with an incremental, non-owning text-key index.
 use super::Values;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hasher};
@@ -22,12 +22,12 @@ pub(crate) fn search_work(len: u32) -> u64 {
 }
 
 #[derive(Default)]
-pub(crate) struct Table {
+pub(crate) struct Dict {
     pub values: Values,
     pub index: Option<Box<TextIndex>>,
 }
 
-impl Table {
+impl Dict {
     /// Logical entries in the alternating key/value storage.
     pub fn len(&self) -> u32 {
         self.values.len / 2

@@ -13,13 +13,13 @@ impl Vm {
             if !meter.take(0, 3, 0) {
                 return Ok(false);
             }
-            let table = self.value(s.env, 1)?;
+            let dict = self.value(s.env, 1)?;
             let key = self.value(s.env, 2)?;
-            if let Err(kind) = self.start_table(
+            if let Err(kind) = self.start_dict(
                 s,
-                table,
+                dict,
                 key,
-                TableAction::EntryOrInsert { call, filled: true },
+                DictAction::EntryOrInsert { call, filled: true },
             ) {
                 self.collection_fault(s, kind)?;
             }
@@ -46,13 +46,13 @@ impl Vm {
         )
     }
 
-    pub(in crate::executor) fn finish_table_entry(
+    pub(in crate::executor) fn finish_dict_entry(
         &mut self,
         s: &mut ScriptFrame,
         call: BuiltinCall,
         value: Value,
     ) -> Result<(), VmError> {
-        s.table_work = None;
+        s.dict_work = None;
         self.builtin_finish(s, call, Ok(value))?;
         self.clear(s.env, 3)
     }

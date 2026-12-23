@@ -7,6 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "Aside value storage and bounded incremental object tracing"
 
 [features]
+test-support = []
 profiling = []
 # Integer-only execution diagnostics, independently enabled from timed profiling.
 execution-counts = []
@@ -23,4 +24,5 @@ miniz_oxide = "=0.9.1"
 workspace = true
 
 [dev-dependencies]
+aside-vm = { path = ".", features = ["test-support"] }
 allocation-counter = "=0.8.1"

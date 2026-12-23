@@ -83,7 +83,7 @@ fn load_reads(
         SessionEpoch(121),
     )
     .unwrap();
-    let fields = vm.heap.alloc_table().unwrap();
+    let fields = vm.heap.alloc_dict().unwrap();
     let host = vm.heap.alloc_host(fields, &[], None).unwrap();
     let ty = vm.heap.host_type("test::Curve").unwrap();
     vm.heap.set_host_type(host, ty).unwrap();
@@ -180,7 +180,7 @@ fn method_values_keep_weak_identity_own_field_priority_and_retired_receiver_rule
     let second = finish(&mut vm, second_task, 1024, false);
     assert!(vm.delivery_value(second).unwrap().same_bits(value));
     let key = vm.heap.alloc_string("sample").unwrap();
-    vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
+    vm.heap.dict_store(fields, 0, key, Value::int(7)).unwrap();
     let shadowed_task = start(&mut vm, host);
     let shadowed = finish(&mut vm, shadowed_task, 1024, false);
     assert_eq!(vm.delivery_value(shadowed).unwrap().as_int(), Some(7));
@@ -211,7 +211,7 @@ fn member_binding_precedes_later_mutation_and_restores_before_call() {
         }
     }
     let key = vm.heap.alloc_string("sample").unwrap();
-    vm.heap.table_store(fields, 0, key, Value::int(-1)).unwrap();
+    vm.heap.dict_store(fields, 0, key, Value::int(-1)).unwrap();
     review_tests::collect(&mut vm);
     let registry = SnapshotRegistry::default();
     let mut capture = vm.snapshot_begin(&registry).unwrap();
@@ -276,7 +276,7 @@ fn insufficient_admission_keeps_the_versioned_cursor_and_cancellation_roots() {
             RunOutcome::BudgetYield(_)
         ));
         assert!(
-            matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if matches!(f.phase, ScriptPhase::TableValidate) && f.table_work.is_some())
+            matches!(vm.active.frames.data.last(), Some(Frame::Script(f)) if matches!(f.phase, ScriptPhase::DictValidate) && f.dict_work.is_some())
         );
         if cancel {
             vm.cancel_task(task).unwrap();
@@ -291,7 +291,7 @@ fn insufficient_admission_keeps_the_versioned_cursor_and_cancellation_roots() {
             assert!(vm.active.equality_cursors.data.is_empty());
         } else {
             let key = vm.heap.alloc_string("sample").unwrap();
-            vm.heap.table_store(fields, 0, key, Value::int(7)).unwrap();
+            vm.heap.dict_store(fields, 0, key, Value::int(7)).unwrap();
             let result = finish(&mut vm, task, 1024, false);
             assert_eq!(
                 vm.delivery_fault(result).unwrap().unwrap().kind,
@@ -335,7 +335,7 @@ fn repeated_lookups_yield_at_the_soft_deadline() {
 
 #[cfg(feature = "execution-counts")]
 #[test]
-fn cached_empty_host_methods_bypass_the_table_cursor() {
+fn cached_empty_host_methods_bypass_the_dict_cursor() {
     let (mut vm, task, host, _, _) = load(true, false);
     let previous = finish(&mut vm, task, 1024, false);
     let method = vm.delivery_value(previous).unwrap();
@@ -345,6 +345,6 @@ fn cached_empty_host_methods_bypass_the_table_cursor() {
     let counts = vm.execution_counts().checked_delta(&before).unwrap();
     assert!(vm.delivery_value(result).unwrap().same_bits(method));
     assert_eq!(counts.named_host_methods, 1);
-    assert_eq!(counts.named_table_starts, 0);
+    assert_eq!(counts.named_dict_starts, 0);
     assert_eq!(counts.native_binding_misses, 0);
 }

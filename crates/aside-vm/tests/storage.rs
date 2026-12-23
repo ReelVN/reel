@@ -599,14 +599,14 @@ fn large_container_and_utf8_buffer_release_obey_chunk_and_byte_budgets() {
 
 #[test]
 fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunks() {
-    for table in [false, true] {
+    for dict in [false, true] {
         for phase in [GcPhase::Idle, GcPhase::Mark, GcPhase::Sweep] {
             let mut h = heap(32);
             let removed = h.alloc_string(&"x".repeat(129)).unwrap();
-            let collection = if table {
-                let value = h.alloc_table().unwrap();
+            let collection = if dict {
+                let value = h.alloc_dict().unwrap();
                 for index in 0..5 {
-                    h.table_store(value, index, Value::int(index.into()), removed)
+                    h.dict_store(value, index, Value::int(index.into()), removed)
                         .unwrap();
                 }
                 value
@@ -633,8 +633,8 @@ fn host_clear_preserves_readonly_collection_identity_and_reclaims_detached_chunk
             );
 
             let retained = h.alloc_string("next chapter").unwrap();
-            if table {
-                h.table_store(collection, 0, Value::int(0), retained)
+            if dict {
+                h.dict_store(collection, 0, Value::int(0), retained)
                     .unwrap();
             } else {
                 h.array_push(collection, retained).unwrap();

@@ -202,7 +202,7 @@ fn spread_destination_overwrite_and_odd_append_invalidate_resume() {
 }
 
 #[test]
-fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() {
+fn dict_remove_cancel_and_concurrent_write_preserve_the_original_until_commit() {
     use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
     for observed in [false, true] {
         for action in 0..3 {
@@ -228,24 +228,24 @@ fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit()
                 len: 1,
             });
             let mut vm = load(p);
-            let mut table = vm.heap_mut().alloc_table().unwrap();
+            let mut dict = vm.heap_mut().alloc_dict().unwrap();
             for n in 0..130 {
                 let child = vm.heap_mut().alloc_array(&[Value::int(n)]).unwrap();
                 vm.heap_mut()
-                    .table_store(table, n as u32, Value::int(n), child)
+                    .dict_store(dict, n as u32, Value::int(n), child)
                     .unwrap();
             }
             if observed {
-                vm.heap_mut().observe_model_object(table).unwrap();
+                vm.heap_mut().observe_model_object(dict).unwrap();
             }
             let mut root = vm
                 .heap_mut()
-                .add_root(RootOwner(8), RootKind::Host, table)
+                .add_root(RootOwner(8), RootKind::Host, dict)
                 .unwrap();
             let mut task = vm
                 .start(
                     FunctionId(0),
-                    &[table, Value::int(64)],
+                    &[dict, Value::int(64)],
                     RootOwner(9),
                     Context::Ordinary,
                 )
@@ -259,7 +259,7 @@ fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit()
                 if matches!(s.phase, ScriptPhase::Bulk(_))
                     && vm.heap().info(vm.value(s.env, 2).unwrap()).unwrap().len >= 65
                 {
-                    assert_eq!(vm.heap().table_len(table).unwrap(), 130);
+                    assert_eq!(vm.heap().dict_len(dict).unwrap(), 130);
                     break;
                 }
             }
@@ -285,7 +285,7 @@ fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit()
                 .unwrap();
                 while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
                 let (restored, map) = restore.finish().unwrap();
-                table = map.value(table).unwrap();
+                dict = map.value(dict).unwrap();
                 root = map.root(root).unwrap();
                 task = map.task(task).unwrap();
                 vm = restored;
@@ -304,7 +304,7 @@ fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit()
                 }
                 1 => {
                     vm.heap_mut()
-                        .table_store(table, 0, Value::int(0), Value::NULL)
+                        .dict_store(dict, 0, Value::int(0), Value::NULL)
                         .unwrap();
                     fault(&mut vm, task, FaultKind::ConcurrentModification);
                 }
@@ -318,7 +318,7 @@ fn table_remove_cancel_and_concurrent_write_preserve_the_original_until_commit()
             let len = if action == 0 { 129 } else { 130 };
             for n in 0..len {
                 let source = n + u32::from(action == 0 && n >= 64);
-                let (key, value) = vm.heap().table_entry(table, n).unwrap();
+                let (key, value) = vm.heap().dict_entry(dict, n).unwrap();
                 assert_eq!(key.as_int(), Some(i64::from(source)));
                 if action == 1 && n == 0 {
                     assert!(value.same_bits(Value::NULL));
@@ -475,11 +475,11 @@ fn bulk_edit_work_grows_with_elements_and_commit_has_no_payload_allocation() {
 
 #[test]
 fn collection_copy_cost_is_linear_and_allocates_only_payload_chunks() {
-    for table in [false, true] {
+    for dict in [false, true] {
         let mut measurements = vec![];
         for len in [1024, 4096, 16384] {
-            let mut vm = load(collection_copy(table));
-            let source = copy_source(&mut vm, table, len);
+            let mut vm = load(collection_copy(dict));
+            let source = copy_source(&mut vm, dict, len);
             let task = vm
                 .start(FunctionId(0), &[source], RootOwner(9), Context::Ordinary)
                 .unwrap();
@@ -496,8 +496,8 @@ fn collection_copy_cost_is_linear_and_allocates_only_payload_chunks() {
                         assert!(!copy.same_bits(source));
                         assert_eq!(vm.heap().info(copy).unwrap().len, len);
                         for index in 0..len {
-                            if table {
-                                let (key, value) = vm.heap().table_entry(copy, index).unwrap();
+                            if dict {
+                                let (key, value) = vm.heap().dict_entry(copy, index).unwrap();
                                 assert_eq!(key.as_int(), Some(index as i64));
                                 assert_eq!(value.as_int(), Some(index as i64));
                             } else {
@@ -515,10 +515,10 @@ fn collection_copy_cost_is_linear_and_allocates_only_payload_chunks() {
             let chunks = vm.heap().stats().chunk_allocations - before;
             assert_eq!(
                 chunks,
-                Values::chunks_for_len(u64::from(len) * if table { 2 } else { 1 })
+                Values::chunks_for_len(u64::from(len) * if dict { 2 } else { 1 })
             );
             println!(
-                "collection_copy table={table} len={len} work={work} chunks={chunks} elapsed={:?}",
+                "collection_copy dict={dict} len={len} work={work} chunks={chunks} elapsed={:?}",
                 now.elapsed()
             );
             measurements.push(work);
@@ -531,10 +531,10 @@ fn collection_copy_cost_is_linear_and_allocates_only_payload_chunks() {
 #[test]
 fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
     for mode in 0..3 {
-        let table = mode != 0;
+        let dict = mode != 0;
         for action in 0..3 {
-            let mut vm = load(collection_copy(table));
-            let source = copy_source(&mut vm, table, 130);
+            let mut vm = load(collection_copy(dict));
+            let source = copy_source(&mut vm, dict, 130);
             let task = vm
                 .start(FunctionId(0), &[source], RootOwner(9), Context::Ordinary)
                 .unwrap();
@@ -550,13 +550,11 @@ fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
                     // Force the merge path and suspend inside its key scan.
                     let builder = vm.value(s.regs, 1).unwrap();
                     vm.heap_mut()
-                        .table_store(builder, 0, Value::int(-1), Value::NULL)
+                        .dict_store(builder, 0, Value::int(-1), Value::NULL)
                         .unwrap();
                 }
-                if matches!(
-                    s.phase,
-                    ScriptPhase::Spread(_) | ScriptPhase::TableSpread(_)
-                ) || (mode == 2 && s.table_work.is_some())
+                if matches!(s.phase, ScriptPhase::Spread(_) | ScriptPhase::DictSpread(_))
+                    || (mode == 2 && s.dict_work.is_some())
                 {
                     let builder = vm.value(s.env, 1).unwrap();
                     if vm.heap().info(builder).unwrap().len > 0 {
@@ -576,9 +574,9 @@ fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
                 assert_eq!(vm.stats().frames, 0);
             } else {
                 let target = if action == 0 { source } else { builder };
-                if table {
+                if dict {
                     vm.heap_mut()
-                        .table_store(target, 0, Value::int(0), Value::NULL)
+                        .dict_store(target, 0, Value::int(0), Value::NULL)
                         .unwrap();
                 } else {
                     vm.heap_mut().set_field(target, 0, Value::NULL).unwrap();
@@ -602,13 +600,13 @@ fn collection_spread_detects_source_and_destination_mutation_and_cancels() {
 }
 
 #[test]
-fn collection_self_spread_uses_the_initial_sequence_or_existing_table_slots() {
-    for table in [false, true] {
-        let mut p = collection_copy(table);
+fn collection_self_spread_uses_the_initial_sequence_or_existing_dict_slots() {
+    for dict in [false, true] {
+        let mut p = collection_copy(dict);
         p.functions[0].code = vec![
             op(
-                if table {
-                    Opcode::TableSpread
+                if dict {
+                    Opcode::DictSpread
                 } else {
                     Opcode::ArraySpread
                 },
@@ -620,7 +618,7 @@ fn collection_self_spread_uses_the_initial_sequence_or_existing_table_slots() {
         ];
         p.functions[0].source_map.clear();
         let mut vm = load(p);
-        let source = copy_source(&mut vm, table, 3);
+        let source = copy_source(&mut vm, dict, 3);
         let task = vm
             .start(FunctionId(0), &[source], RootOwner(9), Context::Ordinary)
             .unwrap();
@@ -628,9 +626,9 @@ fn collection_self_spread_uses_the_initial_sequence_or_existing_table_slots() {
         assert!(result.same_bits(source));
         assert_eq!(
             vm.heap().info(result).unwrap().len,
-            if table { 3 } else { 6 }
+            if dict { 3 } else { 6 }
         );
-        if !table {
+        if !dict {
             for index in 0..6 {
                 assert_eq!(
                     vm.heap().sequence_get(result, index).unwrap().as_int(),
@@ -642,7 +640,7 @@ fn collection_self_spread_uses_the_initial_sequence_or_existing_table_slots() {
 }
 
 #[test]
-fn table_merge_scans_only_the_original_prefix_and_retains_overwrite_order() {
+fn dict_merge_scans_only_the_original_prefix_and_retains_overwrite_order() {
     let mut measurements = vec![];
     for len in [1024, 4096, 16384] {
         let mut p = collection_copy(true);
@@ -658,13 +656,13 @@ fn table_merge_scans_only_the_original_prefix_and_retains_overwrite_order() {
         p.functions[0].source_map.clear();
         let mut vm = load(p);
         let source = copy_source(&mut vm, true, len);
-        let target = vm.heap_mut().alloc_table().unwrap();
+        let target = vm.heap_mut().alloc_dict().unwrap();
         // One overlapping key and one prefix-only key. Both keep their order.
         vm.heap_mut()
-            .table_store(target, 0, Value::int((len - 1) as i64), Value::NULL)
+            .dict_store(target, 0, Value::int((len - 1) as i64), Value::NULL)
             .unwrap();
         vm.heap_mut()
-            .table_store(target, 1, Value::int(-1), Value::NULL)
+            .dict_store(target, 1, Value::int(-1), Value::NULL)
             .unwrap();
         let task = vm
             .start(
@@ -687,21 +685,21 @@ fn table_merge_scans_only_the_original_prefix_and_retains_overwrite_order() {
                 other => panic!("{other:?}"),
             }
         }
-        assert_eq!(vm.heap().table_len(target).unwrap(), len + 1);
+        assert_eq!(vm.heap().dict_len(target).unwrap(), len + 1);
         assert_eq!(
-            vm.heap().table_entry(target, 0).unwrap().1.as_int(),
+            vm.heap().dict_entry(target, 0).unwrap().1.as_int(),
             Some((len - 1) as i64)
         );
         assert_eq!(
-            vm.heap().table_entry(target, 1).unwrap().0.as_int(),
+            vm.heap().dict_entry(target, 1).unwrap().0.as_int(),
             Some(-1)
         );
         for index in 0..len - 1 {
-            let (key, value) = vm.heap().table_entry(target, index + 2).unwrap();
+            let (key, value) = vm.heap().dict_entry(target, index + 2).unwrap();
             assert_eq!(key.as_int(), Some(index as i64));
             assert_eq!(value.as_int(), Some(index as i64));
         }
-        println!("table_merge prefix=2 len={len} work={work}");
+        println!("dict_merge prefix=2 len={len} work={work}");
         measurements.push(work);
     }
     assert_eq!(

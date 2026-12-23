@@ -8,8 +8,8 @@ fn retained(phase: &ScriptPhase) -> bool {
             ScriptPhase::Body
                 | ScriptPhase::CompactBegin
                 | ScriptPhase::Sequence { .. }
-                | ScriptPhase::TableValidate
-                | ScriptPhase::TableScan
+                | ScriptPhase::DictValidate
+                | ScriptPhase::DictScan
                 | ScriptPhase::Equality { .. }
                 | ScriptPhase::EqualityCleanup { .. }
                 | ScriptPhase::Exit { .. }
@@ -44,8 +44,7 @@ impl Vm {
         // Script helpers cannot acquire external control of this exclusive Vm;
         // their allocations report blocked/fault transitions below instead.
         debug_assert!(
-            !self.active.cancelling
-                && !self.active.cooperative_cancel
+            matches!(self.active.cancellation, Cancellation::None)
                 && !self.active.abort_equality
                 && self.active.fault_build.is_none()
         );

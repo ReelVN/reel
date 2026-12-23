@@ -1,7 +1,7 @@
 //! Standard-library indexing for short immutable text keys. Ordered values
 //! remain the source of truth; snapshots rebuild this index as lookups proceed.
 use super::*;
-use crate::payload::table::{INDEX_BASE_BYTES, INDEX_ENTRY_BYTES, KEY_BYTES, TextIndex};
+use crate::payload::dict::{INDEX_BASE_BYTES, INDEX_ENTRY_BYTES, KEY_BYTES, TextIndex};
 
 impl Heap {
     pub(crate) fn text_key_hash(&self, key: Value) -> Result<Option<u64>, HeapError> {
@@ -18,16 +18,16 @@ impl Heap {
         if bytes.len as usize > KEY_BYTES {
             return Ok(None);
         }
-        Ok(Some(crate::payload::table::text_hash(
+        Ok(Some(crate::payload::dict::text_hash(
             object.kind == ObjectKind::String,
             bytes.segment(0),
         )))
     }
 
     /// Worst-case admission for adding one key. Each probe builds at most one
-    /// index entry, so neither first use nor snapshot restore walks a whole table.
-    pub(crate) fn table_index_bytes(&self, table: Value) -> Result<u64, HeapError> {
-        let entries = self.table_read(table)?;
+    /// index entry, so neither first use nor snapshot restore walks a whole dictionary.
+    pub(crate) fn dict_index_bytes(&self, dict: Value) -> Result<u64, HeapError> {
+        let entries = self.dict_read(dict)?;
         Ok(match &entries.data.index {
             None => INDEX_BASE_BYTES + INDEX_ENTRY_BYTES,
             Some(index) if index.scanned < entries.len() => INDEX_ENTRY_BYTES,
@@ -35,21 +35,21 @@ impl Heap {
         })
     }
 
-    /// Return the next hash candidate or table length. Hash collisions still use
+    /// Return the next hash candidate or dictionary length. Hash collisions still use
     /// Aside equality in the caller, one candidate at a time.
-    pub(crate) fn table_index_candidate(
+    pub(crate) fn dict_index_candidate(
         &mut self,
-        table_value: Value,
+        dict_value: Value,
         hash: u64,
         from: u32,
     ) -> Result<u32, HeapError> {
-        let object_key = self.key(table_value)?;
-        let Payload::Table(table) = &self.object(object_key)?.payload else {
+        let object_key = self.key(dict_value)?;
+        let Payload::Dict(dict) = &self.object(object_key)?.payload else {
             return Err(HeapError::WrongKind);
         };
-        let len = table.len();
-        let scanned = table.index.as_ref().map_or(0, |index| index.scanned);
-        if let Some(index) = &table.index {
+        let len = dict.len();
+        let scanned = dict.index.as_ref().map_or(0, |index| index.scanned);
+        if let Some(index) = &dict.index {
             let candidate = index.candidate(hash, from);
             if candidate < scanned || scanned == len {
                 return Ok(candidate.min(len));
@@ -57,17 +57,17 @@ impl Heap {
         }
         // Build from the first unindexed key even if a small-budget scan has
         // already passed it. Keep advancing the caller from its own position.
-        let key = table.values.get(scanned * 2).unwrap();
+        let key = dict.values.get(scanned * 2).unwrap();
         let fingerprint = self.text_key_hash(key)?;
-        let extra = u64::from(table.index.is_none()) * INDEX_BASE_BYTES
+        let extra = u64::from(dict.index.is_none()) * INDEX_BASE_BYTES
             + u64::from(fingerprint.is_some()) * INDEX_ENTRY_BYTES;
         self.ensure_bytes(extra)?;
         self.charge(extra, 0);
         let object = self.objects.get_mut(object_key).unwrap();
-        let Payload::Table(table) = &mut object.payload else {
+        let Payload::Dict(dict) = &mut object.payload else {
             unreachable!()
         };
-        let index = table.index.get_or_insert_with(Box::<TextIndex>::default);
+        let index = dict.index.get_or_insert_with(Box::<TextIndex>::default);
         if let Some(fingerprint) = fingerprint {
             index.entries.insert((fingerprint, scanned));
             index.reserved += INDEX_ENTRY_BYTES;
@@ -91,30 +91,28 @@ mod tests {
 
     fn populated() -> (Heap, Value) {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let table = heap.alloc_table().unwrap();
+        let dict = heap.alloc_dict().unwrap();
         for position in 0..256 {
             let key = heap.alloc_string(&format!("field-{position}")).unwrap();
-            heap.table_store(table, position, key, Value::int(i64::from(position)))
+            heap.dict_store(dict, position, key, Value::int(i64::from(position)))
                 .unwrap();
         }
-        let missing = crate::payload::table::text_hash(true, b"missing");
+        let missing = crate::payload::dict::text_hash(true, b"missing");
         let mut position = 0;
         while position < 256 {
-            position = heap
-                .table_index_candidate(table, missing, position)
-                .unwrap();
+            position = heap.dict_index_candidate(dict, missing, position).unwrap();
         }
-        (heap, table)
+        (heap, dict)
     }
 
-    fn lookup(heap: &Heap, table: Value, key: &str, budget: u32) -> (Option<Value>, u32) {
-        let mut cursor = heap.table_own_string_lookup(table, key).unwrap();
+    fn lookup(heap: &Heap, dict: Value, key: &str, budget: u32) -> (Option<Value>, u32) {
+        let mut cursor = heap.dict_own_string_lookup(dict, key).unwrap();
         let mut work = 0;
         loop {
-            let progress = heap.table_own_string_step(&mut cursor, budget).unwrap();
+            let progress = heap.dict_own_string_step(&mut cursor, budget).unwrap();
             assert!(progress.work <= budget);
             work += progress.work;
-            if let TableLookupStatus::Complete(value) = progress.status {
+            if let DictLookupStatus::Complete(value) = progress.status {
                 return (value, work);
             }
         }
@@ -122,38 +120,35 @@ mod tests {
 
     #[test]
     fn host_reads_share_the_index_and_keep_small_budget_and_append_semantics() {
-        let (mut heap, table) = populated();
+        let (mut heap, dict) = populated();
         for budget in [1, 7, 4096] {
             assert_eq!(
-                lookup(&heap, table, "field-255", budget)
-                    .0
-                    .unwrap()
-                    .as_int(),
+                lookup(&heap, dict, "field-255", budget).0.unwrap().as_int(),
                 Some(255)
             );
-            assert!(lookup(&heap, table, "missing", budget).0.is_none());
+            assert!(lookup(&heap, dict, "missing", budget).0.is_none());
         }
         assert!(
-            lookup(&heap, table, "field-255", 4096).1 * 2 < lookup(&heap, table, "field-255", 1).1
+            lookup(&heap, dict, "field-255", 4096).1 * 2 < lookup(&heap, dict, "field-255", 1).1
         );
-        let key = heap.table_key(table, 255).unwrap();
-        heap.table_store(table, 255, key, Value::NULL).unwrap();
+        let key = heap.dict_key(dict, 255).unwrap();
+        heap.dict_store(dict, 255, key, Value::NULL).unwrap();
         assert!(
-            lookup(&heap, table, "field-255", 4096)
+            lookup(&heap, dict, "field-255", 4096)
                 .0
                 .unwrap()
                 .same_bits(Value::NULL)
         );
         let key = heap.alloc_string("appended").unwrap();
-        heap.table_store(table, 256, key, Value::int(99)).unwrap();
+        heap.dict_store(dict, 256, key, Value::int(99)).unwrap();
         assert_eq!(
-            lookup(&heap, table, "appended", 4096).0.unwrap().as_int(),
+            lookup(&heap, dict, "appended", 4096).0.unwrap().as_int(),
             Some(99)
         );
-        heap.clear_collection(table).unwrap();
-        heap.table_store(table, 0, key, Value::int(100)).unwrap();
+        heap.clear_collection(dict).unwrap();
+        heap.dict_store(dict, 0, key, Value::int(100)).unwrap();
         assert_eq!(
-            lookup(&heap, table, "appended", 4096).0.unwrap().as_int(),
+            lookup(&heap, dict, "appended", 4096).0.unwrap().as_int(),
             Some(100)
         );
     }

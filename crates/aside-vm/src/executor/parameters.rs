@@ -272,7 +272,6 @@ impl Vm {
                     None,
                     ArgSource::Prefix { frame: n.id },
                     parameter,
-                    n.owner,
                     inherit(n.context, Context::NoWait),
                     n.effects,
                     ReturnTo::NativeDefault {

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Vm {
-    /// Complete the existing key-validation and empty-table scan together when
+    /// Complete the existing key-validation and empty-dictionary scan together when
     /// their entire budget and clock batch fit. The ordinary weak binding and
     /// subsequent native binder retain callable identity and error ordering.
     pub(super) fn empty_host_method(
@@ -38,8 +38,8 @@ impl Vm {
         {
             return Ok(false);
         }
-        // These are the same two logical steps and charges as TableValidate
-        // followed by GetHost's empty TableScan. A literal symbol's constant is
+        // These are the same two logical steps and charges as DictValidate
+        // followed by GetHost's empty DictScan. A literal symbol's constant is
         // already a valid immutable String; neither step invokes author code.
         assert!(meter.next_short_step());
         assert!(meter.take(0, 1, 0));

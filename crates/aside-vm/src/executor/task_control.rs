@@ -1,81 +1,253 @@
 //! Task completion, cancellation and scheduling ownership.
 use super::*;
 
+impl TaskState {
+    // Charge stack capacity before opening root windows. Restore reuses the
+    // captured windows instead of opening and discarding fresh ones per task.
+    pub(super) fn allocate(
+        usage: &HeapBudgetUsage,
+        limits: VmLimits,
+        roots: impl FnOnce() -> Result<(RootRangeToken, RootRangeToken), VmError>,
+    ) -> Result<Self, VmError> {
+        let frames = ChargedVec::new(usage, limits.max_frames as usize)?;
+        let unwinds = ChargedVec::new(usage, limits.max_unwinds as usize)?;
+        let caught = ChargedVec::new(usage, limits.max_unwinds as usize)?;
+        let equality_cursors = ChargedVec::new(usage, limits.max_unwinds as usize)?;
+        let (equality_roots, delivery) = roots()?;
+        Ok(Self {
+            frames,
+            unwinds,
+            caught,
+            equality_cursors,
+            equality_roots,
+            delivery,
+            identity: None,
+            terminal: None,
+            cancellation: Cancellation::None,
+            fault_build: None,
+            blocked: None,
+            abort_equality: false,
+            model_copy: None,
+        })
+    }
+
+    pub(super) fn pooled(
+        heap: &mut Heap,
+        slots: &mut FrameSlots,
+        limits: VmLimits,
+    ) -> Result<Self, VmError> {
+        Self::allocate(&heap.budget_usage(), limits, || {
+            let owner = RootOwner(u64::MAX);
+            let work = slots.open(heap, owner, RootKind::Work, limits.max_unwinds * 2)?;
+            match slots.open(heap, owner, RootKind::Delivery, 2) {
+                Ok(delivery) => Ok((work, delivery)),
+                Err(error) => {
+                    slots.release(heap, work)?;
+                    Err(error.into())
+                }
+            }
+        })
+    }
+}
+
+impl Retirement {
+    pub(super) fn boundary(self) -> Option<FrameId> {
+        match self {
+            Self::Task => None,
+            Self::CancelCallback(frame) | Self::ReturnCallback(frame) => Some(frame),
+        }
+    }
+
+    fn removes(self, frame: FrameId) -> bool {
+        self.boundary().is_none_or(|boundary| frame.0 > boundary.0)
+    }
+}
+
 impl Vm {
+    // While selected the slot is empty. Replacing the selection parks its
+    // previous occupant at the same logical index, keeping all task IDs stable.
+    fn select_slot(&mut self, slot: usize) {
+        if slot == self.active_slot {
+            return;
+        }
+        let next = self.tasks.data[slot].take().expect("unselected task slot");
+        self.tasks.data[self.active_slot] = Some(std::mem::replace(&mut self.active, next));
+        self.active_slot = slot;
+    }
+
+    pub(super) fn task_at(&self, slot: usize) -> Option<&TaskState> {
+        Some(self.tasks.data.get(slot)?.as_ref().unwrap_or(&self.active))
+    }
+
+    pub(super) fn task(&self, id: TaskId) -> Result<&TaskState, VmError> {
+        if self.active.identity.is_some_and(|task| task.id == id) {
+            return Ok(&self.active);
+        }
+        self.tasks.data[self.task_slot(id)?]
+            .as_ref()
+            .ok_or(VmError::UnknownTask)
+    }
+
+    pub(super) fn select_task(&mut self, id: TaskId) -> Result<(), VmError> {
+        if self.active.identity.is_none_or(|task| task.id != id) {
+            self.select_slot(self.task_slot(id)?);
+        }
+        Ok(())
+    }
+    fn task_slot(&self, id: TaskId) -> Result<usize, VmError> {
+        if id.heap != self.heap.id() || id.epoch != self.heap.epoch() {
+            return Err(VmError::UnknownTask);
+        }
+        let index = self
+            .task_index
+            .data
+            .binary_search_by_key(&id.serial, |&(serial, _)| serial)
+            .map_err(|_| VmError::UnknownTask)?;
+        Ok(self.task_index.data[index].1)
+    }
+
+    /// Create a task for a function with no captures. Execution starts on its
+    /// first `run_slice` under the supplied owner and calling context.
+    pub fn start(
+        &mut self,
+        function: FunctionId,
+        args: &[Value],
+        owner: RootOwner,
+        context: Context,
+    ) -> Result<TaskId, VmError> {
+        self.start_task(function, None, args, owner, context, |_| Ok(()))
+    }
+
+    /// Create a task that invokes the closure with its captured environment
+    /// and the supplied arguments when first scheduled.
+    pub fn start_closure(
+        &mut self,
+        closure: Value,
+        args: &[Value],
+        owner: RootOwner,
+        context: Context,
+    ) -> Result<TaskId, VmError> {
+        let function = self.closure_function(closure)?;
+        self.start_task(function, Some(closure), args, owner, context, |_| Ok(()))
+    }
+
+    // No task becomes externally addressable until its entire entry frame and
+    // any observer roots have been installed. The serial still identifies the
+    // private frame windows during preparation.
+    pub(super) fn start_task(
+        &mut self,
+        function: FunctionId,
+        closure: Option<Value>,
+        args: &[Value],
+        owner: RootOwner,
+        context: Context,
+        prepare: impl FnOnce(&mut Self) -> Result<(), VmError>,
+    ) -> Result<TaskId, VmError> {
+        if function.index() >= self.program.package().functions.len()
+            || args.len() > self.limits.max_arguments as usize
+            || owner == RootOwner(u64::MAX)
+        {
+            return Err(VmError::Limit);
+        }
+        let function_info = &self.program.package().functions[function.index()];
+        if !function_info.captures.is_empty() && closure.is_none() {
+            return Err(VmError::Contract("entry requires closure environment"));
+        }
+        for &value in args {
+            self.heap.root_insertion_barrier(value)?;
+        }
+        let id = TaskId {
+            heap: self.heap.id(),
+            epoch: self.heap.epoch(),
+            serial: self.serial()?,
+        };
+        let slot = if self.task_index.data.len() == self.tasks.data.len() {
+            self.grow_task_pool()?
+        } else {
+            self.slots.reserve_task(&mut self.heap, 0)?;
+            if self.active.identity.is_none() {
+                self.active_slot
+            } else {
+                self.tasks
+                    .data
+                    .iter()
+                    .position(|state| state.as_ref().is_some_and(|task| task.identity.is_none()))
+                    .expect("unoccupied slot in task pool")
+            }
+        };
+        self.select_slot(slot);
+        debug_assert!(self.active.frames.data.is_empty());
+        self.active.identity = Some(TaskIdentity { id, owner });
+        if let Err(error) = self.push_entry(function, closure, args, context, prepare) {
+            self.active.identity = None;
+            return Err(error);
+        }
+        debug_assert_eq!(self.active.frames.data.len(), 1);
+        self.task_index.data.push((id.serial, slot));
+        Ok(id)
+    }
+
+    fn grow_task_pool(&mut self) -> Result<usize, VmError> {
+        let slot = self.tasks.data.len();
+        if slot >= self.limits.max_tasks as usize {
+            return Err(VmError::Limit);
+        }
+        let usage = self.heap.budget_usage();
+        let capacity = slot.saturating_mul(2).min(self.limits.max_tasks as usize);
+        // Either allocation can fail independently. Keep a successfully grown
+        // buffer charged for the next attempt and account for old/new overlap.
+        if slot == self.tasks.data.capacity() {
+            let mut next = ChargedVec::new(&usage, capacity)?;
+            next.data.append(&mut self.tasks.data);
+            self.tasks = next;
+        }
+        if slot == self.task_index.data.capacity() {
+            let mut next = ChargedVec::new(&usage, capacity)?;
+            next.data.append(&mut self.task_index.data);
+            self.task_index = next;
+        }
+        let roots = (self.limits.max_unwinds * 2)
+            .checked_add(2)
+            .ok_or(VmError::Limit)?;
+        self.slots.reserve_task(&mut self.heap, roots)?;
+        let task = TaskState::pooled(&mut self.heap, &mut self.slots, self.limits)?;
+        self.tasks.data.push(Some(task));
+        Ok(slot)
+    }
+
+    fn recycle_task(&mut self) {
+        debug_assert!(self.active.frames.data.is_empty());
+        debug_assert!(self.active.unwinds.data.is_empty());
+        debug_assert!(self.active.caught.data.is_empty());
+        debug_assert!(self.active.equality_cursors.data.is_empty());
+        debug_assert!(self.active.model_copy.is_none());
+        let task = self.active.identity.take().expect("active task");
+        let index = self
+            .task_index
+            .data
+            .binary_search_by_key(&task.id.serial, |&(serial, _)| serial)
+            .expect("live task identity is indexed");
+        self.task_index.data.remove(index);
+        self.active.cancellation = Cancellation::None;
+        self.active.terminal = None;
+    }
+
+    /// Deliver a result to the task suspended on this wait. A stale or already
+    /// completed wait is rejected. The task resumes on its next slice.
     pub fn complete(&mut self, wait: WaitId, result: Completion) -> Result<(), VmError> {
         self.select_task(wait.task)
             .map_err(|_| VmError::InvalidWait)?;
-        if self.active.cancelling {
-            return Err(VmError::InvalidWait);
-        }
-        let Some(Frame::Native(mut n)) = self.active.frames.data.last().copied() else {
-            return Err(VmError::InvalidWait);
-        };
-        if !matches!(n.phase,NativePhase::Waiting(w) if w==wait) {
-            return Err(VmError::InvalidWait);
-        }
-        match result {
-            Completion::Ready(v) => {
-                self.put(n.roots, 0, v)?;
-                n.pending_fault = None;
-                n.phase = if n.continuation_active {
-                    NativePhase::Resume(NativeInput::WaitingReturned)
-                } else {
-                    NativePhase::Commit(false)
-                };
-            }
-            Completion::Error(new) => {
-                self.check_new_fault(new)?;
-                self.heap.root_insertion_barrier(new.value)?;
-                if new.cause.is_some() {
-                    let len = self.native_pending_slot() + 1;
-                    self.slots.grow(&mut self.heap, n.roots, len)?;
-                }
-                self.put(n.roots, 0, new.value)?;
-                if let Some(id) = new.cause {
-                    self.put(n.roots, self.native_pending_slot(), id.as_value())?;
-                } else {
-                    self.clear_native_pending(n.roots)?;
-                }
-                n.pending_fault = Some(FaultSeed {
-                    kind: new.code.kind,
-                    location: n.location,
-                    fault: None,
-                    explicit: new.cause,
-                    author_value: true,
-                    awaited: None,
-                });
-                n.phase = if n.continuation_active {
-                    NativePhase::WaitingFaultBuild
-                } else {
-                    NativePhase::Commit(true)
-                };
-            }
-            Completion::ForwardFault(id) => {
-                if !self.native_holds(n, id)? {
-                    return Err(VmError::InvalidFault);
-                };
-                let len = self.native_pending_slot() + 1;
-                self.slots.grow(&mut self.heap, n.roots, len)?;
-                self.put(n.roots, 0, self.heap.fault_value(id)?)?;
-                self.put(n.roots, self.native_pending_slot(), id.as_value())?;
-                // A continuation can inspect/recover this producer fault first.
-                // Only wrap when the result actually crosses back through await.
-                n.pending_fault = Some(self.forwarded_fault(n, id, !n.continuation_active)?);
-                n.phase = if n.continuation_active {
-                    NativePhase::WaitingFaultBuild
-                } else {
-                    NativePhase::Commit(true)
-                };
-            }
-        }
-        *self.active.frames.data.last_mut().unwrap() = Frame::Native(n);
+        let native = *self
+            .active
+            .waiting_frame(wait)
+            .ok_or(VmError::InvalidWait)?;
+        self.complete_native(native, result)?;
         self.wait_revision = self.wait_revision.wrapping_add(1);
         Ok(())
     }
     pub fn delivery_value(&self, id: DeliveryId) -> Result<Value, VmError> {
         self.delivery_check(id)?;
-        self.value(self.task(id.task)?.delivery.unwrap(), 0)
+        self.value(self.task(id.task)?.delivery, 0)
     }
     pub fn delivery_cause(&self, id: DeliveryId) -> Result<Option<Value>, VmError> {
         let Some(info) = self.delivery_fault(id)? else {
@@ -133,18 +305,16 @@ impl Vm {
     pub fn discard_delivery(&mut self, id: DeliveryId) -> Result<(), VmError> {
         self.delivery_check(id)?;
         self.select_task(id.task)?;
-        self.clear(self.active.delivery.unwrap(), 0)?;
-        self.clear(self.active.delivery.unwrap(), 1)?;
-        self.active.terminal = None;
-        self.active.task_owner = None;
-        self.forget_active_task();
+        self.clear(self.active.delivery, 0)?;
+        self.clear(self.active.delivery, 1)?;
+        self.recycle_task();
         Ok(())
     }
     /// Invalidate this task's tickets immediately and schedule budgeted frame cleanup.
     /// Independently retained host roots remain the host's responsibility.
     pub fn cancel_task(&mut self, task: TaskId) -> Result<(), VmError> {
         self.select_task(task)?;
-        self.cancel_active()
+        self.retire(Retirement::Task)
     }
     /// Revoke a native callback's inner frames while retaining its continuation.
     /// Tickets and waits become invalid immediately; slices reclaim the frames
@@ -166,18 +336,15 @@ impl Vm {
     ) -> Result<bool, VmError> {
         self.retire_host_callback(task, frame, Some(value))
     }
-    pub(super) fn retire_host_callback(
+    fn retire_host_callback(
         &mut self,
         task: TaskId,
         frame: FrameId,
         value: Option<Value>,
     ) -> Result<bool, VmError> {
         self.select_task(task)?;
-        if self.active.cancelling
-            && self
-                .active
-                .cancel_boundary
-                .is_none_or(|boundary| boundary.frame().0 <= frame.0)
+        if let Cancellation::Retire(pending) = self.active.cancellation
+            && pending.boundary().is_none_or(|outer| outer.0 <= frame.0)
         {
             return Ok(false);
         }
@@ -193,95 +360,129 @@ impl Vm {
         else {
             return Ok(false);
         };
-        if let Some(value) = value {
-            self.put(native.roots, 0, value)?;
-        }
-        self.cancel_active()?;
-        self.active.cancel_boundary = Some(if value.is_some() {
-            CallbackBoundary::Returned(frame)
-        } else {
-            CallbackBoundary::Cancelled(frame)
-        });
+        let target = match value {
+            Some(value) => {
+                self.put(native.roots, 0, value)?;
+                Retirement::ReturnCallback(frame)
+            }
+            None => Retirement::CancelCallback(frame),
+        };
+        self.retire(target)?;
         Ok(true)
     }
-    pub(super) fn cancel_active(&mut self) -> Result<(), VmError> {
-        self.active.cancel_boundary = None;
-        if self.active.cancelling {
+
+    fn retire(&mut self, target: Retirement) -> Result<(), VmError> {
+        let previous =
+            std::mem::replace(&mut self.active.cancellation, Cancellation::Retire(target));
+        if matches!(previous, Cancellation::Retire(_)) {
+            // Expanding retirement to an outer frame or the entire task
+            // doesn't invalidate the same host waits a second time.
             return Ok(());
         }
-        self.active.cancelling = true;
         self.wait_revision = self.wait_revision.wrapping_add(1);
         self.active.fault_build = None;
         self.active.blocked = None;
-        self.active.cooperative_cancel = false;
         self.active.abort_equality = false;
-        if self.active.terminal.take().is_some() || self.active.task_id.is_some() {
-            self.clear(self.active.delivery.unwrap(), 0)?;
-            self.clear(self.active.delivery.unwrap(), 1)?;
-        }
-        Ok(())
+        self.active.terminal = None;
+        self.clear(self.active.delivery, 0)?;
+        self.clear(self.active.delivery, 1)
     }
+
+    // One charged cleanup operation per driver iteration. A callback stops at
+    // its own continuation. A full cancellation also relinquishes the slot.
+    pub(super) fn retire_step(
+        &mut self,
+        target: Retirement,
+        meter: &mut Meter,
+    ) -> Result<bool, VmError> {
+        if self
+            .active
+            .caught
+            .data
+            .last()
+            .is_some_and(|caught| target.removes(caught.frame))
+        {
+            if !meter.take(0, 1, 0) {
+                return Ok(false);
+            }
+            self.active.caught.data.pop();
+            return Ok(true);
+        }
+        if !self.active.equality_cursors.data.is_empty() {
+            if !meter.take(0, 1, 0) {
+                return Ok(false);
+            }
+            let depth = self.active.equality_cursors.data.len() as u32 - 1;
+            self.clear(self.active.equality_roots, depth * 2)?;
+            self.clear(self.active.equality_roots, depth * 2 + 1)?;
+            self.active.equality_cursors.data.pop();
+            return Ok(true);
+        }
+        if let Some(unwind) = self.active.unwinds.data.last().copied()
+            && target.removes(unwind.frame)
+        {
+            if !meter.take(0, self.release_cost(1), 0) {
+                return Ok(false);
+            }
+            self.slots.release(&mut self.heap, unwind.value)?;
+            self.active.unwinds.data.pop();
+            return Ok(true);
+        }
+        let Some(frame) = self.active.frames.data.last().copied() else {
+            debug_assert!(matches!(target, Retirement::Task));
+            self.recycle_task();
+            return Err(VmError::Idle);
+        };
+        if target.boundary() == Some(frame.id()) {
+            if !meter.take(0, 4, 0) {
+                return Ok(false);
+            }
+            let Frame::Native(mut native) = frame else {
+                unreachable!("callback boundary is a native frame")
+            };
+            let input = match target {
+                Retirement::ReturnCallback(_) => NativeInput::CallbackReturned,
+                Retirement::CancelCallback(_) => {
+                    self.put(native.roots, 0, Value::NULL)?;
+                    NativeInput::CallbackCancelled
+                }
+                Retirement::Task => unreachable!("whole-task retirement has no boundary"),
+            };
+            self.clear_native_pending(native.roots)?;
+            native.callback_fault = None;
+            native.pending_fault = None;
+            native.phase = NativePhase::Resume(input);
+            *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
+            self.active.cancellation = Cancellation::None;
+            return Ok(true);
+        }
+        let count = match frame {
+            Frame::Script(_) => 4,
+            Frame::Native(native) => native.root_count(),
+        };
+        if !meter.take(0, self.release_cost(count), 0) {
+            return Ok(false);
+        }
+        self.release_frame(frame)?;
+        self.active.frames.data.pop();
+        Ok(true)
+    }
+
     /// Hard-cancel every matching task; subsequent slices reclaim task-owned state.
     /// Idle means no matching task, not that the owner's resources are retired.
     /// The host must reject new work for a revoked owner and separately release
     /// its host roots (individually or with Heap::release_owner_step) and resources.
     pub fn cancel(&mut self, owner: RootOwner) -> Result<(), VmError> {
-        self.restore_active();
         let mut found = false;
         for slot in 0..self.tasks.data.len() {
-            if self.tasks.data[slot].task_owner == Some(owner) {
+            let task = self.task_at(slot).expect("pooled task");
+            if task.identity.is_some_and(|task| task.owner == owner) {
                 self.select_slot(slot);
-                self.cancel_active()?;
-                self.restore_active();
+                self.retire(Retirement::Task)?;
                 found = true;
             }
         }
         if found { Ok(()) } else { Err(VmError::Idle) }
-    }
-    pub(super) fn restore_active(&mut self) {
-        if let Some(slot) = self.active_slot.take() {
-            std::mem::swap(&mut self.active, &mut self.tasks.data[slot]);
-        }
-    }
-    pub(super) fn select_slot(&mut self, slot: usize) {
-        self.restore_active();
-        std::mem::swap(&mut self.active, &mut self.tasks.data[slot]);
-        self.active_slot = Some(slot);
-    }
-    pub(super) fn task(&self, id: TaskId) -> Result<&TaskState, VmError> {
-        if self.active.task_id == Some(id) {
-            return Ok(&self.active);
-        }
-        Ok(&self.tasks.data[self.task_slot(id)?])
-    }
-    pub(super) fn select_task(&mut self, id: TaskId) -> Result<(), VmError> {
-        if self.active.task_id == Some(id) {
-            return Ok(());
-        }
-        let slot = self.task_slot(id)?;
-        self.select_slot(slot);
-        Ok(())
-    }
-    fn task_slot(&self, id: TaskId) -> Result<usize, VmError> {
-        if id.heap != self.heap.id() || id.epoch != self.heap.epoch() {
-            return Err(VmError::UnknownTask);
-        }
-        let index = self
-            .task_index
-            .data
-            .binary_search_by_key(&id.serial, |&(serial, _)| serial)
-            .map_err(|_| VmError::UnknownTask)?;
-        Ok(self.task_index.data[index].1)
-    }
-    pub(super) fn forget_active_task(&mut self) {
-        if let Some(id) = self.active.task_id.take() {
-            let index = self
-                .task_index
-                .data
-                .binary_search_by_key(&id.serial, |&(serial, _)| serial)
-                .expect("live task identity is indexed");
-            self.task_index.data.remove(index);
-        }
     }
     pub fn pooled_root_ranges(&self) -> u32 {
         2 + 2 * self.tasks.data.len() as u32
@@ -321,7 +522,7 @@ mod tests {
         );
         for &task in tasks.iter().rev() {
             vm.select_task(task).unwrap();
-            assert_eq!(vm.task(task).unwrap().task_id, Some(task));
+            assert_eq!(vm.task(task).unwrap().identity.unwrap().id, task);
         }
         for &task in tasks.iter().step_by(2) {
             vm.cancel_task(task).unwrap();
@@ -333,7 +534,10 @@ mod tests {
             let replacement = vm
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
                 .unwrap();
-            assert_eq!(vm.task(replacement).unwrap().task_id, Some(replacement));
+            assert_eq!(
+                vm.task(replacement).unwrap().identity.unwrap().id,
+                replacement
+            );
             assert!(matches!(vm.select_task(task), Err(VmError::UnknownTask)));
         }
         assert_eq!(vm.tasks.data.len(), slots);
@@ -351,5 +555,45 @@ mod tests {
         );
         assert!(vm.task_index.data.is_empty());
         assert!(vm.is_idle());
+    }
+
+    #[test]
+    fn receiver_failure_after_opening_all_windows_leaves_the_slot_reusable() {
+        let mut vm = vm(VmLimits {
+            max_tasks: 1,
+            ..Default::default()
+        });
+        // The entry has no parameter window space for a prebound receiver.
+        let entry = vm
+            .heap
+            .alloc_record(
+                ObjectKind::Closure,
+                &[Value::int(0), Value::int(1), Value::int(0)],
+            )
+            .unwrap();
+        let receiver = vm
+            .heap
+            .alloc_record(
+                ObjectKind::Instance,
+                &[
+                    Value::NULL,
+                    Value::NULL,
+                    Value::int(crate::class::State::Ready as i64),
+                    Value::NULL,
+                ],
+            )
+            .unwrap();
+        let bound = vm
+            .heap
+            .alloc_record(ObjectKind::BoundScript, &[entry, receiver, Value::NULL])
+            .unwrap();
+        assert!(matches!(
+            vm.start_closure(bound, &[], RootOwner(1), Context::Ordinary),
+            Err(VmError::Heap(HeapError::OutOfBounds))
+        ));
+        assert!(vm.is_idle());
+        assert_eq!(vm.slots.stats().active_ranges, vm.pooled_root_ranges());
+        vm.start_closure(entry, &[], RootOwner(2), Context::Ordinary)
+            .unwrap();
     }
 }

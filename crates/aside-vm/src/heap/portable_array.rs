@@ -324,8 +324,8 @@ impl Check {
                 Ok(false)
             }
             Self::Record(fields) => {
-                if !heap.accepts_builtin(BuiltinType::Table, value)?
-                    || heap.table_len(value)? as usize > fields.len()
+                if !heap.accepts_builtin(BuiltinType::Dict, value)?
+                    || heap.dict_len(value)? as usize > fields.len()
                 {
                     return Ok(false);
                 }
@@ -340,7 +340,7 @@ impl Check {
                         return Ok(false);
                     }
                 }
-                Ok(heap.table_len(value)? == found)
+                Ok(heap.dict_len(value)? == found)
             }
         }
     }

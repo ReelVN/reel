@@ -32,9 +32,9 @@ pub(crate) enum DerivedSlot {
 
 impl Heap {
     pub fn alloc_derived(&mut self, closure: Value) -> Result<Value, HeapError> {
-        let fields = self.alloc_table()?;
+        let fields = self.alloc_dict()?;
         let name = self.alloc_string("value")?;
-        self.table_store(fields, 0, name, Value::NULL)?;
+        self.dict_store(fields, 0, name, Value::NULL)?;
         let output = self.alloc_host(
             fields,
             &[
@@ -727,7 +727,7 @@ impl Heap {
         let object = self.objects.get_mut(key).unwrap();
         object.model = true;
         object.readonly_collection = true;
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        self.changes.invalidate();
         Ok(())
     }
 
@@ -745,11 +745,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn storing_in_a_host_field_table_notifies_observers() {
+    fn storing_in_a_host_field_dict_notifies_observers() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         let key = heap.alloc_string("value").unwrap();
-        heap.table_store(fields, 0, key, Value::int(0)).unwrap();
+        heap.dict_store(fields, 0, key, Value::int(0)).unwrap();
         let host = heap.alloc_host(fields, &[], None).unwrap();
         heap.observe_host_properties(host, 0, 1).unwrap();
         let output = heap.alloc_derived(Value::NULL).unwrap();
@@ -757,7 +757,7 @@ mod tests {
         heap.observe_read(host, Some(0)).unwrap();
         heap.commit_derived(output, Value::int(0)).unwrap();
 
-        heap.table_store(fields, 0, key, Value::int(1)).unwrap();
+        heap.dict_store(fields, 0, key, Value::int(1)).unwrap();
         assert_eq!(
             heap.host_property(PropertyId { host, field: 0 })
                 .unwrap()
@@ -770,9 +770,9 @@ mod tests {
     #[test]
     fn private_host_payload_keeps_gc_edges_without_invalidating_properties() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         let name = heap.alloc_string("elapsed").unwrap();
-        heap.table_store(fields, 0, name, Value::float(0.)).unwrap();
+        heap.dict_store(fields, 0, name, Value::float(0.)).unwrap();
         let host = heap.alloc_host(fields, &[Value::NULL], None).unwrap();
         heap.observe_host_properties(host, 0, 1).unwrap();
         heap.add_root(RootOwner(1), RootKind::Host, host).unwrap();
@@ -863,9 +863,9 @@ mod tests {
     }
 
     fn model_fields(heap: &mut Heap, n: u32) -> Value {
-        let source = heap.alloc_table().unwrap();
+        let source = heap.alloc_dict().unwrap();
         for field in 0..n {
-            heap.table_store(source, field, Value::int(field.into()), Value::int(0))
+            heap.dict_store(source, field, Value::int(field.into()), Value::int(0))
                 .unwrap();
         }
         heap.observe_model_object(source).unwrap();
@@ -1246,9 +1246,9 @@ mod tests {
     #[test]
     fn derived_subscriptions_coalesce_without_allocation_and_remain_weak() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let fields = heap.alloc_table().unwrap();
+        let fields = heap.alloc_dict().unwrap();
         let key = heap.alloc_string("value").unwrap();
-        heap.table_store(fields, 0, key, Value::int(0)).unwrap();
+        heap.dict_store(fields, 0, key, Value::int(0)).unwrap();
         let source = heap.alloc_host(fields, &[], None).unwrap();
         heap.observe_host_properties(source, 1, 0).unwrap();
         let source_root = heap.add_root(RootOwner(1), RootKind::Host, source).unwrap();

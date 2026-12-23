@@ -1,28 +1,28 @@
 use super::*;
 pub(crate) mod index;
 
-/// Borrowed access to a table's ordered entries, without allocation or copying.
-/// The shared heap borrow keeps storage stable; entries retain the same proposed
-/// host-property values as [`Heap::table_entry`].
-pub struct TableRead<'a> {
+/// Borrowed access to a dictionary's ordered entries, without allocation or copying.
+/// The shared heap borrow keeps storage stable. Entries retain the same proposed
+/// host-property values as [`Heap::dict_entry`].
+pub struct DictRead<'a> {
     heap: &'a Heap,
-    table: Value,
-    data: &'a Table,
+    dict: Value,
+    data: &'a Dict,
     content_version: u64,
 }
 
-impl TableRead<'_> {
+impl DictRead<'_> {
     #[inline]
     fn key(&self, position: u32) -> Result<Value, HeapError> {
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         self.data.values.get(index).ok_or(HeapError::OutOfBounds)
     }
-    /// Number of key/value pairs in the table.
+    /// Number of key/value pairs in the dictionary.
     pub fn len(&self) -> u32 {
         self.data.len()
     }
 
-    /// Whether the table has no entries.
+    /// Whether the dictionary has no entries.
     pub fn is_empty(&self) -> bool {
         self.data.values.len == 0
     }
@@ -45,7 +45,7 @@ impl TableRead<'_> {
             .ok_or(HeapError::OutOfBounds)?;
         Ok(self
             .heap
-            .proposed_property(self.table, position)
+            .proposed_property(self.dict, position)
             .unwrap_or(stored))
     }
 }
@@ -56,14 +56,14 @@ impl Heap {
     /// this trusted host operation may update a script-readonly collection.
     pub fn clear_collection(&mut self, target: Value) -> Result<(), HeapError> {
         let info = self.info(target)?;
-        if !matches!(info.kind, ObjectKind::Array | ObjectKind::Table) {
+        if !matches!(info.kind, ObjectKind::Array | ObjectKind::Dict) {
             return Err(HeapError::WrongKind);
         }
         if info.len == 0 {
             return Ok(());
         }
-        let prepared = if info.kind == ObjectKind::Table {
-            self.alloc_table()?
+        let prepared = if info.kind == ObjectKind::Dict {
+            self.alloc_dict()?
         } else {
             self.alloc_array_like(target)?
         };
@@ -84,7 +84,7 @@ impl Heap {
         self.commit_collection_change(target, prepared, None)
     }
 
-    pub(crate) fn commit_table_remove(
+    pub(crate) fn commit_dict_remove(
         &mut self,
         target: Value,
         prepared: Value,
@@ -104,7 +104,7 @@ impl Heap {
         let target = self.key(target)?;
         let prepared = self.key(prepared)?;
         let kind = self.object(target)?.kind;
-        if !matches!(kind, ObjectKind::Array | ObjectKind::Table)
+        if !matches!(kind, ObjectKind::Array | ObjectKind::Dict)
             || self.object(prepared)?.kind != kind
         {
             return Err(HeapError::WrongKind);
@@ -117,18 +117,18 @@ impl Heap {
         {
             return Err(HeapError::TypeMismatch);
         }
-        // Removal only retains already adopted values; the prepared table's
+        // Removal only retains already adopted values; the prepared dictionary's
         // metadata contains its new position map and must remain private.
         if removed.is_none() {
             self.adopt_model_contents(target_value, prepared_value)?;
         }
-        if self.is_model_table(target_value)? {
+        if self.is_model_dict(target_value)? {
             if let Some(position) = removed {
                 self.disconnect_property(PropertyId {
                     host: target_value,
                     field: self.model_field(target_value, position)?,
                 })?;
-                self.finish_model_table_remove(target_value, prepared_value, position)?;
+                self.finish_model_dict_remove(target_value, prepared_value, position)?;
                 let old = self.object(target)?.model_metadata;
                 let new = self.object(prepared)?.model_metadata;
                 self.barrier(old)?;
@@ -154,8 +154,7 @@ impl Heap {
         a.charged = charge;
         for key in [target, prepared] {
             let object = self.objects.get_mut(key).unwrap();
-            self.changes
-                .record_content_write(key, object, &mut self.mutation_revision);
+            self.changes.record_content_write(key, object);
             object.structure_version = object.structure_version.wrapping_add(1);
             if self.gc.phase == crate::GcPhase::Mark {
                 object.scan = 0;
@@ -171,18 +170,20 @@ impl Heap {
         self.invalidate_reactive(target_value, None)?;
         Ok(())
     }
-    pub fn table_len(&self, table: Value) -> Result<u32, HeapError> {
-        Ok(self.table_read(table)?.len())
+    /// Return the number of entries in a dictionary.
+    pub fn dict_len(&self, dict: Value) -> Result<u32, HeapError> {
+        Ok(self.dict_read(dict)?.len())
     }
-    pub fn alloc_table(&mut self) -> Result<Value, HeapError> {
+    /// Allocate an empty, insertion-ordered dictionary.
+    pub fn alloc_dict(&mut self) -> Result<Value, HeapError> {
         self.ensure_object_slot()?;
-        Ok(self.allocate(ObjectKind::Table, Payload::Table(Table::default()), None, 0))
+        Ok(self.allocate(ObjectKind::Dict, Payload::Dict(Dict::default()), None, 0))
     }
 
-    /// Allocate a private table from entries already resolved by the host.
+    /// Allocate a private dictionary from entries already resolved by the host.
     /// Keys must be valid and unique under Aside key equality. Positions and
-    /// initial versions match appending each pair in order with `table_store`.
-    pub fn alloc_ordered_table(&mut self, entries: &[(Value, Value)]) -> Result<Value, HeapError> {
+    /// initial versions match appending each pair in order with `dict_store`.
+    pub fn alloc_ordered_dict(&mut self, entries: &[(Value, Value)]) -> Result<Value, HeapError> {
         let count = u32::try_from(entries.len()).map_err(|_| HeapError::OutOfBounds)?;
         let slots = count.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         self.ensure_object_slot()?;
@@ -198,41 +199,40 @@ impl Heap {
             values.push(value);
         }
         // The barriers above have handled every edge. Publish with the same
-        // GC queue state as an empty table followed by ordered appends.
-        let table = self.allocate(ObjectKind::Table, Payload::Table(Table::default()), None, 0);
+        // GC queue state as an empty dictionary followed by ordered appends.
+        let dict = self.allocate(ObjectKind::Dict, Payload::Dict(Dict::default()), None, 0);
         self.charge(bytes, values.owned_chunks());
-        let key = self.key(table)?;
+        let key = self.key(dict)?;
         let object = self.objects.get_mut(key).unwrap();
-        object.payload = Payload::Table(Table {
+        object.payload = Payload::Dict(Dict {
             values,
             index: None,
         });
         object.charged = bytes;
-        object.content_version = u64::from(count);
-        object.structure_version = u64::from(count);
-        self.mutation_revision = self.mutation_revision.wrapping_add(u64::from(count));
-        Ok(table)
+        self.changes.initialize_dict(object, count);
+        Ok(dict)
     }
 
-    pub fn table_entry(&self, table: Value, position: u32) -> Result<(Value, Value), HeapError> {
-        self.table_read(table)?.entry(position)
+    /// Read one key and value by insertion position, including proposed property values.
+    pub fn dict_entry(&self, dict: Value, position: u32) -> Result<(Value, Value), HeapError> {
+        self.dict_read(dict)?.entry(position)
     }
     /// Read a key for equality lookup without resolving the value's pending
     /// model-property proposal. Keys remain stable during value proposals.
-    pub(crate) fn table_key(&self, table: Value, position: u32) -> Result<Value, HeapError> {
-        self.table_read(table)?.key(position)
+    pub(crate) fn dict_key(&self, dict: Value, position: u32) -> Result<Value, HeapError> {
+        self.dict_read(dict)?.key(position)
     }
-    /// Validate a table once and borrow its entries for repeated indexed reads.
+    /// Validate a dictionary once and borrow its entries for repeated indexed reads.
     /// Allocation, mutation and GC require the shared borrow to end first.
     #[inline]
-    pub fn table_read(&self, table: Value) -> Result<TableRead<'_>, HeapError> {
-        let object = self.object(self.key(table)?)?;
-        let Payload::Table(data) = &object.payload else {
+    pub fn dict_read(&self, dict: Value) -> Result<DictRead<'_>, HeapError> {
+        let object = self.object(self.key(dict)?)?;
+        let Payload::Dict(data) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
-        Ok(TableRead {
+        Ok(DictRead {
             heap: self,
-            table,
+            dict,
             data,
             content_version: object.content_version,
         })
@@ -240,31 +240,31 @@ impl Heap {
     /// Store at a position already resolved by the caller. Appended keys must
     /// be valid and unique under Aside key equality; overwrites retain the
     /// existing key and order. VM lookup validates keys before using this
-    /// storage primitive; host adapters uphold the same table invariant.
-    pub fn table_store(
+    /// storage primitive; host adapters uphold the same dictionary invariant.
+    pub fn dict_store(
         &mut self,
-        table: Value,
+        dict: Value,
         position: u32,
         key_value: Value,
         value: Value,
     ) -> Result<(), HeapError> {
-        if self.is_model_table(table)? {
+        if self.is_model_dict(dict)? {
             let property = PropertyId {
-                host: table,
-                field: self.model_field(table, position)?,
+                host: dict,
+                field: self.model_field(dict, position)?,
             };
-            if position < self.table_len(table)? {
+            if position < self.dict_len(dict)? {
                 return self.write_host_property(property, value, true);
             }
             if let Some(resolved) = self.resolve_binding(value)? {
-                let before = self.info(table)?;
-                self.store_table_entry(table, position, key_value, resolved)?;
+                let before = self.info(dict)?;
+                self.store_dict_entry(dict, position, key_value, resolved)?;
                 if let Err(error) = self.bind_host_property(property, value) {
                     // No VM/GC step can observe the provisional field. Failed binding
                     // admission preserves the original entries and iterator versions.
-                    let key = self.key(table)?;
+                    let key = self.key(dict)?;
                     let object = self.objects.get_mut(key).unwrap();
-                    let Payload::Table(Table {
+                    let Payload::Dict(Dict {
                         values: entries, ..
                     }) = &mut object.payload
                     else {
@@ -277,29 +277,29 @@ impl Heap {
                     object.content_version = before.content_version;
                     object.structure_version = before.structure_version;
                     self.freed(freed);
-                    self.rollback_model_position(table)?;
+                    self.rollback_model_position(dict)?;
                     return Err(error);
                 }
                 return Ok(());
             }
         }
-        self.store_table_entry(table, position, key_value, value)
+        self.store_dict_entry(dict, position, key_value, value)
     }
 
-    pub(super) fn store_table_entry(
+    pub(super) fn store_dict_entry(
         &mut self,
-        table: Value,
+        dict: Value,
         position: u32,
         key_value: Value,
         value: Value,
     ) -> Result<(), HeapError> {
-        let key = self.key(table)?;
+        let key = self.key(dict)?;
         let object = self.object(key)?;
-        let Payload::Table(Table { values, .. }) = &object.payload else {
+        let Payload::Dict(Dict { values, .. }) = &object.payload else {
             return Err(HeapError::WrongKind);
         };
         let model = object.model;
-        // A plain field table can still publish changes through its host.
+        // A plain field dictionary can still publish changes through its host.
         let observable = model || object.observable_fields != 0 || object.property_owner.is_some();
         let index = position.checked_mul(2).ok_or(HeapError::OutOfBounds)?;
         if index > values.len {
@@ -315,23 +315,23 @@ impl Heap {
             values.len.checked_add(2).ok_or(HeapError::OutOfBounds)?;
         }
         let mapping_bytes = if append && model {
-            self.model_append_bytes(table)?
+            self.model_append_bytes(dict)?
         } else {
             0
         };
         self.ensure_bytes(extra + mapping_bytes)?;
         // Both barriers and the complete allocation preflight precede publication.
         if model {
-            self.adopt_model_value_reserving(table, value, extra + mapping_bytes)?;
+            self.adopt_model_value_reserving(dict, value, extra + mapping_bytes)?;
         }
         self.barrier(key_value)?;
         self.barrier(value)?;
         if append && model {
-            self.append_model_position(table)?;
+            self.append_model_position(dict)?;
         }
         self.charge(extra, u64::from(extra != 0));
         let object = self.objects.get_mut(key).unwrap();
-        let Payload::Table(Table { values, .. }) = &mut object.payload else {
+        let Payload::Dict(Dict { values, .. }) = &mut object.payload else {
             unreachable!()
         };
         if append {
@@ -345,16 +345,15 @@ impl Heap {
         } else {
             values.set(index + 1, value);
         }
-        self.changes
-            .record_content_write(key, object, &mut self.mutation_revision);
+        self.changes.record_content_write(key, object);
         object.charged += extra;
         if observable {
             let field = if model {
-                self.model_field(table, position)?
+                self.model_field(dict, position)?
             } else {
                 position
             };
-            self.invalidate_reactive(table, Some(field))?;
+            self.invalidate_reactive(dict, Some(field))?;
         }
         Ok(())
     }
@@ -363,30 +362,29 @@ impl Heap {
     /// Adoption and capacity checks precede publication in prepare_properties.
     pub(super) fn store_prepared_property_value(
         &mut self,
-        table: Value,
+        dict: Value,
         position: u32,
         value: Value,
     ) -> Result<(), HeapError> {
-        let key = self.key(table)?;
-        let field = self.model_field(table, position)?;
+        let key = self.key(dict)?;
+        let field = self.model_field(dict, position)?;
         self.barrier(value)?;
         let object = self.objects.get_mut(key).unwrap();
-        let Payload::Table(Table { values, .. }) = &mut object.payload else {
+        let Payload::Dict(Dict { values, .. }) = &mut object.payload else {
             unreachable!()
         };
         values.set(position * 2 + 1, value);
-        self.changes
-            .record_content_write(key, object, &mut self.mutation_revision);
-        self.invalidate_reactive(table, Some(field))
+        self.changes.record_content_write(key, object);
+        self.invalidate_reactive(dict, Some(field))
     }
 }
 
-/// A borrowed-key, allocation-free own-slot lookup. This is not a GC root:
-/// retain the table through a host root or the native ticket for its lifetime.
+/// A borrowed-key, allocation-free own-slot lookup. Retain the dictionary
+/// through a host root or the native ticket for the cursor's lifetime.
 /// It never follows delegates or invokes hooks. Drop the cursor to cancel it.
 #[derive(Debug)]
-pub struct TableStringLookup<'a> {
-    table: Value,
+pub struct DictStringLookup<'a> {
+    dict: Value,
     key: &'a str,
     version: u64,
     entry: u32,
@@ -394,26 +392,33 @@ pub struct TableStringLookup<'a> {
     result: Option<Option<Value>>,
     fingerprint: Option<u64>,
 }
+/// State of a sliced string key lookup in a dictionary.
 #[derive(Clone, Copy, Debug)]
-pub enum TableLookupStatus {
+pub enum DictLookupStatus {
+    /// Call [`Heap::dict_own_string_step`] again with more work.
     Pending,
+    /// A matching value, including null, or `None` for a missing key.
     Complete(Option<Value>),
 }
+/// Work charged and result produced in one lookup step.
 #[derive(Clone, Copy, Debug)]
-pub struct TableLookupProgress {
+pub struct DictLookupProgress {
+    /// Units consumed from this step's budget.
     pub work: u32,
-    pub status: TableLookupStatus,
+    /// Whether the lookup needs another step.
+    pub status: DictLookupStatus,
 }
 impl Heap {
-    pub fn table_own_string_lookup<'a>(
+    /// Begin an own-key lookup against the dictionary's current content version.
+    pub fn dict_own_string_lookup<'a>(
         &self,
-        table: Value,
+        dict: Value,
         key: &'a str,
-    ) -> Result<TableStringLookup<'a>, HeapError> {
-        Ok(TableStringLookup {
-            table,
+    ) -> Result<DictStringLookup<'a>, HeapError> {
+        Ok(DictStringLookup {
+            dict,
             key,
-            version: self.table_read(table)?.content_version,
+            version: self.dict_read(dict)?.content_version,
             entry: 0,
             offset: None,
             result: None,
@@ -426,12 +431,12 @@ impl Heap {
     /// No allocation or whole-string comparison occurs.
     /// Any content mutation invalidates the cursor, including value overwrites.
     /// Complete(Some(NULL)) means a present null, distinct from Complete(None).
-    pub fn table_own_string_step(
+    pub fn dict_own_string_step(
         &self,
-        cursor: &mut TableStringLookup<'_>,
+        cursor: &mut DictStringLookup<'_>,
         budget: u32,
-    ) -> Result<TableLookupProgress, HeapError> {
-        let entries = self.table_read(cursor.table)?;
+    ) -> Result<DictLookupProgress, HeapError> {
+        let entries = self.dict_read(cursor.dict)?;
         if entries.content_version != cursor.version {
             return Err(HeapError::ConcurrentModification);
         }
@@ -439,7 +444,7 @@ impl Heap {
         let mut work = 0;
         while work < budget && cursor.result.is_none() {
             if cursor.offset.is_none()
-                && cursor.key.len() <= crate::payload::table::KEY_BYTES
+                && cursor.key.len() <= crate::payload::dict::KEY_BYTES
                 && let Some(index) = &entries.data.index
                 && cursor.entry < index.scanned
             {
@@ -448,10 +453,10 @@ impl Heap {
                 } else {
                     0
                 };
-                let probe_work = crate::payload::table::search_work(len) as u32;
+                let probe_work = crate::payload::dict::search_work(len) as u32;
                 if hash_work + probe_work < budget - work {
                     let hash = *cursor.fingerprint.get_or_insert_with(|| {
-                        crate::payload::table::text_hash(true, cursor.key.as_bytes())
+                        crate::payload::dict::text_hash(true, cursor.key.as_bytes())
                     });
                     cursor.entry = index.candidate(hash, cursor.entry);
                     work += hash_work + probe_work;
@@ -488,11 +493,11 @@ impl Heap {
                 cursor.entry += 1;
             }
         }
-        Ok(TableLookupProgress {
+        Ok(DictLookupProgress {
             work,
             status: match cursor.result {
-                Some(result) => TableLookupStatus::Complete(result),
-                None => TableLookupStatus::Pending,
+                Some(result) => DictLookupStatus::Complete(result),
+                None => DictLookupStatus::Pending,
             },
         })
     }
@@ -503,14 +508,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn borrowed_table_reads_cross_chunks_without_allocation() {
+    fn borrowed_dict_reads_cross_chunks_without_allocation() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let table = heap.alloc_table().unwrap();
-        assert!(heap.table_read(table).unwrap().is_empty());
+        let dict = heap.alloc_dict().unwrap();
+        assert!(heap.dict_read(dict).unwrap().is_empty());
         let count = crate::VALUE_CHUNK_LEN as u32 + 3;
         for index in 0..count {
-            heap.table_store(
-                table,
+            heap.dict_store(
+                dict,
                 index,
                 Value::int(i64::from(index)),
                 Value::int(i64::from(index) * 3),
@@ -519,19 +524,19 @@ mod tests {
         }
         let charge = heap.stats().charged_bytes;
         let allocations = allocation_counter::measure(|| {
-            let view = heap.table_read(table).unwrap();
+            let view = heap.dict_read(dict).unwrap();
             assert_eq!(view.len(), count);
             for index in 0..count {
                 let (key, value) = view.entry(index).unwrap();
                 assert_eq!(key.as_int(), Some(i64::from(index)));
-                assert!(heap.table_key(table, index).unwrap().same_bits(key));
+                assert!(heap.dict_key(dict, index).unwrap().same_bits(key));
                 assert_eq!(value.as_int(), Some(i64::from(index) * 3));
                 assert_eq!(view.value(index).unwrap().as_int(), value.as_int());
             }
             for index in [count, u32::MAX] {
                 assert!(matches!(view.entry(index), Err(HeapError::OutOfBounds)));
                 assert!(matches!(
-                    heap.table_key(table, index),
+                    heap.dict_key(dict, index),
                     Err(HeapError::OutOfBounds)
                 ));
                 assert!(matches!(view.value(index), Err(HeapError::OutOfBounds)));
@@ -539,18 +544,18 @@ mod tests {
         });
         assert_eq!(allocations.count_total, 0);
         assert_eq!(heap.stats().charged_bytes, charge);
-        heap.table_store(table, 0, Value::int(0), Value::int(71))
+        heap.dict_store(dict, 0, Value::int(0), Value::int(71))
             .unwrap();
         assert_eq!(
-            heap.table_read(table).unwrap().entry(0).unwrap().1.as_int(),
+            heap.dict_read(dict).unwrap().entry(0).unwrap().1.as_int(),
             Some(71)
         );
         let array = heap.alloc_array(&[]).unwrap();
-        assert!(matches!(heap.table_read(array), Err(HeapError::WrongKind)));
+        assert!(matches!(heap.dict_read(array), Err(HeapError::WrongKind)));
     }
 
     #[test]
-    fn ordered_table_construction_matches_appends_during_marking() {
+    fn ordered_dict_construction_matches_appends_during_marking() {
         let mut measurements = Vec::new();
         for bulk in [false, true] {
             let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
@@ -564,17 +569,17 @@ mod tests {
             heap.begin_collection().unwrap();
             let revision = heap.mutation_revision();
             let before = heap.stats();
-            let table = if bulk {
-                heap.alloc_ordered_table(&entries).unwrap()
+            let dict = if bulk {
+                heap.alloc_ordered_dict(&entries).unwrap()
             } else {
-                let table = heap.alloc_table().unwrap();
+                let dict = heap.alloc_dict().unwrap();
                 for (index, &(key, value)) in entries.iter().enumerate() {
-                    heap.table_store(table, index as u32, key, value).unwrap();
+                    heap.dict_store(dict, index as u32, key, value).unwrap();
                 }
-                table
+                dict
             };
             let after = heap.stats();
-            let info = heap.info(table).unwrap();
+            let info = heap.info(dict).unwrap();
             measurements.push((
                 heap.mutation_revision() - revision,
                 info.content_version,
@@ -583,11 +588,11 @@ mod tests {
                 after.payload_bytes - before.payload_bytes,
                 after.chunk_allocations - before.chunk_allocations,
             ));
-            heap.add_root(RootOwner(1), RootKind::Host, table).unwrap();
+            heap.add_root(RootOwner(1), RootKind::Host, dict).unwrap();
             while heap.phase() != GcPhase::Idle {
                 heap.gc_step(crate::GcBudget::default()).unwrap();
             }
-            let view = heap.table_read(table).unwrap();
+            let view = heap.dict_read(dict).unwrap();
             for (index, &(key, value)) in entries.iter().enumerate() {
                 let (actual_key, actual_value) = view.entry(index as u32).unwrap();
                 assert!(actual_key.same_bits(key));
@@ -600,25 +605,25 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_table_reads_keep_proposed_host_values_separate_from_storage() {
+    fn borrowed_dict_reads_keep_proposed_host_values_separate_from_storage() {
         let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
-        let table = heap.alloc_table().unwrap();
+        let dict = heap.alloc_dict().unwrap();
         for (index, value) in [7, 9].into_iter().enumerate() {
-            heap.table_store(
-                table,
+            heap.dict_store(
+                dict,
                 index as u32,
                 Value::int(index as i64),
                 Value::int(value),
             )
             .unwrap();
         }
-        let host = heap.alloc_host(table, &[], None).unwrap();
+        let host = heap.alloc_host(dict, &[], None).unwrap();
         heap.observe_host_properties(host, 2, 0).unwrap();
         heap.push_property_value(PropertyId { host, field: 0 }, Value::int(42))
             .unwrap();
         heap.validating_properties = true;
         {
-            let view = heap.table_read(table).unwrap();
+            let view = heap.dict_read(dict).unwrap();
             assert_eq!(view.entry(0).unwrap().1.as_int(), Some(42));
             assert_eq!(view.value(0).unwrap().as_int(), Some(42));
             assert_eq!(view.entry(1).unwrap().1.as_int(), Some(9));
@@ -626,7 +631,7 @@ mod tests {
         heap.validating_properties = false;
         heap.property_work.clear();
         assert_eq!(
-            heap.table_read(table).unwrap().entry(0).unwrap().1.as_int(),
+            heap.dict_read(dict).unwrap().entry(0).unwrap().1.as_int(),
             Some(7)
         );
     }

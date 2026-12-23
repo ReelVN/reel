@@ -96,12 +96,7 @@ impl GeneratorValidation {
         use crate::snapshot::SnapshotError;
         let invalid = || SnapshotError::Invalid("generator suspended frame".into());
         if self.scanning {
-            let task = if self.task == 0 {
-                Some(&vm.active)
-            } else {
-                vm.tasks.data.get(self.task - 1)
-            };
-            if let Some(task) = task {
+            if let Some(task) = vm.task_at(self.task) {
                 if let Some(frame) = task.frames.data.get(self.frame) {
                     self.frame += 1;
                     if let Frame::Script(frame) = frame
@@ -845,76 +840,74 @@ impl Vm {
             self.collection_fault(s, heap_fault(error))?;
             return Ok(true);
         }
-        let mut ranges = [s.regs; 4];
-        for part in 0..4 {
-            match self.open(s.owner, RootKind::TaskFrame, lengths[part]) {
-                Ok(range) => ranges[part] = range,
-                Err(error) => {
-                    for range in ranges.iter().take(part) {
-                        self.slots.release(&mut self.heap, *range)?;
+        let parent = self.index(s.id)?;
+        self.push_frame(|vm, windows| {
+            let mut ranges = [s.regs; 4];
+            for (range, length) in ranges.iter_mut().zip(lengths) {
+                match windows.open(vm, RootKind::TaskFrame, length) {
+                    Ok(opened) => *range = opened,
+                    Err(error) => {
+                        vm.collection_fault(s, vm_fault(error))?;
+                        return Ok(None);
                     }
-                    self.collection_fault(s, vm_fault(error))?;
-                    return Ok(true);
                 }
             }
-        }
-        let id = FrameId(self.serial()?);
-        let mut frame = ScriptFrame {
-            derived_bridge: None,
-            id,
-            code: CodeRef {
-                function,
-                version: self.program.package().content_version,
-            },
-            module: ModuleInstanceId(self.generator_integer(generator, MODULE)? as u32),
-            pc,
-            instruction_end: Pc(0),
-            member_symbol: None,
-            instruction: None,
-            instruction_pc: Pc(0),
-            regs: ranges[0],
-            env: ranges[1],
-            args: ranges[2],
-            bound: ranges[3],
-            argument_count: 0,
-            closure: self.generator_integer(generator, CLOSURE)? != 0,
-            shared_parameters: false,
-            parameter_module: ModuleInstanceId(
-                self.program.package().functions[function.index()].module.0,
-            ),
-            effects: Effects(self.generator_integer(generator, EFFECTS)? as u32 & s.effects.0),
-            context: ContextFlags {
-                no_wait: true,
-                init: saved.init || s.context.init,
-                derived: saved.derived || s.context.derived,
-            },
-            owner: s.owner,
-            ret,
-            phase: ScriptPhase::GeneratorRestore {
-                part: 0,
-                index: 0,
-                closing: matches!(action, GeneratorAction::Close(_)),
-            },
-            table_work: None,
-            generator: true,
-        };
-        frame.context = inherit(frame.context, Context::NoWait);
-        self.put(frame.env, self.generator_slot(frame), generator)?;
-        self.heap.set_field(
-            generator,
-            STATE,
-            Value::int(if matches!(action, GeneratorAction::Close(_)) {
-                CLOSING
-            } else {
-                RUNNING
-            }),
-        )?;
-        self.heap.set_field(generator, RESULT, Value::NULL)?;
-        s.phase = ScriptPhase::Body;
-        let parent = self.index(s.id)?;
-        self.publish_script_frame(parent, s);
-        self.active.frames.data.push(Frame::Script(frame));
-        execution_count!(self, GeneratorResumes, 1);
+            let id = FrameId(vm.serial()?);
+            let mut frame = ScriptFrame {
+                derived_bridge: None,
+                id,
+                code: CodeRef {
+                    function,
+                    version: vm.program.package().content_version,
+                },
+                module: ModuleInstanceId(vm.generator_integer(generator, MODULE)? as u32),
+                pc,
+                instruction_end: Pc(0),
+                member_symbol: None,
+                instruction: None,
+                instruction_pc: Pc(0),
+                regs: ranges[0],
+                env: ranges[1],
+                args: ranges[2],
+                bound: ranges[3],
+                argument_count: 0,
+                closure: vm.generator_integer(generator, CLOSURE)? != 0,
+                shared_parameters: false,
+                parameter_module: ModuleInstanceId(
+                    vm.program.package().functions[function.index()].module.0,
+                ),
+                effects: Effects(vm.generator_integer(generator, EFFECTS)? as u32 & s.effects.0),
+                context: ContextFlags {
+                    no_wait: true,
+                    init: saved.init || s.context.init,
+                    derived: saved.derived || s.context.derived,
+                },
+                ret,
+                phase: ScriptPhase::GeneratorRestore {
+                    part: 0,
+                    index: 0,
+                    closing: matches!(action, GeneratorAction::Close(_)),
+                },
+                dict_work: None,
+                generator: true,
+            };
+            frame.context = inherit(frame.context, Context::NoWait);
+            vm.put(frame.env, vm.generator_slot(frame), generator)?;
+            vm.heap.set_field(
+                generator,
+                STATE,
+                Value::int(if matches!(action, GeneratorAction::Close(_)) {
+                    CLOSING
+                } else {
+                    RUNNING
+                }),
+            )?;
+            vm.heap.set_field(generator, RESULT, Value::NULL)?;
+            s.phase = ScriptPhase::Body;
+            vm.publish_script_frame(parent, s);
+            execution_count!(vm, GeneratorResumes, 1);
+            Ok(Some(Frame::Script(frame)))
+        })?;
         Ok(true)
     }
 

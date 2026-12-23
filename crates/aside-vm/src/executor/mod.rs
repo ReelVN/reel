@@ -37,6 +37,7 @@ use calls::NativeSite;
 mod collection_tests;
 mod collections;
 mod constants;
+mod frame_windows;
 mod generators;
 use generators::GeneratorAction;
 #[cfg(test)]
@@ -58,7 +59,7 @@ mod state;
 mod text;
 use crate::type_checks as types;
 use builtins::Builtin;
-use collections::{TableAction, TableWork};
+use collections::{DictAction, DictWork};
 #[cfg(test)]
 mod callback_tests;
 #[cfg(test)]
@@ -224,12 +225,12 @@ enum ScriptPhase {
         work: constants::ConstantWork,
     },
     Spread(collections::SpreadCapture),
-    TableSpread(collections::TableSpread),
+    DictSpread(collections::DictSpread),
     KeyPath {
         index: u32,
     },
-    TableValidate,
-    TableScan,
+    DictValidate,
+    DictScan,
     HostMethod {
         object: Reg,
         dest: Reg,
@@ -329,10 +330,9 @@ struct ScriptFrame {
     parameter_module: ModuleInstanceId,
     effects: Effects,
     context: ContextFlags,
-    owner: RootOwner,
     ret: ReturnTo,
     phase: ScriptPhase,
-    table_work: Option<TableWork>,
+    dict_work: Option<DictWork>,
     generator: bool,
 }
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -412,7 +412,6 @@ struct NativeFrame {
     continuation_stage: u64,
     effects: Effects,
     context: ContextFlags,
-    owner: RootOwner,
     location: Location,
     ret: ReturnTo,
     callback_fault: Option<FaultId>,
@@ -464,16 +463,31 @@ struct CaughtFault {
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-enum CallbackBoundary {
-    Cancelled(FrameId),
-    Returned(FrameId),
+struct TaskIdentity {
+    id: TaskId,
+    owner: RootOwner,
 }
-impl CallbackBoundary {
-    fn frame(self) -> FrameId {
-        match self {
-            Self::Cancelled(frame) | Self::Returned(frame) => frame,
-        }
+
+impl TaskIdentity {
+    // Frame windows belong to the VM until their budgeted cleanup. The host
+    // can revoke its own roots without invalidating any executing frame.
+    fn frame_owner(self) -> RootOwner {
+        RootOwner(u64::MAX - 1 - self.id.serial)
     }
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum Cancellation {
+    None,
+    Cooperative,
+    Retire(Retirement),
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum Retirement {
+    Task,
+    CancelCallback(FrameId),
+    ReturnCallback(FrameId),
 }
 
 /// One shared heap/module set, with independently owned task state machines.
@@ -482,84 +496,22 @@ struct TaskState {
     unwinds: ChargedVec<Unwind>,
     caught: ChargedVec<CaughtFault>,
     equality_cursors: ChargedVec<u32>,
-    equality_roots: Option<RootRangeToken>,
-    delivery: Option<RootRangeToken>,
+    equality_roots: RootRangeToken,
+    delivery: RootRangeToken,
+    identity: Option<TaskIdentity>,
     terminal: Option<Terminal>,
-    cancelling: bool,
-    cancel_boundary: Option<CallbackBoundary>,
-    task_owner: Option<RootOwner>,
-    task_id: Option<TaskId>,
-    root_owner: RootOwner,
+    cancellation: Cancellation,
     fault_build: Option<FaultBuild>,
     blocked: Option<ResourceBlocked>,
-    cooperative_cancel: bool,
     abort_equality: bool,
     model_copy: Option<models::ModelCopy>,
 }
 impl TaskState {
-    fn new(
-        usage: &HeapBudgetUsage,
-        heap: &mut Heap,
-        slots: &mut FrameSlots,
-        limits: VmLimits,
-        pooled: bool,
-    ) -> Result<Self, VmError> {
-        let cap = if pooled {
-            limits.max_frames as usize
-        } else {
-            0
-        };
-        let regions = if pooled {
-            limits.max_unwinds as usize
-        } else {
-            0
-        };
-        let frames = ChargedVec::new(usage, cap)?;
-        let unwinds = ChargedVec::new(usage, regions)?;
-        let caught = ChargedVec::new(usage, regions)?;
-        let equality_cursors = ChargedVec::new(usage, regions)?;
-        let equality_roots = if pooled {
-            Some(slots.open(
-                heap,
-                RootOwner(u64::MAX),
-                RootKind::Work,
-                limits.max_unwinds.checked_mul(2).ok_or(VmError::Limit)?,
-            )?)
-        } else {
-            None
-        };
-        let delivery = if pooled {
-            match slots.open(heap, RootOwner(u64::MAX), RootKind::Delivery, 2) {
-                Ok(range) => Some(range),
-                Err(error) => {
-                    slots.release(heap, equality_roots.unwrap())?;
-                    return Err(error.into());
-                }
-            }
-        } else {
-            None
-        };
-        Ok(Self {
-            frames,
-            unwinds,
-            caught,
-            equality_cursors,
-            equality_roots,
-            delivery,
-            terminal: None,
-            cancelling: false,
-            cancel_boundary: None,
-            task_owner: None,
-            task_id: None,
-            root_owner: RootOwner(u64::MAX),
-            fault_build: None,
-            blocked: None,
-            cooperative_cancel: false,
-            abort_equality: false,
-            model_copy: None,
-        })
+    fn is_retiring(&self) -> bool {
+        matches!(self.cancellation, Cancellation::Retire(_))
     }
 }
+
 /// Task selection swaps bounded state owners; all registered windows remain in
 /// the single FrameSlots provider. Field order deallocates before budget refunds.
 pub struct Vm {
@@ -567,10 +519,12 @@ pub struct Vm {
     code_window: crate::bytecode::CodeWindow,
     slots: FrameSlots,
     active: TaskState,
-    tasks: ChargedVec<TaskState>,
+    // The selected slot owns its state through active. Only that slot is
+    // empty in tasks, so selection moves no root windows or frame buffers.
+    tasks: ChargedVec<Option<TaskState>>,
     // Serial order makes identity queries independent of the pooled task layout.
     task_index: ChargedVec<(u64, usize)>,
-    active_slot: Option<usize>,
+    active_slot: usize,
     wait_revision: u64,
     scratch: ChargedVec<Value>,
     text_scratch: ChargedVec<u8>,
@@ -582,7 +536,7 @@ pub struct Vm {
     constants: RootRangeToken,
     constant_cache: ChargedVec<Option<crate::slots::HeapKey>>,
     member_hints: member_hints::MemberHints,
-    table_queries: collections::query_cache::Queries,
+    dict_queries: collections::query_cache::Queries,
     class_member_hints: member_hints::MemberHints<{ member_hints::CLASS_SLOTS }>,
     method_bindings: method_bindings::MethodBindings,
     heap: Heap,
@@ -645,8 +599,15 @@ impl Vm {
     }
     pub fn task_id(&self) -> Option<TaskId> {
         self.active
-            .task_id
-            .or_else(|| self.tasks.data.iter().find_map(|t| t.task_id))
+            .identity
+            .or_else(|| {
+                self.tasks
+                    .data
+                    .iter()
+                    .flatten()
+                    .find_map(|task| task.identity)
+            })
+            .map(|task| task.id)
     }
     /// Current instruction or native call site, available without allocating a
     /// fault record. A task without execution frames has no current location.
@@ -662,7 +623,7 @@ impl Vm {
             }))
     }
     pub fn is_idle(&self) -> bool {
-        self.active.task_id.is_none() && self.tasks.data.iter().all(|t| t.task_id.is_none())
+        self.task_index.data.is_empty()
     }
     pub fn heap(&self) -> &Heap {
         &self.heap
@@ -678,28 +639,18 @@ impl Vm {
         self.heap.gc_step_with_ranges(budget, self.slots.roots())
     }
     pub fn stats(&self) -> VmStats {
+        let mut frames = self.active.frames.data.len();
+        let mut unwinds = self.active.unwinds.data.len();
+        let mut comparison_depth = self.active.equality_cursors.data.len();
+        for task in self.tasks.data.iter().flatten() {
+            frames += task.frames.data.len();
+            unwinds += task.unwinds.data.len();
+            comparison_depth += task.equality_cursors.data.len();
+        }
         VmStats {
-            frames: (self.active.frames.data.len()
-                + self
-                    .tasks
-                    .data
-                    .iter()
-                    .map(|t| t.frames.data.len())
-                    .sum::<usize>()) as u32,
-            unwinds: (self.active.unwinds.data.len()
-                + self
-                    .tasks
-                    .data
-                    .iter()
-                    .map(|t| t.unwinds.data.len())
-                    .sum::<usize>()) as u32,
-            comparison_depth: (self.active.equality_cursors.data.len()
-                + self
-                    .tasks
-                    .data
-                    .iter()
-                    .map(|t| t.equality_cursors.data.len())
-                    .sum::<usize>()) as u32,
+            frames: frames as u32,
+            unwinds: unwinds as u32,
+            comparison_depth: comparison_depth as u32,
             native_entries: self.native_entries,
             native_binding_hits: self.native_binding_hits,
             native_binding_misses: self.native_binding_misses,
@@ -845,78 +796,6 @@ impl Vm {
     fn clear(&mut self, r: RootRangeToken, i: u32) -> Result<(), VmError> {
         Ok(self.slots.clear_vm(&mut self.heap, at(r, i))?)
     }
-    fn open(
-        &mut self,
-        _owner: RootOwner,
-        kind: RootKind,
-        len: u32,
-    ) -> Result<RootRangeToken, VmError> {
-        Ok(part_cost!(
-            self.step_costs,
-            RootOpen,
-            self.slots
-                .open_vm(&mut self.heap, self.active.root_owner, kind, len)
-        )?)
-    }
-    fn release_cost(&self, count: u64) -> u64 {
-        // Each release can add one span before binary search and up to three
-        // Vec shifts/coalesces. Include growth across this entire transaction.
-        count * (4 * (self.slots.stats().free_spans as u64 + count) + 8)
-    }
-    fn window_push_cost(&self, windows: u64, values: u64) -> (u64, u64) {
-        let spans = self.slots.stats().free_spans as u64;
-        let rollback = windows - 1;
-        let admission = self
-            .slots
-            .window_admission(&self.heap, windows as usize, values);
-        // Open scans/removes from the current free list, fills each Value and
-        // clears bitmap words with masked boundaries. A later failure can roll
-        // back earlier opens; those releases can grow the free list even when
-        // success would not.
-        (
-            values
-                + values.div_ceil(64)
-                + 8 * windows
-                + windows * (3 * spans + 8)
-                + rollback * (4 * (spans + rollback) + 8)
-                + admission.work,
-            admission.allocation_bytes,
-        )
-    }
-    fn script_push_cost(&self, function: FunctionId, count: u32) -> (u64, u64) {
-        let f = &self.program.package().functions[function.index()];
-        if let FunctionKind::Native(native) = f.kind {
-            // A callable may carry one prebound receiver root.
-            let (work, bytes) = self.native_push_cost(native, count);
-            return (work + 1, bytes);
-        }
-        let values = f.register_count as u64
-            + 4
-            + u64::from(self.program.compact_derived(function))
-            + u64::from(f.kind == FunctionKind::Generator)
-            + 2 * f.regions.len() as u64
-            + count as u64 * 2
-            + self.program.package().signatures[f.signature.index()]
-                .parameters
-                .len() as u64
-            + u64::from(
-                self.program.package().signatures[f.signature.index()]
-                    .rest
-                    .is_some(),
-            );
-        let (work, bytes) = self.window_push_cost(4, values);
-        (work + 1, bytes)
-    }
-    fn native_push_cost(&self, native: NativeId, count: u32) -> (u64, u64) {
-        let signature = self.program.package().natives[native.index()].signature;
-        let sig = &self.program.package().signatures[signature.index()];
-        let cells = self.native_parameters.data[native.index()].needs_cells;
-        let parameters = sig.parameters.len() as u64 + u64::from(sig.rest.is_some());
-        let values = 3 + count as u64 * 2 + parameters * (1 + u64::from(cells));
-        let (work, bytes) = self.window_push_cost(3 + u64::from(cells), values);
-        (work + 3, bytes)
-    }
-
     pub fn run_slice(
         &mut self,
         task: TaskId,
@@ -982,83 +861,18 @@ impl Vm {
             if m.deadline_reached(now) {
                 return Ok(RunOutcome::BudgetYield(m.usage));
             }
-            if self.active.cancelling {
+            if let Cancellation::Retire(target) = self.active.cancellation {
                 #[cfg(feature = "profiling")]
                 self.step_costs.control(step_costs::Control::Cancelling);
-                let boundary = self.active.cancel_boundary.map(CallbackBoundary::frame);
-                if self.active.caught.data.last().is_some_and(|caught| {
-                    boundary.is_none_or(|boundary| caught.frame.0 > boundary.0)
-                }) {
-                    if !m.take(0, 1, 0) {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    self.active.caught.data.pop();
-                    continue;
+                if !self.retire_step(target, m)? {
+                    return Ok(RunOutcome::BudgetYield(m.usage));
                 }
-                if !self.active.equality_cursors.data.is_empty() {
-                    if !m.take(0, 1, 0) {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2)?;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2 + 1)?;
-                    self.active.equality_cursors.data.pop();
-                    continue;
-                }
-                if let Some(u) = self.active.unwinds.data.last().copied()
-                    && boundary.is_none_or(|boundary| u.frame.0 > boundary.0)
-                {
-                    if !m.take(0, self.release_cost(1), 0) {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    self.slots.release(&mut self.heap, u.value)?;
-                    self.active.unwinds.data.pop();
-                    continue;
-                }
-                if let Some(f) = self.active.frames.data.last().copied() {
-                    if boundary == Some(f.id()) {
-                        if !m.take(0, 4, 0) {
-                            return Ok(RunOutcome::BudgetYield(m.usage));
-                        }
-                        let Frame::Native(mut native) = f else {
-                            unreachable!("callback boundary is a native frame")
-                        };
-                        let input = match self.active.cancel_boundary.unwrap() {
-                            CallbackBoundary::Returned(_) => NativeInput::CallbackReturned,
-                            CallbackBoundary::Cancelled(_) => {
-                                self.put(native.roots, 0, Value::NULL)?;
-                                NativeInput::CallbackCancelled
-                            }
-                        };
-                        self.clear_native_pending(native.roots)?;
-                        native.callback_fault = None;
-                        native.pending_fault = None;
-                        native.phase = NativePhase::Resume(input);
-                        *self.active.frames.data.last_mut().unwrap() = Frame::Native(native);
-                        self.active.cancelling = false;
-                        self.active.cancel_boundary = None;
-                        continue;
-                    }
-                    let count = match f {
-                        Frame::Script(_) => 4,
-                        Frame::Native(n) => n.root_count(),
-                    };
-                    if !m.take(0, self.release_cost(count), 0) {
-                        return Ok(RunOutcome::BudgetYield(m.usage));
-                    }
-                    self.release_frame(f)?;
-                    self.active.frames.data.pop();
-                    continue;
-                }
-                self.active.cancelling = false;
-                self.active.task_owner = None;
-                self.forget_active_task();
-                return Err(VmError::Idle);
+                continue;
             }
             if self.active.fault_build.is_some() {
                 #[cfg(feature = "profiling")]
                 self.step_costs.control(step_costs::Control::FaultBuild);
-                if !self.fault_build_step(m)? {
+                if !self.track_capacity_step(m, Self::fault_build_step)? {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
                 continue;
@@ -1071,15 +885,15 @@ impl Vm {
                 }
                 if !self.active.equality_cursors.data.is_empty() {
                     let depth = self.active.equality_cursors.data.len() as u32 - 1;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2)?;
-                    self.clear(self.active.equality_roots.unwrap(), depth * 2 + 1)?;
+                    self.clear(self.active.equality_roots, depth * 2)?;
+                    self.clear(self.active.equality_roots, depth * 2 + 1)?;
                     self.active.equality_cursors.data.pop();
                 } else {
                     self.active.abort_equality = false;
                 }
                 continue;
             }
-            if self.active.cooperative_cancel {
+            if matches!(self.active.cancellation, Cancellation::Cooperative) {
                 #[cfg(feature = "profiling")]
                 self.step_costs
                     .control(step_costs::Control::CooperativeCancel);
@@ -1091,7 +905,7 @@ impl Vm {
                     return Ok(RunOutcome::BudgetYield(m.usage));
                 }
                 self.seed_cancellation()?;
-                self.active.cooperative_cancel = false;
+                self.active.cancellation = Cancellation::None;
                 continue;
             }
             if let Some((frame, seed)) = self.unbuilt_fault() {

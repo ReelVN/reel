@@ -316,10 +316,10 @@ mod enabled {
                         ScriptPhase::Sort(_) => 15,
                         ScriptPhase::Class(_) => 16,
                         ScriptPhase::Constant(_) | ScriptPhase::DefaultConstant { .. } => 17,
-                        ScriptPhase::Spread(_) | ScriptPhase::TableSpread(_) => 18,
+                        ScriptPhase::Spread(_) | ScriptPhase::DictSpread(_) => 18,
                         ScriptPhase::KeyPath { .. }
-                        | ScriptPhase::TableValidate
-                        | ScriptPhase::TableScan => 19,
+                        | ScriptPhase::DictValidate
+                        | ScriptPhase::DictScan => 19,
                         ScriptPhase::HostMethod { .. } => 20,
                         ScriptPhase::Builtin(_)
                         | ScriptPhase::Bulk(_)

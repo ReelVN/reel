@@ -206,6 +206,65 @@ fn finish_caller(vm: &mut Vm, task: TaskId) -> DeliveryId {
 }
 
 #[test]
+fn parked_ticket_keeps_its_owner_when_the_selected_slot_is_restored_and_reused() {
+    let (mut vm, support) = load(false);
+    let first = vm
+        .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
+        .unwrap();
+    let parked = ticket(&mut vm, first);
+    let second = vm
+        .start(FunctionId(0), &[], RootOwner(2), Context::Ordinary)
+        .unwrap();
+    assert!(vm.host_arguments(parked).is_ok());
+    let forged = HostTicket {
+        owner: RootOwner(2),
+        ..parked
+    };
+    assert!(matches!(
+        vm.host_arguments(forged),
+        Err(VmError::InvalidTicket)
+    ));
+    vm.cancel(RootOwner(2)).unwrap();
+    assert!(matches!(
+        vm.run_slice(second, SliceBudget::default(), || 0),
+        Err(VmError::Idle)
+    ));
+    collect(&mut vm);
+
+    let registry = SnapshotRegistry::default();
+    let mut capture = vm.snapshot_begin(&registry).unwrap();
+    while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
+    let image = capture.finish().unwrap();
+    let limits = VmLimits {
+        max_tasks: 2,
+        ..Default::default()
+    };
+    let mut restore = Vm::restore_begin(
+        &image,
+        vm.program().clone(),
+        support,
+        limits,
+        SessionEpoch(2),
+        &registry,
+    )
+    .unwrap();
+    while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
+    let (mut vm, map) = restore.finish().unwrap();
+    let parked = map.ticket(parked).unwrap();
+    let replacement = vm
+        .start(FunctionId(0), &[], RootOwner(3), Context::Ordinary)
+        .unwrap();
+    let current = ticket(&mut vm, replacement);
+    assert!(vm.host_arguments(parked).is_ok());
+    vm.cancel(RootOwner(1)).unwrap();
+    assert!(matches!(
+        vm.host_arguments(parked),
+        Err(VmError::InvalidTicket)
+    ));
+    assert!(vm.host_arguments(current).is_ok());
+}
+
+#[test]
 fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
     for encoded in [false, true] {
         for restored in [false, true] {
@@ -217,7 +276,7 @@ fn finish_retains_value_identity_through_sliced_cleanup_gc_asb_and_restore() {
             callback(&mut vm, outer);
             let inner = ticket(&mut vm, task);
             let wait = waiting(&mut vm, task, inner);
-            let shared = vm.heap_mut().alloc_table().unwrap();
+            let shared = vm.heap_mut().alloc_dict().unwrap();
             let result = vm.heap_mut().alloc_array(&[shared, shared]).unwrap();
             let before = vm.heap.stats();
             let ranges = vm.slots.stats().active_ranges;
@@ -422,10 +481,7 @@ fn outer_retirement_overrides_inner_outcome_and_hard_cancel_overrides_finish() {
 
 #[test]
 fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage() {
-    assert_eq!(
-        size_of::<Option<CallbackBoundary>>(),
-        size_of::<Option<FrameId>>()
-    );
+    assert_eq!(size_of::<Cancellation>(), size_of::<Option<FrameId>>());
     let (mut vm, _) = load(false);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
@@ -436,8 +492,7 @@ fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage(
     let mut foreign = Heap::new(SessionEpoch(1), Default::default()).unwrap();
     let value = foreign.alloc_array(&[]).unwrap();
     assert!(vm.finish_host_callback(task, outer.frame, value).is_err());
-    assert!(!vm.active.cancelling);
-    assert!(vm.active.cancel_boundary.is_none());
+    assert!(matches!(vm.active.cancellation, Cancellation::None));
     assert_eq!(vm.host_arguments(inner).unwrap()[0].as_int(), Some(41));
     assert!(
         vm.finish_host_callback(task, outer.frame, Value::NULL)
@@ -451,7 +506,15 @@ fn finish_checks_result_before_request_and_reuses_the_existing_boundary_storage(
 #[test]
 fn restore_rejects_missing_non_native_inactive_and_unrooted_callback_boundaries() {
     for encoded in [false, true] {
-        for forged in ["missing", "script", "inactive", "result", "running"] {
+        for forged in [
+            "missing",
+            "script",
+            "inactive",
+            "result",
+            "unowned",
+            "fault count",
+            "callback count",
+        ] {
             let (mut vm, support) = load(encoded);
             let task = vm
                 .start(FunctionId(0), &[], RootOwner(1), Context::Ordinary)
@@ -463,11 +526,13 @@ fn restore_rejects_missing_non_native_inactive_and_unrooted_callback_boundaries(
             assert!(vm.finish_host_callback(task, outer.frame, result).unwrap());
             match forged {
                 "missing" => {
-                    vm.active.cancel_boundary = Some(CallbackBoundary::Returned(FrameId(u64::MAX)));
+                    vm.active.cancellation =
+                        Cancellation::Retire(Retirement::ReturnCallback(FrameId(u64::MAX)));
                 }
                 "script" => {
-                    vm.active.cancel_boundary =
-                        Some(CallbackBoundary::Returned(vm.active.frames.data[0].id()));
+                    vm.active.cancellation = Cancellation::Retire(Retirement::ReturnCallback(
+                        vm.active.frames.data[0].id(),
+                    ));
                 }
                 "inactive" | "result" => {
                     let Frame::Native(mut native) = vm.active.frames.data[2] else {
@@ -481,7 +546,17 @@ fn restore_rejects_missing_non_native_inactive_and_unrooted_callback_boundaries(
                         vm.clear(native.roots, 0).unwrap();
                     }
                 }
-                "running" => vm.active.cancelling = false,
+                "fault count" | "callback count" => {
+                    let Some(Frame::Native(inner)) = vm.active.frames.data.last_mut() else {
+                        panic!("inner native frame")
+                    };
+                    if forged == "fault count" {
+                        inner.fault_count = u32::MAX;
+                    } else {
+                        inner.phase = NativePhase::Callback { count: u32::MAX };
+                    }
+                }
+                "unowned" => vm.active.identity = None,
                 _ => unreachable!(),
             }
             let registry = SnapshotRegistry::default();

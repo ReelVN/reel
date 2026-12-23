@@ -42,7 +42,7 @@ impl ObjectRead<'_> {
     #[inline]
     pub(crate) fn len(self) -> u32 {
         match &self.object.payload {
-            Payload::Table(table) => table.len(),
+            Payload::Dict(dict) => dict.len(),
             _ => self.object.payload.len(),
         }
     }
@@ -61,7 +61,7 @@ impl ObjectRead<'_> {
     #[inline]
     pub(crate) fn field(self, position: u32) -> Result<Value, HeapError> {
         let obj = self.object;
-        if !obj.kind.values() || matches!(obj.payload, Payload::Table(_)) {
+        if !obj.kind.values() || matches!(obj.payload, Payload::Dict(_)) {
             return Err(HeapError::WrongKind);
         }
         if let Payload::Cell(cell) = &obj.payload {

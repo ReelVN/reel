@@ -1,13 +1,13 @@
 //! Whitelisted literal construction is converted to a data recipe, never interpreted as script.
 use super::*;
-use crate::bytecode::{Const, ConstId, Descriptor, FunctionId, Opcode, TableSource, TypeId};
+use crate::bytecode::{Const, ConstId, Descriptor, DictSource, FunctionId, Opcode, TypeId};
 
 #[derive(Clone)]
 enum Node {
     Constant(ConstId),
     Array(Vec<u32>, Option<TypeId>),
     Tuple(Vec<u32>),
-    Table(Vec<[u32; 2]>),
+    Dict(Vec<[u32; 2]>),
 }
 /// A current-code recipe proven to contain only constants and fixed containers.
 pub struct DefaultPlan {
@@ -25,7 +25,7 @@ enum Collect {
         len: u32,
         next: u32,
     },
-    Table {
+    Dict {
         dest: u32,
         node: u32,
         descriptor: u32,
@@ -87,11 +87,11 @@ impl Proof {
         }
         let container = self.collect.as_ref().map_or(0, |collect| {
             let node = match collect {
-                Collect::Sequence { node, .. } | Collect::Table { node, .. } => *node,
+                Collect::Sequence { node, .. } | Collect::Dict { node, .. } => *node,
             };
             match &self.plan.nodes[node as usize] {
                 Node::Array(v, _) | Node::Tuple(v) => growth(v),
-                Node::Table(v) => growth(v),
+                Node::Dict(v) => growth(v),
                 _ => 0,
             }
         });
@@ -148,17 +148,17 @@ impl Proof {
                         next: next + 1,
                     });
                 }
-                Collect::Table {
+                Collect::Dict {
                     dest,
                     node,
                     descriptor,
                     next,
                 } => {
                     let pairs = match &f.descriptors[descriptor as usize] {
-                        Descriptor::Table(pairs) => pairs.get(next).copied(),
-                        Descriptor::TableSources(sources) => match sources.get(next) {
-                            Some(TableSource::Pair(pair)) => Some(*pair),
-                            Some(TableSource::Spread(_)) => {
+                        Descriptor::Dict(pairs) => pairs.get(next).copied(),
+                        Descriptor::DictSources(sources) => match sources.get(next) {
+                            Some(DictSource::Pair(pair)) => Some(*pair),
+                            Some(DictSource::Spread(_)) => {
                                 return Err(SchemaError::Contract(
                                     "default spread is not supported",
                                 ));
@@ -172,13 +172,13 @@ impl Proof {
                         return Ok(false);
                     };
                     let pair = [self.read(a.0)?, self.read(b.0)?];
-                    let Node::Table(values) = &mut self.plan.nodes[node as usize] else {
+                    let Node::Dict(values) = &mut self.plan.nodes[node as usize] else {
                         unreachable!()
                     };
                     let old = values.capacity();
                     values.push(pair);
                     self.plan.bytes += (values.capacity() - old) * size_of::<[u32; 2]>();
-                    self.collect = Some(Collect::Table {
+                    self.collect = Some(Collect::Dict {
                         dest,
                         node,
                         descriptor,
@@ -243,9 +243,9 @@ impl Proof {
                     next: 0,
                 });
             }
-            Opcode::MakeTable => {
-                let node = self.node(Node::Table(Vec::new()));
-                self.collect = Some(Collect::Table {
+            Opcode::MakeDict => {
+                let node = self.node(Node::Dict(Vec::new()));
+                self.collect = Some(Collect::Dict {
                     dest: a,
                     node,
                     descriptor: b,
@@ -448,7 +448,7 @@ impl DefaultBuild {
             }
             if heap.sequence_len(values)? as usize == self.node {
                 let value = match node {
-                    Node::Table(_) => heap.alloc_table()?,
+                    Node::Dict(_) => heap.alloc_dict()?,
                     Node::Array(_, Some(item)) => heap.alloc_typed_array(*item)?,
                     _ => heap.alloc_array(&[])?,
                 };
@@ -461,9 +461,9 @@ impl DefaultBuild {
                     heap.array_push(value, heap.sequence_get(values, items[self.edge])?)?;
                     self.edge += 1;
                 }
-                Node::Table(items) if self.edge < items.len() => {
+                Node::Dict(items) if self.edge < items.len() => {
                     let [a, b] = items[self.edge];
-                    heap.table_store(
+                    heap.dict_store(
                         value,
                         self.edge as u32,
                         heap.sequence_get(values, a)?,

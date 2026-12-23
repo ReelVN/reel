@@ -1,5 +1,5 @@
 //! Non-owning positions for repeated string and integer queries. Full object
-//! generations and table structure guard hits. Restored VMs start cold.
+//! generations and dictionary structure guard hits. Restored VMs start cold.
 use super::*;
 
 const SLOTS: usize = 128;
@@ -13,7 +13,7 @@ enum KeyKind {
 
 #[derive(Clone, Copy, Default)]
 struct Entry {
-    table: u64,
+    dict: u64,
     key: u64,
     version: u64,
     position: u32,
@@ -26,8 +26,8 @@ impl Default for Queries {
     }
 }
 impl Queries {
-    fn slot(table: u64, key: u64) -> usize {
-        let hash = table.wrapping_mul(0x9e37_79b9) ^ key.wrapping_mul(0x85eb_ca6b);
+    fn slot(dict: u64, key: u64) -> usize {
+        let hash = dict.wrapping_mul(0x9e37_79b9) ^ key.wrapping_mul(0x85eb_ca6b);
         ((hash ^ (hash >> 32)) as usize) & (SLOTS - 1)
     }
     fn key(value: Value) -> Option<(KeyKind, u64)> {
@@ -37,18 +37,18 @@ impl Queries {
             Some((KeyKind::Text, value.object_parts()?.1))
         }
     }
-    pub(super) fn get(&self, table: Value, key: Value, version: u64) -> Option<u32> {
-        let table = table.object_parts()?.1;
+    pub(super) fn get(&self, dict: Value, key: Value, version: u64) -> Option<u32> {
+        let dict = dict.object_parts()?.1;
         let (kind, key) = Self::key(key)?;
-        let entry = self.0[Self::slot(table, key)];
-        (entry.table == table && entry.key == key && entry.kind == kind && entry.version == version)
+        let entry = self.0[Self::slot(dict, key)];
+        (entry.dict == dict && entry.key == key && entry.kind == kind && entry.version == version)
             .then_some(entry.position)
     }
-    pub(super) fn remember(&mut self, table: Value, key: Value, version: u64, position: u32) {
-        let table = table.object_parts().unwrap().1;
+    pub(super) fn remember(&mut self, dict: Value, key: Value, version: u64, position: u32) {
+        let dict = dict.object_parts().unwrap().1;
         let (kind, key) = Self::key(key).unwrap();
-        self.0[Self::slot(table, key)] = Entry {
-            table,
+        self.0[Self::slot(dict, key)] = Entry {
+            dict,
             key,
             version,
             position,
@@ -65,11 +65,11 @@ impl Vm {
     ) -> Result<Option<Value>, VmError> {
         if len < 16
             || !matches!(
-                frame.table_work.unwrap().action,
-                TableAction::Get(_)
-                    | TableAction::PatternRead { .. }
-                    | TableAction::GetDefault { .. }
-                    | TableAction::HasOwn(_)
+                frame.dict_work.unwrap().action,
+                DictAction::Get(_)
+                    | DictAction::PatternRead { .. }
+                    | DictAction::GetDefault { .. }
+                    | DictAction::HasOwn(_)
             )
         {
             return Ok(None);

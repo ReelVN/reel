@@ -174,15 +174,15 @@ fn prepared_body(
     )
     .unwrap();
     assert_eq!(vm.program.compact_derived(FunctionId(0)), !generic);
-    let fields = vm.heap.alloc_table().unwrap();
+    let fields = vm.heap.alloc_dict().unwrap();
     let name = vm.heap.alloc_string("x").unwrap();
-    vm.heap.table_store(fields, 0, name, Value::int(1)).unwrap();
+    vm.heap.dict_store(fields, 0, name, Value::int(1)).unwrap();
     let source = vm.heap.alloc_host(fields, &[], None).unwrap();
     vm.heap.observe_host_properties(source, 0, 1).unwrap();
     if calls {
         let method = vm.bind_native(source, FunctionId(4)).unwrap();
         let key = vm.heap.alloc_string("sample").unwrap();
-        vm.heap.table_store(fields, 1, key, method).unwrap();
+        vm.heap.dict_store(fields, 1, key, method).unwrap();
     }
     let closure = vm
         .heap

@@ -1,4 +1,4 @@
-use crate::payload::{Payload, Table, VALUE_CHUNK_BYTES};
+use crate::payload::{Dict, Payload, VALUE_CHUNK_BYTES};
 use crate::slots::RangeKey;
 use crate::{Heap, HeapError, RootRangeToken, RootRanges, ValueTag};
 
@@ -274,7 +274,7 @@ impl Heap {
                         self.gc.weak_remaining = self.weak_refs.len();
                         self.gc.sweep_remaining = self.gc.cutoff_len;
                         self.gc.phase = GcPhase::Weak;
-                        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+                        self.changes.invalidate();
                     }
                 }
                 GcPhase::Weak => {
@@ -297,7 +297,7 @@ impl Heap {
                     let target = obj.weak;
                     if target.is_some_and(|h| !self.weak_confirmed(h)) {
                         self.objects.get_mut(key).unwrap().weak = None;
-                        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+                        self.changes.invalidate();
                     } else if live && target.is_some() {
                         self.weak_refs.push_back(key);
                     }
@@ -328,7 +328,7 @@ impl Heap {
                         } else {
                             // Reject lookups immediately; payload remains fully charged.
                             obj.dying = true;
-                            self.mutation_revision = self.mutation_revision.wrapping_add(1);
+                            self.changes.invalidate();
                             self.pending_bytes += obj.charged;
                             self.peak_pending_bytes =
                                 self.peak_pending_bytes.max(self.pending_bytes);
@@ -490,7 +490,7 @@ impl Heap {
                 obj.payload = Payload::Empty;
                 released
             }
-            Payload::Table(Table {
+            Payload::Dict(Dict {
                 index: Some(index), ..
             }) if !index.entries.is_empty() => {
                 index.entries.pop_first();
@@ -500,7 +500,7 @@ impl Heap {
                 p.units += 1;
                 return true;
             }
-            Payload::Table(Table {
+            Payload::Dict(Dict {
                 index: Some(index), ..
             }) if index.reserved != 0 => {
                 let released = index.reserved.min(VALUE_CHUNK_BYTES).min(available_bytes);
@@ -510,15 +510,15 @@ impl Heap {
                 index.reserved -= released;
                 released
             }
-            Payload::Table(table) if table.index.is_some() => {
-                let released = crate::payload::table::INDEX_BASE_BYTES;
+            Payload::Dict(dict) if dict.index.is_some() => {
+                let released = crate::payload::dict::INDEX_BASE_BYTES;
                 if available_bytes < released {
                     return false;
                 }
-                table.index = None;
+                dict.index = None;
                 released
             }
-            Payload::Values(values) | Payload::Table(Table { values, .. })
+            Payload::Values(values) | Payload::Dict(Dict { values, .. })
                 if values.owned_chunks() != 0 =>
             {
                 let Some(released) = values.release_chunk(available_bytes) else {

@@ -525,7 +525,6 @@ impl Vm {
             Some(closure),
             source,
             count,
-            s.owner,
             inherit(s.context, Context::NoWait),
             s.effects,
             ReturnTo::Class {

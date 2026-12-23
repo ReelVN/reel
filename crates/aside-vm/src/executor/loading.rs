@@ -21,12 +21,7 @@ impl Vm {
         if limits.max_frames == 0
             || limits.max_unwinds == 0
             || limits.max_tasks == 0
-            || limits
-                .max_arguments
-                .checked_add(limits.max_continuation_values)
-                .and_then(|n| n.checked_add(3))
-                .and_then(|n| n.checked_add(limits.max_native_faults))
-                .is_none_or(|n| n > limits.slots.max_window_len)
+            || limits.native_root_capacity() > u64::from(limits.slots.max_window_len)
             || limits
                 .max_unwinds
                 .checked_mul(2)
@@ -130,11 +125,9 @@ impl Vm {
         let cache_len = program.constant_cache_len();
         let mut constant_cache = ChargedVec::new(&usage, cache_len)?;
         constant_cache.data.resize(cache_len, None);
-        let active = TaskState::new(&usage, &mut heap, &mut slots, limits, false)?;
+        let active = TaskState::pooled(&mut heap, &mut slots, limits)?;
         let mut tasks = ChargedVec::new(&usage, 1)?;
-        tasks.data.push(TaskState::new(
-            &usage, &mut heap, &mut slots, limits, initialize,
-        )?);
+        tasks.data.push(None);
         let scratch = ChargedVec::new(
             &usage,
             limits.max_arguments.max(
@@ -313,7 +306,7 @@ impl Vm {
             active,
             tasks,
             task_index,
-            active_slot: None,
+            active_slot: 0,
             wait_revision: 0,
             scratch,
             text_scratch,
@@ -326,7 +319,7 @@ impl Vm {
             constants,
             constant_cache,
             member_hints: member_hints::MemberHints::default(),
-            table_queries: collections::query_cache::Queries::default(),
+            dict_queries: collections::query_cache::Queries::default(),
             class_member_hints: member_hints::MemberHints::default(),
             method_bindings: method_bindings::MethodBindings::default(),
             heap,

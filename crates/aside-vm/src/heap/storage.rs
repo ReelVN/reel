@@ -70,9 +70,11 @@ impl Heap {
     }
     pub(crate) fn remove_object(&mut self, key: HeapKey) {
         self.unlink_derived(key);
-        self.changes
-            .record(key, self.objects.get(key).unwrap().watched);
-        self.mutation_revision = self.mutation_revision.wrapping_add(1);
+        let object = self
+            .objects
+            .get(key)
+            .expect("release record owns a dying slot");
+        self.changes.record_retirement(key, object);
         let before = self.objects.reserved_bytes();
         self.objects
             .remove(key)

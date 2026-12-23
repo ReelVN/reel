@@ -33,7 +33,8 @@ impl Vm {
             }
             _ => None,
         };
-        let result = self.script_continuation_inner(s, m);
+        let result =
+            self.track_capacity_step(m, |vm, meter| vm.script_continuation_inner(s, meter));
         #[cfg(feature = "profiling")]
         self.step_costs.finish_part(span, None);
         result
@@ -149,7 +150,6 @@ impl Vm {
                     closure,
                     ArgSource::Prefix { frame: s.id },
                     parameter,
-                    s.owner,
                     inherit(s.context, Context::NoWait),
                     s.effects,
                     ReturnTo::Default {
@@ -211,8 +211,8 @@ impl Vm {
                     return Ok(false);
                 }
             }
-            ScriptPhase::TableSpread(work) => {
-                if !self.table_spread_step(s, work, m)? {
+            ScriptPhase::DictSpread(work) => {
+                if !self.dict_spread_step(s, work, m)? {
                     return Ok(false);
                 }
             }
@@ -221,8 +221,8 @@ impl Vm {
                     return Ok(false);
                 }
             }
-            ScriptPhase::TableValidate | ScriptPhase::TableScan => {
-                if !self.table_step(s, m)? {
+            ScriptPhase::DictValidate | ScriptPhase::DictScan => {
+                if !self.dict_step(s, m)? {
                     return Ok(false);
                 }
             }
@@ -629,7 +629,7 @@ impl Vm {
                 #[cfg(feature = "execution-counts")]
                 if op == Opcode::MemberGet && s.member_symbol.is_some() {
                     let counter = match kind {
-                        ObjectKind::Table => execution_counts::Counter::MemberGetTableCosts,
+                        ObjectKind::Dict => execution_counts::Counter::MemberGetDictCosts,
                         ObjectKind::Host => execution_counts::Counter::MemberGetHostCosts,
                         ObjectKind::Class | ObjectKind::Instance | ObjectKind::Super => {
                             execution_counts::Counter::MemberGetClassCosts

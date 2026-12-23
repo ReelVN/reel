@@ -165,7 +165,7 @@ impl ModelCopy {
         }
         self.reserve()?;
         let target = match info.kind {
-            ObjectKind::Table => heap.alloc_table()?,
+            ObjectKind::Dict => heap.alloc_dict()?,
             ObjectKind::Array | ObjectKind::Tuple => heap.alloc_array_like(value)?,
             ObjectKind::TextBuffer => heap.alloc_text_buffer("")?,
             ObjectKind::ByteBuffer => heap.alloc_byte_buffer(&[])?,
@@ -246,11 +246,11 @@ impl ModelCopy {
                 heap.cell_initialize(item.target, value)?;
                 item.index += 1;
             }
-            ObjectKind::Table => {
-                let (key, value) = heap.table_entry(item.source, item.index)?;
+            ObjectKind::Dict => {
+                let (key, value) = heap.dict_entry(item.source, item.index)?;
                 let key = self.copy_value(heap, key)?;
                 let value = self.copy_value(heap, value)?;
-                heap.table_store(item.target, item.index, key, value)?;
+                heap.dict_store(item.target, item.index, key, value)?;
                 item.index += 1;
             }
             ObjectKind::Array | ObjectKind::Tuple => {

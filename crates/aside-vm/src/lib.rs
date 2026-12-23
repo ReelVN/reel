@@ -36,10 +36,10 @@ pub use frame_slots::{
 pub use gc::GC_WORK_NAMES;
 pub use gc::{GcBudget, GcPhase, GcProgress};
 pub use heap::{
-    ChangeCursor, Heap, HeapError, HeapLimits, HeapStats, HostPropertyValidator, ObjectInfo,
-    ObjectKind, PropertyBatch, PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites,
-    RootKind, RootOwner, RootToken, TableLookupProgress, TableLookupStatus, TableRead,
-    TableStringLookup,
+    ChangeCursor, DictLookupProgress, DictLookupStatus, DictRead, DictStringLookup, Heap,
+    HeapError, HeapLimits, HeapStats, HostPropertyValidator, ObjectInfo, ObjectKind, PropertyBatch,
+    PropertyBatchProgress, PropertyId, PropertyRead, PropertyWrites, RootKind, RootOwner,
+    RootToken,
 };
 pub use host_types::{HostCallableSupport, HostMethodSupport, HostTypeId, HostTypeSupport};
 pub use payload::{

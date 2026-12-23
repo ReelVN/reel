@@ -66,7 +66,7 @@ pub enum SemanticRule {
     SpreadSnapshot,
     /// Output bindings become initialized atomically on successful matching only.
     PatternCommit,
-    /// Bind receiver for class methods only; table closures remain plain functions.
+    /// Bind receiver for class methods only; dictionary closures remain plain functions.
     MemberLookup,
     /// Resume the matching current active unwind record; absence is a VM fault.
     ActiveFinally,
@@ -170,12 +170,12 @@ instructions! {
     CallNoWait = 0x0048 => [WriteReg, Descriptor(D::Call), Unused], Next, true, None;
     MakeTuple = 0x0050 => [WriteReg, Descriptor(D::Sequence), Unused], Next, true, None;
     MakeArray = 0x0051 => [WriteReg, Descriptor(D::Sequence), Unused], Next, true, None;
-    MakeTable = 0x0052 => [WriteReg, Descriptor(D::Table), Unused], Next, true, None;
+    MakeDict = 0x0052 => [WriteReg, Descriptor(D::Dict), Unused], Next, true, None;
     IndexGet = 0x0053 => [WriteReg, ReadReg, ReadReg], Next, true, None;
     IndexSet = 0x0054 => [ReadReg, ReadReg, ReadReg], Next, true, None;
     MemberGet = 0x0055 => [WriteReg, ReadReg, Symbol], Next, true, None;
     MemberSet = 0x0056 => [ReadReg, ReadReg, Symbol], Next, true, None;
-    TableSpread = 0x0057 => [ReadReg, ReadReg, Unused], Next, true, None;
+    DictSpread = 0x0057 => [ReadReg, ReadReg, Unused], Next, true, None;
     ArraySpread = 0x0058 => [ReadReg, ReadReg, Unused], Next, true, None;
     MakeClass = 0x0059 => [WriteReg, Descriptor(D::Class), Unused], Next, true, None;
     SuperGet = 0x005a => [WriteReg, ReadReg, Descriptor(D::Super)], Next, true, None;
@@ -230,7 +230,7 @@ const fn semantic_rule(op: Opcode) -> SemanticRule {
         Opcode::ArgsPush | Opcode::ArgsNamed => SemanticRule::OrderedArguments,
         Opcode::ArgsSpread
         | Opcode::ArgsNamedSpread
-        | Opcode::TableSpread
+        | Opcode::DictSpread
         | Opcode::ArraySpread
         | Opcode::ChildrenSpread => SemanticRule::SpreadSnapshot,
         Opcode::Match => SemanticRule::PatternCommit,
@@ -386,7 +386,7 @@ impl super::Descriptor {
             Self::Closure { captures, .. } => visitor.captures(f, captures)?,
             Self::Call(call) => call.visit_registers(visitor)?,
             Self::Sequence(window) => visitor.window(*window)?,
-            Self::Table(pairs) => {
+            Self::Dict(pairs) => {
                 visitor.work(pairs.len() as u64)?;
                 for pair in pairs {
                     for reg in pair {
@@ -394,15 +394,15 @@ impl super::Descriptor {
                     }
                 }
             }
-            Self::TableSources(sources) => {
+            Self::DictSources(sources) => {
                 visitor.work(sources.len() as u64)?;
                 for source in sources {
                     match source {
-                        TableSource::Pair(pair) => {
+                        DictSource::Pair(pair) => {
                             visitor.emit(pair[0], Access::Read)?;
                             visitor.emit(pair[1], Access::Read)?;
                         }
-                        TableSource::Spread(reg) => visitor.emit(*reg, Access::Read)?,
+                        DictSource::Spread(reg) => visitor.emit(*reg, Access::Read)?,
                     }
                 }
             }

@@ -58,7 +58,7 @@ impl Heap {
                     (String, ObjectKind::String)
                         | (Bytes, ObjectKind::Bytes)
                         | (Array, ObjectKind::Array)
-                        | (Table, ObjectKind::Table)
+                        | (Dict, ObjectKind::Dict)
                         | (Tuple, ObjectKind::Tuple)
                         | (Class, ObjectKind::Class)
                         | (Instance, ObjectKind::Instance)
@@ -181,8 +181,7 @@ impl Heap {
             unreachable!()
         };
         state.value = Some(value);
-        self.changes
-            .record_content_write(key, obj, &mut self.mutation_revision);
+        self.changes.record_content_write(key, obj);
         if obj.model {
             self.invalidate_reactive(cell, Some(0))?;
         }

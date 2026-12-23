@@ -14,9 +14,9 @@ fn selection(view: &PropertyRead<'_>, host: Value, _: u32, _: Value) -> Result<(
 }
 
 fn service(heap: &mut Heap) -> Value {
-    let fields = heap.alloc_table().unwrap();
+    let fields = heap.alloc_dict().unwrap();
     for field in 0..2 {
-        heap.table_store(fields, field, Value::int(field.into()), Value::int(0))
+        heap.dict_store(fields, field, Value::int(field.into()), Value::int(0))
             .unwrap();
     }
     let host = heap.alloc_host(fields, &[], Some(&SELECTION)).unwrap();
@@ -82,8 +82,8 @@ fn property_validator_reads_recheck_a_peer_before_single_field_publication() {
         });
     let mut heap = Heap::new(SessionEpoch(1), HeapLimits::default()).unwrap();
     let peer = super::tests::host(&mut heap, 10);
-    let fields = heap.alloc_table().unwrap();
-    heap.table_store(fields, 0, Value::int(0), Value::int(1))
+    let fields = heap.alloc_dict().unwrap();
+    heap.dict_store(fields, 0, Value::int(0), Value::int(1))
         .unwrap();
     let host = heap.alloc_host(fields, &[peer.host], Some(&LIMIT)).unwrap();
     heap.observe_host_properties(host, 0, 1).unwrap();

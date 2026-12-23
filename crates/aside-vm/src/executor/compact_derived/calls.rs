@@ -182,8 +182,8 @@ fn compact_dynamic_builtin_keeps_output_root_during_sliced_search() {
             .bound_builtin(array, Builtin::Find, Effects::ALL)
             .unwrap();
         let fields = vm.heap.host_fields(source).unwrap();
-        let key = vm.heap.table_entry(fields, 1).unwrap().0;
-        vm.heap.table_store(fields, 1, key, method).unwrap();
+        let key = vm.heap.dict_entry(fields, 1).unwrap().0;
+        vm.heap.dict_store(fields, 1, key, method).unwrap();
         let entries = vm.native_entries;
         let task = vm.start_derived(output, RootOwner(1)).unwrap();
         let RunOutcome::Returned(delivery) = drive(&mut vm, task, true).0 else {
@@ -208,7 +208,7 @@ fn compact_dynamic_builtin_keeps_output_root_during_sliced_search() {
 #[test]
 fn native_binding_set_remains_weak_and_rejects_collected_generations() {
     let (mut vm, _, _, _) = prepared_expression(false, true);
-    let fields = vm.heap.alloc_table().unwrap();
+    let fields = vm.heap.alloc_dict().unwrap();
     let receiver = vm.heap.alloc_host(fields, &[], None).unwrap();
     let root = vm
         .heap

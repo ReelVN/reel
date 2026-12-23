@@ -228,6 +228,15 @@ impl Heap {
         Ok(FaultId(self.handle(value)?))
     }
     pub fn fault_info(&self, id: FaultId) -> Result<FaultInfo, HeapError> {
+        Ok(self.fault_info_and_value(id)?.0)
+    }
+    pub fn fault_value(&self, id: FaultId) -> Result<Value, HeapError> {
+        Ok(*self.fault_info_and_value(id)?.1)
+    }
+    pub(crate) fn fault_info_and_value(
+        &self,
+        id: FaultId,
+    ) -> Result<(FaultInfo, &Value), HeapError> {
         let value = self.import_handle(id.0)?;
         let p = self.fault_payload(value)?;
         let FaultData::Envelope {
@@ -238,16 +247,13 @@ impl Heap {
         else {
             return Err(HeapError::WrongKind);
         };
-        Ok(FaultInfo {
+        let info = FaultInfo {
             id,
             kind: code.kind,
             location: origin,
             code,
-        })
-    }
-    pub fn fault_value(&self, id: FaultId) -> Result<Value, HeapError> {
-        self.fault_info(id)?;
-        Ok(self.fault_payload(id.as_value())?.edges[0])
+        };
+        Ok((info, &p.edges[0]))
     }
     pub fn fault_stack(&self, id: FaultId) -> Result<FaultStackCursor, HeapError> {
         self.fault_info(id)?;

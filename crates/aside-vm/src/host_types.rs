@@ -588,7 +588,7 @@ mod tests {
         .unwrap();
         let text = vm.heap().host_type("sample::Text").unwrap();
         let image = vm.heap().host_type("sample::Image").unwrap();
-        let fields = vm.heap_mut().alloc_table().unwrap();
+        let fields = vm.heap_mut().alloc_dict().unwrap();
         let host = vm
             .heap_mut()
             .alloc_composable_host(fields, &[Value::int(42)], None)
@@ -622,7 +622,7 @@ mod tests {
             SessionEpoch(2),
         )
         .unwrap();
-        let fields = foreign.heap_mut().alloc_table().unwrap();
+        let fields = foreign.heap_mut().alloc_dict().unwrap();
         let other = foreign.heap_mut().alloc_host(fields, &[], None).unwrap();
         assert_eq!(
             foreign.heap_mut().set_host_type(other, text),
@@ -732,7 +732,7 @@ mod tests {
         )
         .unwrap();
         let token = vm.heap().host_type("sample::Text").unwrap();
-        let fields = vm.heap_mut().alloc_table().unwrap();
+        let fields = vm.heap_mut().alloc_dict().unwrap();
         let host = vm.heap_mut().alloc_host(fields, &[], None).unwrap();
         vm.heap_mut().set_host_type(host, token).unwrap();
         let root = vm

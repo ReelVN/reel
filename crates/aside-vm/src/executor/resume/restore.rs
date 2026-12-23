@@ -38,7 +38,6 @@ pub struct ResumeRestoreCursor {
 struct RestoreState {
     heap: HeapId,
     epoch: SessionEpoch,
-    owner: RootOwner,
     task: TaskId,
     native: FrameId,
     base: usize,
@@ -157,7 +156,6 @@ impl RestoreState {
         Ok(Self {
             heap: vm.heap.id(),
             epoch: vm.heap.epoch(),
-            owner: native.owner,
             task: ticket.task,
             native: native.id,
             base,
@@ -206,7 +204,7 @@ impl RestoreState {
         }
         let result = (|| {
             vm.select_task(self.task).map_err(error)?;
-            if vm.active.cancelling || vm.active.terminal.is_some() {
+            if vm.active.is_retiring() || vm.active.terminal.is_some() {
                 return Err(ResumeError::new(
                     "partial resume task is no longer available",
                 ));
@@ -282,7 +280,6 @@ impl RestoreState {
                     None,
                     ArgSource::None,
                     0,
-                    self.owner,
                     self.context,
                     self.effects,
                     ret,

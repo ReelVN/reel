@@ -97,7 +97,7 @@ fn planned(
     };
     if script.code.version != table.program.package().content_version
         || !matches!(script.phase, ScriptPhase::Body)
-        || script.table_work.is_some()
+        || script.dict_work.is_some()
         || script.derived_bridge.is_some()
     {
         return Err(
@@ -184,7 +184,7 @@ fn match_stack<'a>(
     if state.unwinds.data.iter().any(|u| u.frame.0 > boundary.0)
         || state.caught.data.iter().any(|c| c.frame.0 > boundary.0)
         || state.fault_build.is_some()
-        || state.cancelling
+        || state.is_retiring()
         || state.terminal.is_some()
     {
         return Err(ResumeError::new(

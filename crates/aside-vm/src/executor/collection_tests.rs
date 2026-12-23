@@ -1,9 +1,9 @@
 //! Execution regressions for bounded collections, spread/rest and their GC roots.
 use super::*;
+mod dict_index;
 mod equality;
 mod key_comparison;
 mod search_tests;
-mod table_index;
 mod text_dispatch;
 
 fn op(opcode: Opcode, a: u32, b: u32, c: u32) -> Instruction {
@@ -319,19 +319,19 @@ fn tuple_index_write_is_read_only_but_array_aliases_share_mutation() {
         }
     }
 }
-fn table_package(keys: Vec<Const>, values: Vec<Const>) -> BytecodePackage {
+fn dict_package(keys: Vec<Const>, values: Vec<Const>) -> BytecodePackage {
     let len = keys.len();
     let mut constants = keys;
     constants.extend(values);
     let mut code = (0..len * 2)
         .map(|r| op(Opcode::LoadConst, r as u32, r as u32, 0))
         .collect::<Vec<_>>();
-    code.push(op(Opcode::MakeTable, (len * 2) as u32, 0, 0));
+    code.push(op(Opcode::MakeDict, (len * 2) as u32, 0, 0));
     code.push(op(Opcode::Return, (len * 2) as u32, 0, 0));
     package(
         constants,
         code,
-        vec![Descriptor::Table(
+        vec![Descriptor::Dict(
             (0..len)
                 .map(|i| [Reg(i as u32), Reg((len + i) as u32)])
                 .collect(),
@@ -340,8 +340,8 @@ fn table_package(keys: Vec<Const>, values: Vec<Const>) -> BytecodePackage {
     )
 }
 #[test]
-fn table_numeric_keys_cover_duplicates_zero_bool_and_large_int_precision() {
-    let mut vm = load(table_package(
+fn dict_numeric_keys_cover_duplicates_zero_bool_and_large_int_precision() {
+    let mut vm = load(dict_package(
         vec![
             Const::Int(0),
             Const::FloatBits((-0f64).to_bits()),
@@ -360,16 +360,16 @@ fn table_numeric_keys_cover_duplicates_zero_bool_and_large_int_precision() {
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
-    let table = returned(&mut vm, task);
-    assert_eq!(vm.heap().info(table).unwrap().len, 4);
-    assert_eq!(vm.heap().table_entry(table, 0).unwrap().1.as_int(), Some(2));
-    assert_eq!(vm.heap().table_entry(table, 1).unwrap().1.as_int(), Some(3));
-    assert_eq!(vm.heap().table_entry(table, 2).unwrap().1.as_int(), Some(4));
-    assert_eq!(vm.heap().table_entry(table, 3).unwrap().1.as_int(), Some(5));
+    let dict = returned(&mut vm, task);
+    assert_eq!(vm.heap().info(dict).unwrap().len, 4);
+    assert_eq!(vm.heap().dict_entry(dict, 0).unwrap().1.as_int(), Some(2));
+    assert_eq!(vm.heap().dict_entry(dict, 1).unwrap().1.as_int(), Some(3));
+    assert_eq!(vm.heap().dict_entry(dict, 2).unwrap().1.as_int(), Some(4));
+    assert_eq!(vm.heap().dict_entry(dict, 3).unwrap().1.as_int(), Some(5));
 }
 #[test]
-fn table_tuple_keys_compare_by_value_and_reject_nested_nan() {
-    let mut p = table_package(
+fn dict_tuple_keys_compare_by_value_and_reject_nested_nan() {
+    let mut p = dict_package(
         vec![Const::Tuple(vec![]), Const::Tuple(vec![])],
         vec![Const::Int(1), Const::Int(2)],
     );
@@ -377,9 +377,9 @@ fn table_tuple_keys_compare_by_value_and_reject_nested_nan() {
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
-    let table = returned(&mut vm, task);
-    assert_eq!(vm.heap().info(table).unwrap().len, 1);
-    assert_eq!(vm.heap().table_entry(table, 0).unwrap().1.as_int(), Some(2));
+    let dict = returned(&mut vm, task);
+    assert_eq!(vm.heap().info(dict).unwrap().len, 1);
+    assert_eq!(vm.heap().dict_entry(dict, 0).unwrap().1.as_int(), Some(2));
     p.constants[0] = Const::FloatBits(f64::NAN.to_bits());
     p.constants[1] = Const::Tuple(vec![ConstId(0)]);
     let mut vm = load(p);
@@ -390,7 +390,7 @@ fn table_tuple_keys_compare_by_value_and_reject_nested_nan() {
 }
 #[test]
 fn member_set_operand_order_and_missing_null_are_distinct() {
-    let mut p = table_package(vec![Const::Utf8("x".into())], vec![Const::Null]);
+    let mut p = dict_package(vec![Const::Utf8("x".into())], vec![Const::Null]);
     p.functions[0].code.pop();
     p.functions[0].code.extend([
         op(Opcode::MemberGet, 0, 2, 4),
@@ -499,8 +499,8 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
         let mut p = spread_rest_package();
         p.symbols[4] = name.clone();
         p.constants = vec![Const::Utf8(name.clone()), Const::Int(42)];
-        p.functions[0].code[2] = op(Opcode::MakeTable, 2, 0, 0);
-        p.functions[0].descriptors[0] = Descriptor::Table(vec![[Reg(0), Reg(1)]]);
+        p.functions[0].code[2] = op(Opcode::MakeDict, 2, 0, 0);
+        p.functions[0].descriptors[0] = Descriptor::Dict(vec![[Reg(0), Reg(1)]]);
         let parameter = p.signatures[1].rest.take().unwrap();
         p.signatures[1].parameters.push(parameter);
         let mut vm = load(p);
@@ -533,9 +533,9 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
         gc(&mut vm);
         match action {
             1 => {
-                let (key, _) = vm.heap().table_entry(source, 0).unwrap();
+                let (key, _) = vm.heap().dict_entry(source, 0).unwrap();
                 vm.heap_mut()
-                    .table_store(source, 0, key, Value::int(99))
+                    .dict_store(source, 0, key, Value::int(99))
                     .unwrap();
             }
             2 => vm.cancel_cooperatively(task).unwrap(),
@@ -618,14 +618,14 @@ fn named_capture_and_long_name_binding_survive_gc_mutation_and_cancellation() {
 
 #[test]
 fn unhashable_key_reports_a_rooted_tuple_element_path() {
-    let mut p = table_package(
+    let mut p = dict_package(
         vec![
             Const::FloatBits(f64::NAN.to_bits()),
             Const::Tuple(vec![ConstId(0)]),
         ],
         vec![Const::Int(1), Const::Int(2)],
     );
-    p.functions[0].descriptors[0] = Descriptor::Table(vec![[Reg(1), Reg(3)]]);
+    p.functions[0].descriptors[0] = Descriptor::Dict(vec![[Reg(1), Reg(3)]]);
     let mut vm = load(p);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
@@ -687,8 +687,8 @@ fn optional_null_branch_skips_missing_member_but_nonnull_missing_faults() {
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
     assert_eq!(returned(&mut vm, task).tag(), ValueTag::Null);
-    p.functions[0].code[0] = op(Opcode::MakeTable, 0, 0, 0);
-    p.functions[0].descriptors = vec![Descriptor::Table(vec![])];
+    p.functions[0].code[0] = op(Opcode::MakeDict, 0, 0, 0);
+    p.functions[0].descriptors = vec![Descriptor::Dict(vec![])];
     let mut vm = load(p);
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
@@ -697,27 +697,27 @@ fn optional_null_branch_skips_missing_member_but_nonnull_missing_faults() {
 }
 
 #[test]
-fn table_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
-    let mut vm = load(table_package(
+fn dict_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
+    let mut vm = load(dict_package(
         vec![Const::Utf8("x".into())],
         vec![Const::Null],
     ));
     let task = vm
         .start(FunctionId(0), &[], RootOwner(9), Context::Ordinary)
         .unwrap();
-    let table = returned(&mut vm, task);
-    let before = vm.heap().info(table).unwrap();
+    let dict = returned(&mut vm, task);
+    let before = vm.heap().info(dict).unwrap();
     let child = vm.heap_mut().alloc_array(&[Value::int(73)]).unwrap();
     vm.heap_mut()
-        .table_store(table, 0, Value::NULL, child)
+        .dict_store(dict, 0, Value::NULL, child)
         .unwrap();
-    let after = vm.heap().info(table).unwrap();
+    let after = vm.heap().info(dict).unwrap();
     assert_eq!(before.structure_version, after.structure_version);
     assert_ne!(before.content_version, after.content_version);
     // Exact GC entry is provider-aware; public generic writes cannot bypass the
-    // language-table key schema or publish a half key/value pair.
+    // dictionary key schema or publish a half key/value pair.
     assert_eq!(
-        vm.heap_mut().set_field(table, 0, Value::NULL),
+        vm.heap_mut().set_field(dict, 0, Value::NULL),
         Err(HeapError::WrongKind)
     );
     for _ in 0..10000 {
@@ -726,7 +726,7 @@ fn table_overwrite_keeps_structure_version_and_traces_new_value_during_mark() {
             break;
         }
     }
-    let (_, retained) = vm.heap().table_entry(table, 0).unwrap();
+    let (_, retained) = vm.heap().dict_entry(dict, 0).unwrap();
     assert!(retained.same_bits(child));
     assert_eq!(
         vm.heap().sequence_get(retained, 0).unwrap().as_int(),
@@ -758,7 +758,7 @@ fn tuple_constants_larger_than_a_mutation_are_constructed_in_budgeted_steps() {
 }
 
 #[test]
-fn uninitialized_table_operands_enter_catch_and_finally_instead_of_escaping_slice() {
+fn uninitialized_dict_operands_enter_catch_and_finally_instead_of_escaping_slice() {
     // The verifier bounds register indices but intentionally does not prove
     // definite assignment. Exercise the deferred reads after a successful
     // first field and after key validation/lookup, including both setter forms.
@@ -767,7 +767,7 @@ fn uninitialized_table_operands_enter_catch_and_finally_instead_of_escaping_slic
             op(Opcode::LoadConst, 1, 0, 0),
             op(Opcode::LoadConst, 2, 1, 0),
             op(Opcode::LoadConst, 3, 2, 0),
-            op(Opcode::MakeTable, 6, 0, 0),
+            op(Opcode::MakeDict, 6, 0, 0),
         ];
         let fields = match case {
             0 => vec![[Reg(3), Reg(2)], [Reg(4), Reg(2)]],
@@ -790,7 +790,7 @@ fn uninitialized_table_operands_enter_catch_and_finally_instead_of_escaping_slic
         let mut p = package(
             vec![Const::Int(0), Const::Int(1), Const::Utf8("x".into())],
             code,
-            vec![Descriptor::Table(fields)],
+            vec![Descriptor::Dict(fields)],
             7,
         );
         p.signatures[0].parameters.push(Parameter {
@@ -885,13 +885,13 @@ fn reach_packed_append(vm: &mut Vm, task: TaskId, len: u32) -> Value {
     panic!("did not reach packed append");
 }
 
-fn collection_copy(table: bool) -> BytecodePackage {
+fn collection_copy(dict: bool) -> BytecodePackage {
     let mut p = package(
         vec![],
         vec![
             op(
-                if table {
-                    Opcode::MakeTable
+                if dict {
+                    Opcode::MakeDict
                 } else {
                     Opcode::MakeArray
                 },
@@ -900,8 +900,8 @@ fn collection_copy(table: bool) -> BytecodePackage {
                 0,
             ),
             op(
-                if table {
-                    Opcode::TableSpread
+                if dict {
+                    Opcode::DictSpread
                 } else {
                     Opcode::ArraySpread
                 },
@@ -911,8 +911,8 @@ fn collection_copy(table: bool) -> BytecodePackage {
             ),
             op(Opcode::Return, 1, 0, 0),
         ],
-        vec![if table {
-            Descriptor::Table(vec![])
+        vec![if dict {
+            Descriptor::Dict(vec![])
         } else {
             Descriptor::Sequence(RegWindow {
                 start: Reg(1),
@@ -930,16 +930,16 @@ fn collection_copy(table: bool) -> BytecodePackage {
     p
 }
 
-fn copy_source(vm: &mut Vm, table: bool, len: u32) -> Value {
-    let value = if table {
-        vm.heap_mut().alloc_table().unwrap()
+fn copy_source(vm: &mut Vm, dict: bool, len: u32) -> Value {
+    let value = if dict {
+        vm.heap_mut().alloc_dict().unwrap()
     } else {
         vm.heap_mut().alloc_array(&[]).unwrap()
     };
     for index in 0..len {
-        if table {
+        if dict {
             vm.heap_mut()
-                .table_store(
+                .dict_store(
                     value,
                     index,
                     Value::int(index as i64),
@@ -1021,9 +1021,9 @@ fn point_lookup_package(indexed: bool, write: bool) -> BytecodePackage {
     p
 }
 
-fn pause_point_lookup(vm: &mut Vm, table: Value, context: Context) -> TaskId {
+fn pause_point_lookup(vm: &mut Vm, dict: Value, context: Context) -> TaskId {
     let task = vm
-        .start(FunctionId(0), &[table], RootOwner(9), context)
+        .start(FunctionId(0), &[dict], RootOwner(9), context)
         .unwrap();
     for attempt in 0..1000 {
         assert!(attempt < 999, "lookup did not reach its bounded scan");
@@ -1040,21 +1040,20 @@ fn pause_point_lookup(vm: &mut Vm, table: Value, context: Context) -> TaskId {
             )
             .unwrap();
         assert!(matches!(outcome, RunOutcome::BudgetYield(_)));
-        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.table_work.is_some())
-        {
+        if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if s.dict_work.is_some()) {
             break;
         }
     }
     task
 }
 
-fn warm_point_lookup(vm: &mut Vm, table: Value) -> Value {
+fn warm_point_lookup(vm: &mut Vm, dict: Value) -> Value {
     let root = vm
         .heap_mut()
-        .add_root(RootOwner(8), RootKind::Host, table)
+        .add_root(RootOwner(8), RootKind::Host, dict)
         .unwrap();
     let task = vm
-        .start(FunctionId(0), &[table], RootOwner(9), Context::Ordinary)
+        .start(FunctionId(0), &[dict], RootOwner(9), Context::Ordinary)
         .unwrap();
     let RunOutcome::Returned(delivery) = terminal(vm, task) else {
         panic!("warm lookup failed")
@@ -1067,7 +1066,7 @@ fn warm_point_lookup(vm: &mut Vm, table: Value) -> Value {
 
 fn pause_matched_lookup(vm: &mut Vm, task: TaskId) {
     for _ in 0..1000 {
-        if matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.table_work.is_some_and(|work|work.matched()))
+        if matches!(vm.active.frames.data.last(),Some(Frame::Script(s)) if s.dict_work.is_some_and(|work|work.matched()))
         {
             return;
         }
@@ -1090,36 +1089,36 @@ fn pause_matched_lookup(vm: &mut Vm, task: TaskId) {
 }
 
 fn check_point_lookup_value_and_structure_changes(restore: bool) {
-    use crate::snapshot::{SnapshotBudget, SnapshotError, SnapshotRegistry, VmSnapshot};
+    use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
     for model in [false, true] {
         for (indexed, write) in [(false, false), (true, false), (false, true), (true, true)] {
             for mutation in 0..4 {
                 let mut vm = load(point_lookup_package(indexed, write));
-                let mut table = vm.heap_mut().alloc_table().unwrap();
+                let mut dict = vm.heap_mut().alloc_dict().unwrap();
                 let mut position = vm.heap_mut().alloc_string("position").unwrap();
                 let mut repeat = vm.heap_mut().alloc_string("repeat").unwrap();
                 vm.heap_mut()
-                    .table_store(table, 0, position, Value::int(41))
+                    .dict_store(dict, 0, position, Value::int(41))
                     .unwrap();
                 vm.heap_mut()
-                    .table_store(table, 1, repeat, Value::bool(false))
+                    .dict_store(dict, 1, repeat, Value::bool(false))
                     .unwrap();
                 if model {
-                    vm.heap_mut().observe_model_object(table).unwrap();
+                    vm.heap_mut().observe_model_object(dict).unwrap();
                 }
                 if !indexed {
-                    warm_point_lookup(&mut vm, table);
+                    warm_point_lookup(&mut vm, dict);
                 }
                 // Diverge content and structure versions before capture. Equal
                 // counters would hide restoring the wrong version semantics.
                 vm.heap_mut()
-                    .table_store(table, 0, position, Value::int(42))
+                    .dict_store(dict, 0, position, Value::int(42))
                     .unwrap();
                 assert_ne!(
-                    vm.heap().info(table).unwrap().content_version,
-                    vm.heap().info(table).unwrap().structure_version
+                    vm.heap().info(dict).unwrap().content_version,
+                    vm.heap().info(dict).unwrap().structure_version
                 );
-                let mut task = pause_point_lookup(&mut vm, table, Context::Ordinary);
+                let mut task = pause_point_lookup(&mut vm, dict, Context::Ordinary);
                 if !indexed {
                     pause_matched_lookup(&mut vm, task);
                 }
@@ -1127,49 +1126,12 @@ fn check_point_lookup_value_and_structure_changes(restore: bool) {
                     let registry = SnapshotRegistry::default();
                     let mut capture = vm.snapshot_begin(&registry).unwrap();
                     while !capture.step(SnapshotBudget { units: 1 }).unwrap().complete {}
-                    let mut image = capture.finish().unwrap();
-                    if !model && !indexed && !write && mutation == 0 {
-                        image.version = 2;
-                        assert!(matches!(
-                            VmSnapshot::decode(&image.encode().unwrap()),
-                            Err(SnapshotError::Version {
-                                format: "VM",
-                                actual: 2,
-                                expected: 1,
-                            })
-                        ));
-                        assert!(matches!(
-                            Vm::restore_begin(
-                                &image,
-                                vm.program().clone(),
-                                RuntimeSupport {
-                                    host_types: Vec::new(),
-                                    opcodes: vec![],
-                                    capabilities: vec![],
-                                    natives: vec![],
-                                },
-                                VmLimits::default(),
-                                SessionEpoch(82),
-                                &registry,
-                            ),
-                            Err(SnapshotError::Version {
-                                format: "VM",
-                                actual: 2,
-                                expected: 1,
-                            })
-                        ));
-                        image.version = VmSnapshot::FORMAT_VERSION;
-                    }
+                    let image = capture.finish().unwrap();
                     let image = VmSnapshot::decode(&image.encode().unwrap()).unwrap();
                     let mut restore = Vm::restore_begin(
                         &image,
                         vm.program().clone(),
-                        RuntimeSupport {
-                            host_types: Vec::new(),
-                            opcodes: vec![],
-                            capabilities: vec![],
-                            natives: vec![],
-                        },
+                        RuntimeSupport::default(),
                         VmLimits::default(),
                         SessionEpoch(82),
                         &registry,
@@ -1177,7 +1139,7 @@ fn check_point_lookup_value_and_structure_changes(restore: bool) {
                     .unwrap();
                     while !restore.step(SnapshotBudget { units: 1 }).unwrap().complete {}
                     let (restored, map) = restore.finish().unwrap();
-                    table = map.value(table).unwrap();
+                    dict = map.value(dict).unwrap();
                     position = map.value(position).unwrap();
                     repeat = map.value(repeat).unwrap();
                     task = map.task(task).unwrap();
@@ -1186,17 +1148,17 @@ fn check_point_lookup_value_and_structure_changes(restore: bool) {
                 match mutation {
                     0 => vm
                         .heap_mut()
-                        .table_store(table, 0, position, Value::int(84))
+                        .dict_store(dict, 0, position, Value::int(84))
                         .unwrap(),
                     1 => vm
                         .heap_mut()
-                        .table_store(table, 1, repeat, Value::bool(true))
+                        .dict_store(dict, 1, repeat, Value::bool(true))
                         .unwrap(),
                     2 => vm
                         .heap_mut()
-                        .table_store(table, 2, Value::int(99), Value::NULL)
+                        .dict_store(dict, 2, Value::int(99), Value::NULL)
                         .unwrap(),
-                    _ => vm.heap_mut().clear_collection(table).unwrap(),
+                    _ => vm.heap_mut().clear_collection(dict).unwrap(),
                 }
                 if mutation < 2 {
                     let expected = if write {
@@ -1208,7 +1170,7 @@ fn check_point_lookup_value_and_structure_changes(restore: bool) {
                     };
                     assert_eq!(returned(&mut vm, task).as_int(), Some(expected));
                     assert_eq!(
-                        vm.heap().table_entry(table, 0).unwrap().1.as_int(),
+                        vm.heap().dict_entry(dict, 0).unwrap().1.as_int(),
                         Some(expected)
                     );
                 } else {

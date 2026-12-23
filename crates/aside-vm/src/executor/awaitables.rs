@@ -1,6 +1,20 @@
 //! Host Awaitable dispatch shares native frames, roots, wait identities and cancellation.
 use super::*;
 
+impl TaskState {
+    pub(super) fn waiting_frame(&self, wait: WaitId) -> Option<&NativeFrame> {
+        if self.is_retiring() {
+            return None;
+        }
+        match self.frames.data.last()? {
+            Frame::Native(frame) if matches!(frame.phase, NativePhase::Waiting(id) if id == wait) => {
+                Some(frame)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Vm {
     /// Version of pending-wait invalidation by completion or task cancellation.
     /// Hosts can reuse subscription checks until this version changes. New host
@@ -35,15 +49,8 @@ impl Vm {
     /// Hosts use this when retiring subscriptions. A completed/cancelled consumer
     /// cannot receive another result; removing it does not cancel its producer.
     pub fn wait_is_pending(&self, wait: WaitId) -> bool {
-        self.pending_wait_task(wait).is_some()
-    }
-
-    pub(super) fn pending_wait_task(&self, wait: WaitId) -> Option<&TaskState> {
-        self.task(wait.task).ok().filter(|task| {
-            !task.cancelling && task.frames.data.last().is_some_and(|frame| {
-                matches!(frame, Frame::Native(n) if matches!(n.phase, NativePhase::Waiting(w) if w == wait))
-            })
-        })
+        self.task(wait.task)
+            .is_ok_and(|task| task.waiting_frame(wait).is_some())
     }
 
     pub(super) fn start_await(
@@ -67,7 +74,6 @@ impl Vm {
                 })?;
         let call = s.pc;
         let site = NativeSite {
-            owner: s.owner,
             module: s.module,
             context: s.context,
             effects: s.effects,
@@ -89,26 +95,24 @@ impl Vm {
         }
         Ok(())
     }
+}
 
-    pub(super) fn forwarded_fault(
-        &self,
-        n: NativeFrame,
-        id: FaultId,
-        crossing_await: bool,
-    ) -> Result<FaultSeed, VmError> {
-        let info = self.heap.fault_info(id)?;
-        let activation = n.await_activation.filter(|_| crossing_await);
-        Ok(FaultSeed {
+impl NativeFrame {
+    // A waiting continuation can inspect or recover a producer fault first.
+    // Wrap it only when the result crosses back through the await expression.
+    pub(super) fn forwarded_fault(&self, info: FaultInfo, crossing_await: bool) -> FaultSeed {
+        let activation = self.await_activation.filter(|_| crossing_await);
+        FaultSeed {
             kind: info.kind,
             location: if activation.is_some() {
-                n.location
+                self.location
             } else {
                 info.location
             },
-            fault: activation.is_none().then_some(id),
+            fault: activation.is_none().then_some(info.id),
             explicit: None,
             author_value: true,
-            awaited: activation.map(|activation| (id, activation)),
-        })
+            awaited: activation.map(|activation| (info.id, activation)),
+        }
     }
 }

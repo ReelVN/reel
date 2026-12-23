@@ -1,4 +1,4 @@
-//! Named reads retain the original table/equality cursor at every safe point.
+//! Named reads retain the original dictionary/equality cursor at every safe point.
 use super::*;
 use crate::snapshot::{SnapshotBudget, SnapshotRegistry, VmSnapshot};
 mod direct;
@@ -45,7 +45,7 @@ fn load(host: bool, model: bool, long: bool, encoded: bool) -> (Vm, Value, Value
         SessionEpoch(114),
     )
     .unwrap();
-    let table = vm.heap.alloc_table().unwrap();
+    let dict = vm.heap.alloc_dict().unwrap();
     let bytes = vm.heap.alloc_bytes(b"position").unwrap();
     let tuple = vm.heap.alloc_tuple(&[Value::float(f64::NAN)]).unwrap();
     for (index, key) in [Value::NULL, Value::int(1), bytes, tuple]
@@ -53,29 +53,27 @@ fn load(host: bool, model: bool, long: bool, encoded: bool) -> (Vm, Value, Value
         .enumerate()
     {
         vm.heap
-            .table_store(table, index as u32, key, Value::int(-1))
+            .dict_store(dict, index as u32, key, Value::int(-1))
             .unwrap();
     }
     let prefix = vm.heap.alloc_string(&(name.clone() + "_other")).unwrap();
-    vm.heap
-        .table_store(table, 4, prefix, Value::int(-1))
-        .unwrap();
+    vm.heap.dict_store(dict, 4, prefix, Value::int(-1)).unwrap();
     let key = vm.heap.alloc_string(&name).unwrap();
-    vm.heap.table_store(table, 5, key, Value::int(42)).unwrap();
+    vm.heap.dict_store(dict, 5, key, Value::int(42)).unwrap();
     let target = if host {
-        let host = vm.heap.alloc_host(table, &[], None).unwrap();
+        let host = vm.heap.alloc_host(dict, &[], None).unwrap();
         vm.heap.observe_host_properties(host, 6, 0).unwrap();
         host
     } else {
         if model {
-            vm.heap.observe_model_object(table).unwrap();
+            vm.heap.observe_model_object(dict).unwrap();
         }
-        table
+        dict
     };
     vm.heap
         .add_root(RootOwner(8), RootKind::Host, target)
         .unwrap();
-    (vm, target, table)
+    (vm, target, dict)
 }
 
 fn run(vm: &mut Vm, target: Value) -> Value {
@@ -268,7 +266,7 @@ fn snapshots_keep_the_original_partial_equality_cursor() {
 fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_hosts() {
     for mutation in 0..3 {
         let host = mutation == 2;
-        let (mut vm, target, table) = load(host, true, false, true);
+        let (mut vm, target, dict) = load(host, true, false, true);
         assert_eq!(run(&mut vm, target).as_int(), Some(42));
         let task = vm
             .start(FunctionId(0), &[target], RootOwner(1), Context::Ordinary)
@@ -283,7 +281,7 @@ fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_ho
             let RunOutcome::BudgetYield(usage) = vm.run_slice(task, budget, || 0).unwrap() else {
                 panic!("must stop before commit");
             };
-            if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::TableScan) && s.table_work.is_some_and(|work| work.matched()))
+            if matches!(vm.active.frames.data.last(), Some(Frame::Script(s)) if matches!(s.phase, ScriptPhase::DictScan) && s.dict_work.is_some_and(|work| work.matched()))
             {
                 break;
             }
@@ -292,12 +290,12 @@ fn resumed_points_read_current_values_and_reject_changed_structure_or_retired_ho
         }
         match mutation {
             0 => {
-                let key = vm.heap.table_entry(table, 5).unwrap().0;
-                vm.heap.table_store(table, 5, key, Value::int(99)).unwrap();
+                let key = vm.heap.dict_entry(dict, 5).unwrap().0;
+                vm.heap.dict_store(dict, 5, key, Value::int(99)).unwrap();
             }
             1 => {
                 let key = vm.heap.alloc_string("new field").unwrap();
-                vm.heap.table_store(table, 6, key, Value::NULL).unwrap();
+                vm.heap.dict_store(dict, 6, key, Value::NULL).unwrap();
             }
             2 => vm.heap.retire_host(target).unwrap(),
             _ => unreachable!(),
@@ -381,32 +379,32 @@ fn named_counts_distinguish_cold_trusted_and_cross_receiver_rejected_hints() {
     let before = vm.execution_counts();
     run(&mut vm, target);
     let cold = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(cold.member_get_table_costs, 1);
-    assert_eq!(cold.named_table_starts, 1);
-    assert_eq!(cold.named_table_hint_absent, 1);
-    assert_eq!(cold.named_table_candidates, 6);
-    assert!(cold.named_table_equality_steps > 0);
+    assert_eq!(cold.member_get_dict_costs, 1);
+    assert_eq!(cold.named_dict_starts, 1);
+    assert_eq!(cold.named_dict_hint_absent, 1);
+    assert_eq!(cold.named_dict_candidates, 6);
+    assert!(cold.named_dict_equality_steps > 0);
     let before = vm.execution_counts();
     run(&mut vm, target);
     let warm = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(warm.named_table_hint_trusted, 1);
-    assert_eq!(warm.named_table_steps, 3);
-    assert_eq!(warm.named_table_candidates, 0);
-    assert_eq!(warm.named_table_equality_steps, 0);
-    let other = vm.heap.alloc_table().unwrap();
+    assert_eq!(warm.named_dict_hint_trusted, 1);
+    assert_eq!(warm.named_dict_steps, 3);
+    assert_eq!(warm.named_dict_candidates, 0);
+    assert_eq!(warm.named_dict_equality_steps, 0);
+    let other = vm.heap.alloc_dict().unwrap();
     for (index, name) in ["position", "one", "two", "three", "four", "wrongkey"]
         .into_iter()
         .enumerate()
     {
         let key = vm.heap.alloc_string(name).unwrap();
         vm.heap
-            .table_store(other, index as u32, key, Value::int(42))
+            .dict_store(other, index as u32, key, Value::int(42))
             .unwrap();
     }
     let before = vm.execution_counts();
     run(&mut vm, other);
     let rejected = vm.execution_counts().checked_delta(&before).unwrap();
-    assert_eq!(rejected.named_table_hint_rejected, 1);
-    assert_eq!(rejected.named_table_candidates, 1);
-    assert_eq!(rejected.named_table_starts, 1);
+    assert_eq!(rejected.named_dict_hint_rejected, 1);
+    assert_eq!(rejected.named_dict_candidates, 1);
+    assert_eq!(rejected.named_dict_starts, 1);
 }

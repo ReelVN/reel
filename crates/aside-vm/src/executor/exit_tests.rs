@@ -311,7 +311,20 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
         .add_root(RootOwner(77), RootKind::Host, blocker)
         .unwrap();
     let (task, old) = begin(&mut vm);
-    let u = select(&mut vm, task);
+    // The selector completes inside the same fused dispatch as the blocked
+    // handler. Retrying the handler itself also costs work, but advances nothing.
+    let RunOutcome::ResourceBlocked(first) =
+        vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
+    else {
+        panic!("exit handler needs a free object");
+    };
+    assert!(first.progressed);
+    let RunOutcome::BudgetYield(u) = vm
+        .run_slice(task, SliceBudget { work: 0, ..tiny() }, || 0)
+        .unwrap()
+    else {
+        panic!("expected the handler's minimum cost");
+    };
     let (_, fault) = selected(&vm);
     let mut event = None;
     for _ in 0..3 {
@@ -330,6 +343,8 @@ fn saved_exit_handler_and_cause_event_survive_hard_capacity_until_gc_releases_sp
             panic!()
         };
         assert_eq!(blocked.resource, BlockedResource::HeapObjects);
+        assert!(!blocked.progressed);
+        assert!(vm.last_slice_usage().1.consumed_budget());
         assert_eq!(selected(&vm).1, fault);
         let recorded = vm
             .active

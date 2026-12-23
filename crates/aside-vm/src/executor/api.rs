@@ -213,6 +213,14 @@ pub struct SliceUsage {
     pub required_work: u64,
     pub required_allocation: u64,
 }
+
+impl SliceUsage {
+    /// Whether the slice spent any budget. A requested minimum alone costs nothing.
+    pub fn consumed_budget(&self) -> bool {
+        self.instructions != 0 || self.work != 0 || self.allocation_bytes != 0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunOutcome {
     Returned(DeliveryId),
@@ -238,6 +246,9 @@ pub struct ResourceBlocked {
     pub resource: BlockedResource,
     pub current: u64,
     pub required: u64,
+    /// Whether this task completed an earlier step in the same slice.
+    /// Charges for the blocked step itself are excluded.
+    pub progressed: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -297,7 +308,12 @@ impl From<bytecode::Error> for VmError {
 }
 impl std::fmt::Display for VmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Format(error) => write!(f, "{error}"),
+            Self::Heap(error) => write!(f, "{error}"),
+            Self::Contract(message) => f.write_str(message),
+            _ => write!(f, "{self:?}"),
+        }
     }
 }
 impl std::error::Error for VmError {}
@@ -427,7 +443,7 @@ pub const SUPPORTED_OPCODES: &[Opcode] = &[
     Opcode::MakeTuple,
     Opcode::MakeArray,
     Opcode::MakeTypedArray,
-    Opcode::MakeTable,
+    Opcode::MakeDict,
     Opcode::MakeClass,
     Opcode::SuperRef,
     Opcode::MemberGet,
@@ -442,7 +458,7 @@ pub const SUPPORTED_OPCODES: &[Opcode] = &[
     Opcode::ChildrenSpread,
     Opcode::ArrayPush,
     Opcode::ArraySpread,
-    Opcode::TableSpread,
+    Opcode::DictSpread,
     Opcode::MakeRange,
     Opcode::MakeRangeInclusive,
     Opcode::IterInit,
@@ -490,8 +506,8 @@ impl FaultKind {
             Self::InvalidState => "invalid execution state",
             Self::Cancelled => "cooperative cancellation",
             Self::OutOfBounds => "index out of bounds",
-            Self::MissingKey => "missing table key",
-            Self::UnhashableKey => "unhashable table key",
+            Self::MissingKey => "missing dict key",
+            Self::UnhashableKey => "unhashable dict key",
             Self::ConcurrentModification => "collection modified during operation",
             Self::ModuleInitializationCycle => "module binding read before initialization",
         }
