@@ -503,6 +503,36 @@ struct NodeBinding {
 }
 
 impl NodeBinding {
+    fn retire(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
+        let Ok(node) = heap.import_handle(self.handle) else {
+            // This detached node has already been collected.
+            return Ok(());
+        };
+        if self.input.is_some() {
+            heap.set_host_payload(node, node_payload::VIEW_OR_INPUT, Value::NULL)?;
+        } else {
+            let view = heap.host_payload(node, node_payload::VIEW_OR_INPUT)?;
+            if view.tag() != ValueTag::Null {
+                heap.disconnect_derived(view)?;
+            }
+        }
+        // An interrupted load may still own this payload slot for pending
+        // connections. Only a binding with an override cache owns layers.
+        if self.overrides.is_some() {
+            overrides::retire(heap, node)?;
+            self.overrides = None;
+        }
+        // Subscribers keep the final value when a host is retired.
+        interaction::publish(
+            heap,
+            node,
+            self.interaction_offset,
+            reel_ui::stage::InteractionState::default(),
+        )?;
+        heap.retire_host(node)?;
+        Ok(())
+    }
+
     fn properties_changed(
         &self,
         heap: &Heap,
@@ -559,6 +589,21 @@ impl StageBinding {
         Ok(())
     }
     pub fn new(heap: &Heap) -> Result<Self, AdapterError> {
+        let pool = BudgetPool::new(
+            BudgetCategory::CpuOutput,
+            QueueLimits {
+                max_requests: u32::MAX,
+                max_bytes: heap.budget_usage().limit(),
+            },
+        );
+        Self::empty(heap, pool, Arc::default())
+    }
+
+    fn empty(
+        heap: &Heap,
+        projection_pool: BudgetPool,
+        effect_products: Arc<super::source::EffectProducts>,
+    ) -> Result<Self, AdapterError> {
         Ok(Self {
             #[cfg(test)]
             sync_count: 0,
@@ -570,15 +615,9 @@ impl StageBinding {
             pending_origin: None,
             checked_detached_roots: None,
             projection_index: projection::Index::new(heap)?,
-            projection_pool: BudgetPool::new(
-                BudgetCategory::CpuOutput,
-                QueueLimits {
-                    max_requests: u32::MAX,
-                    max_bytes: heap.budget_usage().limit(),
-                },
-            ),
+            projection_pool,
             scene: Stage::default(),
-            effect_products: Arc::default(),
+            effect_products,
             effect_projection: Default::default(),
             retirement_revision: 0,
             virtual_scrolls: Default::default(),
@@ -968,36 +1007,41 @@ impl StageBinding {
         for id in nodes {
             self.page_stacks.remove(&id);
             self.virtual_scrolls.retire(id);
-            if let Some(binding) = self.handles.remove(&id)
-                && let Ok(value) = heap.import_handle(binding.handle)
-            {
-                let view = heap.host_payload(value, node_payload::VIEW_OR_INPUT)?;
-                if binding.input.is_some() {
-                    heap.set_host_payload(value, node_payload::VIEW_OR_INPUT, Value::NULL)?;
-                } else if view.tag() != ValueTag::Null {
-                    heap.disconnect_derived(view)?;
-                }
-                overrides::retire(heap, value)?;
-                // Subscribers keep the final value when a host is retired.
-                interaction::publish(
-                    heap,
-                    value,
-                    binding.interaction_offset,
-                    reel_ui::stage::InteractionState::default(),
-                )?;
-                heap.retire_host(value)?;
+            if let Some(binding) = self.handles.get_mut(&id) {
+                binding.retire(heap)?;
+                self.handles.remove(&id);
             }
         }
         Ok(())
     }
 
     pub fn revoke(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
-        if let Some(root) = self.root.take() {
+        if let Some(root) = self.root {
             heap.release_root(root)?;
+            self.root = None;
         }
-        let nodes = self.handles.keys().copied().collect();
-        self.retire(heap, nodes)?;
-        self.scene = Stage::default();
+        if !self.handles.is_empty() {
+            let _timing = reel_core::profile::Scope::new(reel_core::profile::Phase::StageRetire);
+            self.retirement_revision = self.retirement_revision.wrapping_add(1);
+            // The ordered map is also the retry cursor. A failed release keeps
+            // that binding and its successors reachable for the next attempt.
+            while let Some(mut entry) = self.handles.first_entry() {
+                entry.get_mut().retire(heap)?;
+                entry.remove();
+            }
+        }
+        // No mounted nodes survive. Drop all per-scene storage together instead
+        // of rebuilding scroll-owner lists as each individual node leaves.
+        let mut empty = Self::empty(
+            heap,
+            self.projection_pool.clone(),
+            self.effect_products.clone(),
+        )?;
+        empty.retirement_revision = self.retirement_revision;
+        empty.editing_limits = self.editing_limits;
+        self.effect_projection.clear_instances();
+        empty.effect_projection = std::mem::take(&mut self.effect_projection);
+        *self = empty;
         Ok(())
     }
 

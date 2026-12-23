@@ -498,7 +498,10 @@ pub(super) fn retire(heap: &mut Heap, node: Value) -> Result<(), HeapError> {
         for slot in [LAYERS, OFFSETS] {
             let layers = heap.sequence_get(state, slot)?;
             for index in (0..heap.sequence_len(layers)?).rev() {
-                heap.retire_host(heap.sequence_get(layers, index)?)?;
+                let token = heap.sequence_get(layers, index)?;
+                if heap.host_fields(token).is_ok() {
+                    heap.retire_host(token)?;
+                }
             }
         }
     }

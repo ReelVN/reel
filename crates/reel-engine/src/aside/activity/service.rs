@@ -424,24 +424,22 @@ impl Activities {
     }
 
     pub fn revoke(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
-        if let Some(operation) = self.native.take() {
+        if let Some(operation) = &self.native {
             heap.release_root(operation.root)?;
+            self.native = None;
         }
-        for root in [self.head.take(), self.jobs.take()].into_iter().flatten() {
-            heap.release_root(root)?;
+        for slot in [&mut self.head, &mut self.jobs] {
+            if let Some(root) = *slot {
+                heap.release_root(root)?;
+                *slot = None;
+            }
         }
-        self.job_tail = None;
-        self.events.clear();
-        self.deadline_cache.set(None);
-        self.sampling = 0;
-        self.drivers = 0;
-        self.springs_moving = false;
-        self.clock_events = 0;
-        self.cleanup = None;
-        self.control = None;
-        self.round = None;
-        self.reconciled_hosts = None;
-        self.waits.clear();
+        // Logical time remains observable while the host drains media. All
+        // other work, including partially restored graphs, belongs to this run.
+        *self = Self {
+            time: self.time,
+            ..Self::default()
+        };
         Ok(())
     }
 }

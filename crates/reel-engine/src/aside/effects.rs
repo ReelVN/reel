@@ -476,9 +476,14 @@ impl ProjectionCache {
         self.instances
             .retain(|_, entry| entry.instance.strong_count() != 0);
         if self.instances.is_empty() {
-            self.instances = hashbrown::HashMap::new();
-            self.cache_charge = None;
+            self.clear_instances();
         }
+    }
+
+    // The compiled definitions and their charges outlive individual scenes.
+    pub fn clear_instances(&mut self) {
+        self.instances = hashbrown::HashMap::new();
+        self.cache_charge = None;
     }
 
     fn reserve_entry(&mut self, heap: &Heap) -> Result<(), AdapterError> {

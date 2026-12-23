@@ -1,7 +1,7 @@
 use super::activities::advance_clock;
 use super::scene_driver::{capture_scene, field, registry_cursor, restore_scene};
 use super::*;
-use crate::aside::data::{TypedCapture, TypedDataError, TypedDocument};
+use crate::aside::data::{TypedCapture, TypedDataError, TypedDocument, TypedRestore};
 use aside_vm::typed_data::Registry;
 use std::sync::Arc;
 
@@ -321,6 +321,57 @@ fn capture_document(vm: &mut SessionVm, value: Value) -> Arc<TypedDocument> {
     let document = capture_scene(vm, value, &registry, Value::NULL);
     registry.release(vm.vm.heap_mut()).unwrap();
     document
+}
+
+#[test]
+fn cancelling_a_partially_connected_scene_retires_shells_and_running_activities() {
+    let source = SOURCE.replace(
+        "stage.replace(s.group);",
+        "stage.replace(s.group); clock(interval: 1);",
+    );
+    let (mut session, mut vm, _, value) = pending_resource_write(&source, true);
+    advance_clock(&mut vm, &session, 0.5, 32);
+    assert!(vm.activities.has_active());
+    let document = capture_document(&mut vm, value);
+    let registry = registry(&mut vm);
+    let mut restore = TypedRestore::new(vm.vm.heap_mut(), vm.root_owner, document).unwrap();
+    let mut references = stage::resources::SceneRestore {
+        stage: &mut vm.stage,
+        activities: &mut vm.activities,
+        media: &mut vm.media,
+        owner: vm.root_owner,
+    };
+    // Stop as soon as the first restored node exists. Its connections still
+    // occupy the slot that will later be available to property overrides.
+    let mounted = references.stage.scene.nodes().count();
+    while references.stage.scene.nodes().count() == mounted {
+        assert!(
+            !restore
+                .step(vm.vm.heap_mut(), &registry, &mut references, 1, 1)
+                .unwrap()
+        );
+    }
+    restore.release(vm.vm.heap_mut()).unwrap();
+    registry.release(vm.vm.heap_mut()).unwrap();
+
+    vm.revoke(&mut session).unwrap();
+    assert_eq!(vm.stage.scene.nodes().count(), 0);
+    assert!(!vm.activities.has_active());
+    assert_eq!(vm.logical_time(), 0.5);
+    // Repeated revocation remains idempotent and preserves observable time.
+    vm.revoke(&mut session).unwrap();
+    assert_eq!(vm.stage.scene.nodes().count(), 0);
+    assert_eq!(vm.logical_time(), 0.5);
+    while vm.cleanup_pending() {
+        vm.cleanup_step(
+            &mut session,
+            1,
+            SessionBudget::RetryMinimum(SliceBudget::default()),
+            || 0,
+        )
+        .unwrap();
+    }
+    assert_eq!(vm.vm.heap().stats().roots, 0);
 }
 
 fn restore_document(
