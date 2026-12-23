@@ -46,10 +46,6 @@ fn image_skin_projects_asset_and_atlas_region_from_control_state() {
             panic!("expected image");
         };
         assert_eq!(source.key(), key);
-        assert_eq!(
-            source.skin_paths.as_deref().unwrap(),
-            ["base.png", "atlas.png"]
-        );
         assert_eq!(source_rect.unwrap().x0, crop);
     };
     check(&vm, "base.png", 0.);
@@ -167,7 +163,7 @@ fn appearance_selects_paint_preserves_base_bindings_as_input_changes() {
         assert_eq!(
             props.background,
             Some([255; 4]),
-            "input table alias changed immutable paint"
+            "input dict alias changed immutable paint"
         );
         assert_eq!(props.color, [0, 0, 0, 255]);
         assert_eq!((props.opacity, props.border_width), (0.5, 3.));
@@ -290,7 +286,7 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
     let id = control(&vm);
     collect(&mut vm);
     let before = vm.vm.heap().stats();
-    let tasks = vm.tasks.len();
+    let tasks = vm.scheduler.callbacks().len();
     let started = std::time::Instant::now();
     for change in 0..4096 {
         state(
@@ -319,7 +315,7 @@ fn appearance_interaction_projection_allocates_no_vm_objects_or_tasks() {
             before.roots
         )
     );
-    assert_eq!(vm.tasks.len(), tasks);
+    assert_eq!(vm.scheduler.callbacks().len(), tasks);
     eprintln!(
         "appearance: 4096 changed projections in {:?}; VM allocations/tasks=0",
         started.elapsed()

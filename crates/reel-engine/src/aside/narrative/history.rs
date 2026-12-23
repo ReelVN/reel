@@ -1,4 +1,5 @@
 use super::*;
+use aside_vm::HeapHandle;
 
 #[cfg(test)]
 mod tests;
@@ -61,14 +62,6 @@ pub(super) struct History {
     empty_media: Option<HeapHandle>,
 }
 
-pub(super) fn line_id(heap: &mut Heap, id: crate::DialogueLineId) -> Result<Value, AdapterError> {
-    Ok(heap.alloc_string(&format!(
-        "{}:{}",
-        id.interaction_id().generation(),
-        id.index()
-    ))?)
-}
-
 pub(super) struct LineMedia {
     voices: Value,
     portrait: Value,
@@ -84,20 +77,19 @@ impl LineMedia {
         &self,
         heap: &mut Heap,
         line: &crate::HistoryLine,
-        chunk: usize,
     ) -> Result<bool, AdapterError> {
         let Some(media) = line.media.as_deref() else {
             return Ok(true);
         };
         let voice = heap.sequence_len(self.voices)? as usize;
         if let Some(path) = media.voices.get(voice) {
-            let value = text::alloc_string(heap, path, chunk)?;
+            let value = heap.alloc_string(path)?;
             heap.array_push(self.voices, value)?;
             return Ok(false);
         }
         let note = heap.sequence_len(self.notes)? as usize;
         if let Some(note) = media.notes.get(note) {
-            let value = super::super::dialogue::history_media::project_data(heap, note, chunk)?;
+            let value = super::super::dialogue::history_media::project_data(heap, note)?;
             heap.array_push(self.notes, value)?;
             return Ok(false);
         }
@@ -152,7 +144,10 @@ impl History {
             &[],
         )?;
         heap.array_push(self.value, row)?;
-        self.first_group.get_or_insert(generation);
+        if self.groups == 0 {
+            self.first_group = Some(generation);
+            self.first_line = group.lines().first().map(|line| line.id().index());
+        }
         self.groups += 1;
         Ok(())
     }
@@ -161,8 +156,7 @@ impl History {
         heap: &mut Heap,
         session: &Session,
         dialogue: &crate::DialogueInteraction,
-        model: Value,
-        chunk: usize,
+        active: Value,
     ) -> Result<(), AdapterError> {
         let Some(index) = session
             .view()
@@ -177,7 +171,6 @@ impl History {
             host: projected,
             field: HistoryGroupField::Lines as u32,
         })?;
-        let active = heap.host_payload(model, 0)?;
         for (index, line) in group.lines().iter().enumerate() {
             let row = heap.sequence_get(lines, index as u32)?;
             let display = &dialogue.lines()[line.id().index()];
@@ -192,10 +185,10 @@ impl History {
                     field: HistoryLineField::Text as u32,
                 })?;
                 let content = line.content().styled();
-                if super::super::rich_text::matches(heap, previous, content, chunk)? {
+                if super::super::rich_text::matches(heap, previous, content)? {
                     previous
                 } else {
-                    super::super::rich_text::alloc(heap, content, chunk)?
+                    super::super::rich_text::alloc(heap, content)?
                 }
             };
             publish(heap, row, HistoryLineField::Text as u32, text)?;
@@ -234,7 +227,6 @@ impl History {
         heap: &mut Heap,
         history: &crate::reading::HistoryLog,
         generation: u64,
-        chunk: usize,
     ) -> Result<(), AdapterError> {
         let Some(index) = history.find_interaction(generation) else {
             return Ok(());
@@ -254,7 +246,7 @@ impl History {
             row,
             HistoryLineField::Voices,
             media.voices.len(),
-            |heap, i| text::alloc_string(heap, &media.voices[i], chunk),
+            |heap, i| Ok(heap.alloc_string(&media.voices[i])?),
         )?;
         if !media.voices.is_empty() {
             let first = heap.sequence_get(voices, 0)?;
@@ -265,9 +257,7 @@ impl History {
             row,
             HistoryLineField::Notes,
             media.notes.len(),
-            |heap, i| {
-                super::super::dialogue::history_media::project_data(heap, &media.notes[i], chunk)
-            },
+            |heap, i| super::super::dialogue::history_media::project_data(heap, &media.notes[i]),
         )?;
         Ok(())
     }
@@ -275,46 +265,29 @@ impl History {
     fn project_line(
         &mut self,
         heap: &mut Heap,
-        session: &Session,
         line: &crate::HistoryLine,
-        active: Option<Value>,
-        chunk: usize,
+        active: Option<(&DialogueInteraction, Value)>,
     ) -> Result<Value, AdapterError> {
-        let fields = if let Some(active) = active {
-            let row = heap.sequence_get(active, line.id().index() as u32)?;
-            let get = |field: LineField| {
-                heap.host_property(PropertyId {
-                    host: row,
-                    field: field as u32,
-                })
-            };
-            let mut fields = LineValues {
-                id: get(LineField::Id)?,
-                speaker_name: get(LineField::SpeakerName)?,
-                text: get(LineField::Text)?,
-                speaker_id: get(LineField::SpeakerId)?,
-                content_id: get(LineField::ContentId)?,
-            };
-            let Some(InteractionView::Dialogue(display)) = session.view().interaction else {
-                unreachable!("active history group belongs to the displayed dialogue")
-            };
+        let fields = if let Some((display, rows)) = active {
+            let row = heap.sequence_get(rows, line.id().index() as u32)?;
+            let mut fields = LineValues::from_row(heap, row)?;
             if display.lines()[line.id().index()].content() != line.content() {
-                fields.text = super::super::rich_text::alloc(heap, line.content().styled(), chunk)?;
+                fields.text = super::super::rich_text::alloc(heap, line.content().styled())?;
             }
             fields
         } else {
             LineValues {
-                id: line_id(heap, line.id())?,
-                speaker_name: text::alloc_string(heap, line.speaker_name(), chunk)?,
-                text: super::super::rich_text::alloc(heap, line.content().styled(), chunk)?,
-                speaker_id: line.speaker_id().map_or(Ok(Value::NULL), |name| {
-                    text::alloc_string(heap, name, chunk)
-                })?,
-                content_id: text::alloc_string(heap, line.content().id(), chunk)?,
+                id: heap.alloc_string(&line_id(line.id()))?,
+                speaker_name: heap.alloc_string(line.speaker_name())?,
+                text: super::super::rich_text::alloc(heap, line.content().styled())?,
+                speaker_id: line
+                    .speaker_id()
+                    .map_or(Ok(Value::NULL), |name| heap.alloc_string(name))?,
+                content_id: heap.alloc_string(line.content().id())?,
             }
         };
-        let media = self.prepare_line_media(heap, line, chunk)?;
-        while !media.step(heap, line, chunk)? {}
+        let media = self.prepare_line_media(heap, line)?;
+        while !media.step(heap, line)? {}
         self.line_record(heap, fields, &media)
     }
 
@@ -322,7 +295,6 @@ impl History {
         &mut self,
         heap: &mut Heap,
         line: &crate::HistoryLine,
-        chunk: usize,
     ) -> Result<LineMedia, AdapterError> {
         let voices = if line.voices().is_empty() {
             self.empty_media(heap)?
@@ -330,7 +302,7 @@ impl History {
             array(heap)?
         };
         let portrait =
-            super::super::dialogue::history_media::portrait(heap, line.media.as_deref(), chunk)?;
+            super::super::dialogue::history_media::portrait(heap, line.media.as_deref())?;
         let notes = if line
             .media
             .as_ref()
@@ -379,10 +351,8 @@ impl History {
         &mut self,
         heap: &mut Heap,
         session: &Session,
-        current: Option<InteractionId>,
-        dialogue: Value,
+        current: Option<(&DialogueInteraction, Value)>,
         roots: Value,
-        chunk: usize,
     ) -> Result<(), AdapterError> {
         let first_group = session
             .view()
@@ -427,7 +397,7 @@ impl History {
             })?;
             if group_changed || self.first_line != first_line {
                 let previous = heap.sequence_len(lines)?;
-                let expected = first_line.map(|index| format!("{}:{index}", first_group.unwrap()));
+                let expected = group.lines().first().map(|line| line_id(line.id()));
                 let mut removed = 0;
                 while removed < previous {
                     let line = heap.sequence_get(lines, removed)?;
@@ -436,7 +406,7 @@ impl History {
                         field: HistoryLineField::Id as u32,
                     })?;
                     if let Some(expected) = &expected
-                        && text::matches_string(heap, id, expected, chunk)?
+                        && text::matches_string(heap, id, expected)?
                     {
                         break;
                     }
@@ -445,13 +415,9 @@ impl History {
                 retain_tail(heap, lines, removed, roots)?;
             }
             let previous = heap.sequence_len(lines)? as usize;
-            let active = if current == Some(group.interaction_id()) {
-                Some(heap.host_payload(dialogue, 0)?)
-            } else {
-                None
-            };
+            let active = current.filter(|(dialogue, _)| dialogue.id() == group.interaction_id());
             for line in &group.lines()[previous..] {
-                let value = self.project_line(heap, session, line, active, chunk)?;
+                let value = self.project_line(heap, line, active)?;
                 heap.array_push(lines, value)?;
             }
             if (group_changed || self.first_line != first_line) && heap.sequence_len(lines)? != 0 {
@@ -476,47 +442,13 @@ impl History {
         for index in self.groups..history.len() {
             let group = &history[index];
             let lines = array(heap)?;
-            let active = if current == Some(group.interaction_id()) {
-                Some(heap.host_payload(dialogue, 0)?)
-            } else {
-                None
-            };
+            let active = current.filter(|(dialogue, _)| dialogue.id() == group.interaction_id());
             for line in group.lines() {
-                let row = self.project_line(heap, session, line, active, chunk)?;
+                let row = self.project_line(heap, line, active)?;
                 heap.array_push(lines, row)?;
             }
-            let (name, text) = if heap.sequence_len(lines)? == 0 {
-                let empty = heap.alloc_string("")?;
-                (empty, empty)
-            } else {
-                let first = heap.sequence_get(lines, 0)?;
-                (
-                    heap.host_property(PropertyId {
-                        host: first,
-                        field: HistoryLineField::SpeakerName as u32,
-                    })?,
-                    heap.host_property(PropertyId {
-                        host: first,
-                        field: HistoryLineField::Text as u32,
-                    })?,
-                )
-            };
-            let locale = text::alloc_string(heap, group.page_locale(), chunk)?;
-            let id = Value::int(group.interaction_id().generation() as i64);
-            let row = self.keys.record(
-                heap,
-                &[
-                    ("group_id", id),
-                    ("interaction_id", id),
-                    ("locale", locale),
-                    ("lines", lines),
-                    ("speaker_name", name),
-                    ("text", text),
-                ],
-                &[],
-            )?;
-            heap.array_push(self.value, row)?;
-            self.groups += 1;
+            let locale = heap.alloc_string(group.page_locale())?;
+            self.project_group(heap, group, lines, locale)?;
         }
         Ok(())
     }

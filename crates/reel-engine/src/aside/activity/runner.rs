@@ -4,19 +4,6 @@ use action::Kind;
 use graph::{Job, Phase, Slot, Track, get, int, kind, node, phase, set, track, track_source};
 
 impl Activities {
-    pub fn recent_completion_waits(&self) -> (Option<WaitId>, impl Iterator<Item = WaitId> + '_) {
-        // The VM revision invalidates completed waits. New registrations are
-        // identified separately by the last subscription in this activity list.
-        let newest = self.waits.last().map(|&(wait, _, _)| wait);
-        let completions = self
-            .waits
-            .iter()
-            .rev()
-            .take(8)
-            .filter_map(|&(wait, _, tick)| tick.is_none().then_some(wait));
-        (newest, completions)
-    }
-
     pub fn set_skipping(&mut self, skipping: Option<ReadingId>) {
         if self.skipping != skipping && skipping.is_some() && self.has_active() {
             self.skip_pending = skipping;
@@ -262,28 +249,23 @@ impl Activities {
         if !matches!(kind, Kind::Tween | Kind::Keyframes) {
             return Ok(());
         }
-        let duration = action::duration(heap, action)?;
-        let start_time = get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
+        let elapsed = time - get(heap, leaf, Slot::StartedAt)?.as_float().unwrap();
         let parameters = payload(heap, action, PARAMETERS)?;
         let interval = if kind == Kind::Keyframes && !end {
-            Some(action::motion::interval(
-                heap,
-                parameters,
-                time - start_time,
-            )?)
+            Some(action::motion::interval(heap, parameters, elapsed)?)
         } else {
             None
         };
-        let t = if let Some((_, _, fraction)) = interval {
-            fraction
-        } else if end || duration == 0. {
-            1.
+        let (t, easing) = if let Some(segment) = &interval {
+            (segment.fraction, segment.easing)
         } else {
-            ((time - start_time) / duration).clamp(0., 1.)
-        };
-        let easing = match interval {
-            Some((_, row, _)) => heap.sequence_get(row, 1)?,
-            None => parameters,
+            let duration = action::duration(heap, action)?;
+            let t = if end || duration == 0. {
+                1.
+            } else {
+                (elapsed / duration).clamp(0., 1.)
+            };
+            (t, parameters)
         };
         let t = if t == 0. || t == 1. {
             t
@@ -303,12 +285,8 @@ impl Activities {
             .enumerate()
         {
             let field = track(heap, tracks, i, Track::Field)?.as_int().unwrap() as u32;
-            let (start, end) = if let Some((a, b, _)) = interval {
-                let index = channel as u32 + 2;
-                (
-                    stage::number(heap.sequence_get(a, index)?)?,
-                    stage::number(heap.sequence_get(b, index)?)?,
-                )
+            let (start, end) = if let Some(segment) = &interval {
+                segment.endpoints(heap, channel as u32)?
             } else {
                 (
                     track(heap, tracks, i, Track::Start)?.as_float().unwrap(),
@@ -793,7 +771,7 @@ impl Activities {
         }
         // Check inactive segments as well. Clearing and repopulating a model
         // may reuse field numbers, but it never revives the old references.
-        if heap.is_model_table(target)? {
+        if heap.is_model_dict(target)? {
             let goals = payload(heap, action, GOALS)?;
             for i in (0..heap.sequence_len(goals)?).step_by(action::GOAL_LEN) {
                 if heap.property_ref(heap.sequence_get(goals, i)?).is_err() {

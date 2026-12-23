@@ -177,7 +177,7 @@ fn typed_context_unpacking_keeps_automatic_wait_and_current_actor_aliases() {
     for encoded in [false, true] {
         let bytes = capture(published, &["selection", "title", "actor"], encoded);
         let (mut session, mut vm) = restore(&edited, &bytes, encoded).unwrap();
-        assert!(vm.main_wait.is_some());
+        assert!(vm.scheduler.main_wait().is_some());
         let actor = vm
             .stage()
             .nodes()
@@ -199,7 +199,7 @@ fn named_context_members_reconnect_current_callbacks_aliases_and_completion_sour
         let b = fixture("B", r#""诗歌":poem,"#, "", 700, 35);
         let (mut session, mut vm) = restore(&b, &bytes, encoded).unwrap();
         assert!(
-            vm.main_wait.is_some(),
+            vm.scheduler.main_wait().is_some(),
             "current completion still waits for selection"
         );
         let button = vm.stage().nodes().find(|node| {

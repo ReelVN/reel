@@ -51,7 +51,7 @@ fn restored_history_uses_current_configuration_before_projecting_rows() {
             max_lines: limit,
             max_bytes: 1024 * 1024,
         });
-        let restored: SavedReading = postcard::from_bytes(&encoded).unwrap();
+        let restored: Box<SavedReading> = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(restored.data.history.len(), 500);
         let mut install = restored.install_begin(candidate.identity());
         while !install.step(256).unwrap() {}
@@ -75,7 +75,7 @@ fn restored_history_uses_current_configuration_before_projecting_rows() {
     }
 }
 
-fn saved(session: &Session, page: Option<&DisplayPage>) -> SavedReading {
+fn saved(session: &Session, page: Option<&DisplayPage>) -> Box<SavedReading> {
     let mut cursor = ReadingCapture::new(session, page);
     let mut previous = cursor.retained_bytes();
     assert!(!cursor.step(session, page, 0, 1).unwrap());

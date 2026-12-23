@@ -67,7 +67,7 @@ fn description(
     seconds: f64,
     times: Value,
 ) -> Result<Value, AdapterError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_host(
         fields,
         &[
@@ -92,33 +92,29 @@ pub(in crate::aside) enum Constructor {
     Delay,
     Tween,
     Repeat,
-    Motion,
+    Motion(motion::Operation),
 }
 
 pub(in crate::aside) fn construct(
     call: NativeCall<'_>,
     stage: &StageBinding,
     constructor: Constructor,
-    symbol: &str,
-    read_limit: usize,
     budget: NativeBudget,
 ) -> Result<NativeDispatch, AdapterError> {
     let (args, heap) = call.vm.host_arguments_and_heap(call.ticket)?;
-    let mut work = 1;
-    let value = match constructor {
-        Constructor::Delay => delay(heap, args[0])?,
-        Constructor::Tween => tween(heap, stage, args, read_limit)?,
-        Constructor::Repeat => repeat(heap, args[0], args[1])?,
-        Constructor::Motion => {
-            work = motion::required_work(heap, symbol, args)?;
+    let (value, work) = match constructor {
+        Constructor::Motion(operation) => {
+            let plan = operation.plan(heap, args)?;
+            let work = plan.work;
             if budget.with_minimum(work) < work {
-                return Ok(NativeDispatch::BudgetYield {
-                    work: 0,
-                    required_work: work,
-                });
+                return Ok(NativeDispatch::need_work(work));
             }
-            motion::build(heap, stage, args, symbol, read_limit)?
+            (plan.build(heap, stage)?, work)
         }
+        _ if budget.with_minimum(1) == 0 => return Ok(NativeDispatch::need_work(1)),
+        Constructor::Delay => (delay(heap, args[0])?, 1),
+        Constructor::Tween => (tween(heap, stage, args)?, 1),
+        Constructor::Repeat => (repeat(heap, args[0], args[1])?, 1),
     };
     set_host_type(heap, value, "reel::types::Action")?;
     call.respond(HostResponse::Ready(value))?;
@@ -244,7 +240,6 @@ pub(in crate::aside) fn tween(
     heap: &mut Heap,
     stage: &StageBinding,
     args: &[Value],
-    read_limit: usize,
 ) -> Result<Value, AdapterError> {
     let target = args[0];
     stage.animation_target(heap, target)?;
@@ -252,7 +247,7 @@ pub(in crate::aside) fn tween(
     if duration < 0. {
         return Err(AdapterError::Input("duration must be nonnegative"));
     }
-    let easing = tween_easing(heap, args[2], read_limit)?;
+    let easing = tween_easing(heap, args[2])?;
     let goals = heap.alloc_array(&[])?;
     for ((index, _), &value) in NodeProperty::PROPERTIES
         .iter()
@@ -292,15 +287,15 @@ pub(in crate::aside) fn tween(
     }
     let from = *args.last().unwrap();
     if from.tag() != ValueTag::Null {
-        let count = heap.table_len(from)?;
+        let count = heap.dict_len(from)?;
         if count > heap.sequence_len(goals)? / GOAL_LEN as u32 {
             return Err(AdapterError::Input(
                 "tween from keys require matching animation endpoints",
             ));
         }
         for i in 0..count {
-            let (key, value) = heap.table_entry(from, i)?;
-            let name = super::super::text::read_string(heap, key, read_limit)?;
+            let (key, value) = heap.dict_entry(from, i)?;
+            let name = super::super::text::read_string(heap, key)?;
             let (index, property) = NodeProperty::PROPERTIES
                 .iter()
                 .chain(
@@ -359,7 +354,7 @@ fn check_prefix(
     }
 }
 
-fn tween_easing(heap: &Heap, value: Value, read_limit: usize) -> Result<Value, AdapterError> {
+fn tween_easing(heap: &Heap, value: Value) -> Result<Value, AdapterError> {
     if heap
         .info(value)
         .is_ok_and(|info| info.kind == aside_vm::ObjectKind::Host)
@@ -373,11 +368,7 @@ fn tween_easing(heap: &Heap, value: Value, read_limit: usize) -> Result<Value, A
         }
         Ok(value)
     } else {
-        Ok(Value::int(
-            super::easing::Easing::parse(&super::super::text::read_string(
-                heap, value, read_limit,
-            )?)? as i64,
-        ))
+        Ok(Value::int(super::easing::Easing::read(heap, value)? as i64))
     }
 }
 
@@ -387,9 +378,8 @@ pub(in crate::aside) fn scroll_tween(
     duration: f64,
     easing: Value,
     goals: &[Value],
-    limit: usize,
 ) -> Result<Value, AdapterError> {
-    let easing = tween_easing(heap, easing, limit)?;
+    let easing = tween_easing(heap, easing)?;
     let goals = heap.alloc_array(goals)?;
     tween_description(heap, target, duration, easing, goals)
 }
@@ -419,7 +409,7 @@ fn tracked_description(
     parameters: Value,
     goals: Value,
 ) -> Result<Value, AdapterError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     Ok(heap.alloc_host(
         fields,
         &[

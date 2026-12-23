@@ -1,7 +1,7 @@
 //! Session input sequencing and interaction completion.
 use super::{
-    CompletionOutcome, InputAction, InputEvent, InputOutcome, InputRejection, InputSequence,
-    Interaction, OwnerHandle, Session, SessionStatus,
+    ChoiceOption, CompletionOutcome, InputAction, InputEvent, InputOutcome, InputRejection,
+    InputSequence, Interaction, InteractionId, OwnerHandle, Session, SessionStatus,
 };
 
 impl Session {
@@ -9,7 +9,7 @@ impl Session {
     /// stale or invalid. Foreign/dead sources do not change the high-water mark.
     pub fn handle_input(&mut self, event: InputEvent) -> Result<InputOutcome, InputRejection> {
         self.validate_input_source(event.source_owner)?;
-        self.apply_sequenced_input(event, true)
+        self.apply_sequenced_input(event.sequence, event.action, true)
     }
 
     /// Dispatch one new local action, assigning its sequence from this Session's
@@ -26,7 +26,8 @@ impl Session {
         source_owner: OwnerHandle,
         action: InputAction,
     ) -> Result<InputOutcome, InputRejection> {
-        self.handle_local_input_origin(source_owner, action, true)
+        let sequence = self.local_sequence(source_owner)?;
+        self.apply_sequenced_input(sequence, action, true)
     }
 
     /// Dispatch playback-driven input without recording a manual advance request.
@@ -35,32 +36,29 @@ impl Session {
         source_owner: OwnerHandle,
         action: InputAction,
     ) -> Result<InputOutcome, InputRejection> {
-        self.handle_local_input_origin(source_owner, action, false)
+        let sequence = self.local_sequence(source_owner)?;
+        self.apply_sequenced_input(sequence, action, false)
     }
 
-    fn handle_local_input_origin(
+    /// The projection has checked the opaque row identity. Session admission
+    /// still owns the source, sequence, pause and interaction checks.
+    pub(crate) fn select_projected_choice(
         &mut self,
         source_owner: OwnerHandle,
-        action: InputAction,
-        manual: bool,
+        interaction: InteractionId,
+        index: usize,
     ) -> Result<InputOutcome, InputRejection> {
+        let sequence = self.local_sequence(source_owner)?;
+        self.select_choice(sequence, interaction, |options| options.get_mut(index))
+    }
+
+    fn local_sequence(&self, source_owner: OwnerHandle) -> Result<InputSequence, InputRejection> {
         self.validate_input_source(source_owner)?;
-        let sequence = match self.last_input_sequence {
-            Some(last) => InputSequence(
-                last.0
-                    .checked_add(1)
-                    .ok_or(InputRejection::SequenceExhausted)?,
-            ),
-            None => InputSequence(1),
-        };
-        self.apply_sequenced_input(
-            InputEvent {
-                source_owner,
-                sequence,
-                action,
-            },
-            manual,
-        )
+        self.last_input_sequence
+            .map_or(0, |last| last.0)
+            .checked_add(1)
+            .map(InputSequence)
+            .ok_or(InputRejection::SequenceExhausted)
     }
 
     fn validate_input_source(&self, source_owner: OwnerHandle) -> Result<(), InputRejection> {
@@ -76,18 +74,18 @@ impl Session {
         Ok(())
     }
 
-    fn apply_sequenced_input(
+    fn admit_input(
         &mut self,
-        event: InputEvent,
-        manual: bool,
-    ) -> Result<InputOutcome, InputRejection> {
+        sequence: InputSequence,
+        target: InteractionId,
+    ) -> Result<&mut Interaction, InputRejection> {
         if self
             .last_input_sequence
-            .is_some_and(|last| event.sequence <= last)
+            .is_some_and(|last| sequence <= last)
         {
             return Err(InputRejection::DuplicateOrOutOfOrder);
         }
-        self.last_input_sequence = Some(event.sequence);
+        self.last_input_sequence = Some(sequence);
         if self.reading_data.control.paused() {
             return Err(InputRejection::ReadingPaused);
         }
@@ -96,52 +94,68 @@ impl Session {
             .active
             .as_mut()
             .ok_or(InputRejection::NoActiveInteraction)?;
-        let target = match &event.action {
-            InputAction::Advance(id) => *id,
-            InputAction::Select(id) => id.interaction_id,
-        };
         if target != active.id() {
             return Err(InputRejection::StaleInteraction);
         }
-        match (active, event.action) {
-            (Interaction::Dialogue(dialogue), InputAction::Advance(_)) => {
-                if !dialogue.reveal_skippable
-                    && dialogue.lines.iter().any(|line| !line.playback_complete())
-                {
-                    return Ok(InputOutcome::Pending);
-                }
-                let mut revealed = false;
-                for line in &mut dialogue.lines {
-                    if manual {
-                        line.advance_requested = true;
-                    }
-                    let total_count = line.grapheme_boundaries.len() - 1;
-                    if !line.playback_complete() {
-                        line.revealed_count = total_count;
-                        line.skip_timing();
-                        revealed = true;
-                    }
-                }
-                if revealed {
-                    return Ok(InputOutcome::Revealed);
-                }
-                if !dialogue.awaiting_advance {
-                    return Ok(InputOutcome::Pending);
-                }
-                self.complete(CompletionOutcome::Advanced);
+        Ok(active)
+    }
+
+    fn select_choice(
+        &mut self,
+        sequence: InputSequence,
+        interaction: InteractionId,
+        resolve: impl FnOnce(&mut [ChoiceOption]) -> Option<&mut ChoiceOption>,
+    ) -> Result<InputOutcome, InputRejection> {
+        let Interaction::Choice(choice) = self.admit_input(sequence, interaction)? else {
+            return Err(InputRejection::WrongInteractionKind);
+        };
+        let selected = resolve(&mut choice.options).ok_or(InputRejection::UnknownChoice)?;
+        // Move the reserved key; no terminal allocation or duplicate copy.
+        let key = std::mem::take(&mut selected.id.key);
+        self.complete(CompletionOutcome::Selected(key));
+        Ok(InputOutcome::Completed)
+    }
+
+    fn apply_sequenced_input(
+        &mut self,
+        sequence: InputSequence,
+        action: InputAction,
+        manual: bool,
+    ) -> Result<InputOutcome, InputRejection> {
+        let target = match action {
+            InputAction::Advance(id) => id,
+            InputAction::Select(id) => {
+                return self.select_choice(sequence, id.interaction_id, |options| {
+                    options.iter_mut().find(|option| option.id == id)
+                });
             }
-            (Interaction::Choice(choice), InputAction::Select(id)) => {
-                let selected = choice
-                    .options
-                    .iter_mut()
-                    .find(|option| option.id == id)
-                    .ok_or(InputRejection::UnknownChoice)?;
-                // Move the reserved key; no terminal allocation or duplicate copy.
-                let key = std::mem::take(&mut selected.id.key);
-                self.complete(CompletionOutcome::Selected(key));
-            }
-            _ => return Err(InputRejection::WrongInteractionKind),
+        };
+        let Interaction::Dialogue(dialogue) = self.admit_input(sequence, target)? else {
+            return Err(InputRejection::WrongInteractionKind);
+        };
+        if !dialogue.reveal_skippable && dialogue.lines.iter().any(|line| !line.playback_complete())
+        {
+            return Ok(InputOutcome::Pending);
         }
+        let mut revealed = false;
+        for line in &mut dialogue.lines {
+            if manual {
+                line.advance_requested = true;
+            }
+            let total_count = line.grapheme_boundaries.len() - 1;
+            if !line.playback_complete() {
+                line.revealed_count = total_count;
+                line.skip_timing();
+                revealed = true;
+            }
+        }
+        if revealed {
+            return Ok(InputOutcome::Revealed);
+        }
+        if !dialogue.awaiting_advance {
+            return Ok(InputOutcome::Pending);
+        }
+        self.complete(CompletionOutcome::Advanced);
         Ok(InputOutcome::Completed)
     }
 }

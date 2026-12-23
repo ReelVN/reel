@@ -21,10 +21,10 @@ pub(in crate::aside) fn character_resource_field(
     Ok((name.into(), heap.host_payload(value, index + 1)?))
 }
 pub(in crate::aside) fn allocate_character_resource(heap: &mut Heap) -> Result<Value, HeapError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     for (index, name) in ["id", "name"].into_iter().enumerate() {
         let key = heap.alloc_string(name)?;
-        heap.table_store(fields, index as u32, key, Value::NULL)?;
+        heap.dict_store(fields, index as u32, key, Value::NULL)?;
     }
     let value = heap.alloc_host(
         fields,
@@ -50,8 +50,8 @@ pub(in crate::aside) fn connect_character_resource(
         return Err(HeapError::TypeMismatch);
     }
     let fields = heap.host_fields(value)?;
-    let key = heap.table_entry(fields, index)?.0;
-    heap.table_store(fields, index, key, field)?;
+    let key = heap.dict_entry(fields, index)?.0;
+    heap.dict_store(fields, index, key, field)?;
     heap.set_host_payload(value, index + 1, field)?;
     Ok(())
 }

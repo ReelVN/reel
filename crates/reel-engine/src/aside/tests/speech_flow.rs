@@ -45,7 +45,7 @@ fn dispatch_entry(vm: &mut SessionVm, session: &mut Session, expected: &str) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
                 let reached = native_symbol(vm, ticket) == expected
                     && matches!(ticket.input, aside_vm::executor::NativeInput::Entry);
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(32))
                     .unwrap();
                 if reached {
                     return;

@@ -120,8 +120,14 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     captured.record().write_to(&mut bytes).unwrap();
     drop(captured);
     drop((old, session));
-    let record = Arc::new(CheckpointRecord::decode(&bytes).unwrap());
+    assert!(bytes.starts_with(b"REELCHK2"));
+    let record = Box::new(CheckpointRecord::decode(&bytes).unwrap());
     assert_eq!(record.root().0, "game");
+    bytes.push(0);
+    assert!(CheckpointRecord::decode(&bytes).is_err());
+    bytes.pop();
+    bytes[..MAGIC.len()].copy_from_slice(b"REELCHK1");
+    assert!(CheckpointRecord::decode(&bytes).is_err());
     for work in [0, 1, 24] {
         let (_, mut candidate) = initialized(B, 2);
         while !matches!(
@@ -178,7 +184,7 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     .unwrap();
     drop(scalar_charge);
     let mut data = current
-        .restore_checkpoint_data_begin(Arc::new(malformed))
+        .restore_checkpoint_data_begin(Box::new(malformed))
         .unwrap();
     while !data.step(&mut current, 1, 1).unwrap() {}
     assert!(data.finish(&mut current).is_err());
@@ -186,7 +192,7 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
 
     let mut data = current.restore_checkpoint_data_begin(record).unwrap();
     while !data.step(&mut current, 1, 1).unwrap() {}
-    let restored = data.finish(&mut current).unwrap();
+    let (restored, plan) = data.finish(&mut current).unwrap();
     while !current.prepare_checkpoint_resources(1).unwrap() {}
     let state = restored.root_state(&current.vm).unwrap();
     let state_field = |current: &SessionVm, name: &str| {
@@ -222,7 +228,9 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
             .unwrap(),
         crate::aside::checkpoint::FlowPreparation::Ready(_)
     ));
-    let mut resume = current.resume_checkpoint_begin(ticket, &restored).unwrap();
+    let mut resume = current
+        .resume_checkpoint_begin(ticket, &restored, plan)
+        .unwrap();
     let mut budget = SliceBudget {
         instructions: 0,
         work: 1,
@@ -231,7 +239,13 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     };
     loop {
         match resume
-            .step(&mut current.vm, &restored, 1, budget, || 0)
+            .step(
+                &mut current,
+                &restored,
+                1,
+                SessionBudget::Exact(budget),
+                || 0,
+            )
             .unwrap()
         {
             ResumeProgress::BudgetYield(usage) => {
@@ -244,8 +258,6 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
             }
         }
     }
-    resume.finish(&mut current.vm).unwrap();
-    current.issued = None;
     let point = loop {
         match next(&mut current, &mut session) {
             RunOutcome::HostCall(ticket) if native_symbol(&current, ticket) == "reel::narrator" => {
@@ -262,18 +274,15 @@ fn checkpoint_restores_current_root_shared_state_and_current_native_callback_cha
     assert_eq!(
         crate::aside::text::read_string(
             current.vm.heap(),
-            current.vm.host_arguments(point).unwrap()[0],
-            1024
+            current.vm.host_arguments(point).unwrap()[0]
         )
         .unwrap(),
         "B current dialogue"
     );
     while !current.adopt_checkpoint_resources(&session, 1).unwrap() {}
     current
-        .vm
         .respond(point, HostResponse::Ready(Value::NULL))
         .unwrap();
-    current.issued = None;
     let result = loop {
         match next(&mut current, &mut session) {
             RunOutcome::HostCall(ticket) => {

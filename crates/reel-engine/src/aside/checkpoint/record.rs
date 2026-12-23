@@ -5,10 +5,7 @@ use aside_vm::resume::{BindingKey, ContinuationDescriptor, RootKey};
 use serde::{Deserialize, Serialize};
 use std::{io::Write, sync::Arc};
 
-mod voices;
-
-const MAGIC: &[u8; 8] = b"REELCHK1";
-const VERSION: u32 = 1;
+const MAGIC: &[u8; 8] = b"REELCHK2";
 
 /// A live business value supplied by the saved graph or the current Root.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,7 +14,7 @@ pub enum CheckpointBinding {
     Data(BindingKey),
     /// The object passed as `run_flow`'s current context, including direct aliases.
     CurrentContext(BindingKey),
-    /// A direct object member named explicitly in the current Root's context table.
+    /// A direct object member named explicitly in the current Root's context dict.
     CurrentContextMember {
         /// Stable business binding identity.
         key: BindingKey,
@@ -45,11 +42,20 @@ impl CheckpointBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Header {
-    version: u32,
     root: RootKey,
     continuation: ContinuationDescriptor,
     bindings: Vec<Vec<CheckpointBinding>>,
-    reading: Option<SavedReading>,
+    reading: Option<Box<SavedReading>>,
+}
+
+impl Header {
+    fn validate(&self) -> Result<(), &'static str> {
+        let frames = self.continuation.frames.len();
+        if frames == 0 || frames != self.bindings.len() {
+            return Err("continuation and business binding frame counts differ");
+        }
+        Ok(())
+    }
 }
 
 /// Stable Root and call-chain keys with one shared typed state graph.
@@ -71,19 +77,14 @@ impl CheckpointRecord {
         bindings: Vec<Vec<CheckpointBinding>>,
         values: Arc<TypedDocument>,
     ) -> Result<Self, &'static str> {
-        if continuation.frames.is_empty() || continuation.frames.len() != bindings.len() {
-            return Err("continuation and business binding frame counts differ");
-        }
-        Ok(Self {
-            header: Header {
-                version: VERSION,
-                root,
-                continuation,
-                bindings,
-                reading: None,
-            },
-            values,
-        })
+        let header = Header {
+            root,
+            continuation,
+            bindings,
+            reading: None,
+        };
+        header.validate()?;
+        Ok(Self { header, values })
     }
 
     /// Current bootstrap declaration selected by this saved game.
@@ -110,7 +111,7 @@ impl CheckpointRecord {
             + self
                 .header
                 .reading
-                .as_ref()
+                .as_deref()
                 .map_or(0, SavedReading::retained_bytes)
     }
 
@@ -129,17 +130,25 @@ impl CheckpointRecord {
         &self.values
     }
 
-    pub(super) fn with_reading(mut self, reading: SavedReading) -> Self {
+    pub(super) fn with_reading(mut self, reading: Box<SavedReading>) -> Self {
         self.header.reading = Some(reading);
         self
     }
 
-    pub(super) fn take_reading(&mut self) -> Option<SavedReading> {
+    pub(super) fn reading(&self) -> Option<&SavedReading> {
+        self.header.reading.as_deref()
+    }
+
+    pub(super) fn take_reading(&mut self) -> Option<Box<SavedReading>> {
         self.header.reading.take()
     }
 
     /// Reattach the live transcript prefix to a detached history checkpoint.
-    pub fn history_jump(&self, source: &crate::Session, group: u64) -> Option<Self> {
+    pub(in crate::aside) fn history_jump(
+        &self,
+        source: &crate::Session,
+        group: u64,
+    ) -> Option<Self> {
         let history = source.view().history.prefix_through(group)?;
         let mut record = self.clone();
         record.header.reading.as_mut()?.attach_history(history);
@@ -153,10 +162,7 @@ impl CheckpointRecord {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         writer.write_all(MAGIC)?;
         postcard::to_io(&self.header, &mut writer)?;
-        self.values.write_to(&mut writer)?;
-        if let Some(reading) = &self.header.reading {
-            voices::write(&reading.data.history, &mut writer)?;
-        }
+        self.values.write_to(writer)?;
         Ok(())
     }
 
@@ -164,29 +170,13 @@ impl CheckpointRecord {
     pub fn decode(bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let bytes = bytes
             .strip_prefix(MAGIC)
-            .ok_or("continuation record magic")?;
+            .ok_or("unsupported story checkpoint format")?;
         let (header, values): (Header, _) = postcard::take_from_bytes(bytes)?;
-        if header.version != VERSION {
-            return Err("continuation record version".into());
-        }
-        let (values, tail) = TypedDocument::decode_prefix(values)?;
-        let mut reading = header.reading;
-        if !tail.is_empty() {
-            let history = &mut reading
-                .as_mut()
-                .ok_or("line media without reading")?
-                .data
-                .history;
-            voices::read(history, tail)?;
-        }
-        let mut record = Self::new(
-            header.root,
-            header.continuation,
-            header.bindings,
-            Arc::new(values),
-        )?;
-        record.header.reading = reading;
-        Ok(record)
+        header.validate()?;
+        Ok(Self {
+            header,
+            values: Arc::new(TypedDocument::decode(values)?),
+        })
     }
 }
 

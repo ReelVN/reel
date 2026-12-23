@@ -60,29 +60,36 @@ fn flow_layout_binding_and_configuration_share_registered_schemas() {
 #[test]
 fn flow_layout_editor_types_describe_configuration_and_grid_children() {
     use aside_compiler::semantic::TypeHint;
-    let api = source::api();
+    let environment = source::environment();
     assert_eq!(
-        api.member("reel::types::GridNode", "columns")
+        environment
+            .member("reel::types::GridNode", "columns")
             .unwrap()
             .symbol
             .ty,
         TypeHint::Int
     );
     assert_eq!(
-        api.member("reel::types::FlowNode", "wrap")
+        environment
+            .member("reel::types::FlowNode", "wrap")
             .unwrap()
             .symbol
             .ty,
         TypeHint::Bool
     );
     assert_eq!(
-        api.member("reel::types::FlowNode", "justify")
+        environment
+            .member("reel::types::FlowNode", "justify")
             .unwrap()
             .symbol
             .ty,
         TypeHint::String
     );
-    assert!(api.member("reel::types::GridNode", "with").is_some());
+    assert!(
+        environment
+            .member("reel::types::GridNode", "with")
+            .is_some()
+    );
     for code in [
         "grid(columns:false)",
         "row(wrap:3)",

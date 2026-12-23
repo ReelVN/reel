@@ -33,27 +33,21 @@ pub(super) fn validate(vm: &mut SessionVm, value: Value) -> Result<(), AdapterEr
     if flag.as_bool() == Some(false)
         && vm.vm.heap().host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null
     {
-        let id = MediaId(
-            vm.vm
-                .heap()
-                .host_payload(value, Slot::Id as u32)?
-                .as_int()
-                .unwrap() as u64,
-        );
+        let id = playback_id(vm.vm.heap(), value)?;
         // Maintenance may have collected a terminal before the VM publishes
         // it at the next reactive sample. The cue will settle at that boundary.
         if vm
             .media
             .live
             .iter()
-            .any(|live| live.id == id && live.result.is_some())
+            .any(|live| live.id == id && live.ended())
         {
             return Ok(());
         }
         let backend = vm
             .media
             .backend
-            .as_ref()
+            .active()
             .ok_or(AdapterError::Input("media backend missing"))?;
         // Explicit use must diagnose unsupported custom hosts. Ordinary playback
         // keeps working on hosts which do not implement this optional observation.
@@ -103,9 +97,9 @@ mod tests {
     fn media_started_observed_latch_wins_retirement_before_cue_settlement() {
         for accepted in [false, true] {
             let mut heap = Heap::new(aside_vm::SessionEpoch(1), Default::default()).unwrap();
-            let fields = heap.alloc_table().unwrap();
+            let fields = heap.alloc_dict().unwrap();
             let owner = heap.alloc_host(fields, &[], None).unwrap();
-            let fields = heap.alloc_table().unwrap();
+            let fields = heap.alloc_dict().unwrap();
             let source = heap
                 .alloc_host(
                     fields,
@@ -123,7 +117,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            let fields = heap.alloc_table().unwrap();
+            let fields = heap.alloc_dict().unwrap();
             let cue = heap
                 .alloc_host(
                     fields,

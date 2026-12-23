@@ -131,20 +131,27 @@ impl MediaBackend for Backend {
         state.gains.push((id, gain, fade));
         Ok(())
     }
-    fn cancel(&mut self, id: MediaId) {
-        let _ = self.command(id, MediaCommand::Stop);
+    fn retire(&mut self, id: MediaId, reason: MediaRetirement) -> Option<MediaCompletion> {
+        let mut state = self.0.borrow_mut();
+        match &mut state.entries[id.0 as usize - 1] {
+            MediaPlayback::Audio(audio) => audio.result = Some(reason.into()),
+            MediaPlayback::Video(video) => video.result = Some(reason.into()),
+        }
+        drop(state);
+        self.take_result(id)
     }
     fn maintain(&mut self, _: Duration) {}
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
-        let snapshot = self.snapshot(id).ok()?;
-        let result = match &snapshot {
-            MediaPlayback::Audio(audio) => audio.result.clone(),
-            MediaPlayback::Video(video) => video.result.clone(),
-        }?;
-        Some(MediaCompletion {
-            result,
-            position: transport_position(&snapshot),
-        })
+        match self.snapshot(id).ok()? {
+            MediaPlayback::Audio(audio) => Some(MediaCompletion::new(
+                audio.result?,
+                audio.request.start_position,
+            )),
+            MediaPlayback::Video(mut video) => {
+                let result = video.result.take()?;
+                Some(video.into_completion(result))
+            }
+        }
     }
     fn poll_after(&self) -> Option<Duration> {
         None
@@ -152,8 +159,8 @@ impl MediaBackend for Backend {
     fn suspend(&mut self) {}
     fn resume(&mut self) {}
     fn close(&mut self) {}
-    fn cleanup_pending(&self) -> bool {
-        false
+    fn poll_cleanup(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 }
 
@@ -444,13 +451,40 @@ fn terminal_audio_await_returns_its_saved_result_without_starting_transport() {
             panic!("terminal media did not complete")
         };
         assert_eq!(
-            crate::aside::text::read_string(
-                vm.vm.heap(),
-                vm.vm.delivery_value(delivery).unwrap(),
-                64,
-            )
-            .unwrap(),
+            crate::aside::text::read_string(vm.vm.heap(), vm.vm.delivery_value(delivery).unwrap(),)
+                .unwrap(),
             "Stopped"
+        );
+    }
+}
+
+#[test]
+fn captured_voice_completion_keeps_startup_cue_and_releases_its_duck_target() {
+    let program = code(
+        r#"
+        state.track=audio.play("voice.ogg",group:"voice");
+        state.cue=state.track.started();
+        audio.duck(audio.play("music.ogg",group:"music"),by:state.track,gain:0.25,attack:0.1,release:0.2);
+        point("line");narrator("A");
+        point("startup");await state.cue"#,
+    );
+    for started in [false, true] {
+        let mut old = Backend::default();
+        let (session, mut vm) = start(&program, true, old.clone());
+        // The voice finished after the last VM sample, before checkpoint capture.
+        old.0.borrow_mut().started = started;
+        old.command(MediaId(1), MediaCommand::Stop).unwrap();
+        let record = capture(&mut vm, &session);
+        let backend = Backend::default();
+        let (mut session, mut vm) = restore(&program, true, record, backend.clone());
+        assert!(backend.0.borrow().entries.is_empty());
+        advance(&mut session);
+        let RunOutcome::Returned(delivery) = settle(&mut vm, &mut session) else {
+            panic!("startup cue did not settle");
+        };
+        assert_eq!(
+            vm.vm.delivery_value(delivery).unwrap().as_bool(),
+            Some(started)
         );
     }
 }
@@ -551,7 +585,7 @@ fn dialogue_voice_restores_without_replaying_and_keeps_history_replay_path() {
 #[test]
 fn video_target_and_transport_position_restore_in_the_same_graph() {
     let a = code(
-        r#"state.movie=video("old.mp4",width:160,height:90);state.track=state.movie.play();point("line");narrator("A");7"#,
+        r#"state.movie=video("old.mp4",width:160,height:90);state.track=state.movie.play(rate:1.5);point("line");narrator("A");7"#,
     );
     let b = code(
         r#"state.movie=video("changed.mp4");state.track=state.movie.play();point("line");narrator("B");8"#,
@@ -571,12 +605,13 @@ fn video_target_and_transport_position_restore_in_the_same_graph() {
             unreachable!()
         };
         assert_eq!(video.request.source, "old.mp4");
+        assert_eq!(f64::from(video.request.rate), 1.5);
         assert_eq!(video.position, Duration::from_secs_f64(3.25));
         assert!(!video.paused);
         assert_eq!(transport.events, ["prepare-video", "resume"]);
     }
     assert_eq!(vm.media.live.len(), 1);
-    let target = vm.media.live[0].target.unwrap();
+    let target = vm.media.live[0].target().unwrap();
     assert_eq!(vm.stage.scene.node(target).unwrap().props.width, Some(160.));
     advance(&mut session);
     assert!(matches!(
@@ -615,7 +650,7 @@ fn terminal_video_restores_as_video_playback_without_starting_transport() {
         panic!("terminal video did not complete")
     };
     assert_eq!(
-        crate::aside::text::read_string(vm.vm.heap(), vm.vm.delivery_value(delivery).unwrap(), 64)
+        crate::aside::text::read_string(vm.vm.heap(), vm.vm.delivery_value(delivery).unwrap())
             .unwrap(),
         "Stopped"
     );

@@ -95,7 +95,7 @@ fn scope_nodes_cancel_node_owned_work_without_rebuilding() {
         reveal_and_advance(&mut session);
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(!vm.activities.has_active());
         assert_eq!(vm.stage().nodes().count(), 2);
         assert!(
@@ -213,7 +213,7 @@ fn effect_scope_return_fault_and_task_cancel_retire_owned_work() {
                 .any(|n| n.kind == NodeKind::Text("scopes completed".into()))
         );
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(!vm.activities.has_active());
     }
 }
@@ -253,7 +253,7 @@ fn effect_scope_owner_retirement_preserves_outer_catch_and_finally() {
                 .any(|n| n.kind == NodeKind::Text("outer continued".into()))
         );
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
     }
 }
 
@@ -280,7 +280,7 @@ fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
         if slice_cancellation {
             let scope = &vm.scopes.live[0];
             let task = scope.task;
-            let wait = vm.main_wait.unwrap();
+            let wait = vm.scheduler.main_wait().unwrap();
             assert!(vm.vm.cancel_host_callback(scope.task, scope.frame).unwrap());
             assert!(!vm.vm.wait_is_pending(wait));
             assert!(matches!(
@@ -316,7 +316,7 @@ fn effect_scope_cancels_waiting_work_and_drains_callback_cleanup() {
                 .any(|n| n.kind == NodeKind::Text("closed scope".into()))
         );
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(!vm.activities.has_active());
     }
 }
@@ -432,7 +432,7 @@ fn step_to_scope_exit(vm: &mut SessionVm, session: &mut Session, requested: fn(S
         }
         match stage_driver::step_one_instruction(vm, session) {
             SessionStep::Vm(RunOutcome::HostCall(ticket)) => {
-                vm.dispatch(session, ticket, "en", NativeBudget::Exact(32))
+                vm.dispatch(session, ticket, "en", NativeBudget::RetryMinimum(32))
                     .unwrap();
             }
             SessionStep::Vm(RunOutcome::Returned(_)) => vm.discard_delivery(session).unwrap(),
@@ -489,7 +489,7 @@ fn scope_cancel_self_and_pending_request_preserve_outer_fault_boundary() {
             }
             drive(&mut vm, &mut session, true);
             assert!(vm.scopes.live.is_empty());
-            assert!(vm.tasks.is_empty());
+            assert!(vm.scheduler.callbacks().is_empty());
             assert!(!vm.activities.has_active());
             assert!(
                 vm.stage()
@@ -523,7 +523,7 @@ fn scope_cancel_from_retained_callback_is_idempotent() {
         reveal_and_advance(&mut session);
         drive(&mut vm, &mut session, true);
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert_eq!(vm.stage().nodes().count(), 1);
     }
 }
@@ -535,7 +535,7 @@ fn scope_cancel_rejects_non_scope_native_arguments() {
             let (mut session, mut vm) = prepared("fn opening(){scope(body:||{});}", encoded);
             drive(&mut vm, &mut session, true);
             let object = if wrong_node {
-                let fields = vm.vm.heap_mut().alloc_table().unwrap();
+                let fields = vm.vm.heap_mut().alloc_dict().unwrap();
                 vm.vm.heap_mut().alloc_host(fields, &[], None).unwrap()
             } else {
                 Value::int(12)
@@ -602,11 +602,11 @@ fn scope_and_override_shared_methods_keep_receivers_through_gc_and_retirement() 
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
-        let object = vm.current_scope(vm.task.unwrap()).unwrap().unwrap();
+        let object = vm.current_scope(vm.task().unwrap()).unwrap().unwrap();
         assert_eq!(
             vm.vm
                 .heap()
-                .table_len(vm.vm.heap().host_fields(object).unwrap())
+                .dict_len(vm.vm.heap().host_fields(object).unwrap())
                 .unwrap(),
             0
         );

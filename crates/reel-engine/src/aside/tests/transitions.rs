@@ -2,7 +2,9 @@ use super::{
     models::{drive, prepared},
     *,
 };
-use crate::aside::transitions::TransitionPhase;
+use crate::aside::transitions::{
+    TransitionAcceptance, TransitionId, TransitionPhase, TransitionReceipt,
+};
 use reel_ui::stage::NodeKind;
 use std::sync::Arc;
 
@@ -81,16 +83,37 @@ fn retained_picture() -> Arc<reel_ui::frame::RetainedScene> {
     Arc::new(retain.finish().unwrap())
 }
 
+fn accept(vm: &mut SessionVm, receipt: TransitionReceipt) -> TransitionAcceptance {
+    vm.accept_transition(receipt, vm.logical_time()).unwrap()
+}
+
+fn receipts(vm: &SessionVm, phase: TransitionPhase) -> Vec<TransitionReceipt> {
+    vm.transition_views()
+        .map(|view| {
+            assert_eq!(view.phase(), phase);
+            if phase == TransitionPhase::FinalPending {
+                assert_eq!(view.progress(), 1.);
+            }
+            view.receipt(vm.presentation_request())
+        })
+        .collect()
+}
+
+fn request_old_drawing(vm: &mut SessionVm) -> TransitionId {
+    let view = vm.transition_views().next().unwrap();
+    assert_eq!(view.phase(), TransitionPhase::OldPending);
+    let receipt = view.receipt(vm.presentation_request());
+    let TransitionAcceptance::Retain(id) = accept(vm, receipt) else {
+        panic!("accepted old picture must be retained");
+    };
+    id
+}
+
 fn accept_final(vm: &mut SessionVm) {
-    let views: Vec<_> = vm.transition_views().collect();
-    assert!(!views.is_empty());
-    for view in views {
-        assert_eq!(view.phase, TransitionPhase::FinalPending);
-        assert_eq!(view.progress, 1.);
-        assert!(
-            vm.accept_transition(view.id, view.phase, view.progress, vm.logical_time())
-                .unwrap()
-        );
+    let pending = receipts(vm, TransitionPhase::FinalPending);
+    assert!(!pending.is_empty());
+    for receipt in pending {
+        assert_eq!(accept(vm, receipt), TransitionAcceptance::Finished);
     }
 }
 
@@ -123,12 +146,15 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
             }
             drive(&mut vm, &mut session, false);
             let mut logical_time = 0.;
-            let request = vm.take_transition_request().unwrap();
+            let request = vm
+                .transition_frame_pending()
+                .then(|| request_old_drawing(&mut vm));
+            let mut superseded = None;
             if let Some(phase) = skip_at {
                 if phase != TransitionPhase::OldPending {
                     let request = request.unwrap();
                     assert!(
-                        vm.complete_transition_request(request.id, Ok(picture.clone()))
+                        vm.complete_transition_request(request, Ok(picture.clone()))
                             .unwrap()
                     );
                     drive(&mut vm, &mut session, false);
@@ -140,19 +166,14 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
                 }
                 if phase == TransitionPhase::Playing {
                     let view = vm.transition_views().next().unwrap();
-                    assert!(
-                        vm.accept_transition(
-                            view.id,
-                            TransitionPhase::NewPending,
-                            0.,
-                            logical_time
-                        )
-                        .unwrap()
-                    );
+                    let receipt = view.receipt(vm.presentation_request());
+                    assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
                     logical_time += 0.25;
                     while vm.advance_time(&session, logical_time, 1).unwrap().pending {}
                 }
-                assert_eq!(vm.transition_views().next().unwrap().phase, phase);
+                let current = vm.transition_views().next().unwrap();
+                assert_eq!(current.phase(), phase);
+                superseded = Some(current.receipt(vm.presentation_request()));
                 session.set_skip_reading(true, true, false);
                 while vm.advance_time(&session, logical_time, 1).unwrap().pending {}
             } else {
@@ -162,7 +183,7 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
             session.set_skip_reading(false, false, false);
             if let Some(request) = request {
                 assert!(
-                    !vm.complete_transition_request(request.id, Ok(picture.clone()))
+                    !vm.complete_transition_request(request, Ok(picture.clone()))
                         .unwrap()
                 );
             }
@@ -174,12 +195,15 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
             {}
             drive(&mut vm, &mut session, false);
             let view = vm.transition_views().next().unwrap();
-            assert_eq!(view.phase, TransitionPhase::FinalPending);
+            assert_eq!(view.phase(), TransitionPhase::FinalPending);
             assert!(view.previous.is_none() && view.mask.is_none());
-            assert!(
-                !vm.accept_transition(view.id, TransitionPhase::NewPending, 0., vm.logical_time())
-                    .unwrap()
-            );
+            let final_receipt = view.receipt(vm.presentation_request());
+            if let Some(receipt) = superseded {
+                assert_eq!(
+                    vm.accept_transition(receipt, vm.logical_time()).unwrap(),
+                    TransitionAcceptance::Ignored,
+                );
+            }
             assert!(
                 vm.stage()
                     .nodes()
@@ -191,14 +215,9 @@ fn skipping_a_transition_finishes_once_after_the_final_frame() {
                     .any(|node| node.kind == NodeKind::Text("done".into()))
             );
             accept_final(&mut vm);
-            assert!(
-                !vm.accept_transition(
-                    view.id,
-                    TransitionPhase::FinalPending,
-                    1.,
-                    vm.logical_time()
-                )
-                .unwrap()
+            assert_eq!(
+                accept(&mut vm, final_receipt),
+                TransitionAcceptance::Ignored
             );
             drive(&mut vm, &mut session, false);
             assert!(
@@ -236,17 +255,17 @@ fn transition_leaf_nodes_keep_identity_and_wait_for_both_presentations() {
             );
             let (mut session, mut vm) = prepared(&code, encoded);
             drive(&mut vm, &mut session, false);
-            let request = vm.take_transition_request().unwrap().unwrap();
-            assert!(request.target.is_some());
-            vm.accept_presentation(&session, request.presentation_request)
+            assert!(vm.transition_views().next().unwrap().target.is_some());
+            let request = request_old_drawing(&mut vm);
+            vm.accept_presentation(&session, vm.presentation_request())
                 .unwrap();
-            vm.complete_transition_request(request.id, Ok(retained_picture()))
+            vm.complete_transition_request(request, Ok(retained_picture()))
                 .unwrap();
             drive(&mut vm, &mut session, false);
             let view = vm.transition_views().next().unwrap();
-            assert_eq!(view.phase, TransitionPhase::NewPending);
-            vm.accept_transition(view.id, view.phase, 0., vm.logical_time())
-                .unwrap();
+            assert_eq!(view.phase(), TransitionPhase::NewPending);
+            let receipt = view.receipt(vm.presentation_request());
+            assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
             vm.advance_time(&session, 1., 64).unwrap();
             accept_final(&mut vm);
             drive(&mut vm, &mut session, false);
@@ -272,18 +291,12 @@ fn transition_zero_duration_waits_for_accepted_frame_returns_identity() {
         }"#;
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        assert!(vm.take_transition_request().unwrap().is_none());
+        assert!(!vm.transition_frame_pending());
         let view = vm.transition_views().next().unwrap();
-        assert_eq!(view.phase, TransitionPhase::FinalPending);
+        assert_eq!(view.phase(), TransitionPhase::FinalPending);
         assert!(view.previous.is_none());
-        assert!(
-            !vm.accept_transition(view.id, TransitionPhase::NewPending, 0., vm.logical_time())
-                .unwrap()
-        );
-        assert!(
-            !vm.accept_transition(view.id, view.phase, 0.99, vm.logical_time())
-                .unwrap()
-        );
+        let receipt = view.receipt(vm.presentation_request());
+        assert!(vm.accept_transition(receipt, f64::NAN).is_err());
         accept_final(&mut vm);
         drive(&mut vm, &mut session, true);
         assert!(vm.transition_views().next().is_none());
@@ -305,28 +318,19 @@ fn elastic_transition_limits_coverage_without_finishing_at_an_overshoot() {
             );
             let (mut session, mut vm) = prepared(&code, encoded);
             drive(&mut vm, &mut session, false);
-            let request = vm.take_transition_request().unwrap().unwrap();
-            vm.complete_transition_request(request.id, Ok(retained_picture()))
+            let request = request_old_drawing(&mut vm);
+            vm.complete_transition_request(request, Ok(retained_picture()))
                 .unwrap();
             drive(&mut vm, &mut session, false);
             let view = vm.transition_views().next().unwrap();
-            assert!(
-                vm.accept_transition(view.id, TransitionPhase::NewPending, 0., vm.logical_time())
-                    .unwrap()
-            );
+            let receipt = view.receipt(vm.presentation_request());
+            assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
             vm.advance_time(&session, time, 64).unwrap();
             let view = vm.transition_views().next().unwrap();
-            assert_eq!(view.progress, coverage);
-            assert_eq!(view.phase, TransitionPhase::Playing);
-            assert!(
-                !vm.accept_transition(
-                    view.id,
-                    TransitionPhase::FinalPending,
-                    1.,
-                    vm.logical_time()
-                )
-                .unwrap()
-            );
+            assert_eq!(view.progress(), coverage);
+            assert_eq!(view.phase(), TransitionPhase::Playing);
+            let receipt = view.receipt(vm.presentation_request());
+            assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Ignored);
             vm.advance_time(&session, 1., 64).unwrap();
             accept_final(&mut vm);
             drive(&mut vm, &mut session, true);
@@ -352,7 +356,7 @@ fn transition_change_awaits_on_original_main_task() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         assert_eq!(
-            vm.transition_views().next().unwrap().phase,
+            vm.transition_views().next().unwrap().phase(),
             TransitionPhase::Changing
         );
         let interaction = session.view().interaction.unwrap().id();
@@ -537,7 +541,7 @@ fn transition_callback_fault_identity_and_task_cancel_release_state() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
         assert!(vm.transition_views().next().is_none());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert!(
             vm.stage()
                 .nodes()
@@ -562,46 +566,52 @@ fn transition_retains_before_change_starts_after_zero_frame_and_runs_playback() 
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let request = vm.take_transition_request().unwrap().unwrap();
-        assert!(request.presentation_request > 0);
-        assert!(vm.take_transition_request().unwrap().is_none());
+        let fence = vm.presentation_request();
+        assert!(fence > 0);
+        let old = vm.transition_views().next().unwrap();
+        let older = old.receipt(fence - 1);
+        let other_candidate = old.receipt(fence);
+        assert_eq!(
+            vm.accept_transition(older, vm.logical_time()).unwrap(),
+            TransitionAcceptance::Ignored,
+        );
+        assert!(vm.transition_frame_pending());
+        let request = request_old_drawing(&mut vm);
+        assert!(!vm.transition_frame_pending());
+        assert_eq!(
+            vm.accept_transition(other_candidate, vm.logical_time())
+                .unwrap(),
+            TransitionAcceptance::Ignored,
+        );
         assert!(
             !vm.stage()
                 .nodes()
                 .any(|n| n.kind == NodeKind::Text("new side".into()))
         );
         let picture = retained_picture();
-        vm.accept_presentation(&session, request.presentation_request)
-            .unwrap();
+        vm.accept_presentation(&session, fence).unwrap();
         assert!(
-            vm.complete_transition_request(request.id, Ok(picture.clone()))
+            vm.complete_transition_request(request, Ok(picture.clone()))
                 .unwrap()
         );
         assert!(
-            !vm.complete_transition_request(request.id, Err("late delivery".into()))
+            !vm.complete_transition_request(request, Err("late delivery".into()))
                 .unwrap()
         );
         drive(&mut vm, &mut session, false);
         let view = vm.transition_views().next().unwrap();
-        assert_eq!(view.phase, TransitionPhase::NewPending);
-        assert!(Arc::ptr_eq(view.previous.as_ref().unwrap(), &picture));
+        assert_eq!(view.phase(), TransitionPhase::NewPending);
+        assert!(std::ptr::eq(view.previous.unwrap(), picture.as_ref()));
+        let next = view.receipt(vm.presentation_request());
         vm.advance_time(&session, 4., 64).unwrap();
-        assert_eq!(vm.transition_views().next().unwrap().progress, 0.);
-        assert!(
-            !vm.accept_transition(
-                view.id,
-                TransitionPhase::FinalPending,
-                1.,
-                vm.logical_time()
-            )
-            .unwrap()
+        assert_eq!(vm.transition_views().next().unwrap().progress(), 0.);
+        assert_eq!(
+            accept(&mut vm, other_candidate),
+            TransitionAcceptance::Ignored
         );
-        assert!(
-            vm.accept_transition(view.id, view.phase, 0., vm.logical_time())
-                .unwrap()
-        );
+        assert_eq!(accept(&mut vm, next), TransitionAcceptance::Started);
         vm.advance_time(&session, 4.5, 64).unwrap();
-        assert_eq!(vm.transition_views().next().unwrap().progress, 0.25);
+        assert_eq!(vm.transition_views().next().unwrap().progress(), 0.25);
         vm.advance_time(&session, 5., 64).unwrap();
         drive(&mut vm, &mut session, false);
         assert!(
@@ -633,13 +643,13 @@ fn transition_retention_failure_and_prechange_cancel_do_not_run_callback() {
         }"#;
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let request = vm.take_transition_request().unwrap().unwrap();
+        let request = request_old_drawing(&mut vm);
         assert!(
-            vm.complete_transition_request(request.id, Err("retention budget".into()))
+            vm.complete_transition_request(request, Err("retention budget".into()))
                 .unwrap()
         );
         assert!(
-            !vm.complete_transition_request(request.id, Err("duplicate".into()))
+            !vm.complete_transition_request(request, Err("duplicate".into()))
                 .unwrap()
         );
         drive(&mut vm, &mut session, true);
@@ -662,10 +672,10 @@ fn transition_retention_failure_and_prechange_cancel_do_not_run_callback() {
         }"#;
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let request = vm.take_transition_request().unwrap().unwrap();
+        let request = request_old_drawing(&mut vm);
         vm.advance_time(&session, 1., 64).unwrap();
         drive(&mut vm, &mut session, true);
-        assert!(!vm.transition_request_pending(request.id).unwrap());
+        assert!(!vm.transition_request_pending(request).unwrap());
         assert!(vm.transition_views().next().is_none());
         assert!(
             vm.stage()
@@ -753,21 +763,18 @@ fn transition_parallel_clock_maintenance_respects_work_and_publication_barriers(
     let (mut session, mut vm) = prepared(code, true);
     drive(&mut vm, &mut session, false);
     let picture = retained_picture();
-    let mut count = 0;
-    while let Some(request) = vm.take_transition_request().unwrap() {
-        vm.complete_transition_request(request.id, Ok(picture.clone()))
+    let old = receipts(&vm, TransitionPhase::OldPending);
+    assert_eq!(old.len(), 130);
+    for receipt in old {
+        let TransitionAcceptance::Retain(id) = accept(&mut vm, receipt) else {
+            panic!("each old picture needs one copy");
+        };
+        vm.complete_transition_request(id, Ok(picture.clone()))
             .unwrap();
-        count += 1;
     }
-    assert_eq!(count, 130);
     drive(&mut vm, &mut session, false);
-    let views: Vec<_> = vm.transition_views().collect();
-    for view in views {
-        assert_eq!(view.phase, TransitionPhase::NewPending);
-        assert!(
-            vm.accept_transition(view.id, view.phase, 0., vm.logical_time())
-                .unwrap()
-        );
+    for receipt in receipts(&vm, TransitionPhase::NewPending) {
+        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
     }
     let progress = vm.advance_time(&session, 0.5, 1).unwrap();
     assert!(progress.work <= 1);
@@ -784,7 +791,7 @@ fn transition_parallel_clock_maintenance_respects_work_and_publication_barriers(
     }
     assert_eq!(work, 130);
     assert!(vm.stage_ready());
-    assert!(vm.transition_views().all(|view| view.progress == 0.5));
+    assert!(vm.transition_views().all(|view| view.progress() == 0.5));
     while vm.advance_time(&session, 1., 17).unwrap().pending {}
     accept_final(&mut vm);
     drive(&mut vm, &mut session, true);
@@ -813,7 +820,7 @@ fn transition_rejects_tiled_mask_before_change_or_retention() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, true);
-        assert!(vm.take_transition_request().unwrap().is_none());
+        assert!(!vm.transition_frame_pending());
         assert!(vm.transition_views().next().is_none());
         assert!(
             vm.stage()
@@ -837,19 +844,20 @@ fn transition_finished_continuation_returns_after_its_target_is_retired() {
     for encoded in [false, true] {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
-        let request = vm.take_transition_request().unwrap().unwrap();
+        let request = request_old_drawing(&mut vm);
         let picture = retained_picture();
-        vm.complete_transition_request(request.id, Ok(picture))
+        vm.complete_transition_request(request, Ok(picture))
             .unwrap();
         drive(&mut vm, &mut session, false);
         let view = vm.transition_views().next().unwrap();
-        vm.accept_transition(view.id, TransitionPhase::NewPending, 0., vm.logical_time())
-            .unwrap();
+        let target_id = view.target.unwrap();
+        let receipt = view.receipt(vm.presentation_request());
+        assert_eq!(accept(&mut vm, receipt), TransitionAcceptance::Started);
         while vm.advance_time(&session, 0.1, 64).unwrap().pending {}
         accept_final(&mut vm);
         // This is the same retirement path as a node.remove host call from
         // another task, before the completed transition's native return runs.
-        let target = vm.stage.value(vm.vm.heap(), view.target.unwrap()).unwrap();
+        let target = vm.stage.value(vm.vm.heap(), target_id).unwrap();
         vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
         assert!(vm.transition_views().next().is_none());
         drive(&mut vm, &mut session, true);
@@ -879,7 +887,7 @@ fn transition_retired_target_drains_cancellation() {
         let (mut session, mut vm) = prepared(code, encoded);
         drive(&mut vm, &mut session, false);
         let view = vm.transition_views().next().unwrap();
-        assert_eq!(view.phase, TransitionPhase::Changing);
+        assert_eq!(view.phase(), TransitionPhase::Changing);
         let target = vm.stage.value(vm.vm.heap(), view.target.unwrap()).unwrap();
         vm.stage.remove_node(vm.vm.heap_mut(), target).unwrap();
         drive(&mut vm, &mut session, true);

@@ -7,12 +7,71 @@ use crate::aside::{
     data::{LogicalReference, TypedDataError},
     stage::StageBinding,
 };
-use aside_vm::{HeapHandle, HeapReservation, RootOwner, bytecode::NativeId, executor::Vm};
+use crate::audio::AudioQueueItem;
+use crate::video::VideoPlaybackState;
+use aside_vm::{HeapHandle, HeapReservation, RootOwner};
 use std::{borrow::Cow, cell::Cell, collections::BTreeMap};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::aside) enum MediaKind {
+    Cue,
+    StartCue,
+    Playback,
+    Terminal,
+    AudioTerminal,
+}
+
+crate::aside::data::resource_names! {
+    MediaKind {
+        Cue => "reel.media.cue",
+        StartCue => "reel.media.start-cue",
+        Playback => "reel.media.playback",
+        Terminal => "reel.media.terminal",
+        AudioTerminal => "reel.media.audio-terminal",
+    }
+}
+
+impl MediaKind {
+    fn is_cue(self) -> bool {
+        matches!(self, Self::Cue | Self::StartCue)
+    }
+
+    fn fields(self) -> u32 {
+        match self {
+            Self::Playback => 8,
+            Self::Cue | Self::StartCue | Self::Terminal | Self::AudioTerminal => 7,
+        }
+    }
+
+    fn header(self, payload: Vec<u8>) -> LogicalReference {
+        LogicalReference {
+            kind: self.saved_name().into(),
+            version: 1,
+            fields: self.fields(),
+            payload,
+        }
+    }
+}
+
+/// Only a video poster needs a request in the checkpoint. It remains a Playback.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TerminalState {
+    result: MediaResult,
+    position: Duration,
+}
 
 enum CapturedTransport {
     Playback(MediaPlayback),
-    Completed(MediaCompletion),
+    Completed(TerminalState),
+}
+impl CapturedTransport {
+    fn active(&self) -> bool {
+        match self {
+            Self::Playback(MediaPlayback::Audio(_)) => true,
+            Self::Playback(MediaPlayback::Video(video)) => video.result.is_none(),
+            Self::Completed(_) => false,
+        }
+    }
 }
 
 struct Sample {
@@ -39,10 +98,6 @@ fn playback_bytes(playback: &MediaPlayback) -> usize {
                     .iter()
                     .map(|item| item.source.capacity())
                     .sum::<usize>()
-                + match &audio.result {
-                    Some(MediaResult::Failed(message)) => message.capacity(),
-                    _ => 0,
-                }
         }
         MediaPlayback::Video(video) => {
             size_of::<MediaPlayback>()
@@ -73,34 +128,67 @@ impl Media {
         for live in &self.live {
             let value = heap.root_value(live.root)?;
             let handle = heap.handle(value)?.key;
-            let (transport, bytes) = match (&live.result, &live.video) {
-                (Some(completion), Some(request)) if live.has_frame => {
-                    let playback = MediaPlayback::Video(crate::video::VideoPlaybackState {
-                        request: request.clone(),
-                        position: completion.position,
-                        paused: true,
-                        result: Some(completion.result.clone()),
-                    });
-                    let bytes = playback_bytes(&playback);
-                    (CapturedTransport::Playback(playback), bytes)
-                }
-                (Some(completion), _) => {
-                    let bytes = size_of::<MediaCompletion>()
-                        + match &completion.result {
-                            MediaResult::Failed(message) => message.capacity(),
-                            _ => 0,
-                        };
-                    (CapturedTransport::Completed(completion.clone()), bytes)
-                }
-                (None, _) => {
+            let started = heap.host_payload(value, Slot::Started as u32)?;
+            let transport = match &live.transport {
+                Transport::Ended {
+                    result,
+                    poster: Some(poster),
+                } => CapturedTransport::Playback(MediaPlayback::Video(VideoPlaybackState {
+                    request: (*poster.request).clone(),
+                    position: live.latest_position,
+                    paused: true,
+                    result: Some(result.clone()),
+                })),
+                Transport::Ended {
+                    result,
+                    poster: None,
+                } => CapturedTransport::Completed(TerminalState {
+                    result: result.clone(),
+                    position: live.latest_position,
+                }),
+                active => {
                     let playback = self
                         .backend
-                        .as_ref()
+                        .active()
                         .ok_or(AdapterError::Input("live media backend missing"))?
                         .snapshot(live.id)
                         .map_err(AdapterError::Asset)?;
-                    let bytes = playback_bytes(&playback);
-                    (CapturedTransport::Playback(playback), bytes)
+                    match (active, playback) {
+                        (
+                            _,
+                            MediaPlayback::Audio(crate::audio::AudioPlayback {
+                                request,
+                                result: Some(result),
+                                ..
+                            }),
+                        ) => CapturedTransport::Completed(TerminalState {
+                            result,
+                            position: request.start_position,
+                        }),
+                        // Stop may have completed since the last maintenance turn.
+                        // Without a submitted picture there is no poster to reopen.
+                        (
+                            Transport::Video {
+                                has_frame: false, ..
+                            },
+                            MediaPlayback::Video(VideoPlaybackState {
+                                position,
+                                result: Some(result),
+                                ..
+                            }),
+                        ) => CapturedTransport::Completed(TerminalState { result, position }),
+                        (_, playback) => CapturedTransport::Playback(playback),
+                    }
+                }
+            };
+            let bytes = match &transport {
+                CapturedTransport::Playback(playback) => playback_bytes(playback),
+                CapturedTransport::Completed(completion) => {
+                    size_of::<TerminalState>()
+                        + match &completion.result {
+                            MediaResult::Failed(message) => message.capacity(),
+                            _ => 0,
+                        }
                 }
             };
             charge.resize(charge.bytes() + (bytes + size_of::<Sample>() + 128) as u64)?;
@@ -112,16 +200,16 @@ impl Media {
                 Sample {
                     transport,
                     payload: Cell::new(None),
-                    started: if live.video.is_some() {
-                        Value::NULL
+                    started: if started.as_bool() == Some(false)
+                        && matches!(live.transport, Transport::Audio { .. })
+                        && self
+                            .backend
+                            .active()
+                            .is_some_and(|b| b.started(live.id) == Ok(true))
+                    {
+                        Value::bool(true)
                     } else {
-                        Value::bool(
-                            heap.host_payload(value, Slot::Started as u32)?.as_bool() == Some(true)
-                                || self
-                                    .backend
-                                    .as_ref()
-                                    .is_some_and(|b| b.started(live.id) == Ok(true)),
-                        )
+                        started
                     },
                     work,
                 },
@@ -172,70 +260,51 @@ impl MediaCapture {
         &self,
         heap: &Heap,
         value: Value,
-    ) -> Option<Result<LogicalReference, TypedDataError>> {
+    ) -> Result<Option<LogicalReference>, TypedDataError> {
         if is_cue(heap, value) {
             let kind = if startup::is_start_cue(heap, value) {
-                "reel.media.start-cue"
+                MediaKind::StartCue
             } else {
-                "reel.media.cue"
+                MediaKind::Cue
             };
-            return Some(Ok(LogicalReference::v1(kind, 7)));
+            return Ok(Some(kind.header(Vec::new())));
         }
         if !is_media(heap, value) {
-            return None;
+            return Ok(None);
         }
-        Some((|| {
-            let sample = self.samples.get(&heap.handle(value)?.key);
-            // Terminal delivery clears the target but retains the audio-only startup marker.
-            let started = heap.host_payload(value, Slot::Started as u32)?;
-            let terminal = if started.tag() == ValueTag::Bool {
-                "reel.media.audio-terminal"
-            } else {
-                "reel.media.terminal"
-            };
-            let (kind, payload) = match sample {
-                Some(sample) => (
-                    if matches!(sample.transport, CapturedTransport::Playback(_)) {
-                        "reel.media.playback"
-                    } else {
-                        terminal
-                    },
-                    sample.payload.take().ok_or(TypedDataError::Contract(
-                        "prepare media descriptions before graph capture",
-                    ))?,
-                ),
-                None if heap.host_payload(value, Slot::Result as u32)?.tag() != ValueTag::Null => {
-                    (terminal, Vec::new())
-                }
-                None => {
-                    return Err(TypedDataError::Contract(
-                        "live media transport is missing from its capture",
-                    ));
-                }
-            };
-            Ok(LogicalReference {
-                kind: kind.into(),
-                version: 1,
-                fields: if kind == "reel.media.playback" { 8 } else { 7 },
-                payload,
-            })
-        })())
+        // Terminal delivery clears the target but retains the audio-only startup marker.
+        let terminal = if heap.host_payload(value, Slot::Started as u32)?.tag() == ValueTag::Bool {
+            MediaKind::AudioTerminal
+        } else {
+            MediaKind::Terminal
+        };
+        let Some(sample) = self.samples.get(&heap.handle(value)?.key) else {
+            if heap.host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null {
+                return Err(TypedDataError::Contract(
+                    "live media transport is missing from its capture",
+                ));
+            }
+            return Ok(Some(terminal.header(Vec::new())));
+        };
+        let kind = match sample.transport {
+            CapturedTransport::Playback(_) => MediaKind::Playback,
+            CapturedTransport::Completed(_) => terminal,
+        };
+        let payload = sample.payload.take().ok_or(TypedDataError::Contract(
+            "prepare media descriptions before graph capture",
+        ))?;
+        Ok(Some(kind.header(payload)))
     }
+
     pub(in crate::aside) fn resource_field(
         &self,
         heap: &Heap,
         stage: &StageBinding,
+        kind: MediaKind,
         value: Value,
         index: u32,
         default_owner: Value,
     ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
-        let sample = self.samples.get(&heap.handle(value)?.key);
-        let (owner, root_scope) = stage::resources::logical_owner(
-            heap,
-            stage,
-            heap.host_payload(value, Slot::Owner as u32)?,
-            default_owner,
-        )?;
         Ok(match index {
             0 => (
                 "result".into(),
@@ -247,9 +316,9 @@ impl MediaCapture {
             ),
             2 => (
                 "position".into(),
-                if is_cue(heap, value) {
+                if kind.is_cue() {
                     heap.host_payload(value, Slot::Position as u32)?
-                } else if let Some(sample) = sample {
+                } else if let Some(sample) = self.samples.get(&heap.handle(value)?.key) {
                     let position = match &sample.transport {
                         CapturedTransport::Playback(playback) => transport_position(playback),
                         CapturedTransport::Completed(completion) => completion.position,
@@ -259,24 +328,45 @@ impl MediaCapture {
                     position(heap, value)?
                 },
             ),
+            3 if matches!(kind, MediaKind::Terminal | MediaKind::AudioTerminal) => {
+                ("target".into(), Value::NULL)
+            }
             3 => (
                 "target".into(),
                 heap.host_payload(value, Slot::Target as u32)?,
             ),
-            4 => ("owner".into(), owner),
-            5 => ("root_scope".into(), Value::bool(root_scope)),
-            6 if is_cue(heap, value) => {
-                ("source".into(), heap.host_payload(value, Slot::Id as u32)?)
+            4 | 5 => {
+                let active = kind.is_cue()
+                    || self
+                        .samples
+                        .get(&heap.handle(value)?.key)
+                        .is_some_and(|sample| sample.transport.active());
+                let (owner, root_scope) = if active {
+                    stage::resources::logical_owner(
+                        heap,
+                        stage,
+                        heap.host_payload(value, Slot::Owner as u32)?,
+                        default_owner,
+                    )?
+                } else {
+                    (Value::NULL, false)
+                };
+                if index == 4 {
+                    ("owner".into(), owner)
+                } else {
+                    ("root_scope".into(), Value::bool(root_scope))
+                }
             }
-            6 if sample.is_some_and(|s| matches!(s.transport, CapturedTransport::Playback(_))) => {
+            6 if kind.is_cue() => ("source".into(), heap.host_payload(value, Slot::Id as u32)?),
+            6 if kind == MediaKind::Playback => {
                 ("duck".into(), heap.host_payload(value, Slot::Duck as u32)?)
             }
-            6 | 7 => (
+            i if i == kind.fields() - 1 => (
                 "started".into(),
-                sample.map_or_else(
-                    || heap.host_payload(value, Slot::Started as u32),
-                    |s| Ok(s.started),
-                )?,
+                match self.samples.get(&heap.handle(value)?.key) {
+                    Some(sample) => sample.started,
+                    None => heap.host_payload(value, Slot::Started as u32)?,
+                },
             ),
             _ => return Err(TypedDataError::Contract("unknown media resource field")),
         })
@@ -285,11 +375,17 @@ impl MediaCapture {
 
 enum RestoredMedia {
     Cue,
-    Terminal(Option<MediaCompletion>),
-    Playback {
-        snapshot: MediaPlayback,
-        id: Option<MediaId>,
-        queued: usize,
+    Terminal(Option<TerminalState>),
+    // Requests and segments belong to the candidate until each handoff.
+    // Afterwards the playback's Id slot identifies the backend-owned transport.
+    Audio {
+        request: Option<AudioRequest>,
+        queue: std::vec::IntoIter<AudioQueueItem>,
+        resume: bool,
+    },
+    Video {
+        request: Option<VideoPlaybackState>,
+        resume: bool,
     },
 }
 
@@ -297,13 +393,11 @@ struct Pending {
     handle: HeapHandle,
     media: RestoredMedia,
     root_scope: bool,
-    await_bound: bool,
 }
 #[derive(Default)]
 pub(super) struct Restoring {
     entries: BTreeMap<u64, Pending>,
     prepare_after: Option<u64>,
-    duck_after: Option<u64>,
     restore_ducks: bool,
     adopt_after: Option<u64>,
     charge: Option<HeapReservation>,
@@ -318,72 +412,73 @@ impl Restoring {
     }
 }
 
+fn decode_description<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, TypedDataError> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Ok(value),
+        _ => Err(TypedDataError::Contract("invalid media description")),
+    }
+}
+
 impl Media {
     pub(in crate::aside) fn resource_allocate(
         &mut self,
         heap: &mut Heap,
+        kind: MediaKind,
         header: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
-        if !matches!(
-            (header.kind.as_str(), header.version, header.fields),
-            ("reel.media.cue" | "reel.media.start-cue", 1, 7)
-                | ("reel.media.playback", 1, 6..=8)
-                | (
-                    "reel.media.terminal" | "reel.media.audio-terminal",
-                    1,
-                    6 | 7
-                )
-        ) {
+        if header.fields != kind.fields() {
             return Err(TypedDataError::Contract(
                 "media fields differ from their protocol",
             ));
         }
-        if header.kind == "reel.media.playback" && header.fields >= 7 {
-            self.logical.restore_ducks = true;
-        }
-        let (media, audio) = match header.kind.as_str() {
-            "reel.media.playback" => {
-                let snapshot = postcard::from_bytes::<MediaPlayback>(&header.payload)
-                    .map_err(|_| TypedDataError::Contract("invalid media playback description"))?;
+        let (media, audio) = match kind {
+            MediaKind::Playback => {
+                let snapshot = decode_description(&header.payload)?;
                 // State fields may reference a playback before its edges are filled.
                 let audio = matches!(snapshot, MediaPlayback::Audio(_));
                 let media = match snapshot {
-                    MediaPlayback::Audio(crate::audio::AudioPlayback {
-                        request,
-                        result: Some(result),
-                        ..
-                    }) => RestoredMedia::Terminal(Some(MediaCompletion {
-                        result,
-                        position: request.start_position,
-                    })),
-                    snapshot => RestoredMedia::Playback {
-                        snapshot,
-                        id: None,
-                        queued: 0,
-                    },
+                    MediaPlayback::Audio(mut audio) => {
+                        if audio.result.is_some() {
+                            return Err(TypedDataError::Contract(
+                                "audio playback requires a live transport",
+                            ));
+                        }
+                        audio.request.fade_in = Duration::ZERO;
+                        RestoredMedia::Audio {
+                            request: Some(audio.request),
+                            queue: audio.queue.into_iter(),
+                            resume: !audio.paused,
+                        }
+                    }
+                    MediaPlayback::Video(mut video) => {
+                        let resume = !video.paused && video.result.is_none();
+                        video.paused = true;
+                        RestoredMedia::Video {
+                            request: Some(video),
+                            resume,
+                        }
+                    }
                 };
                 (media, audio)
             }
-            "reel.media.terminal" | "reel.media.audio-terminal" => {
+            MediaKind::Terminal | MediaKind::AudioTerminal => {
                 let completion = if header.payload.is_empty() {
                     None
                 } else {
-                    Some(postcard::from_bytes(&header.payload).map_err(|_| {
-                        TypedDataError::Contract("invalid media completion description")
-                    })?)
+                    Some(decode_description(&header.payload)?)
                 };
                 (
                     RestoredMedia::Terminal(completion),
-                    header.kind == "reel.media.audio-terminal",
+                    kind == MediaKind::AudioTerminal,
                 )
             }
-            "reel.media.cue" | "reel.media.start-cue" if header.payload.is_empty() => {
+            MediaKind::Cue | MediaKind::StartCue if header.payload.is_empty() => {
                 (RestoredMedia::Cue, false)
             }
             _ => return Err(TypedDataError::Contract("unknown media protocol")),
         };
-        let cue = matches!(media, RestoredMedia::Cue);
-        let fields = heap.alloc_table()?;
+        let cue = kind.is_cue();
+        let fields = heap.alloc_dict()?;
         let position = if cue {
             Value::float(0.)
         } else {
@@ -391,7 +486,7 @@ impl Media {
                 .record(heap, &[("position", Value::float(0.))], &[])?
         };
         let payload = [
-            Value::int(if header.kind == "reel.media.start-cue" {
+            Value::int(if kind == MediaKind::StartCue {
                 START_CUE_TAG
             } else if cue {
                 CUE_TAG
@@ -405,28 +500,22 @@ impl Media {
             Value::NULL,
             Value::NULL,
             Value::NULL,
-            if matches!(
-                media,
-                RestoredMedia::Playback {
-                    snapshot: MediaPlayback::Video(_),
-                    ..
-                }
-            ) {
-                Value::NULL
-            } else {
+            if audio {
                 Value::bool(false)
+            } else {
+                Value::NULL
             },
         ];
         let value =
             heap.alloc_host(fields, &payload[..if cue { 7 } else { 9 }], Some(&READONLY))?;
-        let kind = heap.host_type(if cue {
+        let host_type = heap.host_type(if cue {
             "reel::types::MediaCue"
         } else if audio {
             "reel::types::AudioPlayback"
         } else {
             "reel::types::Playback"
         })?;
-        heap.set_host_type(value, kind)?;
+        heap.set_host_type(value, host_type)?;
         if self.logical.charge.is_none() {
             self.logical.charge = Some(heap.budget_usage().reserve(0)?);
         }
@@ -441,7 +530,6 @@ impl Media {
                 handle,
                 media,
                 root_scope: false,
-                await_bound: false,
             },
         );
         Ok(value)
@@ -450,6 +538,7 @@ impl Media {
         &mut self,
         heap: &mut Heap,
         stage: &StageBinding,
+        kind: MediaKind,
         value: Value,
         name: &str,
         field: Value,
@@ -459,7 +548,7 @@ impl Media {
             .entries
             .get_mut(&heap.handle(value)?.key)
             .ok_or(TypedDataError::Contract("media shell is missing"))?;
-        let cue = matches!(pending.media, RestoredMedia::Cue);
+        let cue = kind.is_cue();
         match name {
             "position" => {
                 if cue {
@@ -494,7 +583,14 @@ impl Media {
                         Slot::Owner
                     }
                     "source" if cue => Slot::Id,
-                    "duck" if !cue => Slot::Duck,
+                    "duck" if kind == MediaKind::Playback => {
+                        if field.tag() != ValueTag::Null
+                            && !matches!(pending.media, RestoredMedia::Audio { .. })
+                        {
+                            return Err(TypedDataError::Contract("only audio can duck playback"));
+                        }
+                        Slot::Duck
+                    }
                     "started" if !cue => {
                         if field.tag() != ValueTag::Null {
                             field.as_bool().ok_or(HeapError::TypeMismatch)?;
@@ -511,6 +607,7 @@ impl Media {
     pub(in crate::aside) fn resource_finish(
         &mut self,
         heap: &Heap,
+        kind: MediaKind,
         value: Value,
     ) -> Result<bool, TypedDataError> {
         let pending = self
@@ -518,7 +615,7 @@ impl Media {
             .entries
             .get(&heap.handle(value)?.key)
             .ok_or(TypedDataError::Contract("media shell is missing"))?;
-        let cue = matches!(pending.media, RestoredMedia::Cue);
+        let cue = kind.is_cue();
         if pending.root_scope
             && heap.host_payload(value, Slot::Owner as u32)?.tag() != ValueTag::Null
         {
@@ -534,123 +631,99 @@ impl Media {
                 "media cue source is not a playback",
             ));
         }
-        if !cue {
+        if matches!(pending.media, RestoredMedia::Audio { .. }) {
             let link = heap.host_payload(value, Slot::Duck as u32)?;
             if link.tag() != ValueTag::Null {
                 super::ducking::validate_link(heap, value, link)
                     .map_err(|_| TypedDataError::Contract("invalid temporary audio gain"))?;
+                self.logical.restore_ducks = true;
             }
         }
         Ok(true)
     }
-    /// Bind the current await adapter, then create paused candidate transports.
+    /// Prepare one paused transport, queued segment, cue or terminal result per unit.
     pub(in crate::aside) fn prepare_restored_step(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         stage: &StageBinding,
         owner: RootOwner,
-        await_native: Option<NativeId>,
         work: u32,
     ) -> Result<bool, AdapterError> {
+        const NO_BACKEND: AdapterError = AdapterError::Input("restoring media requires a backend");
         for _ in 0..work {
             let Some((&key, pending)) = self.logical.next_after(self.logical.prepare_after) else {
                 return Ok(true);
             };
-            let native = await_native.ok_or(MISSING_AWAIT)?;
-            let value = vm.heap().import_handle(pending.handle)?;
-            if !pending.await_bound {
-                vm.bind_awaitable(value, native)?;
-                pending.await_bound = true;
-                continue;
-            }
-            let (playback, transport_id, queued) = match &mut pending.media {
+            let value = heap.import_handle(pending.handle)?;
+            match &mut pending.media {
                 RestoredMedia::Cue => {
-                    if vm.heap().host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null {
-                        super::super::results::reserve_queue(
-                            vm.heap(),
-                            &mut self.cues,
-                            &mut self.cue_charge,
-                        )?;
-                        self.cues.push_back(vm.heap_mut().add_root(
-                            owner,
-                            RootKind::Host,
-                            value,
-                        )?);
+                    if heap.host_payload(value, Slot::Result as u32)?.tag() == ValueTag::Null {
+                        self.cues.reserve_one(heap)?;
+                        self.cues
+                            .push_reserved(heap.add_root(owner, RootKind::Host, value)?);
                         self.cue_remaining = self.cues.len();
                     }
-                    self.logical.prepare_after = Some(key);
-                    continue;
                 }
                 RestoredMedia::Terminal(completion) => {
                     if let Some(completion) = completion {
-                        complete_value(vm.heap_mut(), value, completion)?;
-                    }
-                    self.logical.prepare_after = Some(key);
-                    continue;
-                }
-                RestoredMedia::Playback {
-                    snapshot,
-                    id,
-                    queued,
-                } => (&*snapshot, id, queued),
-            };
-            let Some(id) = *transport_id else {
-                self.live
-                    .try_reserve(1)
-                    .map_err(|_| AdapterError::Allocation)?;
-                let backend = self
-                    .backend
-                    .as_mut()
-                    .ok_or(AdapterError::Input("restoring media requires a backend"))?;
-                let id = match playback {
-                    MediaPlayback::Audio(audio) => {
-                        let mut request = audio.request.clone();
-                        request.fade_in = Duration::ZERO;
-                        backend.play_audio(request, true)
-                    }
-                    MediaPlayback::Video(video) => {
-                        let mut frozen = video.clone();
-                        frozen.paused = true;
-                        backend.restore_video(frozen)
+                        complete_value(heap, value, &completion.result, completion.position)?;
                     }
                 }
-                .map_err(AdapterError::Asset)?;
-                *transport_id = Some(id);
-                vm.heap_mut()
-                    .set_host_payload(value, Slot::Id as u32, Value::int(id.0 as i64))?;
-                let target_value = vm.heap().host_payload(value, Slot::Target as u32)?;
-                let target = if target_value.tag() == ValueTag::Null {
-                    None
-                } else {
-                    Some(stage.video_id(vm.heap(), target_value)?)
-                };
-                let video = match playback {
-                    MediaPlayback::Video(video) => Some(video.request.clone()),
-                    _ => None,
-                };
-                let root = vm.heap_mut().add_root(owner, RootKind::Host, value)?;
-                self.live.push(Live {
-                    id,
-                    root,
-                    target,
-                    result: None,
-                    video,
-                    has_frame: false,
-                    pending_start: None,
-                    latest_position: transport_position(playback),
-                });
-                continue;
-            };
-            if let MediaPlayback::Audio(audio) = playback
-                && let Some(item) = audio.queue.get(*queued)
-            {
-                self.backend
-                    .as_mut()
-                    .unwrap()
-                    .queue_audio(id, item.clone())
-                    .map_err(AdapterError::Asset)?;
-                *queued += 1;
-                continue;
+                RestoredMedia::Audio { request, queue, .. } => {
+                    if let Some(request) = request.take() {
+                        let queued = !queue.as_slice().is_empty();
+                        self.start_live(heap, owner, value, request.start_position, |media, _| {
+                            let id = media
+                                .backend
+                                .active_mut()
+                                .ok_or(NO_BACKEND)?
+                                .play_audio(request, true)
+                                .map_err(AdapterError::Asset)?;
+                            Ok((
+                                id,
+                                Transport::Audio {
+                                    pending_start: None,
+                                },
+                            ))
+                        })?;
+                        if queued {
+                            continue;
+                        }
+                    } else {
+                        let id = playback_id(heap, value)?;
+                        let item = queue.next().ok_or(AdapterError::Input(
+                            "restored audio segment already consumed",
+                        ))?;
+                        self.backend
+                            .active_mut()
+                            .ok_or(NO_BACKEND)?
+                            .queue_audio(id, item)
+                            .map_err(AdapterError::Asset)?;
+                        if !queue.as_slice().is_empty() {
+                            continue;
+                        }
+                    }
+                }
+                RestoredMedia::Video { request, .. } => {
+                    let video = request.take().ok_or(AdapterError::Input(
+                        "restored video request already consumed",
+                    ))?;
+                    let target = heap.host_payload(value, Slot::Target as u32)?;
+                    let target = stage.video_id(heap, target)?;
+                    let transport = Transport::Video {
+                        target,
+                        has_frame: video.result.is_some(),
+                    };
+                    self.start_live(heap, owner, value, video.position, |media, _| {
+                        let id = media
+                            .backend
+                            .active_mut()
+                            .ok_or(NO_BACKEND)?
+                            .restore_video(video)
+                            .map_err(AdapterError::Asset)?;
+                        Ok((id, transport))
+                    })?;
+                }
             }
             self.logical.prepare_after = Some(key);
         }
@@ -664,16 +737,19 @@ impl Media {
         work: u32,
     ) -> Result<bool, AdapterError> {
         for _ in 0..work {
+            // Establish all requested gains before committing any transport.
+            // Without a duck link there is no separate pass over the handles.
             if self.logical.restore_ducks {
-                if let Some((&key, pending)) = self.logical.next_after(self.logical.duck_after) {
-                    if !matches!(pending.media, RestoredMedia::Cue) {
+                if let Some((&key, pending)) = self.logical.next_after(self.logical.adopt_after) {
+                    if matches!(pending.media, RestoredMedia::Audio { .. }) {
                         let value = heap.import_handle(pending.handle)?;
                         self.restore_duck(heap, value)?;
                     }
-                    self.logical.duck_after = Some(key);
+                    self.logical.adopt_after = Some(key);
                     continue;
                 }
                 self.logical.restore_ducks = false;
+                self.logical.adopt_after = None;
             }
             let Some((&key, pending)) = self.logical.next_after(self.logical.adopt_after) else {
                 self.logical = Restoring::default();
@@ -691,36 +767,25 @@ impl Media {
                 if heap.host_payload(source, Slot::Started as u32)?.as_bool() == Some(false)
                     && heap.host_payload(source, Slot::Result as u32)?.tag() == ValueTag::Null
                 {
-                    let id = MediaId(
-                        heap.host_payload(source, Slot::Id as u32)?
-                            .as_int()
-                            .ok_or(AdapterError::Input("restored startup transport missing"))?
-                            as u64,
-                    );
+                    let id = playback_id(heap, source)?;
                     self.backend
-                        .as_ref()
+                        .active()
                         .ok_or(AdapterError::Input("media backend missing"))?
                         .started(id)
                         .map_err(|error| AdapterError::Asset(error.into()))?;
                 }
             }
-            if let RestoredMedia::Playback {
-                snapshot,
-                id: Some(id),
-                ..
-            } = &pending.media
+            if let RestoredMedia::Audio { resume, .. } | RestoredMedia::Video { resume, .. } =
+                &pending.media
             {
-                let backend = self.backend.as_mut().unwrap();
-                let paused = match snapshot {
-                    MediaPlayback::Audio(audio) => {
-                        backend.commit_audio(*id);
-                        audio.paused
-                    }
-                    MediaPlayback::Video(video) => video.paused || video.result.is_some(),
-                };
-                if !paused {
+                let id = playback_id(heap, value)?;
+                let backend = self.backend.active_mut().expect("prepared media backend");
+                if matches!(pending.media, RestoredMedia::Audio { .. }) {
+                    backend.commit_audio(id);
+                }
+                if *resume {
                     backend
-                        .command(*id, MediaCommand::Resume)
+                        .command(id, MediaCommand::Resume)
                         .map_err(AdapterError::Asset)?;
                 }
             }
@@ -728,21 +793,4 @@ impl Media {
         }
         Ok(false)
     }
-}
-fn complete_value(
-    heap: &mut Heap,
-    value: Value,
-    completion: &MediaCompletion,
-) -> Result<(), AdapterError> {
-    let (message, code) = match &completion.result {
-        MediaResult::Completed => ("Completed", 0),
-        MediaResult::Stopped => ("Stopped", 0),
-        MediaResult::Cancelled => ("media owner retired", 2),
-        MediaResult::Failed(message) => (message.as_str(), 1),
-    };
-    let message = heap.alloc_string(message)?;
-    heap.set_host_payload(value, Slot::Result as u32, message)?;
-    heap.set_host_payload(value, Slot::Error as u32, Value::int(code))?;
-    publish_position(heap, value, completion.position)?;
-    Ok(())
 }

@@ -281,7 +281,6 @@ pub struct HistoryLine {
     pub(super) speaker_id: Option<String>,
     pub(super) speaker_name: String,
     pub(super) content: TextContent,
-    #[serde(skip)]
     pub(super) media: Option<std::sync::Arc<reading::HistoryMedia>>,
 }
 

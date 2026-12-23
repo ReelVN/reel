@@ -27,7 +27,7 @@ impl ContextSlots {
     pub fn new(heap: &Heap, root: Value) -> Result<Self, CheckpointError> {
         let count = if root.tag() == ValueTag::Object {
             let info = heap.info(root)?;
-            if info.kind == ObjectKind::Table {
+            if info.kind == ObjectKind::Dict {
                 info.len
             } else {
                 0
@@ -47,12 +47,12 @@ impl ContextSlots {
     pub fn retained_bytes(&self) -> u64 {
         self.charge.bytes()
     }
-    /// Index one direct table entry. The active flow owns the table and its values.
+    /// Index one direct dict entry. The active flow owns the dict and its values.
     pub fn step(&mut self, heap: &Heap) -> Result<bool, CheckpointError> {
         if self.next == self.count {
             return Ok(true);
         }
-        let (name, value) = heap.table_entry(self.root, self.next)?;
+        let (name, value) = heap.dict_entry(self.root, self.next)?;
         self.next += 1;
         if name.tag() == ValueTag::Object
             && value.tag() == ValueTag::Object

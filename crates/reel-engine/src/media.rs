@@ -3,6 +3,7 @@ use crate::{
     audio::{AudioGroup, AudioPlayback, AudioQueueItem, AudioRequest},
     video::{VideoPlaybackState, VideoRequest},
 };
+pub use reel_core::audio::ContentRate;
 use reel_ui::resources::ResourceLease;
 use std::time::Duration;
 
@@ -15,10 +16,40 @@ pub enum MediaResult {
     Cancelled,
     Failed(String),
 }
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Reason for immediately withdrawing a transport from the backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaRetirement {
+    /// Another playback is taking ownership of the same video node.
+    Replaced,
+    /// The owner retired or its initial queue batch was abandoned.
+    Cancelled,
+}
+impl From<MediaRetirement> for MediaResult {
+    fn from(reason: MediaRetirement) -> Self {
+        match reason {
+            MediaRetirement::Replaced => Self::Stopped,
+            MediaRetirement::Cancelled => Self::Cancelled,
+        }
+    }
+}
+/// Final transport handoff from the backend to the session.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaCompletion {
     pub result: MediaResult,
     pub position: Duration,
+    /// A video's final request, transferred from its transport for poster restoration.
+    /// Audio completions leave this empty.
+    pub video: Option<Box<VideoRequest>>,
+}
+impl MediaCompletion {
+    /// Finish a transport that has no picture to restore.
+    pub fn new(result: MediaResult, position: Duration) -> Self {
+        Self {
+            result,
+            position,
+            video: None,
+        }
+    }
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MediaPlayback {
@@ -32,9 +63,19 @@ pub enum MediaCommand {
     Pause,
     Resume,
     Finish,
-    Volume { value: f64, duration: Duration },
-    Pan { value: f64, duration: Duration },
-    Rate { value: f64, duration: Duration },
+    Volume {
+        value: f64,
+        duration: Duration,
+    },
+    Pan {
+        value: f64,
+        duration: Duration,
+    },
+    /// Set content speed. Only audio supports a nonzero ramp duration.
+    Rate {
+        value: ContentRate,
+        duration: Duration,
+    },
     FadeOut(Duration),
 }
 /// Nonblocking control-thread boundary. Results remain until taken; retired
@@ -87,9 +128,14 @@ pub trait MediaBackend {
     fn duck_audio(&mut self, _id: MediaId, _gain: f64, _duration: Duration) -> Result<(), String> {
         Err("temporary audio gain is not installed".into())
     }
-    fn cancel(&mut self, id: MediaId);
+    /// Remove a transport immediately and return the outcome for this reason once.
+    /// Video transfers its final request. Physical retirement may finish later.
+    /// Unknown or already collected IDs return None.
+    fn retire(&mut self, id: MediaId, reason: MediaRetirement) -> Option<MediaCompletion>;
     /// Elapsed session time excludes host suspension. Audio uses the mixer clock.
     fn maintain(&mut self, elapsed: Duration);
+    /// Remove a finished transport and transfer its final state once.
+    /// Return None while active or after collection.
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion>;
     fn poll_after(&self) -> Option<Duration>;
     /// Gate all output, including activities created or restored while suspended.
@@ -97,6 +143,10 @@ pub trait MediaBackend {
     fn suspend(&mut self);
     /// Release the output gate for the current activities after host adoption.
     fn resume(&mut self);
+    /// End transport control once. Retain pending resources for poll_cleanup.
     fn close(&mut self);
-    fn cleanup_pending(&self) -> bool;
+    /// Perform one nonblocking cleanup turn after close. Return true when
+    /// released, false while pending, or an error if cleanup cannot complete.
+    /// On failure retain any resources still borrowed by the platform.
+    fn poll_cleanup(&mut self) -> Result<bool, String>;
 }

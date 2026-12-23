@@ -123,8 +123,14 @@ pub trait CatalogLoader {
     /// Resolve a canonical locale to its indexed asset key without reading it.
     /// Missing locales use source-text fallback and do not create a request.
     fn resolve(&self, locale: &str) -> Option<&str>;
+    /// Start one load and return its identity for completion or cancellation.
     fn load(&mut self, locale: &str, source: &str) -> Result<u64, String>;
+    /// Advance shared work once before inspecting a batch of locale candidates.
+    /// Immediate loaders need no maintenance.
+    fn maintain(&mut self) {}
+    /// Take this request's terminal result without advancing shared work.
     fn poll(&mut self, id: u64) -> Option<Result<Catalog, String>>;
+    /// Revoke a pending request and release any unclaimed result.
     fn cancel(&mut self, id: u64);
 }
 

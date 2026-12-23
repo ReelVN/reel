@@ -14,6 +14,44 @@ pub(crate) struct DisplayPage {
     pub cleared: bool,
 }
 
+impl DisplayPage {
+    pub(crate) fn clear(&mut self) {
+        self.lines.clear();
+        self.cleared = true;
+    }
+
+    pub(crate) fn show(&mut self, dialogue: &DialogueInteraction) {
+        self.lines.extend_from_slice(dialogue.lines());
+        self.cleared = false;
+    }
+
+    /// The current group is a contiguous suffix, unless it was cleared.
+    pub(crate) fn current_line_mut(
+        &mut self,
+        dialogue: &DialogueInteraction,
+        index: usize,
+    ) -> Option<&mut DialogueLine> {
+        let start = self.lines.len().checked_sub(dialogue.lines().len())?;
+        self.lines
+            .get_mut(start + index)
+            .filter(|saved| saved.id == dialogue.lines()[index].id)
+    }
+
+    /// Completion may retire the Session interaction before its final reveal
+    /// reaches the screen. Earlier groups on this page are already settled.
+    pub(crate) fn settle(&mut self, id: crate::InteractionId) -> &[DialogueLine] {
+        let mut start = self.lines.len();
+        for line in self.lines.iter_mut().rev() {
+            if line.id.interaction_id != id {
+                break;
+            }
+            line.complete_display();
+            start -= 1;
+        }
+        &self.lines[start..]
+    }
+}
+
 /// One reading at a logical flow boundary, without executor or GC handles.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SavedReading {
@@ -64,15 +102,11 @@ impl SavedReading {
         bytes += self.display.lines.iter().map(line_bytes).sum::<usize>();
         bytes as u64
     }
-    pub fn install_begin(self, identity: SessionIdentity) -> ReadingInstall {
+    pub fn install_begin(self: Box<Self>, identity: SessionIdentity) -> ReadingInstall {
         ReadingInstall {
             saved: self,
             identity,
-            phase: 0,
-            row: 0,
-            group: 0,
-            boundary: 0,
-            complete: false,
+            phase: InstallPhase::Interaction,
         }
     }
 
@@ -93,7 +127,7 @@ fn line_bytes(line: &DialogueLine) -> usize {
 pub(crate) struct ReadingCapture {
     identity: SessionIdentity,
     reading: super::ReadingId,
-    saved: SavedReading,
+    saved: Box<SavedReading>,
     phase: u8,
     row: usize,
     group: usize,
@@ -104,6 +138,9 @@ pub(crate) struct ReadingCapture {
     include_history: bool,
 }
 impl ReadingCapture {
+    /// Reserve the detached reading before constructing the capture cursor.
+    pub(crate) const INITIAL_BYTES: usize = size_of::<SavedReading>();
+
     #[cfg(test)]
     pub fn new(session: &Session, display: Option<&DisplayPage>) -> Self {
         Self::with_history(session, display, true)
@@ -152,7 +189,7 @@ impl ReadingCapture {
         Self {
             identity: session.identity,
             reading: session.reading_id,
-            saved: SavedReading {
+            saved: Box::new(SavedReading {
                 data: ReadingData {
                     active,
                     completion,
@@ -165,14 +202,14 @@ impl ReadingCapture {
                 },
                 next_interaction: session.next_interaction,
                 retained: 0,
-            },
+            }),
             phase: 0,
             row: 0,
             group: 0,
             field: 0,
             offset: 0,
             complete: false,
-            bytes: size_of::<SavedReading>() as u64,
+            bytes: Self::INITIAL_BYTES as u64,
             include_history,
         }
     }
@@ -200,7 +237,7 @@ impl ReadingCapture {
     pub fn retained_bytes(&self) -> u64 {
         self.bytes
     }
-    pub fn finish(mut self) -> Result<SavedReading, SessionError> {
+    pub fn finish(mut self) -> Result<Box<SavedReading>, SessionError> {
         if !self.complete {
             return Err(SessionError::InteractionActive);
         }
@@ -499,100 +536,107 @@ fn push<T>(target: &mut Vec<T>, value: T, bytes: &mut u64) -> Result<(), Session
 
 /// Rebase one row/boundary per unit before publishing it in the current Reading.
 pub(crate) struct ReadingInstall {
-    saved: SavedReading,
+    saved: Box<SavedReading>,
     identity: SessionIdentity,
-    phase: u8,
-    row: usize,
-    group: usize,
-    boundary: usize,
-    complete: bool,
+    phase: InstallPhase,
 }
+
+enum InstallPhase {
+    Interaction,
+    Active { row: usize, boundary: usize },
+    CurrentIds(usize),
+    History { group: usize, row: usize },
+    Display { row: usize, boundary: usize },
+    Complete,
+}
+
 impl ReadingInstall {
     pub fn step(&mut self, work: u32) -> Result<bool, SessionError> {
         for _ in 0..work {
-            if self.complete {
-                return Ok(true);
-            }
-            match self.phase {
-                0 => {
-                    if let Some(c) = &mut self.saved.data.completion {
-                        c.interaction_id.identity = self.identity;
+            match &mut self.phase {
+                InstallPhase::Interaction => {
+                    if let Some(completion) = &mut self.saved.data.completion {
+                        completion.interaction_id.identity = self.identity;
                     }
                     match &mut self.saved.data.active {
-                        Some(Interaction::Dialogue(d)) => d.id.identity = self.identity,
-                        Some(Interaction::Choice(c)) => c.id.identity = self.identity,
+                        Some(Interaction::Dialogue(dialogue)) => {
+                            dialogue.id.identity = self.identity
+                        }
+                        Some(Interaction::Choice(choice)) => choice.id.identity = self.identity,
                         None => (),
                     }
-                    self.phase = 1;
+                    self.phase = InstallPhase::Active {
+                        row: 0,
+                        boundary: 0,
+                    };
                 }
-                1 => match &mut self.saved.data.active {
-                    Some(Interaction::Dialogue(d)) => {
-                        if let Some(line) = d.lines.get_mut(self.row) {
-                            if rebase_line(line, self.identity, &mut self.boundary)? {
-                                self.row += 1;
+                InstallPhase::Active { row, boundary } => {
+                    match &mut self.saved.data.active {
+                        Some(Interaction::Dialogue(dialogue)) => {
+                            if let Some(line) = dialogue.lines.get_mut(*row) {
+                                if rebase_line(line, self.identity, boundary)? {
+                                    *row += 1;
+                                }
+                                continue;
                             }
-                        } else {
-                            self.phase = 2;
-                            self.row = 0;
                         }
-                    }
-                    Some(Interaction::Choice(c)) => {
-                        if let Some(option) = c.options.get_mut(self.row) {
-                            option.id.interaction_id.identity = self.identity;
-                            self.row += 1;
-                        } else {
-                            self.phase = 2;
-                            self.row = 0;
+                        Some(Interaction::Choice(choice)) => {
+                            if let Some(option) = choice.options.get_mut(*row) {
+                                option.id.interaction_id.identity = self.identity;
+                                *row += 1;
+                                continue;
+                            }
                         }
+                        None => (),
                     }
-                    None => {
-                        self.phase = 2;
-                        self.row = 0;
-                    }
-                },
-                2 => {
-                    if let Some(Interaction::Dialogue(d)) = &mut self.saved.data.active
-                        && let Some(id) = d.current_line_ids.get_mut(self.row)
+                    self.phase = InstallPhase::CurrentIds(0);
+                }
+                InstallPhase::CurrentIds(row) => {
+                    if let Some(Interaction::Dialogue(dialogue)) = &mut self.saved.data.active
+                        && let Some(id) = dialogue.current_line_ids.get_mut(*row)
                     {
                         id.interaction_id.identity = self.identity;
-                        self.row += 1;
-                        continue;
+                        *row += 1;
+                    } else {
+                        self.phase = InstallPhase::History { group: 0, row: 0 };
                     }
-                    self.phase = 3;
-                    self.row = 0;
                 }
-                3 => {
-                    if let Some(group) = self.saved.data.history.get_mut(self.group) {
-                        group.group_id.0.identity = self.identity;
-                        group.interaction_id.identity = self.identity;
-                        if let Some(line) = group.lines.get_mut(self.row) {
+                InstallPhase::History { group, row } => {
+                    if let Some(entry) = self.saved.data.history.get_mut(*group) {
+                        entry.group_id.0.identity = self.identity;
+                        entry.interaction_id.identity = self.identity;
+                        if let Some(line) = entry.lines.get_mut(*row) {
                             line.id.interaction_id.identity = self.identity;
-                            self.row += 1;
+                            *row += 1;
                         } else {
-                            self.group += 1;
-                            self.row = 0;
+                            *group += 1;
+                            *row = 0;
                         }
                     } else {
-                        self.phase = 4;
-                        self.row = 0;
+                        self.phase = InstallPhase::Display {
+                            row: 0,
+                            boundary: 0,
+                        };
                     }
                 }
-                4 => {
-                    if let Some(line) = self.saved.display.lines.get_mut(self.row) {
-                        if rebase_line(line, self.identity, &mut self.boundary)? {
-                            self.row += 1;
+                InstallPhase::Display { row, boundary } => {
+                    if let Some(line) = self.saved.display.lines.get_mut(*row) {
+                        if rebase_line(line, self.identity, boundary)? {
+                            *row += 1;
                         }
                     } else {
-                        self.complete = true;
+                        self.phase = InstallPhase::Complete;
+                        return Ok(true);
                     }
                 }
-                _ => unreachable!(),
+                InstallPhase::Complete => return Ok(true),
             }
         }
-        Ok(self.complete)
+        Ok(matches!(self.phase, InstallPhase::Complete))
     }
+
     pub fn finish(mut self, session: &mut Session) -> Result<DisplayPage, SessionError> {
-        if !self.complete || session.identity != self.identity {
+        if !matches!(self.phase, InstallPhase::Complete) || session.identity != self.identity {
             return Err(SessionError::InvalidReadingContext);
         }
         if let Some(Interaction::Dialogue(d)) = &self.saved.data.active {

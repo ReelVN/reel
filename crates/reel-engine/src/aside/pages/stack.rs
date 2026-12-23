@@ -2,22 +2,6 @@
 use super::*;
 
 impl SessionVm {
-    pub(super) fn attach_page_methods(&mut self, root: Value) -> Result<(), AdapterError> {
-        let methods = self.page_methods()?;
-        for (name, function) in [
-            ("get", methods.get),
-            ("ensure", methods.ensure),
-            ("evict", methods.evict),
-            ("select", methods.select),
-        ] {
-            let method = self.vm.bind_native(root, function)?;
-            let h = self.vm.heap_mut();
-            let fields = h.host_fields(root)?;
-            let key = h.alloc_string(name)?;
-            h.table_store(fields, h.table_len(fields)?, key, method)?;
-        }
-        Ok(())
-    }
     fn page_task(
         &mut self,
         session: &mut Session,
@@ -33,11 +17,20 @@ impl SessionVm {
         {
             return Ok(task);
         }
+        let function = self
+            .natives
+            .page_produce
+            .ok_or(AdapterError::Input("missing page producer"))?;
         let task = self.results.create_task(&mut self.vm, root)?;
         let request = self.vm.heap_mut().alloc_array(&[root, e, task])?;
-        let function = self.page_methods()?.produce;
         let closure = self.vm.bind_native(request, function)?;
-        self.start_owned_task_in_context(session, None, closure, &[], Some(task), Context::NoWait)?;
+        self.start_owned_task(
+            session,
+            CallbackTarget::Result(task),
+            closure,
+            &[],
+            Context::NoWait,
+        )?;
         put(self.vm.heap_mut(), e, E::Task, task)?;
         Ok(task)
     }
@@ -45,14 +38,8 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         t: HostTicket,
-        symbol: &str,
+        method: StackMethod,
     ) -> Result<(), AdapterError> {
-        if symbol == "reel::page_stack::produce" {
-            return self.page_produce(t);
-        }
-        if symbol == "reel::page_stack::commit_selection" {
-            return self.commit_page_selection(t);
-        }
         let args = self.vm.host_arguments(t)?;
         let (root, key) = (args[0], args[1]);
         self.stage.id(self.vm.heap(), root)?;
@@ -60,27 +47,15 @@ impl SessionVm {
         if get(self.vm.heap(), s, S::Tag)?.as_int() != Some(PAGE) {
             return Err(AdapterError::Input("expected page stack"));
         }
-        let e = find(
-            self.vm.heap(),
-            get(self.vm.heap(), s, S::Sorted)?,
-            key,
-            self.read_limit,
-        )?
-        .ok_or(AdapterError::Input("unknown page key"))?;
+        let e = find(self.vm.heap(), get(self.vm.heap(), s, S::Sorted)?, key)?
+            .ok_or(AdapterError::Input("unknown page key"))?;
         let node = get(self.vm.heap(), e, E::Node)?;
-        let response = match symbol {
-            "reel::page_stack::get" => node,
-            "reel::page_stack::ensure" => self.page_task(session, root, e, true)?,
-            "reel::page_stack::select" => self.select_page(session, root, s, e, key)?,
-            "reel::page_stack::evict" => {
-                if keys::compare(
-                    self.vm.heap(),
-                    field(self.vm.heap(), root, 0)?,
-                    key,
-                    self.read_limit,
-                )?
-                .is_eq()
-                {
+        let response = match method {
+            StackMethod::Get => node,
+            StackMethod::Ensure => self.page_task(session, root, e, true)?,
+            StackMethod::Select => self.select_page(session, root, s, e, key)?,
+            StackMethod::Evict => {
+                if keys::compare(self.vm.heap(), field(self.vm.heap(), root, 0)?, key)?.is_eq() {
                     let message = self
                         .vm
                         .heap_mut()
@@ -101,7 +76,6 @@ impl SessionVm {
                     Value::bool(true)
                 }
             }
-            _ => return Err(AdapterError::Input("page operation")),
         };
         self.respond_ready(t, response)
     }
@@ -121,6 +95,10 @@ impl SessionVm {
         if !self.vm.heap().property_source(property)?.1 {
             return Err(HeapError::ReadOnly.into());
         }
+        let commit = self
+            .natives
+            .commit_page_selection
+            .ok_or(AdapterError::Input("missing page selection adapter"))?;
         let serial = Value::int(
             get(self.vm.heap(), s, S::SelectionRequest)?
                 .as_int()
@@ -133,22 +111,19 @@ impl SessionVm {
             .vm
             .heap_mut()
             .alloc_array(&[root, key, serial, producer])?;
-        let commit = self.page_methods()?.commit_selection;
         let closure = self.vm.bind_native(request, commit)?;
-        self.start_owned_task_in_context(
+        self.start_owned_task(
             session,
-            None,
+            CallbackTarget::Result(task),
             closure,
             &[],
-            Some(task),
             Context::Ordinary,
         )?;
         put(self.vm.heap_mut(), s, S::SelectionRequest, serial)?;
-        self.remember_page_selection(root, e, task);
         Ok(task)
     }
 
-    fn commit_page_selection(&mut self, t: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn commit_page_selection(&mut self, t: HostTicket) -> Result<(), AdapterError> {
         let request = self.vm.host_arguments(t)?[0];
         let root = get(self.vm.heap(), request, 0u32)?;
         let s = state(self.vm.heap(), root)?;
@@ -157,7 +132,10 @@ impl SessionVm {
             self.respond_ready(t, Value::NULL)
         } else if t.input == NativeInput::Entry {
             let producer = get(self.vm.heap(), request, 3u32)?;
-            let wait = self.page_methods()?.await_task;
+            let wait = self
+                .natives
+                .result_await
+                .ok_or(AdapterError::Input("missing page task await adapter"))?;
             let closure = self.vm.bind_native(producer, wait)?;
             self.call_script(t, closure, &[], 0, &[])
         } else if t.input == NativeInput::CallbackFault {
@@ -176,7 +154,7 @@ impl SessionVm {
             self.respond_ready(t, node)
         }
     }
-    fn page_produce(&mut self, t: HostTicket) -> Result<(), AdapterError> {
+    pub(super) fn page_produce(&mut self, t: HostTicket) -> Result<(), AdapterError> {
         let request = self.vm.host_arguments(t)?[0];
         let root = get(self.vm.heap(), request, 0u32)?;
         let e = get(self.vm.heap(), request, 1u32)?;
@@ -210,7 +188,7 @@ impl SessionVm {
                     || "page factory must return an unattached live Node".to_owned(),
                     |origin| format!("{origin}: page factory must return an unattached live Node"),
                 );
-                let details = text::alloc_string(self.vm.heap_mut(), &message, self.read_limit)?;
+                let details = self.vm.heap_mut().alloc_string(&message)?;
                 return self.respond_language_error(t, FaultKind::Type, details);
             }
             let mut args = layout(self.vm.heap_mut())?;
@@ -219,12 +197,10 @@ impl SessionVm {
             let children = self.vm.heap_mut().alloc_array(&[node])?;
             args.push(children);
             let origin = self.stage_origin(t);
-            let wrapper = self.stage.dispatch(
+            let wrapper = self.stage.create(
                 self.vm.heap_mut(),
-                self.root_owner,
-                "reel::stack",
+                stage::shape::Shape::Stack,
                 &args,
-                self.read_limit,
                 origin,
             )?;
             self.stage
@@ -248,12 +224,8 @@ impl SessionVm {
             self.vm.heap_mut().observe_read(selected, None)?;
             let task = self.page_task(session, root, selected, false)?;
             self.vm.heap_mut().observe_read(task, Some(0))?;
-            let pending = field(self.vm.heap(), task, 0)?.as_bool().unwrap();
-            if pending {
-                self.remember_page_selection(root, selected, task);
-            }
-            ready = !pending;
-            if !pending && get(self.vm.heap(), selected, E::Node)?.tag() == ValueTag::Null {
+            ready = !field(self.vm.heap(), task, 0)?.as_bool().unwrap();
+            if ready && get(self.vm.heap(), selected, E::Node)?.tag() == ValueTag::Null {
                 self.vm.heap_mut().end_derived(output)?;
                 if let Some(VmCompletion::Error(error)) =
                     results::response(self.vm.heap_mut(), task)?
@@ -289,7 +261,7 @@ impl SessionVm {
 }
 
 impl stage::StageBinding {
-    pub(in crate::aside) fn pages_ready(&self, h: &Heap, limit: usize) -> bool {
+    pub(in crate::aside) fn pages_ready(&self, h: &Heap) -> bool {
         for &id in &self.page_stacks {
             let mut cursor = Some(id);
             let mut mounted = false;
@@ -318,7 +290,7 @@ impl stage::StageBinding {
                     return Ok(selected.tag() == ValueTag::Null);
                 }
                 Ok(selected.tag() != ValueTag::Null
-                    && keys::compare(h, key, get(h, selected, E::Key)?, limit)?.is_eq())
+                    && keys::compare(h, key, get(h, selected, E::Key)?)?.is_eq())
             })();
             if !ready.unwrap_or(false) {
                 return false;

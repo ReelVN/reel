@@ -85,7 +85,7 @@ fn reading_nested_page_restores_original_models_open_speech_and_shared_delay_sou
         );
         assert_eq!(session.read_progress().ids().count(), 2);
         assert_eq!(session.view().history.len(), 1);
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
     }
 }
 
@@ -101,8 +101,14 @@ fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source
         let result=reading(body:|page| {
             let controls=game.reading();state.child=controls;
             state.dialogue=game.dialogue();
+            parent.set_skip(true);
+            controls.set_skip(true);
+            if !parent.skipping || !controls.skipping { throw "failed to set skip"; }
+            game.clear_read_progress();
+            if parent.skipping || controls.skipping { throw "stale skip after clearing progress"; }
             let voice=model({pending:true});
             controls.set_auto(true,delay:4,condition:derive(||!voice.pending)).pause(true);
+            if parent.delay!=4 { throw "parked delay was not updated"; }
             page.add(root,column() {
                 button("parent pause",on_click:|e|parent.pause(true));
                 button("parent resume",on_click:|e|parent.pause(false));
@@ -131,7 +137,8 @@ fn reading_event_finish_restores_parent_bindings_and_retires_paused_child_source
         assert!(has_text(&vm, "parent ready"));
         assert!(has_text(&vm, "active paused"));
         let condition = vm
-            .narrative
+            .narratives
+            .current
             .as_ref()
             .unwrap()
             .condition_weak(vm.vm.heap())
@@ -188,7 +195,7 @@ fn reading_accepts_completed_main_awaits_without_confusing_scheduler_wait_with_i
         let (mut session, mut vm) = models::prepared(code, encoded);
         models::drive(&mut vm, &mut session, true);
         assert!(has_text(&vm, "await then reading"));
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
         assert!(session.parked_readings.is_empty());
     }
 }
@@ -239,7 +246,7 @@ fn reading_nested_exit_paths_restore_parent_without_replaying_body_source_asb() 
             models::drive(&mut vm, &mut session, true);
             assert!(has_text(&vm, "nested complete"), "{exit}");
             assert_eq!(vm.stage().nodes().count(), 2, "{exit}");
-            assert!(vm.narrative_contexts.frames.is_empty());
+            assert!(vm.narratives.frames.is_empty());
             assert!(session.parked_readings.is_empty());
         }
     }
@@ -265,7 +272,7 @@ fn reading_rejects_non_story_tasks_and_releases_contexts_on_session_revocation()
         assert_eq!(session.parked_readings.len(), 2);
         vm.revoke(&mut session).unwrap();
         assert!(session.parked_readings.is_empty());
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
         assert!(vm.pending.is_none());
     }
 }
@@ -328,7 +335,7 @@ fn reading_outer_finish_handles_nested_wait_with_original_result_identity() {
         assert_eq!(vm.stage().nodes().count(), 2);
         assert!(session.view().interaction.is_none());
         assert!(session.parked_readings.is_empty());
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
     }
 }
 
@@ -375,8 +382,8 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
         assert_eq!(session.reading_id, id);
         assert_eq!(session.next_reading, next);
         assert!(session.parked_readings.is_empty());
-        assert!(vm.narrative_contexts.frames.is_empty());
-        assert!(vm.narrative.is_some());
+        assert!(vm.narratives.frames.is_empty());
+        assert!(vm.narratives.current.is_some());
         assert!(vm.scopes.live.is_empty());
         drop(charge);
         // The same still-live entry succeeds once publication storage is available.
@@ -384,7 +391,7 @@ fn reading_entry_publication_failure_preserves_foreground_and_parent_models() {
             .unwrap();
         models::drive(&mut vm, &mut session, true);
         assert!(session.parked_readings.is_empty());
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
     }
 }
 
@@ -428,9 +435,9 @@ fn reading_scope_budget_failures_preserve_parent_for_cold_and_warm_admission() {
             assert_eq!(session.reading(), before);
             assert_eq!(session.next_reading, next_id);
             assert!(session.parked_readings.is_empty());
-            assert!(vm.narrative_contexts.frames.is_empty());
+            assert!(vm.narratives.frames.is_empty());
             assert!(vm.scopes.live.is_empty());
-            assert!(vm.narrative.is_some());
+            assert!(vm.narratives.current.is_some());
             assert_eq!(vm.vm.heap().stats().roots, roots);
             drop(reservation);
             collect(&mut vm);
@@ -499,7 +506,7 @@ fn reading_continuation_limit_rejects_before_moving_or_publishing_parent() {
         assert_eq!(vm.vm.heap().stats().roots, roots);
         assert_eq!(session.next_reading, Some(1));
         assert!(session.parked_readings.is_empty());
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
         assert!(vm.scopes.live.is_empty());
     }
 }
@@ -565,7 +572,7 @@ fn repeated_reading_pages_reuse_parent_history_and_release_their_roots() {
         matches!(session.view().interaction,Some(InteractionView::Dialogue(d)) if d.text()=="finished")
     );
     assert!(session.parked_readings.is_empty());
-    assert!(vm.narrative_contexts.frames.is_empty());
+    assert!(vm.narratives.frames.is_empty());
     assert_eq!(
         std::ptr::from_ref(session.reading_data.history.first().unwrap()),
         parent_pointer

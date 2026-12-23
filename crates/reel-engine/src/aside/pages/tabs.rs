@@ -53,10 +53,9 @@ impl SessionVm {
                 self.vm.heap_mut().array_push(children, option)?;
             }
             self.stage
-                .reconcile_list(self.vm.heap_mut(), root, children, self.read_limit)?;
+                .reconcile_list(self.vm.heap_mut(), root, children)?;
             let id = self.stage.id(self.vm.heap(), root)?;
-            self.stage
-                .sync_tree(self.vm.heap_mut(), id, self.read_limit)?;
+            self.stage.sync_tree(self.vm.heap_mut(), id)?;
             put(self.vm.heap_mut(), s, S::Initialized, Value::bool(true))?;
             self.vm.heap_mut().end_derived(output)?;
             return self.respond_ready(t, root);
@@ -67,13 +66,8 @@ impl SessionVm {
             let option = self.tab_option(t, root, e, build.tag() == ValueTag::Null)?;
             let key = get(self.vm.heap(), e, E::Key)?;
             let label = get(self.vm.heap(), e, E::Label)?;
-            let selected = keys::compare(
-                self.vm.heap(),
-                key,
-                field(self.vm.heap(), root, 0)?,
-                self.read_limit,
-            )?
-            .is_eq();
+            let selected =
+                keys::compare(self.vm.heap(), key, field(self.vm.heap(), root, 0)?)?.is_eq();
             let resolved = self.vm.heap().property_argument(label)?;
             let row = observable::record(
                 self.vm.heap_mut(),
@@ -143,12 +137,10 @@ impl SessionVm {
         props[stage::NodeProperty::Decorated.index()] = Value::bool(decorated);
         args.extend(props);
         let origin = self.stage_origin(t);
-        let option = self.stage.dispatch(
+        let option = self.stage.create(
             self.vm.heap_mut(),
-            self.root_owner,
-            "reel::radio",
+            stage::shape::Shape::Radio,
             &args,
-            self.read_limit,
             origin,
         )?;
         put(self.vm.heap_mut(), e, E::Node, option)?;
@@ -169,7 +161,7 @@ impl SessionVm {
         let details = if kind == FaultKind::Resource {
             Value::NULL
         } else {
-            text::alloc_string(self.vm.heap_mut(), &error.to_string(), self.read_limit)?
+            self.vm.heap_mut().alloc_string(&error.to_string())?
         };
         self.continue_at(
             t,
@@ -219,14 +211,23 @@ impl SessionVm {
         row: Value,
         label: Value,
     ) -> Result<(), AdapterError> {
+        let function = self
+            .natives
+            .observe_tab_label
+            .ok_or(AdapterError::Input("missing tab label adapter"))?;
         let output = self.vm.heap_mut().alloc_derived(Value::NULL)?;
         let s = self.vm.heap_mut().alloc_array(&[root, row, label])?;
         self.vm.heap_mut().set_derived_state(output, s)?;
         self.vm.heap_mut().set_host_payload(row, 0, output)?;
-        let function = self.page_methods()?.observe_label;
         let closure = self.vm.bind_native(output, function)?;
         let node = self.stage.id(self.vm.heap(), root)?;
-        self.start_owned_task_in_context(session, Some(node), closure, &[], None, Context::NoWait)?;
+        self.start_owned_task(
+            session,
+            CallbackTarget::Node(node),
+            closure,
+            &[],
+            Context::NoWait,
+        )?;
         Ok(())
     }
     pub(super) fn tab_label(&mut self, t: HostTicket) -> Result<(), AdapterError> {

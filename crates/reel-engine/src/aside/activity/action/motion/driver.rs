@@ -3,42 +3,69 @@
 use super::*;
 use crate::aside::activity::graph::{Slot, Track, get, set, track};
 
-pub(super) fn build(
+pub(super) fn blend(
     heap: &mut Heap,
-    stage: &StageBinding,
-    args: &[Value],
-    symbol: &str,
-    read_limit: usize,
+    clip: &Clip,
+    base: Value,
+    layer: Value,
+    weight: Value,
+    additive: Value,
 ) -> Result<Value, AdapterError> {
-    let target = args[0];
-    let (kind, clip, inputs) = if symbol == "reel::blend_pose" {
-        let base = args[1];
-        let layer = args[2];
-        for model in [target, base, layer] {
-            if !heap.is_model_table(model)? || heap.table_len(model)? > 64 {
-                return Err(AdapterError::Input(
-                    "blend_pose requires three models of up to 64 fields",
-                ));
-            }
-        }
-        let clip = Clip::new(heap, stage, target, layer, read_limit)?;
-        let mut inputs = vec![args[3], args[4]];
-        for channel in &clip.channels {
-            for host in [base, layer] {
-                let field = stage.resource_property_index(heap, host, &channel.name)?;
-                inputs.push(heap.alloc_property_ref(PropertyId { host, field }, false)?);
-            }
-        }
-        (Kind::Blend, clip, inputs)
-    } else {
-        let clip = Clip::new(heap, stage, target, args[1], read_limit)?;
-        let mut inputs = vec![args[2], args[3]];
-        for i in 0..clip.channels.len() {
-            inputs.push(heap.table_entry(args[1], i as u32)?.1);
-        }
-        (Kind::Spring, clip, inputs)
-    };
-    let inputs = heap.alloc_tuple(&inputs)?;
+    let mut inputs = [Value::NULL; 2 + 2 * MAX_CHANNELS as usize];
+    inputs[0] = weight;
+    inputs[1] = additive;
+    for (index, channel) in clip.channels.iter().enumerate() {
+        let base_field = model::field(heap, base, &channel.name)?;
+        // The layer supplied the channel order. Translate each position to a
+        // stable field ID once, including after an earlier field was removed.
+        let layer_field = heap.model_field(layer, index as u32)?;
+        inputs[2 + 2 * index] = heap.alloc_property_ref(
+            PropertyId {
+                host: base,
+                field: base_field,
+            },
+            false,
+        )?;
+        inputs[3 + 2 * index] = heap.alloc_property_ref(
+            PropertyId {
+                host: layer,
+                field: layer_field,
+            },
+            false,
+        )?;
+    }
+    build(
+        heap,
+        clip,
+        Kind::Blend,
+        &inputs[..2 + 2 * clip.channels.len()],
+    )
+}
+
+pub(super) fn spring(
+    heap: &mut Heap,
+    clip: &Clip,
+    fields: Value,
+    frequency: Value,
+    damping: Value,
+) -> Result<Value, AdapterError> {
+    let mut inputs = [Value::NULL; 2 + MAX_CHANNELS as usize];
+    inputs[0] = frequency;
+    inputs[1] = damping;
+    for index in 0..clip.channels.len() {
+        inputs[2 + index] = heap.dict_entry(fields, index as u32)?.1;
+    }
+    build(heap, clip, Kind::Spring, &inputs[..2 + clip.channels.len()])
+}
+
+fn build(
+    heap: &mut Heap,
+    clip: &Clip,
+    kind: Kind,
+    inputs: &[Value],
+) -> Result<Value, AdapterError> {
+    let target = clip.target;
+    let inputs = heap.alloc_tuple(inputs)?;
     // Drivers have no endpoint. The goal carries the original value for the
     // common claim validation path. A spring starts at rest on each activation.
     let mut values = [Value::NULL; MAX_CHANNELS as usize];
@@ -64,7 +91,7 @@ pub(in crate::aside::activity) fn validate(
     let info = heap.info(inputs)?;
     let blend = kind == Kind::Blend;
     if info.kind != ObjectKind::Tuple
-        || !(1..=MAX_CHANNELS).contains(&count)
+        || check_channels(count).is_err()
         || info.len != 2 + count * if blend { 2 } else { 1 }
     {
         return Err(AdapterError::Input("invalid pose driver inputs"));
@@ -100,9 +127,7 @@ pub(in crate::aside::activity) fn check_inputs(
     let inputs = payload(heap, action, PARAMETERS)?;
     let mut writers = [None; MAX_CHANNELS as usize];
     let count = heap.sequence_len(goals)? / GOAL_LEN as u32;
-    if count > MAX_CHANNELS {
-        return Err(AdapterError::Input("invalid pose driver field count"));
-    }
+    check_channels(count)?;
     for i in 0..count {
         let field = graph::field_id(heap, heap.sequence_get(goals, i * GOAL_LEN as u32)?)?;
         writers[i as usize] = Some(

@@ -10,7 +10,7 @@ pub(super) fn goal_field(
     target: Value,
     field: u32,
 ) -> Result<Value, AdapterError> {
-    if heap.is_model_table(target)? {
+    if heap.is_model_dict(target)? {
         return Ok(heap.alloc_property_ref(
             PropertyId {
                 host: target,

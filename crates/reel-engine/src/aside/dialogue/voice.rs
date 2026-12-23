@@ -13,7 +13,6 @@ pub(in crate::aside) fn voice_input(
     heap: &Heap,
     voice: Value,
     gain: Value,
-    chunk: usize,
 ) -> Result<VoiceRequests, AdapterError> {
     let mut requests = VoiceRequests::new();
     if voice.tag() == ValueTag::Null {
@@ -28,10 +27,10 @@ pub(in crate::aside) fn voice_input(
         }
         for index in 0..len {
             let track = heap.sequence_get(voice, index)?;
-            requests.push(track_input(heap, track, gain, chunk)?);
+            requests.push(track_input(heap, track, gain)?);
         }
     } else {
-        requests.push(track_input(heap, voice, gain, chunk)?);
+        requests.push(track_input(heap, voice, gain)?);
     }
     Ok(requests)
 }
@@ -40,21 +39,20 @@ fn track_input(
     heap: &Heap,
     track: Value,
     default_gain: Value,
-    chunk: usize,
 ) -> Result<AudioRequest, AdapterError> {
     let mut path = track;
     let mut gain = default_gain;
-    if heap.info(track)?.kind == ObjectKind::Table {
+    if heap.info(track)?.kind == ObjectKind::Dict {
         path = Value::NULL;
-        let count = heap.table_len(track)?;
+        let count = heap.dict_len(track)?;
         if count > 2 {
             return Err(AdapterError::Input(
                 "voice track fields are source and volume",
             ));
         }
         for index in 0..count {
-            let (key, value) = heap.table_entry(track, index)?;
-            match text::read_string(heap, key, chunk)?.as_str() {
+            let (key, value) = heap.dict_entry(track, index)?;
+            match text::read_string(heap, key)?.as_str() {
                 "source" => path = value,
                 "volume" => gain = value,
                 _ => {
@@ -65,7 +63,7 @@ fn track_input(
             }
         }
     }
-    let source = text::read_string(heap, path, chunk)?;
+    let source = text::read_string(heap, path)?;
     if source.is_empty() {
         return Err(AdapterError::Input("voice source must not be empty"));
     }
@@ -88,7 +86,7 @@ impl SessionVm {
         ticket: HostTicket,
     ) -> Result<NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let requests = voice_input(self.vm.heap(), args[0], Value::int(1), self.read_limit)?;
+        let requests = voice_input(self.vm.heap(), args[0], Value::int(1))?;
         let owner = self.activity_owner(ticket.task, args[1])?;
         let work = 1 + requests.len() as u32;
         self.set_dialogue_voices(ticket.task, owner, requests)?;

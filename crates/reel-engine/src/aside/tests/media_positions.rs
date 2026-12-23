@@ -89,9 +89,10 @@ impl MediaBackend for Host {
         }
         Ok(())
     }
-    fn cancel(&mut self, id: MediaId) {
+    fn retire(&mut self, id: MediaId, reason: MediaRetirement) -> Option<MediaCompletion> {
         let pos = self.position(id).unwrap().as_secs_f64();
-        self.set(id.0 as usize - 1, pos, Some(MediaResult::Cancelled));
+        self.set(id.0 as usize - 1, pos, Some(reason.into()));
+        self.take_result(id)
     }
     fn group_volume(&mut self, _: Option<AudioGroup>, _: f64, _: Duration) -> Result<(), String> {
         Ok(())
@@ -104,14 +105,13 @@ impl MediaBackend for Host {
         }
     }
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
-        let result = match &self.0.borrow()[id.0 as usize - 1] {
-            MediaPlayback::Audio(e) => e.result.clone(),
-            MediaPlayback::Video(e) => e.result.clone(),
-        };
-        result.map(|result| MediaCompletion {
-            result,
-            position: self.position(id).unwrap(),
-        })
+        match &self.0.borrow()[id.0 as usize - 1] {
+            MediaPlayback::Audio(e) => Some(MediaCompletion::new(
+                e.result.clone()?,
+                e.request.start_position,
+            )),
+            MediaPlayback::Video(e) => Some(e.clone().into_completion(e.result.clone()?)),
+        }
     }
     fn poll_after(&self) -> Option<Duration> {
         None
@@ -119,8 +119,8 @@ impl MediaBackend for Host {
     fn suspend(&mut self) {}
     fn resume(&mut self) {}
     fn close(&mut self) {}
-    fn cleanup_pending(&self) -> bool {
-        false
+    fn poll_cleanup(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 }
 

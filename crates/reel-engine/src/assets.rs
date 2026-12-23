@@ -21,7 +21,14 @@ pub trait AssetLoader {
 
     /// Pump the shared service once before polling this producer round.
     fn maintain(&mut self) {}
-    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<u64, String>;
+    /// Change this value when a deferred read may be retried, including at
+    /// shutdown. Loaders that never defer a read may always return zero.
+    fn admission_revision(&self) -> u64;
+
+    /// Submit one read. `Ok(None)` means temporary pressure, with no ownership
+    /// transfer. The loader must arrange a wake or report `needs_poll` when
+    /// admission can resume. Each accepted ID ends in one result or cancellation.
+    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<Option<u64>, String>;
     fn poll(&mut self, id: u64) -> Option<Result<AssetData, String>>;
     fn cancel(&mut self, id: u64);
 }

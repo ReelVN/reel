@@ -1,321 +1,192 @@
-//! Install portable reading data and reconnect its operation at a proved point.
+//! Reconnect a saved input to the current operation after the load proves its ticket.
 #[cfg(test)]
 mod tests;
 use super::CheckpointError;
 use crate::aside::{
-    AdapterError, NativeBudget, NativeDispatch, RetainedKey, RetainedKeys, SessionVm,
-    choice::ChoiceReader, dispatch::ReadingWait, narrative::ReadingProjection,
+    AdapterError, CallReader, SessionVm,
+    budget::transfer_bytes,
+    choice::{ChoiceReader, RetainedKey, RetainedKeys},
+    dispatch::ReadingWait,
+    story_wait::StoryInput,
 };
-use crate::{
-    CompletionOutcome, Interaction, InteractionId, Session,
-    reading::checkpoint::{ReadingInstall, SavedReading},
-};
-use aside_vm::{
-    RootKind, RootToken, Value,
-    executor::HostTicket,
-    resume::{ContinuationDescriptor, ResumeLimits},
-};
+use crate::{CompletionDelivery, CompletionOutcome, Interaction, InteractionId, Session};
+use aside_vm::{Heap, RootOwner, Value, executor::HostTicket};
 
-pub(in crate::aside) struct ReadingResume {
-    expected: ContinuationDescriptor,
-    install: Option<ReadingInstall>,
-    projection: ReadingProjection,
-    installed: bool,
-    binding_required: bool,
-    ticket: Option<HostTicket>,
-    choice: Option<ChoiceKeys>,
+#[derive(Clone, Copy)]
+pub(super) enum RestoredInput {
+    Advance(InteractionId),
+    Choice(InteractionId),
 }
 
-impl SessionVm {
-    /// Move detached reading contents into the candidate before current Root execution.
-    pub(crate) fn prepare_reading_resume(
-        &mut self,
-        saved: SavedReading,
-        expected: ContinuationDescriptor,
-    ) -> Result<(), CheckpointError> {
-        if self.reading_resume.is_some() || self.pending.is_some() {
-            return Err(CheckpointError::Contract(
-                "reading restoration is already prepared",
-            ));
-        }
-        let binding_required = saved.data.completion.is_some()
-            || match &saved.data.active {
-                Some(Interaction::Dialogue(dialogue)) => dialogue.awaiting_advance(),
-                Some(Interaction::Choice(_)) => true,
-                None => false,
-            };
-        self.reading_resume = Some(ReadingResume {
-            expected,
-            install: Some(saved.install_begin(self.identity)),
-            projection: ReadingProjection::default(),
-            installed: false,
-            binding_required,
-            ticket: None,
-            choice: None,
-        });
-        Ok(())
-    }
-
-    /// Whether a restored reading operation still needs its current native wait.
-    pub(crate) fn reading_resume_pending(&self) -> bool {
-        self.reading_resume
-            .as_ref()
-            .is_some_and(|resume| resume.binding_required)
-    }
-
-    /// Install history, display and reveal progress into the Reading built by current Root.
-    /// Each unit rebases one stored item or projects one bounded string segment.
-    pub(crate) fn step_prepared_reading(
-        &mut self,
-        session: &mut Session,
-        work: u32,
-        chunk: usize,
-    ) -> Result<bool, AdapterError> {
-        self.same_session(session)?;
-        let Some(mut resume) = self.reading_resume.take() else {
-            return Ok(true);
-        };
-        let result = (|| {
-            for _ in 0..work {
-                if resume.installed {
-                    return Ok(true);
-                }
-                if let Some(install) = &mut resume.install {
-                    if install.step(1)? {
-                        let page = resume.install.take().unwrap().finish(session)?;
-                        self.ensure_narrative()?.page = page;
+impl RestoredInput {
+    /// A staged speech without an advance wait may be saved at an unrelated
+    /// operation. A completed wait still needs its original response delivered.
+    pub(super) fn pending(session: &Session) -> Result<Option<Self>, CheckpointError> {
+        match (
+            &session.reading_data.active,
+            &session.reading_data.completion,
+        ) {
+            (None, None) => Ok(None),
+            (Some(Interaction::Dialogue(dialogue)), None) => Ok(dialogue
+                .awaiting_advance()
+                .then_some(Self::Advance(dialogue.id()))),
+            (Some(Interaction::Choice(choice)), None) => Ok(Some(Self::Choice(choice.id()))),
+            (None, Some(done)) if done.delivery() == CompletionDelivery::Resume => {
+                let id = done.interaction_id();
+                match done.outcome() {
+                    CompletionOutcome::Advanced => Ok(Some(Self::Advance(id))),
+                    CompletionOutcome::Selected(_) => Ok(Some(Self::Choice(id))),
+                    CompletionOutcome::Cancelled(_) => {
+                        Err(CheckpointError::Contract("cancelled reading cannot resume"))
                     }
-                } else {
-                    resume.installed = resume.projection.step(
-                        self.narrative.as_mut().unwrap(),
-                        self.vm.heap_mut(),
-                        session,
-                        1,
-                        chunk,
-                    )?;
                 }
             }
-            Ok(resume.installed)
-        })();
-        if !resume.installed || resume.binding_required {
-            self.reading_resume = Some(resume);
+            (None, Some(_)) => Err(CheckpointError::Contract("cleanup-only completion")),
+            (Some(_), Some(_)) => Err(CheckpointError::Contract(
+                "saved reading has both a live interaction and a completion",
+            )),
         }
-        result
     }
 
-    pub(in crate::aside) fn resume_reading_point(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-        binding: ReadingWait,
-        budget: NativeBudget,
-    ) -> Result<Option<NativeDispatch>, AdapterError> {
-        if !self.reading_resume_pending() {
-            return Ok(None);
-        }
-        let Some((task, boundary)) = self.flow_boundary() else {
-            return Ok(None);
-        };
-        if ticket.task != task {
-            return Ok(None);
-        }
-        self.check_story_wait_context(ticket)?;
-        let mut work = 0;
-        if self.reading_resume.as_ref().unwrap().ticket.is_none() {
-            let cost = self
-                .vm
-                .resume_descriptor_bound(&self.resume, ticket)
-                .map_err(|_| {
-                    AdapterError::Input("restored reading requires a declared interaction point")
-                })?;
-            let required = u32::try_from(cost.work.saturating_add(cost.key_bytes))
-                .map_err(|_| AdapterError::Input("reading point exceeds native work capacity"))?;
-            if budget.with_minimum(required) < required {
-                return Ok(Some(NativeDispatch::BudgetYield {
-                    work: 0,
-                    required_work: required,
-                }));
-            }
-            let descriptor = self
-                .vm
-                .resume_descriptor(
-                    &self.resume,
-                    ticket,
-                    boundary,
-                    ResumeLimits {
-                        work: cost.work,
-                        ..Default::default()
-                    },
-                )
-                .map_err(|_| {
-                    AdapterError::Input("restored reading point has a different current call chain")
-                })?;
-            if !descriptor.matches(&self.reading_resume.as_ref().unwrap().expected) {
-                return Err(AdapterError::Input(
-                    "restored reading point differs from the saved continuation",
-                ));
-            }
-            self.reading_resume.as_mut().unwrap().ticket = Some(ticket);
-            work = required;
-        } else if self.reading_resume.as_ref().unwrap().ticket != Some(ticket) {
-            return Err(AdapterError::Input(
-                "restored reading ticket changed during preparation",
-            ));
-        }
-        let limit = budget.with_minimum(work.max(1));
-        if limit == 0 {
-            return Ok(Some(NativeDispatch::BudgetYield {
-                work: 0,
-                required_work: 1,
-            }));
-        }
-        while work < limit {
-            if !self.reading_resume.as_ref().unwrap().installed {
-                self.step_prepared_reading(session, 1, self.read_limit)?;
-                work += 1;
-                continue;
-            }
-            let mut resume = self.reading_resume.take().unwrap();
-            let result = self.bind_reading_point(session, ticket, binding, &mut resume);
-            work += 1;
-            match result {
-                Ok(Some(interaction)) => {
-                    return Ok(Some(NativeDispatch::Published { interaction, work }));
-                }
-                Ok(None) => self.reading_resume = Some(resume),
-                Err(error) => {
-                    if let Some(choice) = resume.choice {
-                        choice.cancel(self.vm.heap_mut())?;
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(Some(NativeDispatch::Decoding { work }))
-    }
-
-    fn bind_reading_point(
-        &mut self,
+    pub(super) fn bind(
+        self,
+        candidate: &mut SessionVm,
         session: &Session,
         ticket: HostTicket,
         binding: ReadingWait,
-        resume: &mut ReadingResume,
-    ) -> Result<Option<InteractionId>, AdapterError> {
-        let interaction = session
-            .reading_data
-            .active
-            .as_ref()
-            .map(Interaction::id)
-            .or_else(|| {
-                session
-                    .reading_data
-                    .completion
-                    .as_ref()
-                    .map(|completion| completion.interaction_id())
-            })
-            .ok_or(AdapterError::Input(
-                "saved reading has no interaction to resume",
-            ))?;
-        let choice = matches!(session.reading_data.active, Some(Interaction::Choice(_)))
-            || session
-                .reading_data
-                .completion
-                .as_ref()
-                .is_some_and(|completion| {
-                    matches!(completion.outcome(), CompletionOutcome::Selected(_))
-                });
-        if choice != (binding == ReadingWait::Choice) {
-            return Err(AdapterError::Input(
-                "current point operation differs from the saved reading interaction",
-            ));
-        }
-        let keys = if choice {
-            if resume.choice.is_none() {
-                resume.choice = Some(ChoiceKeys::new(self, ticket)?);
-                return Ok(None);
+        work: u32,
+    ) -> Result<bool, AdapterError> {
+        debug_assert_ne!(work, 0);
+        let (interaction, reply) = match (self, binding) {
+            (Self::Choice(id), ReadingWait::Choice) => {
+                let Some(keys) = candidate.restore_choice_keys(session, ticket, work)? else {
+                    return Ok(false);
+                };
+                (id, StoryInput::Choice(keys))
             }
-            if !resume.choice.as_mut().unwrap().step(
-                self.vm.heap_mut(),
-                session,
-                self.read_limit,
-            )? {
-                return Ok(None);
+            (Self::Advance(id), ReadingWait::Speech) => {
+                let receiver = candidate.vm.host_arguments(ticket)?[0];
+                let heap = candidate.vm.heap();
+                if !crate::aside::dialogue::is_speech(heap, receiver)
+                    || heap.host_payload(receiver, 1)?.as_int().map(|id| id as u64)
+                        != Some(id.generation())
+                {
+                    return Err(AdapterError::Input(
+                        "restored Speech refers to a different interaction",
+                    ));
+                }
+                (id, StoryInput::Advance(receiver))
             }
-            Some(resume.choice.take().unwrap().finish(self.vm.heap_mut())?)
-        } else {
-            None
-        };
-        let return_value = if binding == ReadingWait::Speech {
-            let receiver = self.vm.host_arguments(ticket)?[0];
-            if !crate::aside::dialogue::is_speech(self.vm.heap(), receiver)
-                || self
-                    .vm
-                    .heap()
-                    .host_payload(receiver, 1)?
-                    .as_int()
-                    .map(|id| id as u64)
-                    != Some(interaction.generation())
-            {
+            (Self::Advance(id), ReadingWait::Dialogue) => (id, StoryInput::Advance(Value::NULL)),
+            _ => {
                 return Err(AdapterError::Input(
-                    "restored Speech refers to a different interaction",
+                    "current point operation differs from the saved reading interaction",
                 ));
             }
-            Some(receiver)
-        } else {
-            None
         };
-        self.accept_advance(ticket, interaction, keys, return_value)?;
-        Ok(Some(interaction))
+        candidate.accept_story_input(ticket, interaction, reply)?;
+        Ok(true)
     }
 }
 
-/// Resolve saved business keys against the current choose arguments without publishing.
-struct ChoiceKeys {
+impl SessionVm {
+    fn restore_choice_keys(
+        &mut self,
+        session: &Session,
+        ticket: HostTicket,
+        mut work: u32,
+    ) -> Result<Option<RetainedKeys>, AdapterError> {
+        let chunk = transfer_bytes(&self.vm);
+        let reader = self.handoff.reader();
+        if reader.is_none() {
+            let array = self.vm.host_arguments(ticket)?[0];
+            let keys = ChoiceKeys::new(self.vm.heap_mut(), array, self.root_owner)?;
+            *reader = Some(CallReader::RestoredChoice(keys));
+            work -= 1;
+            if work == 0 {
+                return Ok(None);
+            }
+        }
+        let Some(CallReader::RestoredChoice(keys)) = reader else {
+            unreachable!("the proved choice ticket cannot change readers")
+        };
+        let result = keys.step(self.vm.heap_mut(), session, work, chunk);
+        if matches!(result, Ok(false)) {
+            return Ok(None);
+        }
+        let Some(CallReader::RestoredChoice(keys)) = reader.take() else {
+            unreachable!()
+        };
+        if let Err(error) = result {
+            keys.cancel(self.vm.heap_mut())?;
+            return Err(error);
+        }
+        keys.reader.release(self.vm.heap_mut())?;
+        Ok(Some(keys.retained))
+    }
+}
+
+/// The issued choice ticket owns both roots until matching finishes or is cancelled.
+pub(in crate::aside) struct ChoiceKeys {
     reader: ChoiceReader,
     decoded: bool,
-    root: Option<RootToken>,
-    references: Value,
-    entries: Vec<RetainedKey>,
+    retained: RetainedKeys,
     row: usize,
     candidate: usize,
     offset: usize,
     matched: Option<Value>,
     key: String,
-    complete: bool,
 }
 impl ChoiceKeys {
-    fn new(vm: &mut SessionVm, ticket: HostTicket) -> Result<Self, AdapterError> {
-        let array = vm.vm.host_arguments(ticket)?[0];
-        let reader = ChoiceReader::new(vm.vm.heap_mut(), array, vm.root_owner)?;
-        let references = vm.vm.heap_mut().alloc_array(&[])?;
-        let root = vm
-            .vm
-            .heap_mut()
-            .add_root(vm.root_owner, RootKind::Host, references)?;
+    fn new(heap: &mut Heap, array: Value, owner: RootOwner) -> Result<Self, AdapterError> {
+        let reader = ChoiceReader::new(heap, array, owner)?;
+        let keys = match RetainedKeys::new(heap, owner, Vec::new()) {
+            Ok(keys) => keys,
+            Err(error) => {
+                reader.release(heap)?;
+                return Err(error);
+            }
+        };
         Ok(Self {
             reader,
             decoded: false,
-            root: Some(root),
-            references,
-            entries: Vec::new(),
+            retained: keys,
             row: 0,
             candidate: 0,
             offset: 0,
             matched: None,
             key: String::new(),
-            complete: false,
         })
     }
     fn step(
         &mut self,
-        heap: &mut aside_vm::Heap,
+        heap: &mut Heap,
         session: &Session,
+        mut work: u32,
         chunk: usize,
     ) -> Result<bool, AdapterError> {
         if !self.decoded {
-            self.decoded = self.reader.step(heap, 1)?.0;
-            return Ok(false);
+            let (done, used) = self.reader.step(heap, work)?;
+            if !done {
+                return Ok(false);
+            }
+            self.decoded = true;
+            work -= used;
         }
+        for _ in 0..work {
+            if self.match_key(heap, session, chunk)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn match_key(
+        &mut self,
+        heap: &mut Heap,
+        session: &Session,
+        chunk: usize,
+    ) -> Result<bool, AdapterError> {
         let source = match &session.reading_data.active {
             Some(Interaction::Choice(choice)) => {
                 choice.options().get(self.row).map(|option| option.key())
@@ -331,7 +202,6 @@ impl ChoiceKeys {
             _ => None,
         };
         let Some(source) = source else {
-            self.complete = true;
             return Ok(true);
         };
         if let Some(value) = self.matched {
@@ -345,14 +215,13 @@ impl ChoiceKeys {
             self.key.push_str(&source[self.offset..end]);
             self.offset = end;
             if end == source.len() {
-                self.entries
-                    .try_reserve(1)
-                    .map_err(|_| AdapterError::Allocation)?;
-                heap.array_push(self.references, value)?;
-                self.entries.push(RetainedKey {
-                    key: std::mem::take(&mut self.key),
-                    value,
-                });
+                self.retained.push(
+                    heap,
+                    RetainedKey {
+                        key: std::mem::take(&mut self.key),
+                        value,
+                    },
+                )?;
                 self.row += 1;
                 self.candidate = 0;
                 self.offset = 0;
@@ -373,11 +242,8 @@ impl ChoiceKeys {
             self.offset = 0;
             return Ok(false);
         }
-        let mut bytes = [0; 256];
-        let count = (source.len() - self.offset)
-            .min(bytes.len())
-            .min(chunk.max(1));
-        let read = heap.read_bytes(value, self.offset as u32, &mut bytes[..count])?;
+        let bytes = heap.byte_segment(value, self.offset as u32)?;
+        let read = bytes.len().min(256);
         if bytes[..read] != source.as_bytes()[self.offset..self.offset + read] {
             self.candidate += 1;
             self.offset = 0;
@@ -390,19 +256,9 @@ impl ChoiceKeys {
         }
         Ok(false)
     }
-    fn finish(mut self, heap: &mut aside_vm::Heap) -> Result<RetainedKeys, AdapterError> {
-        debug_assert!(self.complete);
-        self.reader.release(heap)?;
-        Ok(RetainedKeys {
-            root: self.root.take().unwrap(),
-            entries: self.entries,
-        })
-    }
-    fn cancel(mut self, heap: &mut aside_vm::Heap) -> Result<(), AdapterError> {
-        self.reader.release(heap)?;
-        if let Some(root) = self.root.take() {
-            heap.release_root(root)?;
-        }
-        Ok(())
+    pub(in crate::aside) fn cancel(self, heap: &mut Heap) -> Result<(), AdapterError> {
+        let reader = self.reader.release(heap);
+        let keys = self.retained.release(heap);
+        reader.and(keys)
     }
 }

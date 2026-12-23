@@ -1,4 +1,6 @@
 //! Same-task stage transitions over frozen accepted drawings.
+use super::activity::easing::Easing;
+use super::queue::ChargedQueue;
 use super::*;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -58,18 +60,20 @@ use reel_ui::{
     frame::RetainedScene,
     stage::{MaskProgram, NodeId, NodeKind},
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 const OWNER: u32 = 0;
 const CHANGE: u32 = 2;
 const RETURNED: u32 = 3;
 
+/// Identifies the one accepted drawing being copied for a session transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransitionId {
-    pub session: SessionIdentity,
-    pub serial: u64,
+    session: SessionIdentity,
+    serial: u64,
 }
 
+/// Current script and presentation phase, exposed for host diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionPhase {
     OldPending,
@@ -79,26 +83,94 @@ pub enum TransitionPhase {
     FinalPending,
 }
 
+/// A candidate's transition metadata. It owns no scene, image, or script state.
 #[derive(Clone, Copy, Debug)]
-pub struct TransitionRequest {
-    pub id: TransitionId,
-    pub target: Option<NodeId>,
-    /// Only a newly accepted frame carrying this fence may supply the old picture.
-    pub presentation_request: u64,
+pub struct TransitionReceipt {
+    id: TransitionId,
+    phase: TransitionPhase,
+    old_request: Option<u64>,
 }
 
-#[derive(Clone)]
-pub struct TransitionView {
-    pub id: TransitionId,
+/// What accepting this candidate did to the transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionAcceptance {
+    /// No outstanding boundary matched this receipt.
+    Ignored,
+    /// Copy the accepted old picture and report its result using this ID.
+    Retain(TransitionId),
+    /// The first target frame started the playback clock.
+    Started,
+    /// The final target frame released the script and its input gate.
+    Finished,
+}
+
+/// Program and parameters owned by the transition and borrowed through its view.
+pub struct TransitionMask {
+    /// The portable coverage program, which may use zero or more images.
+    pub program: Arc<MaskProgram>,
+    /// Softness of the shorthand image threshold.
+    pub softness: f32,
+    /// Whether to reverse the shorthand mask ranks.
+    pub invert: bool,
+    /// Horizontal and vertical offsets in mask coordinates.
+    pub offset: [f32; 2],
+    _charge: HeapReservation,
+}
+
+/// Borrow the current appearance. The receipt can outlive this view across host turns.
+#[derive(Clone, Copy)]
+pub struct TransitionView<'a> {
+    session: SessionIdentity,
+    state: &'a TransitionState,
+    old_request: Option<u64>,
+    /// Stage subtree, or the whole stage when absent.
     pub target: Option<NodeId>,
-    pub previous: Option<Arc<RetainedScene>>,
-    pub phase: TransitionPhase,
-    pub progress: f64,
-    pub mask: Option<Arc<MaskProgram>>,
-    pub mask_softness: f64,
-    pub mask_invert: bool,
-    pub mask_x: f64,
-    pub mask_y: f64,
+    /// Old drawing once its retention has completed.
+    pub previous: Option<&'a RetainedScene>,
+    /// Active mask, present only while an old drawing needs composition.
+    pub mask: Option<&'a TransitionMask>,
+}
+
+impl TransitionView<'_> {
+    /// The current phase, independent of the eased coverage value.
+    pub fn phase(&self) -> TransitionPhase {
+        self.state.phase
+    }
+
+    /// Sample coverage for drawing. Input gates and image demand only need the view.
+    pub fn progress(&self) -> f64 {
+        match self.state.phase {
+            TransitionPhase::FinalPending => 1.,
+            TransitionPhase::Playing => self
+                .state
+                .easing
+                .sample(self.state.elapsed / self.state.duration)
+                .clamp(0., 1.),
+            _ => 0.,
+        }
+    }
+
+    /// Bind this view to the presentation request actually recorded by the host.
+    /// An older projection cannot provide a subsequently requested picture.
+    pub fn receipt(&self, presentation_request: u64) -> TransitionReceipt {
+        TransitionReceipt {
+            id: TransitionId {
+                session: self.session,
+                serial: self.state.serial,
+            },
+            phase: self.state.phase,
+            old_request: self
+                .old_request
+                .filter(|request| *request <= presentation_request),
+        }
+    }
+}
+
+enum OldDrawing {
+    Absent,
+    Requested(u64),
+    Retaining,
+    Ready(Arc<RetainedScene>),
 }
 
 struct TransitionState {
@@ -109,14 +181,9 @@ struct TransitionState {
     wait: Option<WaitId>,
     phase: TransitionPhase,
     duration: f64,
-    easing: i64,
+    easing: Easing,
     elapsed: f64,
     last_time: f64,
-    presentation_request: u64,
-    mask_softness: f64,
-    mask_invert: bool,
-    mask_x: f64,
-    mask_y: f64,
     finished: bool,
     skip_reading: Option<ReadingId>,
 }
@@ -124,17 +191,15 @@ struct TransitionState {
 struct Transition {
     state: TransitionState,
     target: Option<NodeId>,
-    previous: Option<Arc<RetainedScene>>,
-    mask: Option<Arc<MaskProgram>>,
-    claimed: bool,
+    old: OldDrawing,
+    mask: Option<TransitionMask>,
 }
 
 #[derive(Default)]
 pub(super) struct Transitions {
     serial: u64,
     revision: u64,
-    live: VecDeque<Transition>,
-    charge: Option<HeapReservation>,
+    live: ChargedQueue<Transition>,
     time: f64,
     round: Option<(f64, usize)>,
     skipping: Option<ReadingId>,
@@ -216,14 +281,15 @@ impl SessionVm {
     }
 
     fn transition_index(&self, id: TransitionId) -> Option<usize> {
-        (!self.revoked && id.session == self.identity)
-            .then(|| {
-                self.transitions
-                    .live
-                    .iter()
-                    .position(|t| t.state.serial == id.serial)
-            })
-            .flatten()
+        if self.revoked || id.session != self.identity {
+            return None;
+        }
+        // New serials append to the queue. Retirement preserves the surviving order.
+        self.transitions
+            .live
+            .items()
+            .binary_search_by_key(&id.serial, |entry| entry.state.serial)
+            .ok()
     }
 
     fn transition_owner_live(&self, index: usize) -> Result<bool, AdapterError> {
@@ -276,8 +342,7 @@ impl SessionVm {
             *cursor -= 1;
         }
         if self.transitions.live.is_empty() {
-            self.transitions.live = VecDeque::new();
-            self.transitions.charge = None;
+            self.transitions.live = Default::default();
             self.transitions.round = None;
             self.transitions.finish = None;
         }
@@ -315,7 +380,6 @@ impl SessionVm {
             let state = &self.transitions.live[index].state;
             let (task, frame) = (state.task, state.frame);
             self.cancel_native_region(session, task, frame)?;
-            self.cancel_inner_scopes(session, task, frame)?;
             self.close_transition(index)?;
         }
         // Cancellation can retire another owner; observe that on the next turn.
@@ -390,7 +454,7 @@ impl SessionVm {
         let state = &mut entry.state;
         state.duration = 0.;
         state.elapsed = 0.;
-        entry.previous = None;
+        entry.old = OldDrawing::Absent;
         entry.mask = None;
         state.phase = match state.phase {
             TransitionPhase::OldPending => {
@@ -407,140 +471,146 @@ impl SessionVm {
         Ok(true)
     }
 
-    pub fn transition_views(&self) -> impl Iterator<Item = TransitionView> + '_ {
+    /// Whether a requested old picture still needs an accepted candidate.
+    pub fn transition_frame_pending(&self) -> bool {
+        !self.revoked
+            && self
+                .transitions
+                .live
+                .iter()
+                .any(|entry| matches!(entry.old, OldDrawing::Requested(_)))
+    }
+
+    /// Project each unfinished transition for the current candidate.
+    pub fn transition_views(&self) -> impl Iterator<Item = TransitionView<'_>> + Clone + '_ {
         self.transitions.live.iter().filter_map(|entry| {
-            let state = &entry.state;
-            if state.finished {
+            if entry.state.finished {
                 return None;
             }
-            let progress = match state.phase {
-                TransitionPhase::FinalPending => 1.,
-                TransitionPhase::Playing => activity::easing::Easing::from_code(state.easing)
-                    .sample(state.elapsed / state.duration)
-                    .clamp(0., 1.),
-                _ => 0.,
+            let (old_request, previous) = match &entry.old {
+                OldDrawing::Requested(request) => (Some(*request), None),
+                OldDrawing::Ready(drawing) => (None, Some(drawing.as_ref())),
+                OldDrawing::Absent | OldDrawing::Retaining => (None, None),
             };
             Some(TransitionView {
-                id: TransitionId {
-                    session: self.identity,
-                    serial: state.serial,
-                },
+                session: self.identity,
+                state: &entry.state,
+                old_request,
                 target: entry.target,
-                previous: entry.previous.clone(),
-                phase: state.phase,
-                progress,
-                mask: entry.mask.clone(),
-                mask_softness: state.mask_softness,
-                mask_invert: state.mask_invert,
-                mask_x: state.mask_x,
-                mask_y: state.mask_y,
+                previous,
+                mask: previous.and(entry.mask.as_ref()),
             })
         })
     }
 
-    pub fn transition_request_pending(&self, id: TransitionId) -> Result<bool, AdapterError> {
+    fn pending_retention(&self, id: TransitionId) -> Result<Option<(usize, WaitId)>, AdapterError> {
         let Some(index) = self.transition_index(id) else {
-            return Ok(false);
+            return Ok(None);
         };
         let transition = &self.transitions.live[index];
-        Ok(transition.state.phase == TransitionPhase::OldPending
-            && transition.previous.is_none()
-            && transition
-                .state
-                .wait
-                .is_some_and(|wait| self.vm.wait_is_pending(wait))
-            && self.transition_owner_live(index)?)
-    }
-
-    pub fn take_transition_request(&mut self) -> Result<Option<TransitionRequest>, AdapterError> {
-        for index in 0..self.transitions.live.len() {
-            let transition = &self.transitions.live[index];
-            if transition.claimed
-                || transition.state.phase != TransitionPhase::OldPending
-                || transition.state.wait.is_none()
-                || !self.transition_owner_live(index)?
-            {
-                continue;
-            }
-            let transition = &mut self.transitions.live[index];
-            transition.claimed = true;
-            return Ok(Some(TransitionRequest {
-                id: TransitionId {
-                    session: self.identity,
-                    serial: transition.state.serial,
-                },
-                target: transition.target,
-                presentation_request: transition.state.presentation_request,
-            }));
+        let Some(wait) = transition.state.wait else {
+            return Ok(None);
+        };
+        if matches!(transition.old, OldDrawing::Retaining)
+            && self.vm.wait_is_pending(wait)
+            && self.transition_owner_live(index)?
+        {
+            Ok(Some((index, wait)))
+        } else {
+            Ok(None)
         }
-        Ok(None)
     }
 
+    /// Whether the host should keep copying this accepted picture.
+    pub fn transition_request_pending(&self, id: TransitionId) -> Result<bool, AdapterError> {
+        Ok(self.pending_retention(id)?.is_some())
+    }
+
+    /// Deliver the result of a previously accepted retention request.
+    /// Cancellation and repeated completions leave the transition unchanged.
     pub fn complete_transition_request(
         &mut self,
         id: TransitionId,
         result: Result<Arc<RetainedScene>, String>,
     ) -> Result<bool, AdapterError> {
-        if !self.transition_request_pending(id)? {
+        let Some((index, wait)) = self.pending_retention(id)? else {
             return Ok(false);
-        }
-        let index = self.transition_index(id).unwrap();
-        let wait = self.transitions.live[index].state.wait.unwrap();
-        let completion = match result {
-            Ok(previous) => {
-                self.transitions.live[index].previous = Some(previous);
-                VmCompletion::Ready(Value::NULL)
-            }
-            Err(message) => VmCompletion::Error(aside_vm::NewFault {
-                value: text::alloc_string(self.vm.heap_mut(), &message, self.read_limit)?,
-                code: aside_vm::FaultCode::core(FaultKind::InvalidState),
-                cause: None,
-            }),
+        };
+        let (drawing, completion) = match result {
+            Ok(previous) => (
+                OldDrawing::Ready(previous),
+                VmCompletion::Ready(Value::NULL),
+            ),
+            Err(message) => (
+                OldDrawing::Absent,
+                VmCompletion::Error(aside_vm::NewFault {
+                    value: self.vm.heap_mut().alloc_string(&message)?,
+                    code: aside_vm::FaultCode::core(FaultKind::InvalidState),
+                    cause: None,
+                }),
+            ),
         };
         self.vm.complete(wait, completion)?;
-        self.transitions.live[index].state.wait = None;
+        let transition = &mut self.transitions.live[index];
+        transition.old = drawing;
+        transition.state.wait = None;
         self.transitions.changed();
         Ok(true)
     }
 
-    /// Called only for the transition metadata carried by the accepted candidate.
-    /// Accept one transition projection at a monotonic session-logical time.
-    /// The first zero-progress frame starts playback at its actual acceptance,
-    /// independently of the earlier VM/activity sample used to prepare it.
+    /// Confirm only the receipt carried by an accepted candidate. Multiple
+    /// candidates may refer to the same old picture, but only one can claim it.
+    /// The playback clock starts at acceptance in session-logical seconds.
     pub fn accept_transition(
         &mut self,
-        id: TransitionId,
-        phase: TransitionPhase,
-        progress: f64,
+        receipt: TransitionReceipt,
         accepted_time: f64,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<TransitionAcceptance, AdapterError> {
+        use TransitionAcceptance::{Finished, Ignored, Retain, Started};
+
         if !accepted_time.is_finite() || accepted_time < 0. {
             return Err(AdapterError::Input("invalid transition presentation time"));
         }
-        let Some(index) = self.transition_index(id) else {
-            return Ok(false);
+        let Some(index) = self.transition_index(receipt.id) else {
+            return Ok(Ignored);
         };
         if !self.transition_owner_live(index)? {
-            return Ok(false);
+            return Ok(Ignored);
         }
-        let state = &mut self.transitions.live[index].state;
-        if state.phase != phase || state.finished {
-            return Ok(false);
+        let entry = &mut self.transitions.live[index];
+        let state = &mut entry.state;
+        if state.phase != receipt.phase || state.finished {
+            return Ok(Ignored);
         }
-        match phase {
-            TransitionPhase::NewPending if progress == 0. => {
+        let accepted = match state.phase {
+            TransitionPhase::OldPending => {
+                let OldDrawing::Requested(request) = entry.old else {
+                    return Ok(Ignored);
+                };
+                if receipt.old_request != Some(request)
+                    || !state.wait.is_some_and(|wait| self.vm.wait_is_pending(wait))
+                {
+                    return Ok(Ignored);
+                }
+                entry.old = OldDrawing::Retaining;
+                return Ok(Retain(receipt.id));
+            }
+            TransitionPhase::NewPending => {
                 state.phase = TransitionPhase::Playing;
                 state.last_time = accepted_time.max(self.activities.time());
+                Started
             }
-            TransitionPhase::FinalPending if progress == 1. => {
-                let wait = state.wait.take().unwrap();
+            TransitionPhase::FinalPending => {
+                let wait = state.wait.expect("final frame wait");
                 self.vm.complete(wait, VmCompletion::Ready(Value::NULL))?;
+                state.wait = None;
                 state.finished = true;
+                Finished
             }
-            _ => return Ok(false),
-        }
+            TransitionPhase::Changing | TransitionPhase::Playing => return Ok(Ignored),
+        };
         self.transitions.changed();
-        Ok(true)
+        Ok(accepted)
     }
 
     fn transition_target(&self, value: Value) -> Result<Option<NodeId>, AdapterError> {
@@ -612,15 +682,11 @@ impl SessionVm {
             } else {
                 duration
             };
-            let easing = activity::easing::Easing::parse(&text::read_string(
-                self.vm.heap(),
-                args[3],
-                self.read_limit,
-            )?)?;
+            let easing = Easing::read(self.vm.heap(), args[3])?;
             let mask_value = args[4];
             stage::validate_mask(self.vm.heap(), mask_value)?;
             let mask = (mask_value.tag() != ValueTag::Null)
-                .then(|| masks::project(self.vm.heap(), mask_value, self.read_limit))
+                .then(|| masks::project(self.vm.heap(), mask_value))
                 .transpose()?
                 .filter(|_| duration > 0.);
             let mask_softness = stage::nonnegative(args[5])?;
@@ -647,14 +713,27 @@ impl SessionVm {
                 .serial
                 .checked_add(1)
                 .ok_or(AdapterError::Input("transition identity exhausted"))?;
-            results::reserve_queue(
-                self.vm.heap(),
-                &mut self.transitions.live,
-                &mut self.transitions.charge,
-            )?;
+            // The projected program owns its data. Charge it for the lifetime of the
+            // transition instead of rooting the author's expression graph.
+            let mask = if let Some(program) = mask {
+                let charge = self
+                    .vm
+                    .heap()
+                    .budget_usage()
+                    .reserve(program.storage_bytes() as u64)?;
+                Some(TransitionMask {
+                    program,
+                    softness: mask_softness.min(f32::MAX as f64) as f32,
+                    invert: mask_invert,
+                    offset: [mask_x as f32, mask_y as f32],
+                    _charge: charge,
+                })
+            } else {
+                None
+            };
+            self.transitions.live.reserve_one(self.vm.heap())?;
             let heap = self.vm.heap_mut();
-            let state =
-                heap.alloc_array(&[owner, target_value, change, Value::NULL, mask_value])?;
+            let state = heap.alloc_array(&[owner, target_value, change, Value::NULL])?;
             let root = heap.add_root(self.root_owner, RootKind::Host, state)?;
             if let Err(error) = self.continue_at(ticket, 0, &[state]) {
                 self.vm.heap_mut().release_root(root)?;
@@ -662,7 +741,7 @@ impl SessionVm {
             }
             self.transitions.serial = serial;
             self.transitions.checked_lifetimes = None;
-            self.transitions.live.push_back(Transition {
+            self.transitions.live.push_reserved(Transition {
                 state: TransitionState {
                     serial,
                     task: ticket.task,
@@ -675,21 +754,15 @@ impl SessionVm {
                         TransitionPhase::OldPending
                     },
                     duration,
-                    easing: easing as i64,
+                    easing,
                     elapsed: 0.,
                     last_time: self.activities.time(),
-                    presentation_request: 0,
-                    mask_softness,
-                    mask_invert,
-                    mask_x,
-                    mask_y,
                     finished: false,
                     skip_reading,
                 },
                 target,
-                previous: None,
+                old: OldDrawing::Absent,
                 mask,
-                claimed: false,
             });
             self.transitions.changed();
         } else if ticket.input == NativeInput::CallbackCancelled {
@@ -743,10 +816,10 @@ impl SessionVm {
                 NativeInput::Continue { .. } | NativeInput::WaitingReturned => {
                     let phase = self.transitions.live[index].state.phase;
                     if phase == TransitionPhase::OldPending
-                        && self.transitions.live[index].previous.is_none()
+                        && matches!(self.transitions.live[index].old, OldDrawing::Absent)
                     {
                         let request = self.results.request_presentation()?;
-                        self.transitions.live[index].state.presentation_request = request;
+                        self.transitions.live[index].old = OldDrawing::Requested(request);
                         self.wait_for_transition(ticket, index)?;
                     } else {
                         let closure = self.transition_value(index, CHANGE)?;

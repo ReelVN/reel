@@ -111,45 +111,6 @@ impl HistoryLog {
         self.pages.iter().flat_map(|page| page.rows.iter())
     }
 
-    pub(crate) fn media_entries(&self) -> impl Iterator<Item = (u64, usize, &HistoryMedia)> {
-        self.iter().flat_map(|group| {
-            group.lines().iter().filter_map(|line| {
-                let id = line.id();
-                Some((
-                    id.interaction_id().generation(),
-                    id.index(),
-                    line.media.as_deref()?,
-                ))
-            })
-        })
-    }
-
-    pub(crate) fn restore_voice(&mut self, group: u64, index: usize, path: &str) -> bool {
-        self.restore_media(
-            group,
-            index,
-            HistoryMedia {
-                voices: vec![path.to_owned()],
-                ..Default::default()
-            },
-        )
-    }
-
-    pub(crate) fn restore_media(&mut self, group: u64, index: usize, media: HistoryMedia) -> bool {
-        let Some(row) = self.find_interaction(group) else {
-            return false;
-        };
-        let Some(line) = self[row]
-            .lines()
-            .iter()
-            .position(|line| line.id().index() == index && line.media.is_none())
-        else {
-            return false;
-        };
-        self.edit(row, |group| group.lines[line].media = Some(Arc::new(media)));
-        true
-    }
-
     pub(crate) fn edit_last_line_media(
         &mut self,
         index: usize,
@@ -330,7 +291,7 @@ fn page_bytes(page: &Page) -> usize {
     size_of::<Page>() + page.rows.capacity() * size_of::<HistoryGroup>() + page.payload_bytes
 }
 
-// The on-disk representation remains the same flat sequence of groups.
+// Store groups in reading order, independent of how live pages are shared.
 impl Serialize for HistoryLog {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut sequence = serializer.serialize_seq(Some(self.len))?;
@@ -460,10 +421,7 @@ mod tests {
         assert_eq!(captured[0].interaction_id.generation, 1);
         assert_eq!(captured.last().unwrap().interaction_id.generation, 180);
         let encoded = postcard::to_allocvec(&live).unwrap();
-        let mut restored: HistoryLog = postcard::from_bytes(&encoded).unwrap();
-        for (group, index, media) in live.media_entries() {
-            assert!(restored.restore_voice(group, index, &media.voices[0]));
-        }
+        let restored: HistoryLog = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(
             restored.iter().collect::<Vec<_>>(),
             live.iter().collect::<Vec<_>>()
@@ -472,19 +430,17 @@ mod tests {
             .map(|generation| {
                 let mut row = group(generation);
                 row.lines.push(line(&row, 0, "original archive"));
-                row.lines[0].media = None;
                 row
             })
             .collect();
-        let old_archive = postcard::to_allocvec(&full).unwrap();
-        let mut restored: HistoryLog = postcard::from_bytes(&old_archive).unwrap();
-        for generation in 1..=1000 {
-            assert!(restored.restore_voice(generation, 0, "voice/original.opus"));
-        }
-        assert!(!restored.restore_voice(1000, 0, "duplicate.opus"));
-        assert!(!restored.restore_voice(1001, 0, "future.opus"));
+        let encoded = postcard::to_allocvec(&full).unwrap();
+        let mut restored: HistoryLog = postcard::from_bytes(&encoded).unwrap();
         restored.enforce_limits(HistoryLimits::default());
         assert!(restored.len() <= MAX_LINES);
+        assert_eq!(
+            restored.last().unwrap().lines[0].voice(),
+            Some("voice/retained.opus")
+        );
     }
 
     #[test]

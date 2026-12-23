@@ -41,7 +41,7 @@ pub(crate) enum PortraitValue {
     Float(f64),
     Text(String),
     Array(u32),
-    Table(u32),
+    Dict(u32),
 }
 
 impl PortraitValue {

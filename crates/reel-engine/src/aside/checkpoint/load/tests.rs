@@ -170,7 +170,14 @@ fn restored_clock_resumed_before_adoption_settles_future_rounds() {
         let mut bootstrap_control_reached = false;
         let mut complete = false;
         for _ in 0..100_000 {
-            if matches!(load.phase, Phase::Frames) && !bootstrap_control_reached {
+            if matches!(
+                load.phase,
+                Phase::Restored {
+                    step: RestoreStep::Frames(_),
+                    ..
+                }
+            ) && !bootstrap_control_reached
+            {
                 // Current Root has resumed the restored clock. Let its ordinary
                 // native producer advance before the candidate is finally adopted.
                 if advance_bootstrap {
@@ -263,10 +270,12 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
         .unwrap();
     vm.sync_reading(&session).unwrap();
     let mut capture = vm.capture_checkpoint_begin(&session).unwrap();
-    while !capture
-        .step(&mut vm, &session, NativeBudget::RetryMinimum(1), 1)
-        .unwrap()
-    {}
+    assert!(
+        (0..100_000).any(|_| capture
+            .step(&mut vm, &session, NativeBudget::RetryMinimum(0), 1)
+            .unwrap()),
+        "checkpoint capture stalled at its minimum grant"
+    );
     let captured = capture.finish(&mut vm).unwrap();
     assert!(
         captured.record().bindings()[0]
@@ -291,12 +300,78 @@ fn movable_load_restores_old_reading_then_runs_current_suffix_without_replaying_
     let record = CheckpointRecord::decode(&encoded).unwrap();
     drop((captured, vm, session));
 
-    let (mut session, mut vm) = fresh(&source_code("B"), 2);
-    let mut load = CheckpointLoad::new(record, &vm).unwrap();
-    assert!(
-        scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000).unwrap(),
-        "load exceeded bounded turns"
+    // Current Root now builds a scrollbar, whose creation needs one
+    // indivisible grant before run_flow and the reading proof can proceed.
+    let current = source_code("B").replace(
+        "let page=stack(){",
+        "let viewport=scroll();let page=stack(){viewport;scrollbar(viewport);",
     );
+    let (mut session, mut vm) = fresh(&current, 2);
+    let mut load = CheckpointLoad::new(record.clone(), &vm).unwrap();
+    let (mut other_session, mut other) = fresh(&current, 2);
+    assert!(matches!(
+        load.step(
+            &mut other,
+            &mut other_session,
+            "en",
+            NativeBudget::Exact(1),
+            1,
+            SliceBudget::default(),
+            || 0
+        ),
+        Err(CheckpointError::Contract(
+            "checkpoint load belongs to another candidate"
+        ))
+    ));
+    let mut other_load = CheckpointLoad::new(record, &other).unwrap();
+    for (load, candidate, target, policy) in [
+        (
+            &mut other_load,
+            &mut other,
+            &mut other_session,
+            NativeBudget::RetryMinimum(0),
+        ),
+        (&mut load, &mut vm, &mut session, NativeBudget::Exact(1)),
+    ] {
+        let mut step = |load: &mut CheckpointLoad, budget, deadline_ns| {
+            load.step(
+                candidate,
+                target,
+                "en",
+                budget,
+                1,
+                SliceBudget {
+                    instructions: 1,
+                    work: 1,
+                    allocation_bytes: 0,
+                    deadline_ns,
+                },
+                || 0,
+            )
+            .unwrap()
+        };
+        let mut grant = policy;
+        let mut complete = false;
+        for turn in 0..100_000 {
+            // A turn that reaches the deadline before its first VM operation
+            // must preserve the frame builder's last work and allocation quote.
+            let deadline = (turn % 2 == 1).then_some(0);
+            if step(load, grant, deadline) {
+                complete = true;
+                break;
+            }
+            if matches!(policy, NativeBudget::Exact(_)) {
+                let required = load.required_work();
+                if required > 1 {
+                    assert!(!step(load, NativeBudget::Exact(0), None));
+                    assert_eq!(load.required_work(), required);
+                }
+                grant = NativeBudget::Exact(required);
+            }
+        }
+        assert!(complete, "load exceeded bounded turns with {policy:?}");
+        assert_eq!(load.required_work(), 1);
+    }
     assert_ne!(vm.pending.as_ref().unwrap().wait, old_wait);
     assert_eq!(session.view().history.len(), history);
     let crate::InteractionView::Dialogue(dialogue) = session.view().interaction.unwrap() else {
@@ -425,7 +500,7 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             matches!(failure, CheckpointError::Contract(_)),
             "{operation}: {failure}"
         );
-        let delivery = candidate.delivery.expect(operation);
+        let delivery = candidate.handoff.delivery().expect(operation);
         let fault = candidate
             .vm
             .delivery_fault(delivery)
@@ -443,7 +518,7 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             "{operation}"
         );
         assert!(!candidate.captures.active(), "{operation}");
-        assert!(candidate.issued.is_none(), "{operation}");
+        assert!(candidate.handoff.ticket().is_none(), "{operation}");
     }
 
     let (mut session, mut candidate) = fresh(source, 2);
@@ -453,7 +528,8 @@ fn unanswered_frame_waits_fail_at_the_await_site_only_during_root_setup() {
             .unwrap()
     );
     let wait = candidate
-        .main_wait
+        .scheduler
+        .main_wait()
         .expect("restored presentation must still wait for its frame");
     assert!(candidate.vm.wait_is_pending(wait));
 }
@@ -482,23 +558,39 @@ fn load_returns_a_terminal_error_when_collection_cannot_free_enough_objects() {
     limits.heap.max_objects = initial_objects;
     let (mut candidate_session, mut candidate) = fresh_with_limits(&current, 2, limits);
     let mut load = CheckpointLoad::new(captured.record().clone(), &candidate).unwrap();
+    let mut requested_minimum = false;
     let error = (0..1_024)
         .find_map(|_| {
-            load.step(
+            let retry = !requested_minimum
+                && candidate.vm.heap().stats().collections > 0
+                && candidate.vm.heap().phase() == GcPhase::Idle;
+            let mut budget = SliceBudget::default();
+            if retry {
+                budget.work = 0;
+            }
+            let result = load.step(
                 &mut candidate,
                 &mut candidate_session,
                 "en",
                 NativeBudget::RetryMinimum(256),
                 256,
-                SliceBudget::default(),
+                budget,
                 || 0,
-            )
-            .err()
+            );
+            if retry {
+                let usage = candidate.vm.last_slice_usage().1;
+                assert!(!usage.consumed_budget());
+                assert!(usage.required_work > 0);
+                requested_minimum = true;
+            }
+            result.err()
         })
         .expect("the blocked candidate must terminate");
     let CheckpointError::ResourceBlocked(blocked) = error else {
         panic!("unexpected restore error: {error}");
     };
+    assert!(requested_minimum);
+    assert!(!blocked.progressed);
     assert_eq!(
         blocked.resource,
         aside_vm::executor::BlockedResource::HeapObjects

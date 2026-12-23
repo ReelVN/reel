@@ -13,7 +13,6 @@ pub(in crate::aside) fn read(
     heap: &Heap,
     portrait: Value,
     voices: &super::voice::VoiceRequests,
-    chunk: usize,
 ) -> Result<Option<Arc<HistoryMedia>>, AdapterError> {
     if portrait.tag() == ValueTag::Null && voices.is_empty() {
         return Ok(None);
@@ -23,7 +22,7 @@ pub(in crate::aside) fn read(
         portrait: if portrait.tag() == ValueTag::Null {
             Box::default()
         } else {
-            read_data(heap, portrait, chunk)?
+            read_data(heap, portrait)?
         },
         notes: Vec::new(),
     })))
@@ -32,11 +31,10 @@ pub(in crate::aside) fn read(
 pub(in crate::aside) fn read_data(
     heap: &Heap,
     value: Value,
-    chunk: usize,
 ) -> Result<Box<[PortraitValue]>, AdapterError> {
     let mut items = Vec::new();
     let mut text_left = PORTRAIT_TEXT_BYTES;
-    collect(heap, value, 0, &mut text_left, &mut items, chunk)?;
+    collect(heap, value, 0, &mut text_left, &mut items)?;
     Ok(items.into_boxed_slice())
 }
 
@@ -46,7 +44,6 @@ fn collect(
     depth: usize,
     text_left: &mut usize,
     items: &mut Vec<PortraitValue>,
-    chunk: usize,
 ) -> Result<(), AdapterError> {
     if depth == PORTRAIT_DEPTH || items.len() == PORTRAIT_ITEMS {
         return Err(AdapterError::Input(
@@ -68,7 +65,7 @@ fn collect(
                             .ok_or(AdapterError::Input(
                                 "history portrait exceeds its text limit",
                             ))?;
-                    PortraitValue::Text(text::read_string(heap, value, chunk)?)
+                    PortraitValue::Text(text::read_string(heap, value)?)
                 }
                 ObjectKind::Array => {
                     let len = heap.sequence_len(value)?;
@@ -80,16 +77,15 @@ fn collect(
                             depth + 1,
                             text_left,
                             items,
-                            chunk,
                         )?;
                     }
                     return Ok(());
                 }
-                ObjectKind::Table => {
-                    let len = heap.table_len(value)?;
-                    items.push(PortraitValue::Table(len));
+                ObjectKind::Dict => {
+                    let len = heap.dict_len(value)?;
+                    items.push(PortraitValue::Dict(len));
                     for index in 0..len {
-                        let (key, value) = heap.table_entry(value, index)?;
+                        let (key, value) = heap.dict_entry(value, index)?;
                         if !heap
                             .info(key)
                             .is_ok_and(|info| info.kind == ObjectKind::String)
@@ -98,8 +94,8 @@ fn collect(
                                 "history portrait keys must be strings",
                             ));
                         }
-                        collect(heap, key, depth + 1, text_left, items, chunk)?;
-                        collect(heap, value, depth + 1, text_left, items, chunk)?;
+                        collect(heap, key, depth + 1, text_left, items)?;
+                        collect(heap, value, depth + 1, text_left, items)?;
                     }
                     return Ok(());
                 }
@@ -114,21 +110,19 @@ fn collect(
 pub(in crate::aside) fn portrait(
     heap: &mut Heap,
     media: Option<&HistoryMedia>,
-    chunk: usize,
 ) -> Result<Value, AdapterError> {
     let Some(media) = media.filter(|media| !media.portrait.is_empty()) else {
         return Ok(Value::NULL);
     };
-    project_data(heap, &media.portrait, chunk)
+    project_data(heap, &media.portrait)
 }
 
 pub(in crate::aside) fn project_data(
     heap: &mut Heap,
     data: &[PortraitValue],
-    chunk: usize,
 ) -> Result<Value, AdapterError> {
     let mut cursor = data.iter();
-    let value = project(heap, &mut cursor, 0, chunk)?;
+    let value = project(heap, &mut cursor, 0)?;
     if cursor.next().is_some() {
         return Err(AdapterError::Input("invalid saved history portrait"));
     }
@@ -139,7 +133,6 @@ fn project(
     heap: &mut Heap,
     items: &mut std::slice::Iter<'_, PortraitValue>,
     depth: usize,
-    chunk: usize,
 ) -> Result<Value, AdapterError> {
     let invalid = AdapterError::Input("invalid saved history portrait");
     if depth == PORTRAIT_DEPTH {
@@ -150,28 +143,28 @@ fn project(
         PortraitValue::Bool(value) => Value::bool(*value),
         PortraitValue::Int(value) => Value::int(*value),
         PortraitValue::Float(value) => Value::float(*value),
-        PortraitValue::Text(value) => text::alloc_string(heap, value, chunk)?,
+        PortraitValue::Text(value) => heap.alloc_string(value)?,
         PortraitValue::Array(len) => {
             let array = heap.alloc_array(&[])?;
             for _ in 0..*len {
-                let value = project(heap, items, depth + 1, chunk)?;
+                let value = project(heap, items, depth + 1)?;
                 heap.array_push(array, value)?;
             }
             heap.observe_readonly_collection(array)?;
             array
         }
-        PortraitValue::Table(len) => {
-            let table = heap.alloc_table()?;
+        PortraitValue::Dict(len) => {
+            let dict = heap.alloc_dict()?;
             for index in 0..*len {
                 let Some(PortraitValue::Text(key)) = items.next() else {
                     return Err(AdapterError::Input("invalid saved history portrait key"));
                 };
-                let key = text::alloc_string(heap, key, chunk)?;
-                let value = project(heap, items, depth + 1, chunk)?;
-                heap.table_store(table, index, key, value)?;
+                let key = heap.alloc_string(key)?;
+                let value = project(heap, items, depth + 1)?;
+                heap.dict_store(dict, index, key, value)?;
             }
-            heap.observe_readonly_collection(table)?;
-            table
+            heap.observe_readonly_collection(dict)?;
+            dict
         }
     })
 }

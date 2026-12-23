@@ -84,7 +84,7 @@ fn enter(vm: &mut SessionVm, session: &mut Session, ticket: HostTicket) -> usize
             NativeDispatch::Ready { .. } => break,
             other => panic!("unexpected flow entry preparation: {other:?}"),
         }
-        assert_eq!(vm.issued, Some(ticket));
+        assert_eq!(vm.handoff.ticket(), Some(ticket));
         assert!(vm.flow.active.is_none());
         assert!(slices < 10_000);
     }
@@ -132,7 +132,7 @@ fn flow_entry_registers_once_and_returns_in_its_current_reading_task_source_asb(
     for encoded in [false, true] {
         let (mut session, mut vm, _) = prepared(&code, encoded);
         let ticket = reach_entry(&mut vm, &mut session);
-        assert_eq!(vm.task, Some(ticket.task));
+        assert_eq!(vm.task(), Some(ticket.task));
         assert!(matches!(
             vm.dispatch(&mut session, ticket, "en", NativeBudget::Exact(0))
                 .unwrap(),
@@ -148,11 +148,11 @@ fn flow_entry_registers_once_and_returns_in_its_current_reading_task_source_asb(
         let state = vm.flow_root_state().unwrap().unwrap();
         let root = vm.flow.active.as_ref().unwrap().root_state;
         assert!(vm.flow_registry().is_some());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         let wait = reach_wait(&mut vm, &mut session);
-        assert_eq!(vm.task, Some(ticket.task));
+        assert_eq!(vm.task(), Some(ticket.task));
         assert!(vm.current_scope(ticket.task).unwrap().is_some());
-        assert_eq!(vm.narrative_contexts.frames.len(), 1);
+        assert_eq!(vm.narratives.frames.len(), 1);
         assert!(vm.flow_root_state().unwrap().unwrap().same_bits(state));
         assert!(vm.vm.wait_is_pending(wait));
         scene_driver::advance_twice_and_sync(&mut vm, &mut session);
@@ -168,7 +168,7 @@ fn flow_entry_registers_once_and_returns_in_its_current_reading_task_source_asb(
         assert!(vm.flow_root_key().is_none());
         assert!(vm.flow_root_state().unwrap().is_none());
         assert!(vm.vm.heap().root_value(root).is_err());
-        assert!(vm.narrative_contexts.frames.is_empty());
+        assert!(vm.narratives.frames.is_empty());
         assert!(matches!(
             vm.prepare_flow_registry(NativeBudget::Exact(0)).unwrap(),
             NativeDispatch::Ready { work: 0 }
@@ -256,7 +256,7 @@ fn outer_page_finish_retires_flow_even_when_its_native_callback_is_skipped() {
     assert!(!vm.vm.wait_is_pending(wait));
     assert!(vm.flow_boundary().is_none());
     assert!(vm.vm.heap().root_value(root).is_err());
-    assert!(vm.narrative_contexts.frames.is_empty());
+    assert!(vm.narratives.frames.is_empty());
     vm.discard_delivery(&mut session).unwrap();
 }
 
@@ -319,7 +319,7 @@ fn flow_checks_declared_entry_and_root_state_and_cancels_registry_preparation() 
             }
         }
         assert!(vm.flow_boundary().is_none());
-        assert_eq!(vm.issued, Some(ticket));
+        assert_eq!(vm.handoff.ticket(), Some(ticket));
         vm.revoke(&mut session).unwrap();
         assert!(vm.flow.registry.is_none());
     }

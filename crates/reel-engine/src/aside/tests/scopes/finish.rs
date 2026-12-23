@@ -38,7 +38,7 @@ fn scope_finish_returns_original_value_and_retires_nested_work_before_continuing
             drive(&mut vm, &mut session, true);
             collect(&mut vm);
             assert!(vm.scopes.live.is_empty());
-            assert!(vm.tasks.is_empty());
+            assert!(vm.scheduler.callbacks().is_empty());
             assert!(!vm.activities.has_active());
             assert_eq!(vm.stage().nodes().count(), 2);
             assert!(
@@ -101,7 +101,7 @@ fn stage_show_waits_for_input_and_retires_the_page_before_returning() {
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert_eq!(vm.stage().nodes().count(), 2);
         assert!(
             vm.stage()
@@ -192,7 +192,7 @@ fn scope_finish_from_ui_replaces_a_waiting_dialogue_and_preserves_the_outer_flow
         drive(&mut vm, &mut session, true);
         collect(&mut vm);
         assert!(vm.scopes.live.is_empty());
-        assert!(vm.tasks.is_empty());
+        assert!(vm.scheduler.callbacks().is_empty());
         assert_eq!(vm.stage().nodes().count(), 2);
         assert!(
             vm.stage()

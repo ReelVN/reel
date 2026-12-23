@@ -1,13 +1,14 @@
 //! Owned asset results reuse the shared result/wait and immutable byte storage.
+use super::budget::transfer_bytes;
+use super::queue::ChargedQueue;
 use super::{AdapterError, HostTicket, SessionVm, results, text};
 use crate::assets::{AssetData, AssetLoader};
-use aside_vm::{HeapReservation, RootKind, RootToken, Value};
+use aside_vm::{Heap, RootKind, RootToken, Value};
 use reel_core::identity::ContentVersion;
-use std::collections::VecDeque;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
     use aside_compiler::semantic::TypeHint;
-    use aside_host::source::{named, nullable};
+    use aside_host::source::named;
     api.refine(
         "reel::assets::read",
         named("reel::types::AssetRead"),
@@ -15,14 +16,6 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
             ("path", TypeHint::String),
             ("owner", super::scopes::owner_type()),
         ],
-    );
-    api.refine(
-        "reel::assets::prefetch",
-        TypeHint::Null,
-        &[(
-            "sources",
-            nullable(TypeHint::Union(vec![TypeHint::String, TypeHint::Array])),
-        )],
     );
 }
 
@@ -36,26 +29,19 @@ aside_host::native_documentation! {
         /// request running. Existing resource and VM budgets govern admission.
         /// Failures are raised at the author's await.
         "reel::assets::read";
-        /// Hint image asset paths that the player may preload at low priority.
-        /// Accepts a path string, an array of up to 32 paths, or null to clear.
-        /// Each path must contain 1–1024 UTF-8 bytes.
-        /// Hints are best-effort, suspended during fast-forward, and excluded
-        /// from logical save checkpoints.
-        ///
-        /// ```aside
-        /// fn main() {
-        ///     assets.prefetch(["bg/classroom.png", "ch/mio.png"]);
-        ///     assets.prefetch(null);
-        /// }
-        /// ```
-        "reel::assets::prefetch";
     }
+}
+
+enum ReadState {
+    New,
+    Deferred(u64),
+    Waiting(u64),
+    Copying(AssetData),
 }
 
 struct Pending {
     root: RootToken,
-    load: Option<u64>,
-    input: Option<AssetData>,
+    state: ReadState,
     offset: usize,
     version: Option<[u8; 32]>,
 }
@@ -63,8 +49,7 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct AssetReads {
     loader: Option<Box<dyn AssetLoader>>,
-    pending: VecDeque<Pending>,
-    charge: Option<HeapReservation>,
+    pending: ChargedQueue<Pending>,
 }
 
 impl AssetReads {
@@ -74,14 +59,13 @@ impl AssetReads {
 
     pub fn close(&mut self) {
         if let Some(loader) = &mut self.loader {
-            for pending in &self.pending {
-                if let Some(load) = pending.load {
+            for pending in self.pending.items() {
+                if let ReadState::Waiting(load) = pending.state {
                     loader.cancel(load);
                 }
             }
         }
-        self.pending.clear();
-        self.charge = None;
+        self.pending = Default::default();
         self.loader = None;
     }
 }
@@ -100,9 +84,14 @@ impl SessionVm {
             .asset_reads
             .pending
             .iter()
-            .any(|pending| pending.load.is_some())
+            .any(|pending| matches!(pending.state, ReadState::Waiting(_)))
         {
             return Err(AdapterError::Input("asset reads already submitted"));
+        }
+        for pending in self.asset_reads.pending.iter_mut() {
+            if matches!(pending.state, ReadState::Deferred(_)) {
+                pending.state = ReadState::New;
+            }
         }
         self.asset_reads.loader = Some(loader);
         Ok(())
@@ -115,19 +104,16 @@ impl SessionVm {
     /// loader knows whether the request needs work before the next host wake.
     pub fn asset_reads_need_work(&self) -> bool {
         let reads = &self.asset_reads;
-        self.asset_reads_pending()
-            && (reads.pending.iter().any(|pending| pending.load.is_none())
-                || reads.loader.as_deref().is_some_and(AssetLoader::needs_poll))
-    }
-
-    pub(super) fn dispatch_asset_prefetch(
-        &mut self,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
-        let value = self.vm.host_arguments(ticket)?[0];
-        let paths = super::prefetch::read_sources(self.vm.heap(), value, self.read_limit)?;
-        self.prefetch.set_global(paths);
-        self.respond_ready(ticket, Value::NULL)
+        if !self.asset_reads_pending() {
+            return false;
+        }
+        let loader = reads.loader.as_deref();
+        let revision = loader.map(AssetLoader::admission_revision);
+        reads.pending.iter().any(|pending| match pending.state {
+            ReadState::New | ReadState::Copying(_) => true,
+            ReadState::Waiting(_) => false,
+            ReadState::Deferred(previous) => Some(previous) != revision,
+        }) || loader.is_some_and(AssetLoader::needs_poll)
     }
 
     pub(super) fn dispatch_asset_read(&mut self, ticket: HostTicket) -> Result<(), AdapterError> {
@@ -137,22 +123,15 @@ impl SessionVm {
             return Err(AdapterError::Input("asset path requires string"));
         }
         let owner = self.activity_owner(ticket.task, args[1])?;
-        results::reserve_queue(
-            self.vm.heap(),
-            &mut self.asset_reads.pending,
-            &mut self.asset_reads.charge,
-        )?;
-        let result = self
-            .results
-            .create_asset_read(&mut self.vm, owner, path, self.read_limit)?;
+        self.asset_reads.pending.reserve_one(self.vm.heap())?;
+        let result = self.results.create_asset_read(&mut self.vm, owner, path)?;
         let root = self
             .vm
             .heap_mut()
             .add_root(self.root_owner, RootKind::Host, result)?;
-        self.asset_reads.pending.push_back(Pending {
+        self.asset_reads.pending.push_reserved(Pending {
             root,
-            load: None,
-            input: None,
+            state: ReadState::New,
             offset: 0,
             version: None,
         });
@@ -169,25 +148,30 @@ impl SessionVm {
         {
             loader.maintain();
         }
+        let chunk = transfer_bytes(&self.vm);
         for _ in 0..(work as usize).min(self.asset_reads.pending.len()) {
-            let mut pending = self.asset_reads.pending.pop_front().unwrap();
+            let pending = &mut self.asset_reads.pending[0];
             let result = self.vm.heap().root_value(pending.root)?;
             let mut keep = results::pending(self.vm.heap_mut(), result)?;
             if keep {
-                let step = self.asset_read_step(&mut pending, result);
+                let step = pending.step(
+                    self.vm.heap_mut(),
+                    self.asset_reads.loader.as_deref_mut(),
+                    result,
+                    chunk,
+                );
                 match step {
                     Ok(done) => {
                         keep = !done;
-                        changed |= done || pending.input.is_some();
+                        changed |= done || matches!(pending.state, ReadState::Copying(_));
                     }
                     Err(error) => {
                         let fallback = results::asset_error(self.vm.heap(), result)?;
-                        let message = text::alloc_string(
-                            self.vm.heap_mut(),
-                            &error.to_string(),
-                            self.read_limit,
-                        )
-                        .unwrap_or(fallback);
+                        let message = self
+                            .vm
+                            .heap_mut()
+                            .alloc_string(&error.to_string())
+                            .unwrap_or(fallback);
                         results::finish_task(
                             self.vm.heap_mut(),
                             result,
@@ -201,79 +185,78 @@ impl SessionVm {
                 changed = true;
             }
             if keep {
-                self.asset_reads.pending.push_back(pending);
+                self.asset_reads.pending.rotate_front();
             } else {
-                if let Some(load) = pending.load
+                if let ReadState::Waiting(load) = pending.state
                     && let Some(loader) = &mut self.asset_reads.loader
                 {
                     loader.cancel(load);
                 }
                 results::attach(self.vm.heap_mut(), result, Value::NULL)?;
                 self.vm.heap_mut().release_root(pending.root)?;
+                self.asset_reads.pending.pop_front();
                 self.results.changed();
             }
         }
-        if self.asset_reads.pending.is_empty() {
-            self.asset_reads.pending = VecDeque::new();
-            self.asset_reads.charge = None;
-        }
+        self.asset_reads.pending.release_if_empty();
         Ok(changed)
     }
+}
 
-    fn asset_read_step(
+impl Pending {
+    fn step(
         &mut self,
-        pending: &mut Pending,
+        heap: &mut Heap,
+        mut loader: Option<&mut (dyn AssetLoader + 'static)>,
         result: Value,
+        chunk: usize,
     ) -> Result<bool, AdapterError> {
-        if pending.input.is_none() {
-            if pending.load.is_none() {
-                let path = text::read_string(
-                    self.vm.heap(),
-                    results::asset_path(self.vm.heap(), result)?,
-                    self.read_limit,
-                )?;
-                let loader = self
-                    .asset_reads
-                    .loader
-                    .as_mut()
-                    .ok_or(AdapterError::Input("asset loader is not installed"))?;
-                pending.load = Some(
-                    loader
-                        .read(&path, pending.version.map(ContentVersion))
-                        .map_err(AdapterError::Asset)?,
-                );
+        if let ReadState::New | ReadState::Deferred(_) = self.state {
+            let loader = loader
+                .as_deref_mut()
+                .ok_or(AdapterError::Input("asset loader is not installed"))?;
+            if let ReadState::Deferred(previous) = self.state
+                && previous == loader.admission_revision()
+            {
+                return Ok(false);
             }
-            let loader = self.asset_reads.loader.as_mut().unwrap();
-            let Some(input) = loader.poll(pending.load.unwrap()) else {
+            let path = text::read_string(heap, results::asset_path(heap, result)?)?;
+            let Some(id) = loader
+                .read(&path, self.version.map(ContentVersion))
+                .map_err(AdapterError::Asset)?
+            else {
+                self.state = ReadState::Deferred(loader.admission_revision());
                 return Ok(false);
             };
-            pending.load = None;
+            self.state = ReadState::Waiting(id);
+        }
+        if let ReadState::Waiting(id) = self.state {
+            let loader = loader.expect("waiting reads own a loader");
+            let Some(input) = loader.poll(id) else {
+                return Ok(false);
+            };
+            self.state = ReadState::New;
             let input = input.map_err(AdapterError::Asset)?;
             u32::try_from(input.bytes.as_slice().len())
                 .map_err(|_| AdapterError::Input("asset exceeds immutable byte representation"))?;
-            pending.version = Some(input.version.0);
-            pending.input = Some(input);
-            let builder = self.vm.heap_mut().alloc_byte_buffer(&[])?;
-            results::attach(self.vm.heap_mut(), result, builder)?;
+            self.version = Some(input.version.0);
+            self.state = ReadState::Copying(input);
+            let builder = heap.alloc_byte_buffer(&[])?;
+            results::attach(heap, result, builder)?;
         }
-        let bytes = pending.input.as_ref().unwrap().bytes.as_slice();
-        let builder = results::attached(self.vm.heap(), result)?;
-        let end = bytes
-            .len()
-            .min(pending.offset.saturating_add(self.read_limit));
-        self.vm
-            .heap_mut()
-            .bytes_append(builder, &bytes[pending.offset..end])?;
-        pending.offset = end;
+        let ReadState::Copying(input) = &self.state else {
+            unreachable!()
+        };
+        let bytes = input.bytes.as_slice();
+        let builder = results::attached(heap, result)?;
+        let end = bytes.len().min(self.offset.saturating_add(chunk));
+        heap.bytes_append(builder, &bytes[self.offset..end])?;
+        self.offset = end;
         if end != bytes.len() {
             return Ok(false);
         }
-        self.vm.heap_mut().seal_bytes(builder)?;
-        results::finish_task(
-            self.vm.heap_mut(),
-            result,
-            results::TaskResult::Returned(builder),
-        )?;
+        heap.seal_bytes(builder)?;
+        results::finish_task(heap, result, results::TaskResult::Returned(builder))?;
         Ok(true)
     }
 }

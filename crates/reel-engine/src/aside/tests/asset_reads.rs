@@ -13,6 +13,7 @@ struct State {
     ready: bool,
     cancelled: Vec<u64>,
     maintains: u64,
+    revision: u64,
 }
 #[derive(Clone)]
 struct Loader {
@@ -41,15 +42,21 @@ impl Loader {
     }
 }
 impl AssetLoader for Loader {
+    fn admission_revision(&self) -> u64 {
+        self.state.borrow().revision
+    }
     fn maintain(&mut self) {
         self.state.borrow_mut().maintains += 1;
     }
-    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<u64, String> {
+    fn read(&mut self, path: &str, version: Option<ContentVersion>) -> Result<Option<u64>, String> {
         let mut state = self.state.borrow_mut();
         state.reads.push((path.into(), version));
+        if path == "long/deferred" && state.revision == 0 {
+            return Ok(None);
+        }
         let id = state.reads.len() as u64;
         state.pending.insert(id, path.into());
-        Ok(id)
+        Ok(Some(id))
     }
     fn poll(&mut self, id: u64) -> Option<Result<AssetData, String>> {
         let mut state = self.state.borrow_mut();
@@ -64,6 +71,7 @@ impl AssetLoader for Loader {
             return None;
         }
         let path = state.pending.remove(&id)?;
+        state.revision += 1;
         Some(if path == "missing" {
             Err("asset missing: missing".into())
         } else {
@@ -78,6 +86,42 @@ impl AssetLoader for Loader {
         state.pending.remove(&id);
         state.cancelled.push(id);
     }
+}
+
+#[test]
+fn a_deferred_read_observes_capacity_returned_by_a_later_read_across_slices() {
+    let (mut session, mut vm) = models::prepared(
+        r#"
+        fn opening(){
+            let first = assets.read("long/deferred");
+            let second = assets.read("s");
+            await first;
+            await second;
+        }
+    "#,
+        false,
+    );
+    let loader = Loader::new(vec![1], false);
+    vm.set_asset_loader(Box::new(loader.clone())).unwrap();
+    models::drive(&mut vm, &mut session, false);
+    for _ in 0..4 {
+        assert!(!vm.maintain_asset_reads(1).unwrap());
+        assert!(!vm.asset_reads_need_work());
+    }
+    assert_eq!(loader.state.borrow().reads.len(), 2);
+    loader.state.borrow_mut().ready = true;
+    // Slice one may encounter either waiter first.
+    if !vm.maintain_asset_reads(1).unwrap() {
+        assert!(vm.maintain_asset_reads(1).unwrap());
+    }
+    assert_eq!(loader.state.borrow().reads.len(), 2);
+    assert!(vm.asset_reads_need_work());
+    assert!(vm.maintain_asset_reads(1).unwrap());
+    assert!(!vm.asset_reads_pending());
+    assert_eq!(
+        loader.state.borrow().reads.last().unwrap().0,
+        "long/deferred"
+    );
 }
 
 #[test]

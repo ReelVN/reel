@@ -33,9 +33,7 @@ fn retained_history(rows: usize) {
     let mut history = History::new(&mut heap).unwrap();
     let roots = heap.alloc_array(&[history.value]).unwrap();
     heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();
-    history
-        .sync(&mut heap, &session, None, Value::NULL, roots, 4096)
-        .unwrap();
+    history.sync(&mut heap, &session, None, roots).unwrap();
     collect(&mut heap);
     let before = heap.stats();
     let session_before = session.storage_usage();
@@ -62,9 +60,7 @@ fn retained_history(rows: usize) {
     let version = heap.info(original).unwrap().content_version;
 
     session.clear_history(37);
-    history
-        .sync(&mut heap, &session, None, Value::NULL, roots, 4096)
-        .unwrap();
+    history.sync(&mut heap, &session, None, roots).unwrap();
     assert!(history.value.same_bits(original));
     assert_eq!(heap.info(original).unwrap().content_version, version + 1);
     assert_eq!(heap.sequence_len(original).unwrap(), 37);
@@ -115,9 +111,7 @@ fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
     let mut history = History::new(&mut heap).unwrap();
     let roots = heap.alloc_array(&[history.value]).unwrap();
     heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();
-    history
-        .sync(&mut heap, &session, None, Value::NULL, roots, 4096)
-        .unwrap();
+    history.sync(&mut heap, &session, None, roots).unwrap();
     let group = heap.sequence_get(history.value, 0).unwrap();
     let lines = heap
         .host_property(PropertyId {
@@ -146,9 +140,7 @@ fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
             .reading_data
             .history
             .enforce_limits(crate::HistoryLimits::default());
-        history
-            .sync(&mut heap, &session, None, Value::NULL, roots, 4096)
-            .unwrap();
+        history.sync(&mut heap, &session, None, roots).unwrap();
         assert!(
             heap.sequence_get(history.value, 0)
                 .unwrap()
@@ -173,8 +165,7 @@ fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
                         "{}:{}",
                         expected.interaction_id().generation(),
                         expected.index()
-                    ),
-                    4096
+                    )
                 )
                 .unwrap()
             );
@@ -188,7 +179,7 @@ fn coalesced_partial_group_retention_keeps_line_ids_and_new_tail_metadata() {
             let value = heap
                 .host_property(PropertyId { host: last, field })
                 .unwrap();
-            assert!(text::matches_string(&heap, value, &expected, 4096).unwrap());
+            assert!(text::matches_string(&heap, value, &expected).unwrap());
         }
     }
     assert!(heap.sequence_get(lines, 0).unwrap().same_bits(keep));
@@ -221,24 +212,18 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
             let story =
                 crate::aside::source::compile_story("pub fn opening() {}", "story", 1, "opening")
                     .unwrap();
-            let mut runtime = crate::aside::SessionVm::load(
-                &session,
-                story.program,
-                crate::aside::VmLimits::default(),
-            )
-            .unwrap();
+            let mut limits = crate::aside::VmLimits::default();
+            limits.heap.max_mutation_bytes = chunk;
+            let mut runtime =
+                crate::aside::SessionVm::load(&session, story.program, limits).unwrap();
             let heap = runtime.vm.heap_mut();
             let mut history = History::new(heap).unwrap();
             let roots = heap.alloc_array(&[history.value]).unwrap();
             heap.add_root(RootOwner(1), RootKind::Host, roots).unwrap();
-            history
-                .sync(heap, &session, None, Value::NULL, roots, chunk)
-                .unwrap();
+            history.sync(heap, &session, None, roots).unwrap();
             // The active model's lines are unused when display and history differ.
-            let fields = heap.alloc_table().unwrap();
             let active = heap.alloc_array(&[]).unwrap();
-            let model = heap.alloc_immutable_host(fields, &[active]).unwrap();
-            heap.array_push(roots, model).unwrap();
+            heap.array_push(roots, active).unwrap();
             let group = heap.sequence_get(history.value, 0).unwrap();
             let lines = heap
                 .host_property(PropertyId {
@@ -264,20 +249,14 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
                     )
                     .unwrap();
                 history
-                    .update_dialogue(
-                        heap,
-                        &session,
-                        session.open_dialogue(id).unwrap(),
-                        model,
-                        chunk,
-                    )
+                    .update_dialogue(heap, &session, session.open_dialogue(id).unwrap(), active)
                     .unwrap();
                 assert!(heap.host_property(property).unwrap().same_bits(original));
             }
             let after = heap.stats();
             assert_eq!(after.live_objects, before.live_objects);
             assert_eq!(after.charged_bytes, before.charged_bytes);
-            assert!(rich_text::matches(heap, original, &source, chunk).unwrap());
+            assert!(rich_text::matches(heap, original, &source).unwrap());
             session
                 .append_dialogue(
                     owner,
@@ -288,13 +267,7 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
                 )
                 .unwrap();
             history
-                .update_dialogue(
-                    heap,
-                    &session,
-                    session.open_dialogue(id).unwrap(),
-                    model,
-                    chunk,
-                )
+                .update_dialogue(heap, &session, session.open_dialogue(id).unwrap(), active)
                 .unwrap();
             let changed = heap.host_property(property).unwrap();
             assert!(!changed.same_bits(original));
@@ -302,19 +275,12 @@ fn omitted_history_appends_keep_the_existing_text_graph() {
                 rich_text::matches(
                     heap,
                     changed,
-                    session.view().history[0].lines()[0].content().styled(),
-                    chunk
+                    session.view().history[0].lines()[0].content().styled()
                 )
                 .unwrap()
             );
             history
-                .update_dialogue(
-                    heap,
-                    &session,
-                    session.open_dialogue(id).unwrap(),
-                    model,
-                    chunk,
-                )
+                .update_dialogue(heap, &session, session.open_dialogue(id).unwrap(), active)
                 .unwrap();
             assert!(heap.host_property(property).unwrap().same_bits(changed));
         }

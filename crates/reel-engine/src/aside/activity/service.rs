@@ -42,14 +42,13 @@ impl Activities {
 
     pub(in crate::aside) fn begin_run(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         stage: &StageBinding,
         root_owner: RootOwner,
         task: TaskId,
         launch: Launch,
     ) -> Result<(), AdapterError> {
         let Launch {
-            await_native,
             start,
             source,
             owner,
@@ -58,27 +57,25 @@ impl Activities {
         } = launch;
         let action = match start {
             Start::Run => source,
-            Start::Clock => action::clock(vm.heap_mut(), source)?,
-            Start::Wait => action::delay(vm.heap_mut(), source)?,
+            Start::Clock => action::clock(heap, source)?,
+            Start::Wait => action::delay(heap, source)?,
         };
         let paused = paused
             .as_bool()
             .ok_or(AdapterError::Input("paused must be bool"))?;
-        tagged(vm.heap(), action, ACTION)?;
-        super::super::scopes::validate_owner(vm.heap(), stage, owner)?;
+        tagged(heap, action, ACTION)?;
+        super::super::scopes::validate_owner(heap, stage, owner)?;
         let skip_reading = if let Some((policy, reading)) = skip
-            && skip_finishes(vm.heap(), policy)?
-            && action::duration(vm.heap(), action)?.is_finite()
+            && skip_finishes(heap, policy)?
+            && action::duration(heap, action)?.is_finite()
         {
             Value::int(reading.0 as i64)
         } else {
             Value::NULL
         };
-        let native = await_native.ok_or(MISSING_AWAIT)?;
-        let heap = vm.heap_mut();
         let graph = heap.alloc_array(&[])?;
         let results = Self::alloc_terminal_results(heap)?;
-        let fields = heap.alloc_table()?;
+        let fields = heap.alloc_dict()?;
         let clock = action::kind(heap, action)? == action::Kind::Clock;
         if clock {
             init_clock_fields(heap, fields)?;
@@ -105,10 +102,6 @@ impl Activities {
         slots[RootSlot::SkipReading as usize] = skip_reading;
         let activity = alloc_activity_host(heap, fields, &slots, clock)?;
         let root = heap.add_root(root_owner, RootKind::Host, activity)?;
-        if let Err(error) = vm.bind_awaitable(activity, native) {
-            vm.heap_mut().release_root(root)?;
-            return Err(error.into());
-        }
         self.native = Some(NativeWork {
             task,
             root,
@@ -119,30 +112,25 @@ impl Activities {
 
     pub(in crate::aside) fn begin_command(
         &mut self,
-        vm: &mut Vm,
+        heap: &mut Heap,
         root_owner: RootOwner,
         task: TaskId,
         activity: Value,
         command: Command,
     ) -> Result<(), AdapterError> {
-        tagged(vm.heap(), activity, ACTIVITY)?;
-        let old = state(vm.heap(), activity)?;
+        tagged(heap, activity, ACTIVITY)?;
+        let old = state(heap, activity)?;
         // Reject before state, claims, counters or property writes change.
         if command == Command::Finish
             && !terminal(old)
-            && action::duration(
-                vm.heap(),
-                root_get(vm.heap(), activity, RootSlot::Description)?,
-            )?
-            .is_infinite()
+            && action::duration(heap, root_get(heap, activity, RootSlot::Description)?)?
+                .is_infinite()
         {
             return Err(AdapterError::Input(
                 "continuous activity has no final value; use stop",
             ));
         }
-        let root = vm
-            .heap_mut()
-            .add_root(root_owner, RootKind::Host, activity)?;
+        let root = heap.add_root(root_owner, RootKind::Host, activity)?;
         self.native = Some(NativeWork {
             task,
             root,
@@ -151,14 +139,13 @@ impl Activities {
         if !terminal(old) {
             match command {
                 Command::Pause => {
-                    self.set_restored_control_state(vm.heap(), activity, State::Paused)?;
+                    self.set_restored_control_state(heap, activity, State::Paused)?;
                 }
                 Command::Resume => {
-                    self.set_restored_control_state(vm.heap(), activity, State::Running)?;
+                    self.set_restored_control_state(heap, activity, State::Running)?;
                 }
                 _ => {}
             }
-            let heap = vm.heap_mut();
             let scan = match command {
                 Command::Pause if old == State::Running => {
                     root_set(
@@ -225,7 +212,7 @@ impl Activities {
     // and any failed VM response. Only acceptance transfers its final result.
     pub(in crate::aside) fn advance_native(
         &mut self,
-        call: NativeCall<'_>,
+        mut call: NativeCall<'_>,
         stage: &StageBinding,
         owner: RootOwner,
         budget: u32,
@@ -273,7 +260,7 @@ impl Activities {
         if progress.pending {
             return Ok(NativeDispatch::Decoding { work });
         }
-        let vm = call.deliver(|vm, ticket| {
+        call.deliver(|vm, ticket| {
             match &self.native.as_ref().unwrap().phase {
                 NativePhase::Started if state(vm.heap(), activity)? == State::Failed => {
                     let Completion::Error(error) = Self::response(vm.heap(), activity)? else {
@@ -287,8 +274,9 @@ impl Activities {
                 }
                 NativePhase::Building(_) => unreachable!("unbuilt activity"),
             }
-            Ok::<_, AdapterError>(vm)
+            Ok::<_, AdapterError>(())
         })?;
+        let vm = call.vm;
         let operation = self.native.take().unwrap();
         vm.heap_mut().release_root(operation.root)?;
         if self.head.is_none()

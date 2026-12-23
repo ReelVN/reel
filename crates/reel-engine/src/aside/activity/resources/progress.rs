@@ -106,7 +106,7 @@ pub(super) fn field(
     })
 }
 pub(super) fn allocate(heap: &mut Heap) -> Result<Value, TypedDataError> {
-    let starts = heap.alloc_table()?;
+    let starts = heap.alloc_dict()?;
     Ok(heap.alloc_array(&[
         Value::int(TAG),
         Value::NULL,
@@ -156,7 +156,7 @@ pub(super) fn connect(
             stage::number(field)?;
             let key = heap.alloc_string(name)?;
             let starts = heap.sequence_get(value, STARTS)?;
-            heap.table_store(starts, heap.table_len(starts)?, key, field)?;
+            heap.dict_store(starts, heap.dict_len(starts)?, key, field)?;
             return Ok(());
         }
     };
@@ -267,10 +267,10 @@ pub(super) fn apply(
     {
         let offset = pending.track;
         let starts = heap.sequence_get(saved, STARTS)?;
-        if heap.table_len(starts)? != heap.sequence_len(tracks)? / graph::Track::LEN as u32 {
+        if heap.dict_len(starts)? != heap.sequence_len(tracks)? / graph::Track::LEN as u32 {
             return Err(TypedDataError::Contract("saved tween track count changed"));
         }
-        let (name, start) = heap.table_entry(starts, offset / graph::Track::LEN as u32)?;
+        let (name, start) = heap.dict_entry(starts, offset / graph::Track::LEN as u32)?;
         let target = payload(
             heap,
             graph::get(heap, current, graph::Slot::Action)?,
@@ -288,7 +288,7 @@ pub(super) fn apply(
                 },
             )?
             .ok_or(TypedDataError::Contract("invalid restored tween property"))?;
-        if crate::aside::text::read_string(heap, name, 256)? != expected {
+        if crate::aside::text::read_string(heap, name)? != expected {
             return Err(TypedDataError::Contract(
                 "saved tween property order changed",
             ));

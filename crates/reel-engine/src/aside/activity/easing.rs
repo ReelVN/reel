@@ -1,5 +1,6 @@
 //! Curves are decoded once into immutable action descriptions.
-use super::AdapterError;
+use super::{AdapterError, Heap, Value};
+use crate::aside::text;
 
 #[derive(Clone, Copy)]
 #[repr(i64)]
@@ -30,8 +31,8 @@ pub(in crate::aside) enum Easing {
     SpringOut,
 }
 
-super::super::text::word_options! {
-    CHOICES, easing_word -> Easing {
+text::word_options! {
+    CHOICES, easing_word, fn easing -> Easing {
         b"linear" => Easing::Linear,
         b"in" => Easing::CubicIn,
         b"out" => Easing::CubicOut,
@@ -64,10 +65,11 @@ impl Easing {
         (0..=Self::SpringOut as i64).contains(&code)
     }
 
-    pub(in crate::aside) fn parse(name: &str) -> Result<Self, AdapterError> {
-        easing_word(name.as_bytes()).ok_or(AdapterError::Input(
+    pub(in crate::aside) fn read(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
+        text::enum_input(
+            easing(heap, value),
             "easing requires linear, step_end, spring_out or in/out/in_out with an optional quad_, quart_, quint_, sine_, bounce_ or elastic_ prefix",
-        ))
+        )
     }
 
     pub(in crate::aside) fn from_code(code: i64) -> Self {

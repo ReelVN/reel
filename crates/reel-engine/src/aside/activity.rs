@@ -25,15 +25,15 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         ],
     );
     api.refine("reel::delay", action.clone(), &[("seconds", number())]);
-    let motion_target = TypeHint::Union(vec![TypeHint::Table, named("reel::types::Node")]);
+    let motion_target = TypeHint::Union(vec![TypeHint::Dict, named("reel::types::Node")]);
     api.refine(
         "reel::motion",
         action.clone(),
         &[
             ("target", motion_target.clone()),
-            ("to", TypeHint::Table),
+            ("to", TypeHint::Dict),
             ("duration", number()),
-            ("from", aside_host::source::nullable(TypeHint::Table)),
+            ("from", aside_host::source::nullable(TypeHint::Dict)),
         ],
     );
     api.refine(
@@ -48,9 +48,9 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         "reel::blend_pose",
         action.clone(),
         &[
-            ("target", TypeHint::Table),
-            ("base", TypeHint::Table),
-            ("layer", TypeHint::Table),
+            ("target", TypeHint::Dict),
+            ("base", TypeHint::Dict),
+            ("layer", TypeHint::Dict),
             ("additive", TypeHint::Bool),
         ],
     );
@@ -59,7 +59,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         action.clone(),
         &[
             ("target", motion_target),
-            ("follow", TypeHint::Table),
+            ("follow", TypeHint::Dict),
             ("frequency", number()),
             ("damping", number()),
         ],
@@ -191,7 +191,7 @@ aside_host::native_documentation! {
         /// `from` can supply starting values. Omitted properties remain unchanged.
         /// Easing accepts a named curve or `std::math::curve` value. `run` starts the action.
         "reel::tween";
-        /// Animate named numeric fields of a model table or animatable node properties.
+        /// Animate named numeric fields of a model dict or animatable node properties.
         /// Only the fields in `to` are claimed. Omitted starts use their values at activation.
         /// Use a pose with at most 64 fields, names of at most 64 bytes and up to 16
         /// endpoints per action. Easing follows tween, including "spring_out" for
@@ -210,8 +210,9 @@ aside_host::native_documentation! {
         /// Create a reusable timeline from (seconds, values) pairs. Start at zero,
         /// use strictly increasing times and include the same numeric fields at every key.
         /// A third tuple element overrides the easing for the segment entering that key.
-        /// A clip accepts 2..64 keys and up to 256 field values. Combine independent
-        /// tracks with parallel and loop clips with repeat. The starting key is reapplied
+        /// Supply at least two keys and up to 16 fields per key. A clip holds up to
+        /// 256 field values in total, so one field allows 256 keys and two allow 128.
+        /// Combine tracks with parallel and loop clips with repeat. The starting key is reapplied
         /// on every iteration. The input array may be reused after construction.
         ///
         /// ```aside
@@ -324,7 +325,6 @@ use super::{
 };
 use crate::reading::ReadingId;
 use aside_host::PropertySchema;
-use aside_vm::bytecode::NativeId;
 use aside_vm::executor::{Completion, HostResponse, TaskId, Vm, WaitId};
 use aside_vm::{Heap, HeapError, PropertyId, RootKind, RootOwner, RootToken, Value, ValueTag};
 use std::collections::BTreeMap;
@@ -346,7 +346,7 @@ const CLOCK_FIELD_COUNT: u32 = CLOCK_FIELDS.len() as u32;
 fn init_clock_fields(heap: &mut Heap, fields: Value) -> Result<(), HeapError> {
     for (index, (name, initial)) in CLOCK_FIELDS.into_iter().enumerate() {
         let key = heap.alloc_string(name)?;
-        heap.table_store(fields, index as u32, key, initial)?;
+        heap.dict_store(fields, index as u32, key, initial)?;
     }
     Ok(())
 }
@@ -560,10 +560,7 @@ enum NativePhase {
     Control(Command),
 }
 
-const MISSING_AWAIT: AdapterError = AdapterError::Input("activity await adapter missing");
-
 pub(super) struct Launch {
-    pub await_native: Option<NativeId>,
     pub start: Start,
     pub source: Value,
     pub owner: Value,

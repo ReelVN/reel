@@ -6,6 +6,179 @@ use std::borrow::Cow;
 mod descriptions;
 mod progress;
 
+// The saved kind determines the layout even when a restored activity has
+// only its shell or when the current Root has already changed its state.
+#[derive(Clone, Copy)]
+pub(in crate::aside) enum ActivityKind {
+    Running,
+    Clock,
+    Terminal,
+    ClockTerminal,
+}
+
+impl ActivityKind {
+    fn clock(self) -> bool {
+        matches!(self, Self::Clock | Self::ClockTerminal)
+    }
+
+    fn terminal(self) -> bool {
+        matches!(self, Self::Terminal | Self::ClockTerminal)
+    }
+
+    fn state_fields(self) -> u32 {
+        if self.terminal() { 1 } else { 6 }
+    }
+
+    fn fields(self) -> u32 {
+        self.state_fields() + if self.clock() { CLOCK_FIELD_COUNT } else { 0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::aside) enum Resource {
+    Activity(ActivityKind),
+    Action(action::Kind),
+    Progress,
+}
+
+crate::aside::data::resource_names! {
+    Resource {
+        Activity(ActivityKind::Running) => "reel.activity.running",
+        Activity(ActivityKind::Clock) => "reel.activity.clock",
+        Activity(ActivityKind::Terminal) => "reel.activity.terminal",
+        Activity(ActivityKind::ClockTerminal) => "reel.activity.clock_terminal",
+        Progress => "reel.activity.progress",
+        Action(action::Kind::Tween) => "reel.action.tween",
+        Action(action::Kind::Sequence) => "reel.action.sequence",
+        Action(action::Kind::Parallel) => "reel.action.parallel",
+        Action(action::Kind::Repeat) => "reel.action.repeat",
+        Action(action::Kind::Delay) => "reel.action.delay",
+        Action(action::Kind::Clock) => "reel.action.clock",
+        Action(action::Kind::Keyframes) => "reel.action.keyframes",
+        Action(action::Kind::Blend) => "reel.action.blend_pose",
+        Action(action::Kind::Spring) => "reel.action.spring",
+    }
+}
+
+impl Resource {
+    pub(in crate::aside) fn capture(
+        heap: &Heap,
+        value: Value,
+    ) -> Result<Option<LogicalReference>, TypedDataError> {
+        let kind = if progress::source(heap, value) {
+            Self::Progress
+        } else if is(heap, value, ACTION) {
+            Self::Action(action::kind(heap, value)?)
+        } else if is(heap, value, ACTIVITY) {
+            let clock = heap.dict_len(heap.host_fields(value)?)? == CLOCK_FIELD_COUNT;
+            Self::Activity(match (clock, terminal(state(heap, value)?)) {
+                (false, false) => ActivityKind::Running,
+                (true, false) => ActivityKind::Clock,
+                (false, true) => ActivityKind::Terminal,
+                (true, true) => ActivityKind::ClockTerminal,
+            })
+        } else {
+            return Ok(None);
+        };
+        let fields = match kind {
+            Self::Progress => progress::count(heap, value)?,
+            Self::Action(action) => descriptions::count(heap, value, action)?,
+            Self::Activity(activity) => activity.fields(),
+        };
+        let mut header = LogicalReference::v1(kind.saved_name(), fields);
+        if let Self::Activity(activity) = kind
+            && !activity.terminal()
+        {
+            header.payload = root_get(heap, value, RootSlot::Serial)?
+                .as_int()
+                .unwrap()
+                .to_le_bytes()
+                .to_vec();
+        }
+        Ok(Some(header))
+    }
+
+    pub(in crate::aside) fn field(
+        self,
+        source: &stage::resources::SceneCapture<'_>,
+        heap: &Heap,
+        value: Value,
+        index: u32,
+    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
+        let kind = match self {
+            Self::Progress => {
+                return progress::field(source.activities, heap, source.stage, value, index);
+            }
+            Self::Action(kind) => {
+                return descriptions::field(heap, source.stage, kind, value, index);
+            }
+            Self::Activity(kind) => kind,
+        };
+        let finished = kind.terminal();
+        let clock_index = kind.state_fields();
+        Ok(match index {
+            0 => ("state".into(), root_get(heap, value, RootSlot::State)?),
+            i if kind.clock() && i == clock_index => (
+                "ticks".into(),
+                heap.host_property(PropertyId {
+                    host: value,
+                    field: CLOCK_TICKS,
+                })?,
+            ),
+            i if kind.clock() && i == clock_index + 1 => (
+                "clock_elapsed".into(),
+                heap.host_property(PropertyId {
+                    host: value,
+                    field: CLOCK_ELAPSED,
+                })?,
+            ),
+            1 if !finished => (
+                "description".into(),
+                root_get(heap, value, RootSlot::Description)?,
+            ),
+            2 if !finished => (
+                "owner".into(),
+                stage::resources::logical_owner(
+                    heap,
+                    source.stage,
+                    root_get(heap, value, RootSlot::Owner)?,
+                    source.default_owner,
+                )?
+                .0,
+            ),
+            3 if !finished => ("progress".into(), root_get(heap, value, RootSlot::Graph)?),
+            4 if !finished => (
+                "root_scope".into(),
+                Value::bool(
+                    stage::resources::logical_owner(
+                        heap,
+                        source.stage,
+                        root_get(heap, value, RootSlot::Owner)?,
+                        source.default_owner,
+                    )?
+                    .1,
+                ),
+            ),
+            5 if !finished => (
+                "finish_in_reading".into(),
+                Value::bool(
+                    root_get(heap, value, RootSlot::SkipReading)?.as_int()
+                        == Some(source.reading.0 as i64),
+                ),
+            ),
+            _ => return Err(TypedDataError::Contract("invalid activity resource field")),
+        })
+    }
+}
+
+// Completed activities still need their await adapter. They do not compete
+// for launch order with active property writers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LaunchOrder {
+    Active(u64),
+    Terminal,
+}
+
 struct Pending {
     handle: HeapHandle,
     saved: State,
@@ -24,7 +197,7 @@ pub(super) struct Restoring {
     entries: BTreeMap<u64, Pending>,
     // Reassign session-local serials in original launch order even when a
     // checkpoint reaches dependent activities through a reversed object graph.
-    launch_order: BTreeMap<(u64, u64), HeapHandle>,
+    launch_order: BTreeMap<(LaunchOrder, u64), HeapHandle>,
     adopt_after: Option<u64>,
     charge: Option<HeapReservation>,
     default_owner: Option<Value>,
@@ -33,6 +206,10 @@ fn is(heap: &Heap, value: Value, tag: i64) -> bool {
     heap.host_payload(value, 0)
         .is_ok_and(|v| v.as_int() == Some(tag))
 }
+fn is_clock(heap: &Heap, value: Value) -> Result<bool, HeapError> {
+    Ok(is(heap, value, ACTIVITY) && heap.dict_len(heap.host_fields(value)?)? == CLOCK_FIELD_COUNT)
+}
+
 impl Activities {
     fn charge_restoring(&mut self, heap: &Heap, bytes: u64) -> Result<(), TypedDataError> {
         if self.logical.charge.is_none() {
@@ -65,176 +242,68 @@ impl Activities {
         heap: &Heap,
         property: PropertyId,
     ) -> Result<Option<&'static str>, AdapterError> {
-        if is(heap, property.host, ACTIVITY)
-            && heap.table_len(heap.host_fields(property.host)?)? == CLOCK_FIELD_COUNT
-        {
+        if is_clock(heap, property.host)? {
             return Ok(CLOCK_FIELDS
                 .get(property.field as usize)
                 .map(|&(name, _)| name));
         }
         Ok(None)
     }
-    pub(in crate::aside) fn resource_property_index(name: &str) -> Result<u32, TypedDataError> {
-        CLOCK_FIELDS
+    pub(in crate::aside) fn resource_property_index(
+        heap: &Heap,
+        value: Value,
+        name: &str,
+    ) -> Result<Option<u32>, TypedDataError> {
+        if !is_clock(heap, value)? {
+            return Ok(None);
+        }
+        let index = CLOCK_FIELDS
             .iter()
             .position(|&(field, _)| field == name)
-            .map(|index| index as u32)
-            .ok_or(TypedDataError::Contract("unknown activity property"))
+            .ok_or(TypedDataError::Contract("unknown activity property"))?;
+        Ok(Some(index as u32))
     }
 
-    pub(in crate::aside) fn resource_header(
-        &self,
-        heap: &Heap,
-        value: Value,
-    ) -> Option<Result<LogicalReference, TypedDataError>> {
-        if progress::source(heap, value) {
-            return Some(
-                progress::count(heap, value)
-                    .map(|fields| LogicalReference::v1("reel.activity.progress", fields))
-                    .map_err(Into::into),
-            );
-        }
-        if is(heap, value, ACTION) {
-            return Some(descriptions::header(heap, value));
-        }
-        if !is(heap, value, ACTIVITY) {
-            return None;
-        }
-        Some((|| {
-            let clock = heap.table_len(heap.host_fields(value)?)? == CLOCK_FIELD_COUNT;
-            let finished = terminal(state(heap, value)?);
-            Ok(LogicalReference {
-                payload: if finished {
-                    Vec::new()
-                } else {
-                    root_get(heap, value, RootSlot::Serial)?
-                        .as_int()
-                        .unwrap()
-                        .to_le_bytes()
-                        .to_vec()
-                },
-                kind: match (clock, finished) {
-                    (false, false) => "reel.activity.running",
-                    (true, false) => "reel.activity.clock",
-                    (false, true) => "reel.activity.terminal",
-                    (true, true) => "reel.activity.clock_terminal",
-                }
-                .into(),
-                version: 1,
-                fields: (if finished { 1 } else { 6 }) + if clock { CLOCK_FIELD_COUNT } else { 0 },
-            })
-        })())
-    }
-    pub(in crate::aside) fn resource_field(
-        &self,
-        heap: &Heap,
-        stage: &StageBinding,
-        value: Value,
-        index: u32,
-        default_owner: Value,
-        reading: ReadingId,
-    ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
-        if progress::source(heap, value) {
-            return progress::field(self, heap, stage, value, index);
-        }
-        if is(heap, value, ACTION) {
-            return descriptions::field(heap, stage, value, index);
-        }
-        let finished = terminal(state(heap, value)?);
-        let clock_index = if finished { 1 } else { 6 };
-        Ok(match index {
-            0 => ("state".into(), root_get(heap, value, RootSlot::State)?),
-            i if i == clock_index => (
-                "ticks".into(),
-                heap.host_property(PropertyId {
-                    host: value,
-                    field: CLOCK_TICKS,
-                })?,
-            ),
-            i if i == clock_index + 1 => (
-                "clock_elapsed".into(),
-                heap.host_property(PropertyId {
-                    host: value,
-                    field: CLOCK_ELAPSED,
-                })?,
-            ),
-            1 if !finished => (
-                "description".into(),
-                root_get(heap, value, RootSlot::Description)?,
-            ),
-            2 if !finished => (
-                "owner".into(),
-                stage::resources::logical_owner(
-                    heap,
-                    stage,
-                    root_get(heap, value, RootSlot::Owner)?,
-                    default_owner,
-                )?
-                .0,
-            ),
-            3 if !finished => ("progress".into(), root_get(heap, value, RootSlot::Graph)?),
-            4 if !finished => (
-                "root_scope".into(),
-                Value::bool(
-                    stage::resources::logical_owner(
-                        heap,
-                        stage,
-                        root_get(heap, value, RootSlot::Owner)?,
-                        default_owner,
-                    )?
-                    .1,
-                ),
-            ),
-            5 if !finished => (
-                "finish_in_reading".into(),
-                Value::bool(
-                    root_get(heap, value, RootSlot::SkipReading)?.as_int()
-                        == Some(reading.0 as i64),
-                ),
-            ),
-            _ => return Err(TypedDataError::Contract("invalid activity resource field")),
-        })
-    }
     pub(in crate::aside) fn resource_allocate(
         &mut self,
         heap: &mut Heap,
+        resource: Resource,
         header: &LogicalReference,
     ) -> Result<Value, TypedDataError> {
-        if header.kind == "reel.activity.progress" {
-            // The current builder's branch stack and writer index are temporary
-            // native storage, bounded by the saved occurrences and tracks.
-            self.charge_restoring(heap, 256 + u64::from(header.fields) * 128)?;
-            return progress::allocate(heap);
+        let kind = match resource {
+            Resource::Progress => {
+                // The builder's branch stack and writer index are bounded by
+                // the saved occurrence and track count.
+                self.charge_restoring(heap, 256 + u64::from(header.fields) * 128)?;
+                return progress::allocate(heap);
+            }
+            Resource::Action(kind) => return descriptions::allocate(heap, kind),
+            Resource::Activity(kind) => kind,
+        };
+        if header.fields != kind.fields() {
+            return Err(TypedDataError::Contract("invalid saved activity fields"));
         }
-        if header.kind.starts_with("reel.action.") {
-            return descriptions::allocate(heap, header);
-        }
-        let clock = match header.kind.as_str() {
-            "reel.activity.running" | "reel.activity.terminal" => false,
-            "reel.activity.clock" | "reel.activity.clock_terminal" => true,
-            _ => {
+        let order = if kind.terminal() {
+            if !header.payload.is_empty() {
                 return Err(TypedDataError::Contract(
-                    "unsupported activity resource kind",
+                    "terminal activity has a launch order",
                 ));
             }
+            LaunchOrder::Terminal
+        } else {
+            let bytes = header
+                .payload
+                .as_slice()
+                .try_into()
+                .map_err(|_| TypedDataError::Contract("invalid saved activity order"))?;
+            LaunchOrder::Active(u64::from_le_bytes(bytes))
         };
-        let fields = heap.alloc_table()?;
+        let clock = kind.clock();
+        let fields = heap.alloc_dict()?;
         if clock {
             init_clock_fields(heap, fields)?;
         }
         let results = Self::alloc_terminal_results(heap)?;
-        let order = if header.payload.is_empty() {
-            // Older save files have only the traversal order.
-            u64::MAX
-        } else {
-            u64::from_le_bytes(
-                header
-                    .payload
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| TypedDataError::Contract("invalid saved activity order"))?,
-            )
-        };
         let mut slots = [Value::NULL; RootSlot::SkipReading as usize + 1];
         slots[RootSlot::Tag as usize] = Value::int(ACTIVITY);
         slots[RootSlot::State as usize] = Value::int(State::Paused as i64);
@@ -270,15 +339,17 @@ impl Activities {
         &mut self,
         heap: &mut Heap,
         stage: &StageBinding,
+        resource: Resource,
         value: Value,
         name: &str,
         field: Value,
     ) -> Result<(), TypedDataError> {
-        if progress::restored(heap, value) {
-            return progress::connect(heap, value, name, field);
-        }
-        if is(heap, value, ACTION) {
-            return descriptions::connect(heap, stage, value, name, field);
+        match resource {
+            Resource::Progress => return progress::connect(heap, value, name, field),
+            Resource::Action(kind) => {
+                return descriptions::connect(heap, stage, kind, value, name, field);
+            }
+            Resource::Activity(_) => {}
         }
         let pending = self
             .logical
@@ -338,14 +409,14 @@ impl Activities {
         heap: &mut Heap,
         stage: &StageBinding,
         owner: RootOwner,
+        resource: Resource,
         value: Value,
         cursor: &mut u32,
     ) -> Result<bool, TypedDataError> {
-        if progress::restored(heap, value) {
-            return Ok(true);
-        }
-        if is(heap, value, ACTION) {
-            return descriptions::finish(heap, value, cursor);
+        match resource {
+            Resource::Progress => return Ok(true),
+            Resource::Action(kind) => return descriptions::finish(heap, kind, value, cursor),
+            Resource::Activity(_) => {}
         }
         let handle = heap.handle(value)?;
         let pending = self
@@ -403,34 +474,31 @@ impl Activities {
         }
         Ok(true)
     }
-    /// Bind current native await adapters before starting the current bootstrap.
-    pub(in crate::aside) fn prepare_restored_step(
+    /// Rebuild launch order before bootstrap and leave unused work for media preparation.
+    pub(in crate::aside) fn assign_restored_serials(
         &mut self,
-        vm: &mut Vm,
-        await_native: Option<NativeId>,
-        work: u32,
-    ) -> Result<bool, AdapterError> {
-        for _ in 0..work {
-            let Some((&key, &handle)) = self.logical.launch_order.first_key_value() else {
-                return Ok(true);
-            };
-            let native = await_native.ok_or(MISSING_AWAIT)?;
-            if let Ok(value) = vm.heap().import_handle(handle) {
+        heap: &mut Heap,
+        mut work: u32,
+    ) -> Result<u32, AdapterError> {
+        while work != 0
+            && let Some((&key, &handle)) = self.logical.launch_order.first_key_value()
+        {
+            if let Ok(value) = heap.import_handle(handle) {
                 self.serial = self
                     .serial
                     .checked_add(1)
                     .ok_or(AdapterError::Input("activity identity exhausted"))?;
                 root_set(
-                    vm.heap_mut(),
+                    heap,
                     value,
                     RootSlot::Serial,
                     Value::int(self.serial as i64),
                 )?;
-                vm.bind_awaitable(value, native)?;
             }
             self.logical.launch_order.remove(&key);
+            work -= 1;
         }
-        Ok(false)
+        Ok(work)
     }
     /// Retain the current Root's scope identity until restored activities adopt it.
     pub(in crate::aside) fn set_restored_default_owner(&mut self, owner: Value) {

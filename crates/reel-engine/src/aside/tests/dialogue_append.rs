@@ -160,7 +160,7 @@ fn dialogue_append_wait_keeps_direct_speech_without_handle_initialization() {
 }
 
 #[test]
-fn dialogue_append_wait_handles_allocate_only_the_host_and_own_fields_table() {
+fn dialogue_append_wait_handles_allocate_only_the_host_and_own_fields_dict() {
     let mut code = String::from(
         r#"
         fn opening(){

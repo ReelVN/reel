@@ -1,8 +1,9 @@
+use super::source::CatalogProducts;
 use super::{AdapterError, HostTicket, SessionVm, observable, text};
 
 aside_host::native_documentation! {
     pub(super) fn documentation {
-        /// Translate literal source text with an adjacent static locale table.
+        /// Translate literal source text with an adjacent static locale dict.
         /// Interpolated source holes execute once in source order; translated
         /// holes refer to those values and never execute another expression.
         /// Use bracketed string keys for tags such as ["zh-CN"].
@@ -35,57 +36,20 @@ use aside_vm::{
 use fluent_bundle::{FluentArgs, FluentValue};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Shared, unparsed source compilation products retained across fresh sessions
-/// and restoration. Source playback retains all authored locale text; release
-/// assets instead use their seekable catalog loader and an empty handle.
-#[derive(Clone, Default, Debug)]
-pub struct SourceCatalogs(Arc<super::source::CatalogProducts>);
-impl SourceCatalogs {
-    pub(super) fn from_products(products: Arc<super::source::CatalogProducts>) -> Self {
-        Self(products)
-    }
-    /// Combine source catalogs with the platform's indexed and explicit assets.
-    /// Source locales take precedence; explicit asset requests use the fallback.
-    pub fn loader(&self, fallback: Box<dyn CatalogLoader>) -> Box<dyn CatalogLoader> {
-        if self.0.catalogs.is_empty() {
-            fallback
-        } else {
-            self.with_fallback(Some(fallback))
-        }
-    }
-    fn with_fallback(&self, fallback: Option<Box<dyn CatalogLoader>>) -> Box<dyn CatalogLoader> {
-        Box::new(SourceLoader::new(self.clone(), fallback))
-    }
-}
 const SOURCE_CATALOG: &str = "__reel/source-catalog";
 enum SourceLoad {
     Inline { locale: String },
     External(u64),
 }
 struct SourceLoader {
-    products: SourceCatalogs,
+    products: Arc<CatalogProducts>,
     fallback: Option<Box<dyn CatalogLoader>>,
     pending: BTreeMap<u64, SourceLoad>,
     next: u64,
 }
-impl SourceLoader {
-    fn new(products: SourceCatalogs, fallback: Option<Box<dyn CatalogLoader>>) -> Self {
-        Self {
-            products,
-            fallback,
-            pending: BTreeMap::new(),
-            next: 0,
-        }
-    }
-}
-impl AsMut<dyn CatalogLoader> for SourceLoader {
-    fn as_mut(&mut self) -> &mut (dyn CatalogLoader + 'static) {
-        self
-    }
-}
 impl CatalogLoader for SourceLoader {
     fn resolve(&self, locale: &str) -> Option<&str> {
-        if self.products.0.catalogs.contains_key(locale) {
+        if self.products.catalogs.contains_key(locale) {
             Some(SOURCE_CATALOG)
         } else {
             self.fallback.as_ref()?.resolve(locale)
@@ -96,7 +60,7 @@ impl CatalogLoader for SourceLoader {
             .next
             .checked_add(1)
             .ok_or("catalog request identity exhausted")?;
-        let request = if source == SOURCE_CATALOG && self.products.0.catalogs.contains_key(locale) {
+        let request = if source == SOURCE_CATALOG && self.products.catalogs.contains_key(locale) {
             SourceLoad::Inline {
                 locale: locale.into(),
             }
@@ -112,13 +76,23 @@ impl CatalogLoader for SourceLoader {
         self.pending.insert(id, request);
         Ok(id)
     }
+    fn maintain(&mut self) {
+        if let Some(fallback) = &mut self.fallback
+            && self
+                .pending
+                .values()
+                .any(|load| matches!(load, SourceLoad::External(_)))
+        {
+            fallback.maintain();
+        }
+    }
     fn poll(&mut self, id: u64) -> Option<Result<crate::localization::Catalog, String>> {
         match self.pending.get(&id)? {
             SourceLoad::Inline { locale } => {
                 let result = crate::localization::Catalog::parse(
                     locale,
                     SOURCE_CATALOG,
-                    self.products.0.catalogs[locale].clone(),
+                    self.products.catalogs[locale].clone(),
                 );
                 self.pending.remove(&id);
                 Some(result)
@@ -147,8 +121,8 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         T::String,
         &[
             ("source", T::String),
-            ("translations", nullable(T::Table)),
-            ("params", nullable(T::Table)),
+            ("translations", nullable(T::Dict)),
+            ("params", nullable(T::Dict)),
             ("locale", nullable(T::String)),
         ],
     );
@@ -200,34 +174,42 @@ impl Pending {
         Ok(ready)
     }
 }
-#[derive(Default)]
 pub(super) struct Translations {
     service: Localization,
-    loader: Option<SourceLoader>,
-    source: SourceCatalogs,
+    loader: SourceLoader,
     pending: Vec<Pending>,
     revision: Option<RootToken>,
     selected: bool,
     generation: u64,
 }
 impl Translations {
+    pub(super) fn new(products: Arc<CatalogProducts>) -> Self {
+        Self {
+            service: Localization::default(),
+            loader: SourceLoader {
+                products,
+                fallback: None,
+                pending: BTreeMap::new(),
+                next: 0,
+            },
+            pending: Vec::new(),
+            revision: None,
+            selected: false,
+            generation: 0,
+        }
+    }
+    pub(super) fn products(&self) -> Arc<CatalogProducts> {
+        self.loader.products.clone()
+    }
     pub(super) fn close(&mut self) {
-        if let Some(loader) = &mut self.loader {
-            for pending in self.pending.drain(..) {
-                pending.cancel(loader.as_mut());
-                self.service.release_load(&pending.retained);
-            }
+        for pending in self.pending.drain(..) {
+            pending.cancel(&mut self.loader);
+            self.service.release_load(&pending.retained);
         }
     }
     fn start_catalogs(&mut self, sources: Vec<(String, String)>) -> Result<Vec<Candidate>, String> {
         let mut catalogs: Vec<Candidate> = Vec::with_capacity(sources.len());
-        if sources.is_empty() {
-            return Ok(catalogs);
-        }
-        let loader = self
-            .loader
-            .as_mut()
-            .ok_or("catalog loader is not installed")?;
+        let loader = &mut self.loader;
         for (locale, source) in sources {
             match loader.load(&locale, &source) {
                 Ok(id) => catalogs.push(Candidate {
@@ -251,7 +233,6 @@ impl Translations {
             .filter(|locale| !self.service.contains(&language_id(locale).unwrap()))
             .filter_map(|locale| {
                 self.loader
-                    .as_ref()?
                     .resolve(locale)
                     .map(|source| (locale.clone(), source.to_owned()))
             })
@@ -276,31 +257,7 @@ impl SessionVm {
                 "cannot replace catalog loader with pending loads or a retired session",
             ));
         }
-        self.translations.loader = Some(SourceLoader::new(
-            self.translations.source.clone(),
-            Some(loader),
-        ));
-        Ok(())
-    }
-    /// Retain the same source index when constructing a fresh or restored VM.
-    pub fn source_catalogs(&self) -> SourceCatalogs {
-        self.translations.source.clone()
-    }
-    /// Select source compilation products before any locale loads are pending.
-    /// Subsequent asset-loader replacement preserves this source index.
-    pub fn set_source_catalogs(&mut self, source: SourceCatalogs) -> Result<(), AdapterError> {
-        if self.revoked || !self.translations.pending.is_empty() {
-            return Err(AdapterError::Input(
-                "cannot replace source catalogs with pending loads or a retired session",
-            ));
-        }
-        self.translations.source = source;
-        if let Some(loader) = &mut self.translations.loader {
-            loader.products = self.translations.source.clone();
-        } else {
-            self.translations.loader =
-                Some(SourceLoader::new(self.translations.source.clone(), None));
-        }
+        self.translations.loader.fallback = Some(loader);
         Ok(())
     }
     pub fn localization_pending(&self) -> bool {
@@ -338,7 +295,7 @@ impl SessionVm {
     }
     fn translation_fault(&mut self, message: String) -> Result<aside_vm::NewFault, AdapterError> {
         Ok(aside_vm::NewFault {
-            value: text::alloc_string(self.vm.heap_mut(), &message, self.read_limit)?,
+            value: self.vm.heap_mut().alloc_string(&message)?,
             code: aside_vm::FaultCode::core(super::FaultKind::InvalidState),
             cause: None,
         })
@@ -346,11 +303,12 @@ impl SessionVm {
     pub fn maintain_localization(&mut self) -> Result<bool, AdapterError> {
         let mut woke = false;
         let mut index = 0;
+        let mut maintained = false;
         while index < self.translations.pending.len() {
             let wait = self.translations.pending[index].wait;
-            let loader = self.translations.loader.as_mut().unwrap();
+            let loader = &mut self.translations.loader;
             if !self.vm.wait_is_pending(wait) {
-                self.translations.pending[index].cancel(loader.as_mut());
+                self.translations.pending[index].cancel(loader);
                 let pending = self.translations.pending.swap_remove(index);
                 if self.translations.service.release_load(&pending.retained) {
                     self.translation_changed()?;
@@ -358,7 +316,11 @@ impl SessionVm {
                 }
                 continue;
             }
-            match self.translations.pending[index].poll(loader.as_mut()) {
+            if !maintained {
+                loader.maintain();
+                maintained = true;
+            }
+            match self.translations.pending[index].poll(loader) {
                 Ok(false) => {
                     index += 1;
                     continue;
@@ -367,7 +329,7 @@ impl SessionVm {
                     let fault = self.translation_fault(message)?;
                     self.vm.complete(wait, Completion::Error(fault))?;
                     let pending = self.translations.pending.swap_remove(index);
-                    pending.cancel(self.translations.loader.as_mut().unwrap().as_mut());
+                    pending.cancel(&mut self.translations.loader);
                     if self.translations.service.release_load(&pending.retained) {
                         self.translation_changed()?;
                     }
@@ -455,7 +417,7 @@ impl SessionVm {
                 self.vm.complete(wait, Completion::Ready(Value::NULL))?;
             }
             let pending = self.translations.pending.swap_remove(index);
-            pending.cancel(self.translations.loader.as_mut().unwrap().as_mut());
+            pending.cancel(&mut self.translations.loader);
             if self.translations.service.release_load(&pending.retained) {
                 self.translation_changed()?;
             }
@@ -502,11 +464,7 @@ impl SessionVm {
             let wait = ticket.wait_id();
             if let Err(error) = self.respond(ticket, HostResponse::Pending(wait)) {
                 for candidate in catalogs {
-                    self.translations
-                        .loader
-                        .as_mut()
-                        .unwrap()
-                        .cancel(candidate.id);
+                    self.translations.loader.cancel(candidate.id);
                 }
                 return Err(error);
             }
@@ -528,7 +486,7 @@ impl SessionVm {
         let args = self.vm.host_arguments(ticket)?.to_vec();
         let result = match symbol {
             "reel::localization::load" => {
-                let locale = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
+                let locale = text::read_string(self.vm.heap(), args[0])?;
                 match language_id(&locale) {
                     Ok(locale) => {
                         let (locales, sources) = if args[1].tag() == ValueTag::Null {
@@ -536,8 +494,7 @@ impl SessionVm {
                             let sources = self.translations.indexed_sources(&locales);
                             (locales, sources)
                         } else {
-                            let source =
-                                text::read_string(self.vm.heap(), args[1], self.read_limit)?;
+                            let source = text::read_string(self.vm.heap(), args[1])?;
                             let locale = locale.to_string();
                             (vec![locale.clone()], vec![(locale, source)])
                         };
@@ -551,7 +508,7 @@ impl SessionVm {
                 }
             }
             "reel::localization::set_locale" => {
-                let locale = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
+                let locale = text::read_string(self.vm.heap(), args[0])?;
                 match language_id(&locale) {
                     Ok(locale) => {
                         let generation = self.supersede_locale_selection()?;
@@ -578,24 +535,24 @@ impl SessionVm {
             "reel::tr" => {
                 self.observe_translation()?;
                 let heap = self.vm.heap_mut();
-                let fallback = text::read_string(heap, args[0], self.read_limit)?;
-                // The source compile extension replaces the static locale table
+                let fallback = text::read_string(heap, args[0])?;
+                // The source compile extension replaces the static locale dict
                 // with its generated key. A raw dynamic native invocation has no
-                // catalog extraction contract and must not discard its table.
-                let id = text::read_string(heap, args[1], self.read_limit)?;
+                // catalog extraction contract and must not discard its dict.
+                let id = text::read_string(heap, args[1])?;
                 let mut parameters = FluentArgs::new();
                 let has_parameters = args[2].tag() != ValueTag::Null;
                 if has_parameters {
                     heap.observe_read(args[2], None)?;
-                    for index in 0..heap.table_len(args[2])? {
-                        let (key, value) = heap.table_entry(args[2], index)?;
-                        let name = text::read_string(heap, key, self.read_limit)?;
+                    for index in 0..heap.dict_len(args[2])? {
+                        let (key, value) = heap.dict_entry(args[2], index)?;
+                        let name = text::read_string(heap, key)?;
                         let value = if let Some(value) = value.as_int() {
                             FluentValue::from(value)
                         } else if let Some(value) = value.as_float() {
                             FluentValue::from(value)
                         } else {
-                            FluentValue::from(text::read_string(heap, value, self.read_limit)?)
+                            FluentValue::from(text::read_string(heap, value)?)
                         };
                         parameters.set(name, value);
                     }
@@ -603,7 +560,7 @@ impl SessionVm {
                 let locale = if args[3].tag() == ValueTag::Null {
                     Ok(None)
                 } else {
-                    let name = text::read_string(heap, args[3], self.read_limit)?;
+                    let name = text::read_string(heap, args[3])?;
                     language_id(&name).map(Some)
                 };
                 match locale.and_then(|locale| {
@@ -614,11 +571,7 @@ impl SessionVm {
                         has_parameters.then_some(&parameters),
                     )
                 }) {
-                    Ok(value) => Ok(text::alloc_string(
-                        self.vm.heap_mut(),
-                        &value,
-                        self.read_limit,
-                    )?),
+                    Ok(value) => Ok(self.vm.heap_mut().alloc_string(&value)?),
                     Err(message) => Err(message),
                 }
             }

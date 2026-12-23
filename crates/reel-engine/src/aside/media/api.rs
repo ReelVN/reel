@@ -39,12 +39,13 @@ aside_host::native_documentation! {
         /// Set an activity's stereo pan in -1..1, optionally ramping over `duration`
         /// seconds. Returns the same activity without waiting for the ramp.
         "reel::audio::pan";
-        /// Set audio content speed in 0.25..4, changing pitch with speed. A rate
+        /// Set audio or video speed in 0.25..4, changing pitch with speed. A rate
         /// of 2 consumes twice as much source content per output second.
-        /// `duration` defaults to 0; positive durations interpolate linearly in
-        /// active playback seconds. Pausing freezes the ramp, and immediate changes
-        /// apply while paused. Queued items share the transport rate. A saved
-        /// playback retains the current rate and remaining ramp. Returns the activity.
+        /// Changes apply immediately, even while paused. Video requires the default
+        /// `duration` of 0. For audio, positive durations interpolate linearly in
+        /// active playback seconds. Pausing freezes the ramp. Queued items share
+        /// the transport rate. Saves retain the current rate and any remaining
+        /// audio ramp. Returns the activity.
         "reel::audio::rate";
         /// Stop a media activity, fading out over `fade` seconds when requested.
         /// Returns the same activity immediately; await it to observe the terminal result.
@@ -83,6 +84,9 @@ aside_host::native_documentation! {
         /// failure/cancellation; startup cues settle false if startup did not occur.
         "reel::audio::await";
         /// Play a video node's source and return an awaitable media activity immediately.
+        /// `rate` defaults to 1 and is in 0.25..4. Pitch follows speed. Call
+        /// `playback.rate(value)` to change speed immediately, even while paused.
+        /// Positions and segment bounds use source seconds at every speed.
         /// `start` and optional `end` are seconds; end must follow start. Volume is finite
         /// and nonnegative. `looping` repeats playback; `paused` prepares a paused transport.
         /// The activity updates the supplied video node. Its owner defaults to the current
@@ -134,50 +138,52 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     );
     playback.await_result = Some(TypeHint::String);
     playback.await_adapter = Some(api.native("reel::audio::await").clone());
-    for prefix in ["reel::audio::", "reel::video::"] {
-        let symbols = api
-            .functions
-            .iter()
-            .filter(|declaration| {
-                aside_host::source::canonical(&declaration.symbol).starts_with(prefix)
-            })
-            .map(|declaration| aside_host::source::canonical(&declaration.symbol))
-            .collect::<Vec<_>>();
-        for symbol in symbols {
-            let signature = api.native_mut(&symbol).symbol.signature.as_mut().unwrap();
-            let function = symbol.rsplit("::").next().unwrap();
-            for parameter in &mut signature.parameters {
-                parameter.ty = match parameter.name.as_str() {
-                    "activity" | "by" => playback_type.clone(),
-                    "source" | "group" => TypeHint::String,
-                    "looping" | "paused" => TypeHint::Bool,
-                    "end" | "loop_end" => nullable(number()),
-                    "value" if function == "group_volume" => nullable(number()),
-                    "skip" => TypeHint::Union(vec![
-                        TypeHint::StringLiteral("keep".into()),
-                        TypeHint::StringLiteral("omit".into()),
-                    ]),
-                    "volume" | "pan" | "fade_in" | "start" | "loop_start" | "value"
-                    | "duration" | "fade" | "rate" | "gain" | "attack" | "release" => number(),
-                    _ => parameter.ty.clone(),
-                };
-            }
-            signature.result = match function {
-                "volume" | "pan" | "stop" | "rate" | "duck" => playback_type.clone(),
-                "queue" => TypeHint::Null,
-                "group_volume" => nullable(TypeHint::Float),
-                _ => signature.result.clone(),
+    for declaration in &mut api.functions {
+        let Some(function) = declaration
+            .symbol
+            .reference
+            .as_ref()
+            .filter(|reference| reference.module == "reel::audio")
+            .and_then(|reference| reference.export.as_deref())
+        else {
+            continue;
+        };
+        let signature = declaration.symbol.signature.as_mut().unwrap();
+        for parameter in &mut signature.parameters {
+            parameter.ty = match parameter.name.as_str() {
+                "activity" | "by" => playback_type.clone(),
+                "source" | "group" => TypeHint::String,
+                "looping" | "paused" => TypeHint::Bool,
+                "end" | "loop_end" => nullable(number()),
+                "value" if function == "group_volume" => nullable(number()),
+                "skip" => TypeHint::Union(vec![
+                    TypeHint::StringLiteral("keep".into()),
+                    TypeHint::StringLiteral("omit".into()),
+                ]),
+                "volume" | "pan" | "fade_in" | "start" | "loop_start" | "value" | "duration"
+                | "fade" | "rate" | "gain" | "attack" | "release" => number(),
+                _ => parameter.ty.clone(),
             };
         }
+        signature.result = match function {
+            "volume" | "pan" | "stop" | "rate" | "duck" => playback_type.clone(),
+            "queue" => TypeHint::Null,
+            "group_volume" => nullable(TypeHint::Float),
+            _ => signature.result.clone(),
+        };
     }
     api.native_mut("reel::audio::group_volume").result_cases(&[(
         "value",
         aside_vm::bytecode::Const::Null,
         TypeHint::Float,
     )]);
-    playback.members.push(Member::method(
-        api.native("reel::audio::volume").clone().bound("volume"),
-    ));
+    for name in ["volume", "rate"] {
+        playback.members.push(Member::method(
+            api.native(&format!("reel::audio::{name}"))
+                .clone()
+                .bound(name),
+        ));
+    }
     let audio_playback = NamedType::new(
         "reel::types::AudioPlayback",
         "Audio playback with queueing, gain, stereo pan, rate and fade-out controls.",

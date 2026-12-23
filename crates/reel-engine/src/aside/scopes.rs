@@ -1,5 +1,6 @@
 //! Native callback lifetimes share the ordinary host-owner and task protocols.
 //! Nominal methods are shared; each handle retains only its lifetime state.
+use super::queue::ChargedQueue;
 use super::*;
 
 /// Source type for operations that use the same lifetime rules as `validate_owner`.
@@ -58,20 +59,12 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         (
             "override",
             named("reel::types::Override"),
-            vec![("node", node.clone()), ("properties", TypeHint::Table)],
+            vec![("node", node.clone()), ("properties", TypeHint::Dict)],
         ),
         (
             "offset",
             named("reel::types::Override"),
             vec![("node", node)],
-        ),
-        (
-            "prefetch",
-            TypeHint::Null,
-            vec![(
-                "sources",
-                nullable(TypeHint::Union(vec![TypeHint::String, TypeHint::Array])),
-            )],
         ),
         ("cancel", TypeHint::Bool, Vec::new()),
         ("wait", TypeHint::Null, Vec::new()),
@@ -91,7 +84,7 @@ pub(super) fn describe(api: &mut aside_host::source::Api) {
         "reel::types::Scope",
         "A callback lifetime that owns tasks, activities, nodes and property overrides.",
         [
-            "spawn", "add", "override", "offset", "prefetch", "cancel", "finish", "wait",
+            "spawn", "add", "override", "offset", "cancel", "finish", "wait",
         ]
         .into_iter()
         .map(|method| {
@@ -215,16 +208,10 @@ aside_host::native_documentation! {
         /// Add a temporary x/y offset to a node while retaining its base position.
         /// Return an override token controlled by the scope.
         "reel::scope::offset";
-        /// Hint image asset paths scoped to this scope's lifetime.
-        /// Accepts a path string, an array of up to 32 paths, or null to clear.
-        /// Each path must contain 1–1024 UTF-8 bytes.
-        /// Retiring, finishing, or cancelling the scope clears its hints automatically.
-        "reel::scope::prefetch";
     }
 }
 use aside_vm::executor::FrameId;
-use aside_vm::{Heap, HeapReservation, ValueTag};
-use std::collections::VecDeque;
+use aside_vm::{Heap, ValueTag};
 
 const TAG: i64 = super::host_tag::HostTag::Scope as i64;
 pub(super) fn is_scope(heap: &Heap, value: Value) -> bool {
@@ -247,8 +234,7 @@ pub(super) enum ScopeExit {
 
 #[derive(Default)]
 pub(super) struct Scopes {
-    pub live: VecDeque<Scope>,
-    charge: Option<HeapReservation>,
+    pub live: ChargedQueue<Scope>,
     checked_retirement: Option<u64>,
     #[cfg(test)]
     pub lifetime_checks: u64,
@@ -322,9 +308,6 @@ impl SessionVm {
     }
 
     fn close_scope(&mut self, session: &mut Session, index: usize) -> Result<(), AdapterError> {
-        let scope_entry = &self.scopes.live[index];
-        self.prefetch
-            .remove_scope((scope_entry.task, scope_entry.frame));
         self.end_reading(session, self.scopes.live[index].frame)?;
         let root = self.scopes.live[index].root;
         let heap = self.vm.heap_mut();
@@ -354,30 +337,25 @@ impl SessionVm {
         Ok(())
     }
 
-    pub(super) fn cancel_task_scopes(
+    pub(super) fn cancel_task_regions(
         &mut self,
         session: &mut Session,
         task: TaskId,
     ) -> Result<(), AdapterError> {
-        self.retire_flow_region(task, None)?;
-        for index in (0..self.scopes.live.len()).rev() {
-            if self.scopes.live[index].task == task {
-                self.close_scope(session, index)?;
-            }
-        }
-        Ok(())
+        self.cancel_task_transitions(task, None)?;
+        self.close_task_scopes(session, task, None)
     }
 
-    pub(super) fn cancel_inner_scopes(
+    fn close_task_scopes(
         &mut self,
         session: &mut Session,
         task: TaskId,
-        frame: FrameId,
+        after: Option<FrameId>,
     ) -> Result<(), AdapterError> {
-        self.retire_flow_region(task, Some(frame))?;
+        self.retire_flow_region(task, after)?;
         for index in (0..self.scopes.live.len()).rev() {
             let scope = &self.scopes.live[index];
-            if scope.task == task && scope.frame.0 > frame.0 {
+            if scope.task == task && after.is_none_or(|frame| scope.frame.0 > frame.0) {
                 self.close_scope(session, index)?;
             }
         }
@@ -409,20 +387,8 @@ impl SessionVm {
         self.cancel_task_transitions(task, Some(frame))?;
         self.activities.cancel_native(self.vm.heap_mut(), task)?;
         self.cancel_issued(task)?;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.task == task)
-        {
-            session.cancel_interaction(crate::CancellationReason::OwnerRevoked);
-            session.take_completion();
-            self.claimed = None;
-            let pending = self.pending.take().unwrap();
-            self.release_keys(pending.keys)?;
-            self.main_wait = None;
-        }
-        self.cancel_inner_scopes(session, task, frame)?;
-        Ok(())
+        self.cancel_story_wait(session, task)?;
+        self.close_task_scopes(session, task, Some(frame))
     }
 
     pub(super) fn maintain_scopes(&mut self, session: &mut Session) -> Result<(), AdapterError> {
@@ -475,7 +441,7 @@ impl SessionVm {
             Err(error) => return Err(error.into()),
         }
         let mut requested = false;
-        for scope in &mut self.scopes.live {
+        for scope in self.scopes.live.iter_mut() {
             if self.vm.heap().root_value(scope.root)?.same_bits(object) {
                 requested = scope.exit.is_none();
                 if requested {
@@ -526,13 +492,9 @@ impl SessionVm {
             } else {
                 self.activity_owner(ticket.task, requested_owner)?
             };
-            results::reserve_queue(
-                self.vm.heap(),
-                &mut self.scopes.live,
-                &mut self.scopes.charge,
-            )?;
+            self.scopes.live.reserve_one(self.vm.heap())?;
             let heap = self.vm.heap_mut();
-            let fields = heap.alloc_table()?;
+            let fields = heap.alloc_dict()?;
             let object = heap.alloc_host(
                 fields,
                 &[
@@ -567,7 +529,7 @@ impl SessionVm {
                 self.vm.heap_mut().release_root(root)?;
                 return Err(error);
             }
-            self.scopes.live.push_back(Scope {
+            self.scopes.live.push_reserved(Scope {
                 task: ticket.task,
                 frame: ticket.frame,
                 exit: None,
@@ -627,11 +589,9 @@ impl SessionVm {
         if !is_scope(self.vm.heap(), scope) {
             return Err(AdapterError::Input("override requires a scope"));
         }
-        let token = self.stage.create_override(
-            self.vm.heap_mut(),
-            [scope, node, properties],
-            self.read_limit,
-        )?;
+        let token = self
+            .stage
+            .create_override(self.vm.heap_mut(), [scope, node, properties])?;
         self.respond_ready(ticket, token)
     }
 
@@ -696,28 +656,5 @@ impl SessionVm {
             return Err(error);
         }
         Ok(())
-    }
-
-    pub(super) fn dispatch_scope_prefetch(
-        &mut self,
-        ticket: HostTicket,
-    ) -> Result<(), AdapterError> {
-        let args = self.vm.host_arguments(ticket)?;
-        let [object, sources] = [args[0], args[1]];
-        match self.vm.heap().host_fields(object) {
-            Ok(_) if !is_scope(self.vm.heap(), object) => {
-                return Err(AdapterError::Input("scope.prefetch requires a scope"));
-            }
-            Ok(_) | Err(aside_vm::HeapError::RetiredHost) => {}
-            Err(error) => return Err(error.into()),
-        }
-        let paths = super::prefetch::read_sources(self.vm.heap(), sources, self.read_limit)?;
-        for scope in &self.scopes.live {
-            if self.vm.heap().root_value(scope.root)?.same_bits(object) {
-                self.prefetch.set_scope((scope.task, scope.frame), paths);
-                break;
-            }
-        }
-        self.respond_ready(ticket, Value::NULL)
     }
 }

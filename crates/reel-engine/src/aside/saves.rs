@@ -1,9 +1,12 @@
 //! Session requests; the host owns storage and commits restored candidates.
-use super::{AdapterError, HostTicket, SessionVm, observable, results, text};
+mod history;
+use super::budget::transfer_bytes;
+use super::queue::ChargedQueue;
+use super::{AdapterError, CallReader, HostTicket, SessionVm, observable, results, text};
 use super::{NativeBudget, NativeDispatch, data};
 use aside_vm::{HeapReservation, RootKind, RootToken, Value, ValueTag};
+pub use history::HistoryJump;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub(super) fn describe(api: &mut aside_host::source::Api) {
@@ -166,35 +169,51 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Saves {
     serial: u64,
-    pending: VecDeque<Pending>,
-    charge: Option<HeapReservation>,
-    pub(super) capture: Option<(HostTicket, data::Capture)>,
-    restores: VecDeque<(SaveRequestId, data::Restore)>,
-    restore_charge: Option<HeapReservation>,
-    track_history: bool,
-    history_points: Vec<u64>,
+    pending: ChargedQueue<Pending>,
+    restores: ChargedQueue<(SaveRequestId, data::Restore)>,
+    history: Option<history::HistoryWindow>,
 }
 impl Saves {
     pub fn active(&self) -> bool {
         !self.pending.is_empty()
     }
     pub fn clear(&mut self) {
-        // Session owner retirement releases producer roots.
-        self.pending.clear();
-        self.pending.shrink_to_fit();
-        self.charge = None;
-        self.capture = None;
-        self.restores.clear();
-        self.restores.shrink_to_fit();
-        self.restore_charge = None;
+        // Session owner retirement releases producer roots. A completed jump
+        // takes the detached history window only after revocation succeeds.
+        self.pending = Default::default();
+        self.restores = Default::default();
     }
+}
+
+struct Captured {
+    data: Arc<data::DataDocument>,
+    charge: HeapReservation,
+}
+
+fn capture_argument(
+    reader: &mut Option<CallReader>,
+    vm: &aside_vm::executor::Vm,
+    source: Value,
+    work: u32,
+) -> Result<(Option<Captured>, u32), AdapterError> {
+    let mut capture = match reader.take() {
+        Some(CallReader::Capture(capture)) => capture,
+        Some(_) => unreachable!("the issued ticket cannot change routes"),
+        None => data::Capture::new(vm.heap(), source)?,
+    };
+    let (complete, spent) = capture.step(vm.heap(), work, transfer_bytes(vm))?;
+    if !complete {
+        *reader = Some(CallReader::Capture(capture));
+        return Ok((None, spent));
+    }
+    let (data, charge) = capture.finish()?;
+    Ok((Some(Captured { data, charge }), spent))
 }
 
 fn complete(
     vm: &mut aside_vm::executor::Vm,
     root: RootToken,
     result: SaveResult,
-    read_limit: usize,
     fallback: Option<RootToken>,
 ) -> Result<(), AdapterError> {
     let heap = vm.heap_mut();
@@ -222,14 +241,14 @@ fn complete(
         ),
         SaveResult::Data(Some(_)) => unreachable!("data graph is restored before settlement"),
         SaveResult::Failed(error) => {
-            let error = text::alloc_string(heap, &error, read_limit)?;
+            let error = heap.alloc_string(&error)?;
             ("failed", error, results::TaskResult::Rejected(error))
         }
         SaveResult::Slots(slots) => {
             let array = observable::array(heap)?;
             for slot in slots {
-                let id = text::alloc_string(heap, &slot.id, read_limit)?;
-                let title = text::alloc_string(heap, &slot.title, read_limit)?;
+                let id = heap.alloc_string(&slot.id)?;
+                let title = heap.alloc_string(&slot.title)?;
                 let record = observable::record(
                     heap,
                     &[
@@ -270,17 +289,6 @@ impl SessionVm {
                 .any(|p| matches!(p.state, RequestState::Queued(_)))
     }
 
-    /// Whether the current story has opted into retaining history checkpoints.
-    pub fn tracks_history(&self) -> bool {
-        self.saves.track_history
-    }
-
-    /// Publish the bounded in-memory checkpoint index in reading order.
-    pub fn set_history_points(&mut self, groups: impl Iterator<Item = u64>) {
-        self.saves.history_points.clear();
-        self.saves.history_points.extend(groups);
-    }
-
     pub(super) fn dispatch_history_save(
         &mut self,
         session: &crate::Session,
@@ -289,11 +297,13 @@ impl SessionVm {
     ) -> Result<NativeDispatch, AdapterError> {
         let arg = self.vm.host_arguments(ticket)?[0];
         let result = if symbol == "reel::saves::track_history" {
-            self.saves.track_history = arg
+            let enabled = arg
                 .as_bool()
                 .ok_or(AdapterError::Input("history tracking requires a bool"))?;
-            if !self.saves.track_history {
-                self.saves.history_points.clear();
+            if enabled {
+                self.saves.history.get_or_insert_default();
+            } else {
+                self.saves.history = None;
             }
             Value::NULL
         } else {
@@ -306,7 +316,11 @@ impl SessionVm {
                 return Ok(NativeDispatch::Ready { work: 1 });
             }
             Value::bool(
-                self.saves.history_points.binary_search(&group).is_ok()
+                self.saves
+                    .history
+                    .as_ref()
+                    .and_then(|window| window.record(group))
+                    .is_some()
                     && session.view().history.find_interaction(group).is_some(),
             )
         };
@@ -349,7 +363,7 @@ impl SessionVm {
         let operation = if symbol == "reel::saves::list" {
             SaveOperation::List
         } else {
-            let slot = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
+            let slot = text::read_string(self.vm.heap(), args[0])?;
             if slot.is_empty() {
                 return Err(AdapterError::Input("save slot must not be empty"));
             }
@@ -361,23 +375,14 @@ impl SessionVm {
                         if self.vm.heap().info(args[2])?.kind != aside_vm::ObjectKind::Bytes {
                             return Err(AdapterError::Input("save thumbnail requires PNG Bytes"));
                         }
-                        let mut capture = match self.saves.capture.take() {
-                            Some((pending, capture)) => {
-                                debug_assert_eq!(pending, ticket);
-                                capture
-                            }
-                            None => data::Capture::new(self.vm.heap(), args[2])?,
-                        };
-                        let (complete, spent) =
-                            capture.step(self.vm.heap(), work, self.read_limit)?;
+                        let (captured, spent) =
+                            capture_argument(self.handoff.reader(), &self.vm, args[2], work)?;
                         used = spent;
-                        if !complete {
-                            self.saves.capture = Some((ticket, capture));
-                            return Ok(NativeDispatch::Decoding { work: used });
-                        }
-                        let (data, reservation) = capture.finish()?;
-                        charge = Some(reservation);
-                        Some(data)
+                        let Some(captured) = captured else {
+                            return Ok(NativeDispatch::Decoding { work: spent });
+                        };
+                        charge = Some(captured.charge);
+                        Some(captured.data)
                     };
                     let title = if args[1].tag() == ValueTag::Null {
                         session
@@ -394,7 +399,7 @@ impl SessionVm {
                             })
                             .unwrap_or_default()
                     } else {
-                        text::read_string(self.vm.heap(), args[1], self.read_limit)?
+                        text::read_string(self.vm.heap(), args[1])?
                     };
                     SaveOperation::Save {
                         slot,
@@ -404,7 +409,7 @@ impl SessionVm {
                 }
                 "reel::saves::load" => SaveOperation::Load { slot },
                 "reel::saves::copy" => {
-                    let destination = text::read_string(self.vm.heap(), args[1], self.read_limit)?;
+                    let destination = text::read_string(self.vm.heap(), args[1])?;
                     if destination.is_empty() {
                         return Err(AdapterError::Input("save destination must not be empty"));
                     }
@@ -429,7 +434,7 @@ impl SessionVm {
         work: u32,
     ) -> Result<NativeDispatch, AdapterError> {
         let args = self.vm.host_arguments(ticket)?;
-        let key = text::read_string(self.vm.heap(), args[0], self.read_limit)?;
+        let key = text::read_string(self.vm.heap(), args[0])?;
         if key.is_empty() {
             return Err(AdapterError::Input("persistent key must not be empty"));
         }
@@ -438,20 +443,12 @@ impl SessionVm {
             "reel::persistent::read" => (SaveOperation::ReadData { key }, Some(args[1]), None),
             "reel::persistent::delete" => (SaveOperation::DeleteData { key }, None, None),
             "reel::persistent::write" => {
-                let mut capture = match self.saves.capture.take() {
-                    Some((pending, capture)) => {
-                        debug_assert_eq!(pending, ticket);
-                        capture
-                    }
-                    None => data::Capture::new(self.vm.heap(), args[1])?,
-                };
-                let (complete, spent) = capture.step(self.vm.heap(), work, self.read_limit)?;
+                let (captured, spent) =
+                    capture_argument(self.handoff.reader(), &self.vm, args[1], work)?;
                 used = spent;
-                if !complete {
-                    self.saves.capture = Some((ticket, capture));
-                    return Ok(NativeDispatch::Decoding { work: used });
-                }
-                let (data, charge) = capture.finish()?;
+                let Some(Captured { data, charge }) = captured else {
+                    return Ok(NativeDispatch::Decoding { work: spent });
+                };
                 (SaveOperation::WriteData { key, data }, None, Some(charge))
             }
             _ => unreachable!(),
@@ -472,11 +469,7 @@ impl SessionVm {
             .serial
             .checked_add(1)
             .ok_or(AdapterError::Input("save request identity exhausted"))?;
-        results::reserve_queue(
-            self.vm.heap(),
-            &mut self.saves.pending,
-            &mut self.saves.charge,
-        )?;
+        self.saves.pending.reserve_one(self.vm.heap())?;
         let object = self.results.create_operation(&mut self.vm)?;
         let heap = self.vm.heap_mut();
         let fields = heap.host_fields(object)?;
@@ -486,7 +479,7 @@ impl SessionVm {
             .enumerate()
         {
             let key = heap.alloc_string(key)?;
-            heap.table_store(fields, i as u32, key, value)?;
+            heap.dict_store(fields, i as u32, key, value)?;
         }
         heap.observe_host_properties(object, 0, 2)?;
         let root = heap.add_root(self.root_owner, RootKind::Host, object)?;
@@ -494,7 +487,7 @@ impl SessionVm {
             .map(|value| heap.add_root(self.root_owner, RootKind::Host, value))
             .transpose()?;
         self.saves.serial = serial;
-        self.saves.pending.push_back(Pending {
+        self.saves.pending.push_reserved(Pending {
             serial,
             root,
             fallback,
@@ -547,16 +540,15 @@ impl SessionVm {
             return Ok(false);
         };
         let result = if let SaveResult::Data(Some(data)) = result {
-            let prepared = results::reserve_queue(
-                self.vm.heap(),
-                &mut self.saves.restores,
-                &mut self.saves.restore_charge,
-            )
-            .and_then(|()| data::Restore::new(self.vm.heap_mut(), self.root_owner, data));
+            let prepared = self
+                .saves
+                .restores
+                .reserve_one(self.vm.heap())
+                .and_then(|()| data::Restore::new(self.vm.heap_mut(), self.root_owner, data));
             match prepared {
                 Ok(restore) => {
                     self.saves.pending[index].state = RequestState::Restoring;
-                    self.saves.restores.push_back((id, restore));
+                    self.saves.restores.push_reserved((id, restore));
                     return Ok(true);
                 }
                 Err(error) => SaveResult::Failed(error.to_string()),
@@ -570,19 +562,10 @@ impl SessionVm {
 
     fn settle_save(&mut self, index: usize, result: SaveResult) -> Result<(), AdapterError> {
         let pending = &self.saves.pending[index];
-        complete(
-            &mut self.vm,
-            pending.root,
-            result,
-            self.read_limit,
-            pending.fallback,
-        )?;
+        complete(&mut self.vm, pending.root, result, pending.fallback)?;
         self.saves.pending.remove(index);
         self.results.changed();
-        if self.saves.pending.is_empty() {
-            self.saves.pending.shrink_to_fit();
-            self.saves.charge = None;
-        }
+        self.saves.pending.release_if_empty();
         Ok(())
     }
 
@@ -592,17 +575,16 @@ impl SessionVm {
 
     /// Rebuild a read result under the same work budget as other VM adapters.
     pub fn maintain_save_results(&mut self, work: u32) -> Result<(), AdapterError> {
-        let Some((id, mut restore)) = self.saves.restores.pop_front() else {
+        let Some((_, restore)) = self.saves.restores.iter_mut().next() else {
             return Ok(());
         };
-        let value = match restore.step(self.vm.heap_mut(), work, self.read_limit) {
-            Ok(false) => {
-                self.saves.restores.push_front((id, restore));
-                return Ok(());
-            }
+        let chunk = transfer_bytes(&self.vm);
+        let value = match restore.step(self.vm.heap_mut(), work, chunk) {
+            Ok(false) => return Ok(()),
             Ok(true) => restore.value_root(self.vm.heap_mut(), self.root_owner),
             Err(error) => Err(error),
         };
+        let (id, restore) = self.saves.restores.pop_front().unwrap();
         restore.release(self.vm.heap_mut())?;
         let index = self
             .saves

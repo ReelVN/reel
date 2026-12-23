@@ -1,10 +1,11 @@
 //! Character values and grouped ADV dialogue use the existing session wait.
 use super::{
-    AdapterError, NativeBudget, NativeDispatch, PendingInteractionKind, SessionVm, rich_text,
-    set_host_type, text,
+    AdapterError, CallReader, NativeBudget, NativeDispatch, SessionVm, rich_text, set_host_type,
+    story_wait::{PendingInteractionKind, StoryInput},
+    text,
 };
 use crate::{DialogueInteraction, DialogueLineInput, HistoryInput, Session};
-use aside_vm::executor::{Completion as VmCompletion, HostResponse, HostTicket, NativeInput};
+use aside_vm::executor::{HostResponse, HostTicket, NativeInput};
 use aside_vm::{Heap, HeapError, ObjectKind, RootKind, RootOwner, RootToken, Value, ValueTag};
 pub(super) mod history_media;
 mod resources;
@@ -15,7 +16,7 @@ pub(in crate::aside) use resources::{
 };
 pub(super) use voice::voice_input;
 
-fn revealed(dialogue: &DialogueInteraction) -> bool {
+pub(super) fn revealed(dialogue: &DialogueInteraction) -> bool {
     dialogue
         .lines()
         .iter()
@@ -35,7 +36,7 @@ pub(super) fn voice_type() -> aside_compiler::semantic::TypeHint {
         TypeHint::Null,
         TypeHint::String,
         TypeHint::Array,
-        TypeHint::Table,
+        TypeHint::Dict,
     ])
 }
 
@@ -184,7 +185,7 @@ pub(in crate::aside) fn allocate_speech(
     heap: &mut Heap,
     generation: Value,
 ) -> Result<Value, HeapError> {
-    let fields = heap.alloc_table()?;
+    let fields = heap.alloc_dict()?;
     let value = heap.alloc_host(
         fields,
         &[Value::int(SPEECH_TAG), generation],
@@ -246,11 +247,11 @@ pub(super) enum HistoryText {
     Text(reel_core::text::Text),
 }
 impl HistoryText {
-    pub(super) fn read(heap: &Heap, value: Value, chunk: usize) -> Result<Self, AdapterError> {
+    pub(super) fn read(heap: &Heap, value: Value) -> Result<Self, AdapterError> {
         Ok(match value.as_bool() {
             Some(true) => Self::Display,
             Some(false) => Self::Omit,
-            None => Self::Text(rich_text::read(heap, value, chunk)?),
+            None => Self::Text(rich_text::read(heap, value)?),
         })
     }
     pub(super) fn input(&self) -> HistoryInput<'_> {
@@ -285,27 +286,27 @@ impl SessionVm {
         command: SpeechCommand,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
+        let appending =
+            matches!(ticket.input, NativeInput::Entry) && matches!(command, SpeechCommand::Append);
+        if !appending && budget.with_minimum(1) == 0 {
+            return Ok(NativeDispatch::need_work(1));
+        }
         if matches!(ticket.input, NativeInput::WaitingFault) {
             self.forward_host_fault(ticket)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
         if matches!(command, SpeechCommand::NoteHistory) {
-            if self.task != Some(ticket.task) {
+            if self.task() != Some(ticket.task) {
                 return Err(AdapterError::Vm(aside_vm::executor::VmError::Effect));
             }
         } else {
             self.check_story_wait_context(ticket)?;
         }
-        let identity = if matches!(ticket.input, NativeInput::Entry)
-            && matches!(command, SpeechCommand::Append)
-        {
+        let identity = if appending {
             match self.prepare_content_id(ticket, budget)? {
                 super::content_identity::Preparation::Ready { id, work } => Some((id, work)),
                 super::content_identity::Preparation::BudgetYield { required_work } => {
-                    return Ok(NativeDispatch::BudgetYield {
-                        work: 0,
-                        required_work,
-                    });
+                    return Ok(NativeDispatch::need_work(required_work));
                 }
             }
         } else {
@@ -344,7 +345,7 @@ impl SessionVm {
                         "speech history accepts at most 64 notes",
                     ));
                 }
-                let note = history_media::read_data(heap, args[1], self.read_limit)?;
+                let note = history_media::read_data(heap, args[1])?;
                 session
                     .reading_data
                     .history
@@ -360,33 +361,21 @@ impl SessionVm {
             self.respond_ready(ticket, receiver)?;
             return Ok(NativeDispatch::Ready { work: 1 });
         }
-        if matches!(ticket.input, NativeInput::Entry) && matches!(command, SpeechCommand::Wait) {
-            if session.reading_data.completion.is_some() {
-                return Err(crate::SessionError::CompletionPending.into());
-            }
-            return self.publish_speech_wait(
-                session,
-                ticket,
-                id,
-                PendingInteractionKind::Advance,
-                Some(receiver),
-            );
-        }
-        if matches!(ticket.input, NativeInput::Entry) {
+        if matches!(ticket.input, NativeInput::Entry) && !matches!(command, SpeechCommand::Wait) {
             let wait = !matches!(command, SpeechCommand::Append)
                 || args[3]
                     .as_bool()
                     .ok_or(AdapterError::Input("wait must be bool"))?;
-            if wait && session.reading_data.completion.is_some() {
+            if wait && session.completion_pending() {
                 return Err(crate::SessionError::CompletionPending.into());
             }
             if matches!(command, SpeechCommand::Append) {
-                let text = rich_text::read(heap, args[1], self.read_limit)?;
-                let history = HistoryText::read(heap, args[2], self.read_limit)?;
+                let text = rich_text::read(heap, args[1])?;
+                let history = HistoryText::read(heap, args[2])?;
                 let tracks = if args[4].tag() == ValueTag::Null {
                     None
                 } else {
-                    Some(voice_input(heap, args[4], args[5], self.read_limit)?)
+                    Some(voice_input(heap, args[4], args[5])?)
                 };
                 let owner = if tracks.as_ref().is_some_and(|tracks| !tracks.is_empty()) {
                     self.activity_owner(ticket.task, Value::NULL)?
@@ -436,68 +425,36 @@ impl SessionVm {
                 work: identity.map_or(1, |(_, work)| work),
             });
         }
-        if !matches!(ticket.input, NativeInput::Continue { .. }) {
-            return Err(AdapterError::Input("invalid speech continuation"));
-        }
-        let kind = if matches!(command, SpeechCommand::Revealed) {
-            if revealed(dialogue) {
-                self.respond_ready(ticket, receiver)?;
-                return Ok(NativeDispatch::Ready { work: 1 });
+        let kind = match (ticket.input, command) {
+            (NativeInput::Entry, SpeechCommand::Wait) => {
+                if session.completion_pending() {
+                    return Err(crate::SessionError::CompletionPending.into());
+                }
+                PendingInteractionKind::input(StoryInput::Advance(receiver))
             }
-            PendingInteractionKind::Reveal
-        } else {
-            PendingInteractionKind::Advance
+            (NativeInput::Continue { .. }, SpeechCommand::Revealed) => {
+                if revealed(dialogue) {
+                    self.respond_ready(ticket, receiver)?;
+                    return Ok(NativeDispatch::Ready { work: 1 });
+                }
+                PendingInteractionKind::Reveal
+            }
+            (NativeInput::Continue { .. }, _) => {
+                PendingInteractionKind::input(StoryInput::Advance(Value::NULL))
+            }
+            _ => return Err(AdapterError::Input("invalid speech continuation")),
         };
-        self.publish_speech_wait(session, ticket, id, kind, None)
-    }
-
-    fn publish_speech_wait(
-        &mut self,
-        session: &mut Session,
-        ticket: HostTicket,
-        id: crate::InteractionId,
-        kind: PendingInteractionKind,
-        return_value: Option<Value>,
-    ) -> Result<NativeDispatch, AdapterError> {
         self.respond(ticket, HostResponse::Pending(ticket.wait_id()))?;
-        if matches!(kind, PendingInteractionKind::Advance) {
+        if matches!(kind, PendingInteractionKind::Input { .. }) {
             // The admission checks precede the VM wait. No scripts run between
             // publishing it and arming the already validated interaction.
             session.wait_dialogue(self.owner, id)?;
         }
-        self.install_wait(ticket, id, kind, None, return_value);
+        self.install_wait(ticket, id, kind);
         Ok(NativeDispatch::Published {
             interaction: id,
             work: 1,
         })
-    }
-
-    /// Whether story interaction playback or input has a result for the next VM slice.
-    /// A completed reveal observation is ready before its VM wait is settled.
-    pub fn completion_pending(&self, session: &Session) -> bool {
-        session.completion_pending()
-            || self.pending.as_ref().is_some_and(|pending| {
-                matches!(pending.kind, PendingInteractionKind::Reveal)
-                    && session
-                        .open_dialogue(pending.interaction)
-                        .is_ok_and(revealed)
-            })
-    }
-
-    pub(super) fn deliver_speech_reveal(&mut self, session: &Session) -> Result<(), AdapterError> {
-        let pending = self.pending.as_ref().expect("pending speech reveal");
-        self.live(session)?;
-        if self.task != Some(pending.task) {
-            return Err(AdapterError::Input("speech reveal task mismatch"));
-        }
-        if revealed(session.open_dialogue(pending.interaction)?) {
-            // Reveal is a playback observation. It does not arm advancement,
-            // consume the session completion or record a read checkpoint.
-            self.vm
-                .complete(pending.wait, VmCompletion::Ready(Value::NULL))?;
-            self.pending = None;
-        }
-        Ok(())
     }
 
     pub(super) fn record_history(
@@ -510,26 +467,23 @@ impl SessionVm {
         let (content_id, work) = match self.prepare_content_id(ticket, budget)? {
             super::content_identity::Preparation::Ready { id, work } => (id, work),
             super::content_identity::Preparation::BudgetYield { required_work } => {
-                return Ok(NativeDispatch::BudgetYield {
-                    work: 0,
-                    required_work,
-                });
+                return Ok(NativeDispatch::need_work(required_work));
             }
         };
         let args = self.vm.host_arguments(ticket)?;
-        let text = rich_text::read(self.vm.heap(), args[0], self.read_limit)?;
+        let text = rich_text::read(self.vm.heap(), args[0])?;
         let speaker = if args[1].tag() == ValueTag::Null {
             None
         } else {
             let [id, name] = character_values(self.vm.heap(), args[1])?;
             Some((
-                text::read_string(self.vm.heap(), id, self.read_limit)?,
-                text::read_string(self.vm.heap(), name, self.read_limit)?,
+                text::read_string(self.vm.heap(), id)?,
+                text::read_string(self.vm.heap(), name)?,
             ))
         };
         let locale = self.locale().unwrap_or_else(|| locale.into());
-        let voices = voice_input(self.vm.heap(), args[2], Value::int(1), self.read_limit)?;
-        let media = history_media::read(self.vm.heap(), args[3], &voices, self.read_limit)?;
+        let voices = voice_input(self.vm.heap(), args[2], Value::int(1))?;
+        let media = history_media::read(self.vm.heap(), args[3], &voices)?;
         session.record_history_with_media(
             &[DialogueLineInput {
                 speaker_id: speaker.as_ref().map(|s| s.0.as_str()),
@@ -562,15 +516,10 @@ impl SessionVm {
                 "character id must be a nonempty string",
             ));
         }
-        let call = self
-            .natives
-            .character_speak
-            .ok_or(AdapterError::Input("character callable missing"))?;
         let heap = self.vm.heap_mut();
         let value = allocate_character_resource(heap)?;
         connect_character_resource(heap, value, "id", id)?;
         connect_character_resource(heap, value, "name", name)?;
-        self.vm.bind_callable(value, call)?;
         self.respond_ready(ticket, value)
     }
 
@@ -584,7 +533,7 @@ impl SessionVm {
             rich_text::source(self.vm.heap(), history)?;
         }
         let heap = self.vm.heap_mut();
-        let fields = heap.alloc_table()?;
+        let fields = heap.alloc_dict()?;
         let value = heap.alloc_host(fields, &[id, name, text, history], Some(&IMMUTABLE))?;
         set_host_type(heap, value, "reel::types::CharacterLine")?;
         self.respond_ready(ticket, value)
@@ -601,25 +550,22 @@ impl SessionVm {
         let (content_id, work) = match self.prepare_content_id(ticket, budget)? {
             super::content_identity::Preparation::Ready { id, work } => (id, work),
             super::content_identity::Preparation::BudgetYield { required_work } => {
-                return Ok(NativeDispatch::BudgetYield {
-                    work: 0,
-                    required_work,
-                });
+                return Ok(NativeDispatch::need_work(required_work));
             }
         };
         let args = self.vm.host_arguments(ticket)?;
         let [id, name] = character_values(self.vm.heap(), args[0])?;
-        let read = |value| text::read_string(self.vm.heap(), value, self.read_limit);
+        let read = |value| text::read_string(self.vm.heap(), value);
         let (id, name) = (read(id)?, read(name)?);
-        let text = rich_text::read(self.vm.heap(), args[1], self.read_limit)?;
-        let history = HistoryText::read(self.vm.heap(), args[2], self.read_limit)?;
+        let text = rich_text::read(self.vm.heap(), args[1])?;
+        let history = HistoryText::read(self.vm.heap(), args[2])?;
         let reveal_skippable = args[3]
             .as_bool()
             .ok_or(AdapterError::Input("reveal_skippable must be bool"))?;
         let wait = args[4]
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
-        let voice = voice_input(self.vm.heap(), args[5], args[6], self.read_limit)?;
+        let voice = voice_input(self.vm.heap(), args[5], args[6])?;
         let interaction = self.publish_say(
             session,
             ticket,
@@ -655,10 +601,7 @@ impl SessionVm {
         let required_work = identity_work.saturating_add(1);
         let budget = budget.with_minimum(required_work);
         if budget < required_work {
-            return Ok(NativeDispatch::BudgetYield {
-                work: 0,
-                required_work,
-            });
+            return Ok(NativeDispatch::need_work(required_work));
         }
         let args = self.vm.host_arguments(ticket)?;
         let reveal_skippable = args[1]
@@ -667,15 +610,17 @@ impl SessionVm {
         let wait = args[2]
             .as_bool()
             .ok_or(AdapterError::Input("wait must be bool"))?;
-        let mut reader = if let Some(reader) = self.dialogue_reader.take() {
-            reader
-        } else {
-            let lines = args[0];
-            DialogueReader::new(self.vm.heap_mut(), lines, self.root_owner)?
+        let mut reader = match self.handoff.reader().take() {
+            Some(CallReader::Dialogue(reader)) => reader,
+            Some(_) => unreachable!("the issued ticket cannot change routes"),
+            None => {
+                let lines = args[0];
+                DialogueReader::new(self.vm.heap_mut(), lines, self.root_owner)?
+            }
         };
-        match reader.step(self.vm.heap_mut(), budget - identity_work, self.read_limit) {
+        match reader.step(self.vm.heap_mut(), budget - identity_work) {
             Ok((false, work)) => {
-                self.dialogue_reader = Some(reader);
+                *self.handoff.reader() = Some(CallReader::Dialogue(reader));
                 Ok(NativeDispatch::Decoding { work })
             }
             Ok((true, work)) => {
@@ -689,7 +634,7 @@ impl SessionVm {
                     unreachable!("the unchanged caller path was admitted before decoding");
                 };
                 let args = self.vm.host_arguments(ticket)?;
-                let voice = voice_input(self.vm.heap(), args[3], args[4], self.read_limit)?;
+                let voice = voice_input(self.vm.heap(), args[3], args[4])?;
                 let portrait = args[5];
                 let ids: Vec<_> = (0..rows.len()).map(|i| format!("{base}:line{i}")).collect();
                 let inputs: Vec<_> = rows
@@ -765,15 +710,7 @@ impl DialogueReader {
             rich: [false; 2],
         })
     }
-    fn step(
-        &mut self,
-        heap: &mut Heap,
-        budget: u32,
-        chunk: usize,
-    ) -> Result<(bool, u32), AdapterError> {
-        if chunk == 0 {
-            return Err(AdapterError::Input("string read chunk must be nonzero"));
-        }
+    fn step(&mut self, heap: &mut Heap, budget: u32) -> Result<(bool, u32), AdapterError> {
         if heap.info(self.array)?.content_version != self.version {
             return Err(HeapError::ConcurrentModification.into());
         }
@@ -817,12 +754,8 @@ impl DialogueReader {
                 heap.info(value)?.len as usize
             };
             if self.bytes.len() < len {
-                let mut bytes = [0; 256];
-                let count = (len - self.bytes.len())
-                    .min(bytes.len())
-                    .min(chunk)
-                    .min((budget - work) as usize);
-                let count = heap.read_bytes(value, self.bytes.len() as u32, &mut bytes[..count])?;
+                let bytes = heap.byte_segment(value, self.bytes.len() as u32)?;
+                let count = bytes.len().min((budget - work) as usize);
                 self.bytes
                     .try_reserve(count)
                     .map_err(|_| AdapterError::Allocation)?;

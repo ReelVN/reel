@@ -1,6 +1,6 @@
 use super::{
-    AdapterError, Heap, Media, MediaId, Slot, Value, ValueTag, active_audio, duration, is_media,
-    volume,
+    AdapterError, Heap, Media, MediaId, Slot, Transport, Value, ValueTag, active_audio, duration,
+    is_media, volume,
 };
 use aside_vm::{HeapError, ObjectKind, RootToken};
 use std::time::Duration;
@@ -60,7 +60,7 @@ impl Media {
         };
         let current = self.ducks.iter().position(|layer| layer.voice == voice_id);
         if current.is_none() {
-            super::super::results::reserve_queue(heap, &mut self.ducks, &mut self.duck_charge)?;
+            self.ducks.reserve_one(heap)?;
         }
         self.target_duck(target, Some(voice_id), gain, attack)?;
         if let Some(index) = current {
@@ -69,14 +69,14 @@ impl Media {
                 self.target_duck(old.target, None, 1., old.release)?;
             }
         } else {
-            self.ducks.push_back(next);
+            self.ducks.push_reserved(next);
         }
         Ok(true)
     }
 
     pub(super) fn retire_ducks(&mut self, heap: &mut Heap) -> Result<(), AdapterError> {
         let mut index = 0;
-        while let Some(layer) = self.ducks.get(index).copied() {
+        while let Some(layer) = self.ducks.items().get(index).copied() {
             let target_live = self.duck_target_live(layer.target);
             if target_live && self.duck_target_live(layer.voice) {
                 index += 1;
@@ -107,7 +107,7 @@ impl Media {
     fn duck_target_live(&self, id: MediaId) -> bool {
         self.live
             .iter()
-            .any(|live| live.id == id && live.result.is_none())
+            .any(|live| live.id == id && matches!(live.transport, Transport::Audio { .. }))
     }
 
     fn target_duck(
@@ -123,7 +123,7 @@ impl Media {
             .filter(|layer| layer.target == target && Some(layer.voice) != except)
             .fold(gain, |gain, layer| gain * layer.gain);
         self.backend
-            .as_mut()
+            .active_mut()
             .expect("live duck target has a media backend")
             .duck_audio(target, volume, duration)
             .map_err(AdapterError::Asset)

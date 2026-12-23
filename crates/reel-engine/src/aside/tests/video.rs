@@ -66,6 +66,11 @@ impl MediaBackend for Backend {
         Err("no audio fixture".into())
     }
     fn play_video(&mut self, request: VideoRequest, paused: bool) -> Result<MediaId, String> {
+        // Replacing a node must release the previous transport even before
+        // the old activity publishes its result to script.
+        if !self.entries.is_empty() {
+            return Err("the single video slot is still in use".into());
+        }
         self.restore_video(VideoPlaybackState {
             position: request.start_position,
             request,
@@ -94,6 +99,9 @@ impl MediaBackend for Backend {
             }
             MediaCommand::Pause => entry.state.paused = true,
             MediaCommand::Resume => entry.state.paused = false,
+            MediaCommand::Rate { value, duration } => {
+                entry.state.request.set_rate(value, duration)?
+            }
             MediaCommand::Stop => entry.state.result = Some(MediaResult::Stopped),
             MediaCommand::Finish if !entry.state.request.looping => {
                 entry.state.position = entry
@@ -120,15 +128,20 @@ impl MediaBackend for Backend {
     ) -> Result<(), String> {
         Ok(())
     }
-    fn cancel(&mut self, id: MediaId) {
-        self.entries.remove(&id);
+    fn retire(&mut self, id: MediaId, reason: MediaRetirement) -> Option<MediaCompletion> {
+        Some(
+            self.entries
+                .remove(&id)?
+                .state
+                .into_completion(reason.into()),
+        )
     }
     fn maintain(&mut self, elapsed: Duration) {
         for entry in self.entries.values_mut() {
             if entry.state.paused || entry.state.result.is_some() || elapsed.is_zero() {
                 continue;
             }
-            entry.state.position += elapsed;
+            entry.state.position += elapsed.mul_f64(entry.state.request.rate.into());
             let end = entry
                 .state
                 .request
@@ -142,11 +155,8 @@ impl MediaBackend for Backend {
         }
     }
     fn take_result(&mut self, id: MediaId) -> Option<MediaCompletion> {
-        let entry = self.entries.get(&id)?;
-        let result = entry.state.result.clone()?;
-        let position = entry.state.position;
-        self.entries.remove(&id);
-        Some(MediaCompletion { result, position })
+        let result = self.entries.get_mut(&id)?.state.result.take()?;
+        Some(self.entries.remove(&id)?.state.into_completion(result))
     }
     fn poll_after(&self) -> Option<Duration> {
         (!self.entries.is_empty()).then_some(Duration::from_millis(16))
@@ -156,8 +166,8 @@ impl MediaBackend for Backend {
     fn close(&mut self) {
         self.entries.clear();
     }
-    fn cleanup_pending(&self) -> bool {
-        false
+    fn poll_cleanup(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 }
 fn pump(vm: &mut SessionVm, session: &mut Session) {
@@ -264,10 +274,16 @@ fn video_nodes_share_activity_ownership_and_keep_terminal_frames() {
     let code = r#"fn opening() {
         let movie = video("movie.mp4", width: 320, height: 180);
         stage.replace(movie);
-        let a = movie.play(start: 0.2, end: 0.8);
+        let a = movie.play(start: 0.2, end: 0.8, rate: 0.25);
         let waiter = spawn(|| await a); waiter.cancel();
         narrator("playing");
         a.pause();
+        if a.rate(2) != a { throw "rate result"; }
+        let mut invalid = 0;
+        try { a.rate(1, duration: 0.1); } catch error { invalid += 1; }
+        try { a.rate(4.1); } catch error { invalid += 1; }
+        try { movie.play(rate: 0); } catch error { invalid += 1; }
+        if invalid != 3 { throw "invalid video rates"; }
         narrator("paused");
         a.seek(0.6);
         if a.position() != 0.6 { throw "seek position"; }

@@ -9,10 +9,10 @@ use crate::aside::{
 };
 use crate::{Session, reading::checkpoint::ReadingCapture};
 use aside_vm::{
-    HeapError, HeapReservation, RootKind, RootOwner, RootToken, Value,
+    HeapBudgetUsage, HeapError, HeapReservation, RootKind, RootOwner, RootToken,
+    SharedHeapReservation, Value,
     resume::{CaptureProgress, ResumeCaptureCursor, ResumeError, RootKey},
 };
-use std::sync::Arc;
 
 /// Failure before a detached business continuation can be published.
 #[derive(Debug)]
@@ -73,23 +73,34 @@ impl std::fmt::Display for CheckpointError {
 }
 impl std::error::Error for CheckpointError {}
 
-/// A detached record with its retained data and metadata charged to the source
-/// session budget. Keep this owner on the session thread while a worker encodes
-/// the shared, code-independent record.
-pub struct CapturedCheckpoint {
-    record: Arc<CheckpointRecord>,
-    _graph: HeapReservation,
-    _metadata: HeapReservation,
+/// A detached record and the reservations for its data and metadata.
+/// The complete owner can move to a storage worker without retaining the VM.
+pub struct CapturedCheckpoint(Box<OwnedCheckpoint>);
+
+struct OwnedCheckpoint {
+    record: CheckpointRecord,
+    graph: SharedHeapReservation,
+    metadata: SharedHeapReservation,
 }
 impl CapturedCheckpoint {
     /// Borrow the detached record while retaining its memory accounting.
     pub fn record(&self) -> &CheckpointRecord {
-        &self.record
+        &self.0.record
     }
-    /// Share pure data with a storage worker. Retain this accounting owner until
-    /// that worker reports completion.
-    pub fn shared_record(&self) -> Arc<CheckpointRecord> {
-        self.record.clone()
+    /// Bytes held after capture scratch space and VM roots have been released.
+    pub fn retained_bytes(&self) -> u64 {
+        self.0.graph.bytes() + self.0.metadata.bytes()
+    }
+    /// A replacement session takes both charges together or neither.
+    pub(in crate::aside) fn transfer_to(
+        &mut self,
+        target: &HeapBudgetUsage,
+    ) -> Result<(), HeapError> {
+        let graph = target.reserve_shared(self.0.graph.bytes())?;
+        let metadata = target.reserve_shared(self.0.metadata.bytes())?;
+        self.0.graph = graph;
+        self.0.metadata = metadata;
+        Ok(())
     }
 }
 
@@ -130,7 +141,7 @@ impl SessionVm {
 
     /// Capture a dialogue boundary for the in-memory history window. The
     /// transcript is reattached by group identity if the player jumps back.
-    pub fn capture_history_begin(
+    pub(in crate::aside) fn capture_history_begin(
         &mut self,
         session: &Session,
     ) -> Result<CheckpointCapture, CheckpointError> {
@@ -156,9 +167,9 @@ impl SessionVm {
             .vm
             .capture_resume_cursor(&self.resume, active.task, active.boundary)?;
         let keys = vec![Vec::new(); cursor.descriptor().frames.len()];
-        let metadata_bytes = size_of::<CapturedCheckpoint>()
-            + size_of::<CheckpointRecord>()
-            + 2 * size_of::<usize>()
+        let reading_bytes = ReadingCapture::INITIAL_BYTES;
+        let metadata_bytes = size_of::<OwnedCheckpoint>()
+            + reading_bytes
             + root.0.capacity()
             + keys.capacity() * size_of::<Vec<CheckpointBinding>>();
         let metadata = self
@@ -185,7 +196,7 @@ impl SessionVm {
                 self.checkpoint_display(),
                 include_history,
             ),
-            reading_bytes: 0,
+            reading_bytes: reading_bytes as u64,
             metadata,
             complete: false,
             failed: false,
@@ -251,7 +262,7 @@ impl CheckpointCapture {
         {
             return Ok(false);
         }
-        let mut remaining = budget.work();
+        let mut remaining = budget.with_minimum(1);
         while self.graph.is_none() && remaining != 0 {
             remaining -= 1;
             if let Some(context) = &mut self.context
@@ -391,11 +402,11 @@ impl CheckpointCapture {
         let record = CheckpointRecord::new(self.root, descriptor, self.keys, values)
             .map_err(CheckpointError::Contract)?
             .with_reading(self.reading.finish()?);
-        Ok(CapturedCheckpoint {
-            record: Arc::new(record),
-            _graph: graph,
-            _metadata: metadata,
-        })
+        Ok(CapturedCheckpoint(Box::new(OwnedCheckpoint {
+            record,
+            graph: graph.into_shared()?,
+            metadata: metadata.into_shared()?,
+        })))
     }
     /// Release the temporary graph and source roots before resuming the live session.
     pub fn cancel(self, source: &mut SessionVm) -> Result<(), CheckpointError> {

@@ -4,7 +4,7 @@ use crate::aside::tests::scene_driver::{self, advance};
 use crate::{
     Epoch, InputAction, InteractionView, SessionId,
     aside::{
-        RunOutcome, SessionBudget, VmLimits,
+        NativeBudget, RunOutcome, SessionBudget, VmLimits,
         checkpoint::{CheckpointLoad, CheckpointRecord},
     },
 };
@@ -60,17 +60,15 @@ fn settle(vm: &mut SessionVm, session: &mut Session) -> RunOutcome {
 
 fn started(code: &str, encoded: bool) -> (Session, SessionVm) {
     let (mut session, mut vm) = loaded(code, 1, encoded);
-    assert!(matches!(
-        settle(&mut vm, &mut session),
-        RunOutcome::Returned(_)
-    ));
-    vm.discard_delivery(&mut session).unwrap();
-    vm.start_root(&session, None).unwrap();
-    assert!(matches!(
-        settle(&mut vm, &mut session),
-        RunOutcome::Waiting(_)
-    ));
+    start_root(&mut session, &mut vm);
     (session, vm)
+}
+
+fn start_root(session: &mut Session, vm: &mut SessionVm) {
+    assert!(matches!(settle(vm, session), RunOutcome::Returned(_)));
+    vm.discard_delivery(session).unwrap();
+    vm.start_root(session, None).unwrap();
+    assert!(matches!(settle(vm, session), RunOutcome::Waiting(_)));
 }
 
 fn capture(vm: &mut SessionVm, session: &Session) -> CheckpointRecord {
@@ -346,16 +344,56 @@ fn assert_saved_choice_returns_original_key(a: &str, b: &str) {
 }
 
 #[test]
-fn saved_choice_key_missing_from_current_options_rejects_load() {
+fn failed_choice_key_reservation_releases_the_decoder_root() {
+    let limits = aside_vm::HeapLimits {
+        max_roots: 1,
+        ..Default::default()
+    };
+    let mut heap = Heap::new(aside_vm::SessionEpoch(1), limits).unwrap();
+    let array = heap.alloc_array(&[Value::NULL]).unwrap();
+    assert!(matches!(
+        ChoiceKeys::new(&mut heap, array, RootOwner(1)),
+        Err(AdapterError::Heap(aside_vm::HeapError::RootCapacity))
+    ));
+    assert_eq!(heap.stats().roots, 0);
+}
+
+#[test]
+fn interrupted_and_rejected_choice_loads_release_the_decoder_and_retained_keys() {
     let a = program(r#"point("choice");choose([{key:"old",label:"Old"}]);0"#, "");
     let b = program(r#"point("choice");choose([{key:"new",label:"New"}]);0"#, "");
     let (session, mut vm) = started(&a, false);
     let record = capture(&mut vm, &session);
-    let error = restore(&b, false, record).err().unwrap();
-    assert!(
-        error.to_string().contains("saved choice key is absent"),
-        "{error}"
-    );
+    for interrupt in [true, false] {
+        let (mut session, mut vm) = loaded(&b, 2, false);
+        let mut load = CheckpointLoad::new(record.clone(), &vm).unwrap();
+        let ticket = (0..100_000)
+            .find_map(|_| {
+                assert!(
+                    !scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 1)
+                        .unwrap()
+                );
+                let ticket = vm.handoff.ticket()?;
+                matches!(vm.handoff.reader(), Some(CallReader::RestoredChoice(_))).then_some(ticket)
+            })
+            .expect("key matching must keep the ticket across one-unit grants");
+        let roots = vm.vm.heap().stats().roots;
+        if interrupt {
+            vm.cancel_issued(ticket.task).unwrap();
+            assert!(vm.handoff.ticket().is_none());
+        } else {
+            let error =
+                scene_driver::drive_checkpoint_load(&mut load, &mut vm, &mut session, 100_000)
+                    .unwrap_err();
+            assert!(
+                error.to_string().contains("saved choice key is absent"),
+                "{error}"
+            );
+            assert!(vm.handoff.reader().is_none());
+        }
+        assert_eq!(vm.vm.heap().stats().roots + 2, roots);
+        assert!(vm.pending.is_none());
+    }
 }
 
 #[test]
@@ -404,7 +442,7 @@ fn inferred_speech_wait_restores_after_script_edits() {
     "#,
         "",
     ) + r#"
-        fn stage_speech(visible: bool) -> table {
+        fn stage_speech(visible: bool) -> dict {
             { speech: if visible { narrator("Original segment.", wait:false) } else { null } }
         }
     "#;
@@ -466,10 +504,22 @@ fn completed_dialogue_resumes_once_without_requesting_another_advance() {
         "",
     );
     let b = program(
-        r#"state.reward+=400;point("line");narrator("Changed B");state.reward+2"#,
+        r#"
+        state.reward+=400;point("line");narrator("Changed B");
+        let d = game.dialogue();
+        if d.active || d.ready || d.advance_requested || !d.read || d.text != "Completed A" {
+            throw "lost completed page";
+        }
+        state.reward+2
+        "#,
         "",
     );
-    let (mut session, mut vm) = started(&a, true);
+    let (mut first, _) = started(&a, true);
+    advance(&mut first);
+    let (mut session, mut vm) = loaded(&a, 1, true);
+    session.read_progress = first.read_progress;
+    start_root(&mut session, &mut vm);
+    assert!(dialogue(&session).previously_read());
     advance(&mut session);
     assert!(session.completion_pending());
     let record = capture(&mut vm, &session);
@@ -494,7 +544,12 @@ fn cleared_speech_page_stays_cleared_while_restored_wait_reveals_and_advances() 
     let b = program(
         r#"
         point("speech");let speech=narrator("Changed B",wait:false);game.dialogue().clear();
-        point("segment");speech.wait();43
+        point("segment");speech.wait();
+        let d = game.dialogue();
+        if !d.active || !d.advance_requested || d.ready || d.reveal != 0 || d.text != "" {
+            throw "cleared speech lost its input or exposed text";
+        }
+        43
     "#,
         "",
     );

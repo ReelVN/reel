@@ -92,38 +92,58 @@ aside_host::native_documentation! {
         "reel::tab_bar";
     }
 }
-const STACK_OPERATIONS: [&str; 6] = [
-    "get",
-    "ensure",
-    "evict",
-    "produce",
-    "select",
-    "commit_selection",
-];
 
-pub(in crate::aside) fn is_stack_operation(symbol: &str) -> bool {
-    symbol
-        .strip_prefix("reel::page_stack::")
-        .is_some_and(|name| STACK_OPERATIONS.contains(&name))
+impl StackMethod {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Ensure => "ensure",
+            Self::Evict => "evict",
+            Self::Select => "select",
+        }
+    }
+}
+
+fn stack_operations() -> impl Iterator<Item = (&'static str, Command)> {
+    let method = |op: StackMethod| (op.name(), Command::Method(op));
+    [
+        method(StackMethod::Get),
+        method(StackMethod::Ensure),
+        method(StackMethod::Evict),
+        ("produce", Command::Produce),
+        method(StackMethod::Select),
+        ("commit_selection", Command::CommitSelection),
+    ]
+    .into_iter()
+}
+
+const OBSERVE_LABEL: &str = "reel::tab_bar::observe_label";
+
+pub(in crate::aside) fn operation(symbol: &str) -> Option<Command> {
+    if symbol == OBSERVE_LABEL {
+        return Some(Command::ObserveLabel);
+    }
+    let name = symbol.strip_prefix("reel::page_stack::")?;
+    stack_operations().find_map(|(alias, command)| (alias == name).then_some(command))
 }
 
 pub(in crate::aside) fn contracts() -> impl Iterator<Item = NativeContract> {
-    let stack = STACK_OPERATIONS.into_iter().map(|name| {
-        let parameters = if matches!(name, "produce" | "commit_selection") {
-            vec![required("request")]
-        } else {
+    let stack = stack_operations().map(|(name, command)| {
+        let parameters = if matches!(command, Command::Method(_)) {
             vec![required("stack"), required("key")]
+        } else {
+            vec![required("request")]
         };
         NativeContract {
-            effects: match name {
-                "get" => Effects(Effects::ALLOCATE | Effects::HOST),
-                "commit_selection" => registry::WAIT_COMMAND,
+            effects: match command {
+                Command::Method(StackMethod::Get) => Effects(Effects::ALLOCATE | Effects::HOST),
+                Command::CommitSelection => registry::WAIT_COMMAND,
                 _ => registry::COMMAND,
             },
             ..registry::stage_command(format!("reel::page_stack::{name}"), parameters)
         }
     });
-    let label = registry::stage_command("reel::tab_bar::observe_label", vec![required("output")]);
+    let label = registry::stage_command(OBSERVE_LABEL, vec![required("output")]);
     stack.chain(std::iter::once(label))
 }
 
@@ -132,11 +152,12 @@ pub(in crate::aside) fn describe(api: &mut aside_host::source::Api) {
     use aside_host::source::{Member, NamedType, named, nullable};
     let stack = "reel::types::PageStackNode";
     for (method, result) in [
-        ("get", nullable(named("reel::types::Node"))),
-        ("ensure", named("reel::types::Task")),
-        ("select", named("reel::types::Task")),
-        ("evict", TypeHint::Bool),
+        (StackMethod::Get, nullable(named("reel::types::Node"))),
+        (StackMethod::Ensure, named("reel::types::Task")),
+        (StackMethod::Select, named("reel::types::Task")),
+        (StackMethod::Evict, TypeHint::Bool),
     ] {
+        let method = method.name();
         let symbol = format!("reel::page_stack::{method}");
         api.refine(&symbol, result, &[("stack", named(stack))]);
         let member = Member::method(api.native(&symbol).clone().bound(method));

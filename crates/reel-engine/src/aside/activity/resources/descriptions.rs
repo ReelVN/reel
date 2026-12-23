@@ -1,36 +1,24 @@
 //! Immutable descriptions use public property names and ordinary graph edges.
 use super::*;
 
-pub(super) fn header(heap: &Heap, value: Value) -> Result<LogicalReference, TypedDataError> {
-    let kind = action::kind(heap, value)?;
-    let fields = match kind {
+pub(super) fn count(heap: &Heap, value: Value, kind: action::Kind) -> Result<u32, TypedDataError> {
+    Ok(match kind {
         kind if kind.has_tracks() => {
-            3 + 2 * heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32
+            let goals = heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32;
+            3 + 2 * goals
         }
         action::Kind::Sequence | action::Kind::Parallel => 2,
         action::Kind::Repeat => 3,
         _ => 1,
-    };
-    let name = match kind {
-        action::Kind::Tween => "tween",
-        action::Kind::Keyframes => "keyframes",
-        action::Kind::Blend => "blend_pose",
-        action::Kind::Spring => "spring",
-        action::Kind::Sequence => "sequence",
-        action::Kind::Parallel => "parallel",
-        action::Kind::Repeat => "repeat",
-        action::Kind::Delay => "delay",
-        action::Kind::Clock => "clock",
-    };
-    Ok(LogicalReference::v1(format!("reel.action.{name}"), fields))
+    })
 }
 pub(super) fn field(
     heap: &Heap,
     stage: &StageBinding,
+    kind: action::Kind,
     value: Value,
     index: u32,
 ) -> Result<(Cow<'static, str>, Value), TypedDataError> {
-    let kind = action::kind(heap, value)?;
     Ok(match kind {
         kind if kind.has_tracks() => match index {
             0 => ("target".into(), payload(heap, value, TARGET)?),
@@ -82,23 +70,8 @@ pub(super) fn field(
         _ => return Err(TypedDataError::Contract("invalid action field")),
     })
 }
-pub(super) fn allocate(
-    heap: &mut Heap,
-    header: &LogicalReference,
-) -> Result<Value, TypedDataError> {
-    let kind = match header.kind.as_str() {
-        "reel.action.tween" => action::Kind::Tween,
-        "reel.action.keyframes" => action::Kind::Keyframes,
-        "reel.action.blend_pose" => action::Kind::Blend,
-        "reel.action.spring" => action::Kind::Spring,
-        "reel.action.sequence" => action::Kind::Sequence,
-        "reel.action.parallel" => action::Kind::Parallel,
-        "reel.action.repeat" => action::Kind::Repeat,
-        "reel.action.delay" => action::Kind::Delay,
-        "reel.action.clock" => action::Kind::Clock,
-        _ => return Err(TypedDataError::Contract("unsupported action resource kind")),
-    };
-    let fields = heap.alloc_table()?;
+pub(super) fn allocate(heap: &mut Heap, kind: action::Kind) -> Result<Value, TypedDataError> {
+    let fields = heap.alloc_dict()?;
     let goals = heap.alloc_array(&[])?;
     let value = heap.alloc_host(
         fields,
@@ -119,11 +92,11 @@ pub(super) fn allocate(
 pub(super) fn connect(
     heap: &mut Heap,
     stage: &StageBinding,
+    kind: action::Kind,
     value: Value,
     name: &str,
     field: Value,
 ) -> Result<(), TypedDataError> {
-    let kind = action::kind(heap, value)?;
     match name {
         "target" if kind.has_tracks() => {
             stage.motion_target(heap, field)?;
@@ -214,8 +187,15 @@ pub(super) fn connect(
     }
     Ok(())
 }
-pub(super) fn finish(heap: &Heap, value: Value, cursor: &mut u32) -> Result<bool, TypedDataError> {
-    let kind = action::kind(heap, value)?;
+pub(super) fn finish(
+    heap: &Heap,
+    kind: action::Kind,
+    value: Value,
+    cursor: &mut u32,
+) -> Result<bool, TypedDataError> {
+    if kind == action::Kind::Keyframes {
+        return Ok(action::motion::validate_key_step(heap, value, cursor)?);
+    }
     if kind.is_leaf() {
         if kind.is_driver() {
             if present(payload(heap, value, DURATION)?) {
@@ -235,15 +215,6 @@ pub(super) fn finish(heap: &Heap, value: Value, cursor: &mut u32) -> Result<bool
             {
                 return Err(TypedDataError::Contract("logical tween easing is missing"));
             }
-        }
-        if kind == action::Kind::Keyframes {
-            let count = heap.sequence_len(payload(heap, value, GOALS)?)? / action::GOAL_LEN as u32;
-            action::motion::validate_frames(
-                heap,
-                payload(heap, value, PARAMETERS)?,
-                count,
-                action::duration(heap, value)?,
-            )?;
         }
         return Ok(true);
     }

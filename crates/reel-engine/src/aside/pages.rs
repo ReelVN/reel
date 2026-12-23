@@ -6,11 +6,26 @@ use aside_vm::{Heap, ObjectKind, PropertyId, ValueTag};
 use reel_ui::stage::{NodeKind, NodeProps, NodeSemantics};
 
 mod api;
-mod prediction;
 mod stack;
 mod tabs;
-pub(super) use api::{contracts, describe, documentation, is_stack_operation};
-pub(super) use prediction::NavigationPrediction;
+pub(super) use api::{contracts, describe, documentation, operation};
+
+#[derive(Clone, Copy)]
+pub(super) enum Command {
+    Compose(stage::shape::Shape),
+    Method(StackMethod),
+    Produce,
+    CommitSelection,
+    ObserveLabel,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StackMethod {
+    Get,
+    Ensure,
+    Evict,
+    Select,
+}
 
 #[derive(aside_host::Properties)]
 pub(super) enum PageField {
@@ -110,19 +125,18 @@ fn descriptor(
     heap: &Heap,
     object: Value,
     field_name: &str,
-    limit: usize,
 ) -> Result<(Value, Value), AdapterError> {
-    let table = match heap.info(object)?.kind {
-        ObjectKind::Table => object,
+    let dict = match heap.info(object)?.kind {
+        ObjectKind::Dict => object,
         ObjectKind::Host => heap.host_fields(object)?,
         _ => return Err(AdapterError::Input("page/tab item must be a record")),
     };
-    let table = heap.table_read(table)?;
+    let dict = heap.dict_read(dict)?;
     let mut key = None;
     let mut detail = None;
-    for index in 0..table.len() {
-        let (name, value) = table.entry(index)?;
-        let name = text::read_string(heap, name, limit)?;
+    for index in 0..dict.len() {
+        let (name, value) = dict.entry(index)?;
+        let name = text::read_string(heap, name)?;
         if name == "key" && key.is_none() {
             if value.tag() == ValueTag::Null {
                 return Err(AdapterError::Input("page/tab key must not be null"));
@@ -139,12 +153,12 @@ fn descriptor(
         "page/tab item is missing a required field",
     ))
 }
-pub(super) fn tab_kind(h: &Heap, fields: Value, limit: usize) -> Result<NodeKind, AdapterError> {
-    let fields = h.table_read(fields)?;
+pub(super) fn tab_kind(h: &Heap, fields: Value) -> Result<NodeKind, AdapterError> {
+    let fields = h.dict_read(fields)?;
     let orientation = fields.value(TabField::Orientation.index() as u32)?;
     let activation = fields.value(TabField::Activation.index() as u32)?;
-    let orientation = text::read_string(h, orientation, limit)?;
-    let activation = text::read_string(h, activation, limit)?;
+    let orientation = text::read_string(h, orientation)?;
+    let activation = text::read_string(h, activation)?;
     if !matches!(activation.as_str(), "automatic" | "manual") {
         return Err(AdapterError::Input(
             "tab activation must be automatic or manual",
@@ -191,86 +205,17 @@ pub(super) fn tab_group(
     if s.tag() == ValueTag::Null || get(h, s, S::Tag).ok().and_then(Value::as_int) != Some(TAB) {
         return Ok(None);
     }
-    let vertical = text::read_string(
-        h,
-        field(h, parent, TabField::Orientation.index() as u32)?,
-        16,
-    )? == "vertical";
-    let manual = text::read_string(
-        h,
-        field(h, parent, TabField::Activation.index() as u32)?,
-        16,
-    )? == "manual";
+    let vertical = text::read_string(h, field(h, parent, TabField::Orientation.index() as u32)?)?
+        == "vertical";
+    let manual =
+        text::read_string(h, field(h, parent, TabField::Activation.index() as u32)?)? == "manual";
     Ok(Some((
         reel_ui::core::SelectionGroupId(h.handle(parent)?.key, 0),
         reel_ui::core::TabNavigation { vertical, manual },
     )))
 }
 
-pub(in crate::aside) struct PageMethods {
-    get: FunctionId,
-    ensure: FunctionId,
-    evict: FunctionId,
-    select: FunctionId,
-    produce: FunctionId,
-    commit_selection: FunctionId,
-    observe_label: FunctionId,
-    await_task: FunctionId,
-}
-
-impl PageMethods {
-    fn resolve(program: &VerifiedProgram) -> Option<Self> {
-        let mut get = None;
-        let mut ensure = None;
-        let mut evict = None;
-        let mut select = None;
-        let mut produce = None;
-        let mut commit_selection = None;
-        let mut observe_label = None;
-        let mut await_task = None;
-        let package = program.package();
-        // Page bindings use the last callable for each registration in function order.
-        for (index, function) in package.functions.iter().enumerate() {
-            let aside_vm::bytecode::FunctionKind::Native(native) = function.kind else {
-                continue;
-            };
-            let symbol = package.natives[native.index()].symbol;
-            let slot = match package.symbols[symbol.index()].as_str() {
-                "reel::page_stack::get" => &mut get,
-                "reel::page_stack::ensure" => &mut ensure,
-                "reel::page_stack::evict" => &mut evict,
-                "reel::page_stack::select" => &mut select,
-                "reel::page_stack::produce" => &mut produce,
-                "reel::page_stack::commit_selection" => &mut commit_selection,
-                "reel::tab_bar::observe_label" => &mut observe_label,
-                "reel::completion::await" => &mut await_task,
-                _ => continue,
-            };
-            *slot = Some(FunctionId(index as u32));
-        }
-        Some(Self {
-            get: get?,
-            ensure: ensure?,
-            evict: evict?,
-            select: select?,
-            produce: produce?,
-            commit_selection: commit_selection?,
-            observe_label: observe_label?,
-            await_task: await_task?,
-        })
-    }
-}
-
 impl SessionVm {
-    fn page_methods(&mut self) -> Result<&PageMethods, AdapterError> {
-        if self.natives.page_methods.is_none() {
-            self.natives.page_methods = PageMethods::resolve(self.vm.program());
-        }
-        self.natives
-            .page_methods
-            .as_ref()
-            .ok_or(AdapterError::Input("native page adapter missing"))
-    }
     fn begin_page_watch(
         &mut self,
         ticket: HostTicket,
@@ -300,7 +245,7 @@ impl SessionVm {
             Value::NULL
         } else {
             let sorted = get(heap, state, S::Sorted)?;
-            find(heap, sorted, key, self.read_limit)?.ok_or(AdapterError::Input(missing))?
+            find(heap, sorted, key)?.ok_or(AdapterError::Input(missing))?
         };
         Ok((root, selected))
     }
@@ -309,7 +254,7 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         t: HostTicket,
-        symbol: &str,
+        command: Command,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
         if budget.with_minimum(1) == 0 {
@@ -318,12 +263,12 @@ impl SessionVm {
                 required_work: 1,
             });
         }
-        if symbol == "reel::tab_bar::observe_label" {
-            self.tab_label(t)?;
-        } else if matches!(symbol, "reel::page_stack" | "reel::tab_bar") {
-            return self.page_composition(session, t, symbol == "reel::tab_bar", budget);
-        } else {
-            self.page_operation(session, t, symbol)?;
+        match command {
+            Command::Compose(shape) => return self.page_composition(session, t, shape, budget),
+            Command::Method(method) => self.page_operation(session, t, method)?,
+            Command::Produce => self.page_produce(t)?,
+            Command::CommitSelection => self.commit_page_selection(t)?,
+            Command::ObserveLabel => self.tab_label(t)?,
         }
         Ok(NativeDispatch::Ready { work: 1 })
     }
@@ -331,9 +276,10 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
         t: HostTicket,
-        tab: bool,
+        shape: stage::shape::Shape,
         budget: NativeBudget,
     ) -> Result<NativeDispatch, AdapterError> {
+        let tab = shape == stage::shape::Shape::TabBar;
         let items_index = if tab {
             TabField::Items.index()
         } else {
@@ -344,20 +290,8 @@ impl SessionVm {
                 output
             } else {
                 let origin = self.stage_origin(t);
-                let symbol = if tab {
-                    "reel::tab_bar"
-                } else {
-                    "reel::page_stack"
-                };
                 let (args, heap) = self.vm.host_arguments_and_heap(t)?;
-                let root = self.stage.dispatch(
-                    heap,
-                    self.root_owner,
-                    symbol,
-                    args,
-                    self.read_limit,
-                    origin,
-                )?;
+                let root = self.stage.create(heap, shape, args, origin)?;
                 let output = heap.alloc_derived(Value::NULL)?;
                 let entries = heap.alloc_array(&[])?;
                 let items = observable::array(heap)?;
@@ -375,9 +309,6 @@ impl SessionVm {
                 ])?;
                 heap.set_derived_state(output, s)?;
                 heap.set_host_payload(root, stage::node_payload::VIEW_OR_INPUT, output)?;
-                if !tab {
-                    self.attach_page_methods(root)?;
-                }
                 output
             };
             let s = self.vm.heap().derived_state(output)?;
@@ -429,13 +360,7 @@ impl SessionVm {
                     }
                     SORT => {
                         let entries = get(self.vm.heap(), s, S::Entries)?;
-                        match sort::advance(
-                            self.vm.heap_mut(),
-                            entries,
-                            sort,
-                            budget,
-                            self.read_limit,
-                        )? {
+                        match sort::advance(self.vm.heap_mut(), entries, sort, budget)? {
                             sort::Step::More { state, work } => {
                                 self.continue_at(t, SORT, &[output, s, Value::int(0), state])?;
                                 return Ok(NativeDispatch::Ready { work });
@@ -452,8 +377,8 @@ impl SessionVm {
                                 let items = get(self.vm.heap(), s, S::Items)?;
                                 let fields = self.vm.heap().host_fields(root)?;
                                 let index = items_index as u32;
-                                let name = self.vm.heap().table_entry(fields, index)?.0;
-                                self.vm.heap_mut().table_store(fields, index, name, items)?;
+                                let name = self.vm.heap().dict_entry(fields, index)?.0;
+                                self.vm.heap_mut().dict_store(fields, index, name, items)?;
                                 self.begin_page_watch(t, output, s)?;
                                 return Ok(NativeDispatch::Ready { work });
                             }
@@ -509,7 +434,7 @@ impl SessionVm {
     ) -> Result<(), AdapterError> {
         let item = self.vm.heap().sequence_get(source, index)?;
         let field_name = if tab { "label" } else { "build" };
-        let (key, detail) = descriptor(self.vm.heap(), item, field_name, self.read_limit)?;
+        let (key, detail) = descriptor(self.vm.heap(), item, field_name)?;
         let (build, label) = if tab {
             (Value::NULL, detail)
         } else {
