@@ -33,7 +33,8 @@ Aside is a dynamic embedded language implemented in Rust (`.aside` source files)
 Aside combines dynamic values and optional type annotations with functions, classes, modules, exceptions, collections, observable bindings, host waits, and snapshots. The script heap runs cooperatively on a single thread; threads exchange owned data and stable identities.
 
 Parsing, semantic analysis, IR, bytecode, and the VM share one execution model:
-- Hosts inject ambient names via `AnalysisOptions.hosts` (default empty), shadowed by author declarations, locals, and `use` imports.
+- Hosts inject ambient names via the shared `AnalysisOptions.hosts` array (default empty), shadowed by author declarations, locals, and `use` imports.
+- A `HostEnvironment` exposes the host's declared modules and complete visible members, call signatures and await results for registered types. The compiler and language server use the same queries. A missing member is an error for a closed type. A nominal comparison can reject unrelated types only when both are known to the host. Otherwise the runtime check remains authoritative.
 - Host modules may declare compile-time scalar constants; when a normal `if` condition resolves statically from constants, literals, equality checks, and boolean operators, the compiler checks both branches and emits only the selected branch.
 - File-backed project hosts resolve imports and prepare modules together, releasing each syntax tree once its projected module is retained.
 
@@ -55,14 +56,14 @@ fn main() -> int {
 ```
 
 - **Lexical rules**: Source, identifiers, comments, and strings use UTF-8 (identifiers follow fixed Unicode XID plus `_`). Comments use `//` and nestable `/* ... */`. Strings support `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{hex}`, raw `r"..."`, interpolated `f"...{expr}..."` (`{{`/`}}` escapes), and multiline `"""..."""`.
-- **Containers & ambiguity**: Arrays use `[a, b]`, tables use `{name: "Mio", [key]: value}` (with `{width, height}` shorthand and `{...base, k: v}` spread), and tuples use `(a, b)`. At statement position or right after closure parameters, `{name:`, `{name,`, `{"key":`, `{[expr]:`, and `{...` introduce object literals; in a closure, a leading spread followed by a semicolon at the outer brace level parses as a block. `|| {name: "Mio"}` returns an object; use `({})` for an empty object (`{}` is an empty block). `match` arms reserve outer braces for blocks; parenthesize union types in closure parameters (`|x: (A|null)| body`).
+- **Containers & ambiguity**: Arrays use `[a, b]`, dictionaries use `{name: "Mio", [key]: value}` (with `{width, height}` shorthand and `{...base, k: v}` spread), and tuples use `(a, b)`. At statement position or right after closure parameters, `{name:`, `{name,`, `{"key":`, `{[expr]:`, and `{...` introduce object literals; in a closure, a leading spread followed by a semicolon at the outer brace level parses as a block. `|| {name: "Mio"}` returns an object; use `({})` for an empty object (`{}` is an empty block). `match` arms reserve outer braces for blocks; parenthesize union types in closure parameters (`|x: (A|null)| body`).
 - **Control flow**: `if/else` (`else` required as expression), `while`, `for pattern in values`, `loop`, and labeled loops (`label: while ...`, `break label;`). Each `for` iteration creates fresh bindings. `a..b` (exclusive) and `a..=b` (inclusive) produce lazy integer `Range` iterators with step `1`.
 - **Evaluation order**: Expressions evaluate once left-to-right. Assignments evaluate target container and key before the right-hand side. Chained assignment `a = b = value;` is a statement resolving targets left-to-right, evaluating `value` once, and writing inside-out. Effects executed before an error persist unless the host declares transaction semantics.
 - **Doc comments**: Consecutive `///` lines above a declaration supply English Markdown documentation extracted for editor queries and executable `aside` doc-test checks; see [Host SDK](aside-host.md).
 
 ## 3. Values, bindings, equality, and numbers
 
-- **Types**: `null`, `bool`, 64-bit signed `int`, 64-bit IEEE `float`, immutable UTF-8 `string`, `Bytes` (`.len()`, zero-based `bytes[i]` in `0..=255`), tuples, arrays, tables, classes, instances, closures, weak references, and registered host values.
+- **Types**: `null`, `bool`, 64-bit signed `int`, 64-bit IEEE `float`, immutable UTF-8 `string`, `Bytes` (`.len()`, zero-based `bytes[i]` in `0..=255`), tuples, arrays, `dict` values, classes, instances, closures, weak references, and registered host values.
 - **Mutability**: `let` fixes a binding while allowing mutation of the referenced object; `let mut` and `mut` parameters allow rebinding. Mutable captured bindings share one cell across closures; immutable captures may store by value. Reading an uninitialized name errors.
 
 ```aside
@@ -81,10 +82,10 @@ let next = || { count += 1; count };
 
 ## 4. Objects, collections, and keys
 
-Container literals (`[...]`, `(...)`, `{...}`) evaluate elements/keys/values once left-to-right before construction; duplicate table keys keep first insertion order and take the last value.
+Container literals (`[...]`, `(...)`, `{...}`) evaluate elements, keys and values once from left to right. A repeated dictionary key keeps its first position and takes the last value.
 
 - **`array`**: Mutable ordered sequence (`len`, `append`, `extend`, `insert`, `remove`, `pop`, `clear`, `slice`, `find`, `contains`, `first_where`, `index_where`, `any`, `all`, `count`, `map`, `filter`, `reverse`, `top`, `swap`, stable `sort`). `array<T>` enforces its element contract on construction and all writes (including through `array`/`any` aliases); `[...items]`, `slice`, and `filter` propagate or copy contracts as specified.
-- **`table`**: Insertion-ordered associative map with dot access and `has_own`, `get(key, default: null)`, `get_or_insert_with(key, factory)`, `remove`, `keys`, `values`, `entries`, and `clear`. Own fields shadow builtin methods. Single-key lookups check structural version across slices; bulk copies/spreads check full content version.
+- **`dict`** is a mutable, insertion-ordered mapping. A field such as `d.name` reads the string key `d["name"]`. Own keys take precedence over built-in methods. Structural records such as `{x: int, opt?: string}` describe fields on a `dict`. Methods include `has_own`, `get(key, default: null)`, `get_or_insert_with(key, factory)`, `remove`, `keys`, `values`, `entries`, and `clear`. Single-key lookups check the structural version across slices. Bulk copies and spreads check the full content version.
 - **Hashable keys**: `null`, `bool`, `int`, non-NaN `float`, `string`, `Bytes`, and recursively hashable tuples (equal numeric keys hash identically); unhashable keys raise an error naming the offending path.
 - **Shared rules**:
   - `slice(range)` on arrays and tuples uses nonnegative in-bounds indices and shares element references.
@@ -117,15 +118,16 @@ A string slice outside the input or through a UTF-8 scalar raises `OutOfBounds`.
 
 ## 8. Functions, calls, and classes
 
-- **Arguments & spreads**: Positional arguments precede named arguments. Trailing `{...}` object spreads without duplicate static keys compile directly to named arguments; dynamic `f(...seq, ...table)` spreads shallow-capture entries at the spread site before signature binding. Named defaults evaluate per call in parameter order, may read earlier parameters, and run in `NoWait` (`return` cannot escape). `fn f(a, ...rest)` packs extra positional arguments into a fresh array.
+- **Arguments and spreads** use positional arguments before named arguments. A single trailing dictionary spread can supply named arguments directly when its identifier keys are unique, do not collide with other arguments or a children block, and fit any known signature. Other spreads capture entries shallowly at their source position. Values are evaluated in order before binding, and binding failures caused by a spread remain catchable. Defaults run per call in parameter order in `NoWait`, can read earlier parameters and cannot return from the caller. `fn f(a, ...rest)` packs extra positional arguments into a fresh array.
 - **Local functions**: Block-local `fn` bindings support mutual recursion before body execution.
 - **Classes**: `class Child: Parent { ... }` or anonymous `class { ... }` support single acyclic inheritance, `let` / `let mut` fields, `fn init(self, ...)` constructors (`super.init(...)` at most once), `super.method`, `static` members, and string member indexing (`obj[name]`). Instances track `Constructing`, `Ready`, and `Failed` states. Reading a method produces a bound closure retaining the receiver.
 
 ## 9. Modules, types, and reflection
 
 - **Imports**: Support groups (`use a::{b, c}`), namespaces (`use ui::dialogue`), globs (`use a::*`, shadowing disallowed), aliases (`as`), and re-exports (`pub use`). Module initialization runs in topological SCC order in `NoWait`, reporting `ModuleInitializationCycle` on uninitialized circular reads.
+- A host resolves each module candidate by replacing the longest matching path prefix once. `use a::{b}` requests only the export `b` of `a`. `use a::b::*` requests only the module `a::b`. An ungrouped `use a::b` checks both candidates and reports an ambiguity if both exist. The local binding keeps its source name unless renamed with `as`. Re-exports and namespace member access preserve the resolved identity.
 - **Annotations**: Support `any`, primitives, classes, registered host types, unions (`T | null`), tuples, function types (`fn(T, U) -> R`), structural records (`{x: int, opt?: string}`), `type` aliases, and string-literal unions (`"back" | "title"`). Direct lambdas infer parameter and return types from single expected callable contexts.
-- **Static checks**: Closed member contracts are checked on arrays, tuples, strings, classes, and closed host types (dynamic tables and `any` resolve at runtime). Effect restrictions (`NoWait`, `Init`, `Derived`) and invalid `await` sites are diagnosed at call sites.
+- **Static checks**: Closed member contracts are checked on arrays, tuples, strings, classes, and closed host types (`dict` and `any` resolve at runtime). Effect restrictions (`NoWait`, `Init`, `Derived`) and invalid `await` sites are diagnosed at call sites.
 
 ## 10. Trailing children and observable bindings
 
@@ -140,7 +142,7 @@ fn panel(title, children = []) {
 }
 ```
 
-- `bind(target.prop)` creates a readable/writable `PropertyRef` to an observable model or host property; `unbind(ref)` detaches and returns its current value. Observable tables keep stable field identity in insertion order across edits.
+- `bind(target.prop)` creates a readable/writable `PropertyRef` to an observable model or host property; `unbind(ref)` detaches and returns its current value. Observable dictionaries keep stable field identity in insertion order across edits.
 - Supplying `scale` or `offset` to `bind` creates a read-only numeric reference. The coefficients are evaluated once. Each read yields the source multiplied by the scale plus the offset as a finite float. The VM validates all connected results before publishing a write.
 - `derive(|| expr)` creates a read-only `DerivedBinding` that lazily tracks observable reads in a `NoWait`, side-effect-free context (`DerivedSafe` natives only), recomputing when upstream versions change and settling nested derivations within the same batch before host projection. Cycles, invalid bindings, and retired sources raise errors.
 
@@ -166,7 +168,9 @@ fn panel(title, children = []) {
 
 `Value` is a 16-byte tagged representation keeping 64-bit `int`, `float`, and generational object handles inline.
 
-`Vm::run_slice` advances within instruction, work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. A `HostCall` gives the host a `HostTicket` to pass to `Vm::respond` with one of the following responses.
+`Vm::run_slice` advances within instruction, work, allocation, and deadline budgets and returns `Returned`, `BudgetYield`, `HostCall`, `Waiting`, `Fault`, or `ResourceBlocked`. `ResourceBlocked::progressed` records whether the task completed an earlier step in this slice. The blocked step can itself consume budget, so its charges do not count as progress. The host decides whether to reclaim memory or cancel the task.
+
+A `HostCall` gives the host a `HostTicket` to pass to `Vm::respond` with one of the following responses.
 
 - `Ready(value)` — publish return value immediately.
 - `Pending(wait)` — suspend the task stack until external completion.
@@ -199,8 +203,8 @@ The heap uses an incremental tri-color mark-and-sweep collector over generationa
 ## 17. Snapshots, restoration, and versions
 
 Aside supports two persistence boundaries:
-1. **Logical cross-version resumption (`std::resume`)**: `std::resume::root`, `state`, `flow`, and `point` emit a version-1 `ResumeTable` mapping stable flow/point/state keys to current code, verified against the immutable program so hosts can reconnect live state across code updates.
-2. **Exact VM execution snapshots (format v1)**: Captures strongly reachable heap objects, frames, cells, weak references (if target is strongly reachable), pending waits, and code versions within work/byte budgets, validating matching code/ABI versions and updating `SessionEpoch` on restore.
+1. **Logical cross-version resumption (`std::resume`)**: `std::resume::root`, `state`, `flow`, and `point` emit a version-1 `ResumeTable` mapping stable flow/point/state keys to current code, verified against the immutable program so hosts can reconnect live state across code updates. The capture cursor transfers the stable keys to the saved `ContinuationDescriptor`. Resolving that descriptor produces a `VerifiedResumePlan` whose frame indices are valid only for the verified program.
+2. **Exact VM execution snapshots (format v3)** capture each task slot once, including task identity, ownership, pending waits and cancellation progress. Capture preserves frames, cells, strongly reachable objects and weak references to those objects within work and byte budgets. Restore requires matching code, ABI, `VmLimits::max_continuation_values` and `VmLimits::max_arguments`. These two limits determine the positions of callback arguments and fault roots. Other limits apply independently to the restored VM. Restore validates callback boundaries and assigns a fresh `SessionEpoch`. The VM rejects v1 and v2 snapshots. This format change leaves ASB, `REELCHK2` story saves and the logical `ResumeTable` unchanged.
 
 Immutable string constants (`Utf8` or externalized `Text{offset, len}` via `VerifiedProgram::bind_text_pool`) and verified code share read-only memory across sessions under per-VM capacity accounting.
 
@@ -210,6 +214,7 @@ Immutable string constants (`Utf8` or externalized `Text{offset, len}` via `Veri
 
 Flat expression and postfix chains use explicit worklists and bounded recursion limits. The lossless syntax tree (`aside-syntax`) drives the formatter and `aside-lsp`.
 
+- The compiler and editor share semantic analysis. Only strict analysis that finishes within budget and without diagnostics can supply modules for lowering. The editor can still query partial facts after an error. Its project input borrows the lossless parse of each buffer, which also determines the source byte count.
 - The formatter uses four-space indentation and a target width of 100 columns. A trailing comma in a multiline array keeps one item per line.
 - `aside-lsp` provides diagnostics, semantic tokens, hover, completion, signature help, outline, quick fixes, go-to-definition, and find-references over unsaved buffers.
 - Compiler diagnostics use stable codes and UTF-8 byte ranges. An unknown named argument points to its name. A type mismatch points to the supplied value. The editor can suggest a spelling correction when a single unused parameter matches unambiguously.
@@ -217,6 +222,8 @@ Flat expression and postfix chains use explicit worklists and bounded recursion 
 ## 19. Bytecode and executor contracts
 
 Native registrations and callable functions have distinct, program-local IDs. A registration can be called directly without a function entry. The verified program indexes the first function referring to each registration in function-table order.
+
+The host may register more natives than a program declares. For each program, `aside_host::runtime_support` resolves every declared symbol and ABI version against those trusted contracts, including entries used only by implicit methods. The resulting `RuntimeSupport.natives` has exactly one entry per program registration in `NativeId` order. The VM independently checks each entry's identity, signature and required capabilities before execution.
 
 Wire encoding, instruction formats, and 32 KiB compressed execution pages are specified in [Aside bytecode format](../crates/aside-vm/src/bytecode/FORMAT.md). Key compiler/executor contracts:
 - **Parameter defaults & shared Cells**: Parameters read by later defaults or mutable captures allocate shared `Cell` objects verified by `VerifiedProgram` prefixes; constant defaults load directly.
@@ -233,6 +240,8 @@ Stack capture runs resumably (`FaultBuild`) under the task budget; if hard capac
 ## 21. Host integration
 
 Hosts integrate through registered functions, observable properties, and `Awaitable` handles under [Host SDK](aside-host.md), supplying platform resources and main loops independently of Aside. For Reel's stage, dialogue, media, and checkpoint contracts, see [Engine architecture](engine-architecture.md).
+
+Both `object.method` and `object["method"]` check the object's own fields before looking up a shared, read-only host method. Reading a method as a value binds its receiver. Keep that value when a callback needs the same identity. The VM caches bindings weakly, so a later lookup can return a different callable after eviction or snapshot restore. A retained binding keeps its receiver reachable, but the host can still retire the underlying resource.
 
 ## References
 

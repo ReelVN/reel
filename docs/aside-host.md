@@ -23,11 +23,18 @@ let binding = add::binding();
 - `aside_host::lower()` emits bytecode native linkage and constant defaults.
 - `aside_host::runtime_support()` resolves the host's admitted natives for `Vm::load`.
 
+Pass the complete set of trusted `NativeContract` values to `runtime_support()` in any order. Extra host declarations are allowed. Every native in the program must resolve by symbol and ABI version, even if the script never calls it directly. Rebuild scripts against the installed host when the ABI changes.
+
+Embedders constructing `RuntimeSupport` directly must supply exactly one `NativeSupport` per entry in `program.package().natives`, in `NativeId` order. Resolve parameter names, types and literal defaults from independent host declarations into the program's tables. Copying signatures from the program would bypass the host's trust boundary. The VM checks each slot against the program before execution.
+
+The high-level compiler helpers derive native links from the verified seed. Hosts using `aside_compiler::lowering` directly should iterate `AnalyzedModule::external_bindings()` for each module, keep the executable references they supply and copy each binding's `target` into its `NativeLink`. Preserve that order and supply each target at most once. The compiler rejects duplicate or out-of-order targets at the offending source location. The target is a single `hir::ExternalTarget`, either a node or a symbol. Multiple distinct targets can refer to the same native.
+
 ### Editor integration and named types
 
 - Parameters preserve registered names, literal defaults, and optional source type refinements (including read/write property types and constant-argument result refinements).
 - `NamedType` registers nominal types (name, version, base types, callable/awaitable contracts) shared across analysis, bytecode lowering, and snapshot restoration fingerprints.
-- `ModuleResolver::has_closed_members` enables missing-member diagnostics on closed host types.
+- Assemble extra globals in a local vector before publishing the API. For example, start with `let mut globals = aside_std::prelude().to_vec();`, append the extension's symbols and assign `api.globals = globals.into();`. Subsequent analysis shares that array.
+- After building the declarations, call `Api::environment()` once. Use `environment.resolver(&aliases)` for project analysis and share its globals through `AnalysisOptions.hosts`. The environment indexes the complete visible members supplied by each `NamedType`. `ModuleResolver::has_closed_members` enables missing-member diagnostics on these types. Runtime registration and bytecode verification remain separate.
 - `NamedType::registration()` derives a shared per-type method table (`HostTypeSupport::methods`) from bound member declarations. Property reads check own host fields first, then the shared method table; reading a method yields a GC/snapshot-traced `BoundNative`.
 
 ### Argument access in handlers
