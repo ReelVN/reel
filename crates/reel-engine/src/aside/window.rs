@@ -54,6 +54,12 @@ pub(super) struct Window {
     serial: u64,
     pending: Option<Pending>,
 }
+
+impl Window {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
 fn dict(heap: &mut Heap, fields: &[(&str, Value)]) -> Result<Value, AdapterError> {
     let value = heap.alloc_dict()?;
     for (index, (key, field)) in fields.iter().enumerate() {

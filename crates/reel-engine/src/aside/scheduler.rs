@@ -121,7 +121,7 @@ pub(super) struct Scheduler {
     // Slot zero always belongs to main, even while it is absent.
     cursor: usize,
     blocked_revision: Option<u64>,
-    checked_lifetimes: Option<(u64, u64, u64)>,
+    checked_lifetimes: Option<(LifetimeRevisions, u64)>,
     #[cfg(test)]
     pub(super) lifetime_checks: u64,
 }
@@ -141,13 +141,11 @@ impl Scheduler {
         Ok(())
     }
 
-    pub(super) fn callbacks_need_lifetime_check(&self, host: u64, stage: u64) -> bool {
+    pub(super) fn callbacks_need_lifetime_check(&self, lifetimes: LifetimeRevisions) -> bool {
         !self.callbacks.is_empty()
             && self
                 .checked_lifetimes
-                .is_none_or(|(checked_host, checked_stage, _)| {
-                    checked_host != host || checked_stage != stage
-                })
+                .is_none_or(|(checked, _)| checked != lifetimes)
     }
 
     pub(super) fn batch_closed(&self) -> bool {
@@ -501,10 +499,9 @@ impl SessionVm {
                 .results
                 .needs_work(self.stage.scene.revision(), self.stage.retirement_revision)
             || self.scheduler.ticket().is_some()
-            || self.scheduler.callbacks_need_lifetime_check(
-                self.vm.heap().host_retirement_revision(),
-                self.stage.retirement_revision,
-            )
+            || self
+                .scheduler
+                .callbacks_need_lifetime_check(self.lifetime_revisions())
             || self.scheduler.next_slot(&self.vm).is_some()
     }
 
@@ -634,8 +631,7 @@ impl SessionVm {
 
     fn maintain_callbacks(&mut self, session: &mut Session) -> Result<(), AdapterError> {
         let lifetimes = (
-            self.vm.heap().host_retirement_revision(),
-            self.stage.retirement_revision,
+            self.lifetime_revisions(),
             session.owner_revocation_revision(),
         );
         if self.scheduler.checked_lifetimes == Some(lifetimes) {

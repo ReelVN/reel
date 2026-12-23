@@ -180,6 +180,16 @@ impl Requests {
     fn active(&self) -> bool {
         self.saves.active() || self.captures.active() || self.assets.active()
     }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct LifetimeRevisions {
+    pub(super) host: u64,
+    pub(super) stage: u64,
 }
 
 mod dispatch;
@@ -341,6 +351,19 @@ impl SessionVm {
 
     pub(super) fn reactive_settled(&self) -> bool {
         self.scheduler.derived().is_none() && !self.vm.heap().derived_pending()
+    }
+
+    pub(super) fn lifetime_revisions(&self) -> LifetimeRevisions {
+        LifetimeRevisions {
+            host: self.vm.heap().host_retirement_revision(),
+            stage: self.stage.retirement_revision,
+        }
+    }
+
+    pub(super) fn note_owner_retired(&mut self) {
+        self.results.owners_changed();
+        self.particles.owners_changed();
+        self.activities.after_script();
     }
 
     fn animation_work_pending(&self) -> bool {

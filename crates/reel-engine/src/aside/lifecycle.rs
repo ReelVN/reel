@@ -85,12 +85,12 @@ impl SessionVm {
         let external_resources_pending = self.media.close();
         self.translations.close();
         self.results.clear();
-        self.requests = Default::default();
-        self.transitions = Default::default();
-        self.window = Default::default();
+        self.requests.clear();
+        self.transitions.clear();
+        self.window.clear();
         self.particles.clear();
         self.narratives.clear();
-        self.scopes = Default::default();
+        self.scopes.clear();
         self.activities.revoke(self.vm.heap_mut())?;
         self.stage.revoke(self.vm.heap_mut())?;
         Ok(OwnerRetirementRequirements {

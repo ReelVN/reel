@@ -240,6 +240,12 @@ pub(super) struct Scopes {
     pub lifetime_checks: u64,
 }
 
+impl Scopes {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub(super) fn validate_owner(
     heap: &Heap,
     stage: &stage::StageBinding,
@@ -331,9 +337,7 @@ impl SessionVm {
         heap.retire_host(value)?;
         heap.release_root(root)?;
         self.scopes.live.remove(index);
-        self.results.owners_changed();
-        self.particles.owners_changed();
-        self.activities.after_script();
+        self.note_owner_retired();
         Ok(())
     }
 
@@ -342,8 +346,22 @@ impl SessionVm {
         session: &mut Session,
         task: TaskId,
     ) -> Result<(), AdapterError> {
-        self.cancel_task_transitions(task, None)?;
-        self.close_task_scopes(session, task, None)
+        self.retire_task_region(session, task, None)
+    }
+
+    fn retire_task_region(
+        &mut self,
+        session: &mut Session,
+        task: TaskId,
+        after: Option<FrameId>,
+    ) -> Result<(), AdapterError> {
+        self.cancel_task_transitions(task, after)?;
+        if after.is_some() {
+            self.activities.cancel_native(self.vm.heap_mut(), task)?;
+            self.scheduler.retire_issued(self.vm.heap_mut(), task)?;
+            self.cancel_story_wait(session, task)?;
+        }
+        self.close_task_scopes(session, task, after)
     }
 
     fn close_task_scopes(
@@ -384,11 +402,7 @@ impl SessionVm {
         } else {
             self.vm.cancel_host_callback(task, frame)?;
         }
-        self.cancel_task_transitions(task, Some(frame))?;
-        self.activities.cancel_native(self.vm.heap_mut(), task)?;
-        self.scheduler.retire_issued(self.vm.heap_mut(), task)?;
-        self.cancel_story_wait(session, task)?;
-        self.close_task_scopes(session, task, Some(frame))
+        self.retire_task_region(session, task, Some(frame))
     }
 
     pub(super) fn maintain_scopes(&mut self, session: &mut Session) -> Result<(), AdapterError> {

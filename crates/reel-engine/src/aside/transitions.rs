@@ -204,12 +204,24 @@ pub(super) struct Transitions {
     round: Option<(f64, usize)>,
     skipping: Option<ReadingId>,
     finish: Option<(ReadingId, usize)>,
-    checked_lifetimes: Option<(u64, u64)>,
+    checked_lifetimes: Option<LifetimeRevisions>,
     #[cfg(test)]
     pub(super) lifetime_checks: std::cell::Cell<usize>,
 }
 
 impl Transitions {
+    pub(super) fn clear(&mut self) {
+        let had_live = !self.live.is_empty();
+        self.live = Default::default();
+        self.time = 0.;
+        self.round = None;
+        self.skipping = None;
+        self.finish = None;
+        self.checked_lifetimes = None;
+        if had_live {
+            self.changed();
+        }
+    }
     fn changed(&mut self) {
         self.revision += 1;
     }
@@ -309,15 +321,8 @@ impl SessionVm {
         )
     }
 
-    fn transition_lifetimes(&self) -> (u64, u64) {
-        (
-            self.vm.heap().host_retirement_revision(),
-            self.stage.retirement_revision,
-        )
-    }
-
     pub(super) fn transitions_pending(&self) -> bool {
-        if self.transitions.checked_lifetimes == Some(self.transition_lifetimes()) {
+        if self.transitions.checked_lifetimes == Some(self.lifetime_revisions()) {
             return false;
         }
         (0..self.transitions.live.len()).any(|index| {
@@ -367,7 +372,7 @@ impl SessionVm {
         &mut self,
         session: &mut Session,
     ) -> Result<(), AdapterError> {
-        let lifetimes = self.transition_lifetimes();
+        let lifetimes = self.lifetime_revisions();
         if self.transitions.checked_lifetimes == Some(lifetimes) {
             return Ok(());
         }
