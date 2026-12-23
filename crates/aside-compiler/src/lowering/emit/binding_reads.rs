@@ -239,12 +239,19 @@ fn state(
         }
         _ => {
             let is_clear = opcode == bc::Opcode::Clear;
+            let proven = proven_scalar_reads(instruction, scalar);
+            let mut written = [false; 2];
             writes(
                 definition,
                 &instruction,
                 bindings,
                 budget,
                 |reg, binding| {
+                    for (slot, candidate) in proven.iter().enumerate() {
+                        if *candidate == Some(reg) {
+                            written[slot] = true;
+                        }
+                    }
                     let is_cell = binding.is_some_and(|index| {
                         matches!(
                             definition.bindings[index].storage,
@@ -260,12 +267,59 @@ fn state(
                     }
                 },
             )?;
+            for (reg, was_written) in proven.into_iter().zip(written) {
+                if let Some(reg) = reg
+                    && !was_written
+                {
+                    let index = reg.index();
+                    match bindings[index] {
+                        None => {
+                            scalar[index] = true;
+                            discardable[index] = true;
+                        }
+                        Some(binding)
+                            if matches!(
+                                definition.bindings[binding].storage,
+                                bc::BindingStorage::Value(_)
+                            ) =>
+                        {
+                            scalar[index] = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
             if let Some(binding) = initialized_by(instruction) {
                 initialized[binding] = true;
             }
         }
     }
     Ok(())
+}
+
+// A successful fallthrough of these instructions proves their read operands
+// are non-object scalars. Equality instructions accept objects and are excluded.
+pub(super) fn proven_scalar_reads(
+    instruction: bc::Instruction,
+    scalar: &[bool],
+) -> [Option<bc::Reg>; 2] {
+    use bc::Opcode::*;
+    let [_, b, c] = instruction.operands;
+    match bc::instruction_spec(instruction.opcode)
+        .expect("lowered opcode")
+        .opcode
+    {
+        Neg | Pos | Not | BitNot => [Some(bc::Reg(b)), None],
+        Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Lt | Le | Gt | Ge => {
+            [Some(bc::Reg(b)), Some(bc::Reg(c))]
+        }
+        // Only two strings can concatenate; one scalar operand proves the other.
+        Add => [
+            scalar[c as usize].then_some(bc::Reg(b)),
+            scalar[b as usize].then_some(bc::Reg(c)),
+        ],
+        _ => [None, None],
+    }
 }
 
 // These instructions have one scalar result on successful fallthrough.

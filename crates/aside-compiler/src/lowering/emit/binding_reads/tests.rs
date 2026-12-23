@@ -664,6 +664,113 @@ fn scalar_bindings_propagate_through_loops_and_bind_reads_without_affecting_stri
 }
 
 #[test]
+fn proven_scalar_operands_eliminate_temporary_clears_but_keep_bindings_and_equality() {
+    use bc::{Instruction, Opcode::*};
+
+    let (definition, mut function, mut budget) = setup();
+    let constants = [bc::Const::Int(1)];
+    let span = function.span;
+
+    // MemberGet -> Mul -> Clear eliminates Clear of the temporary.
+    function.blocks[0].operations = [
+        Instruction::new(MemberGet, 2, 0, 0),
+        Instruction::new(MemberGet, 3, 0, 0),
+        Instruction::new(Mul, 4, 2, 3),
+        Instruction::new(Clear, 2, 0, 0),
+        Instruction::new(Clear, 3, 0, 0),
+    ]
+    .into_iter()
+    .map(|instruction| Operation { instruction, span })
+    .collect();
+    function.blocks[0].terminator = Some((Terminator::Return(bc::Reg(4)), span));
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    assert!(
+        function.blocks[0]
+            .operations
+            .iter()
+            .all(|op| op.instruction.opcode != Clear as u16)
+    );
+
+    // Add(scalar, tmp) proves tmp is scalar; Add(unknown, tmp) does not.
+    function.blocks[0].operations = [
+        Instruction::new(LoadConst, 1, 0, 0),
+        Instruction::new(MemberGet, 2, 0, 0),
+        Instruction::new(Add, 3, 1, 2),
+        Instruction::new(Clear, 2, 0, 0),
+        Instruction::new(MemberGet, 4, 0, 0),
+        Instruction::new(Add, 3, 0, 4),
+        Instruction::new(Clear, 4, 0, 0),
+    ]
+    .into_iter()
+    .map(|instruction| Operation { instruction, span })
+    .collect();
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    let clears: Vec<_> = function.blocks[0]
+        .operations
+        .iter()
+        .filter(|op| op.instruction.opcode == Clear as u16)
+        .map(|op| op.instruction.operands[0])
+        .collect();
+    assert_eq!(clears, [4]);
+
+    // Eq accepts objects, and binding registers (r0) never become discardable.
+    function.blocks[0].operations = [
+        Instruction::new(MemberGet, 2, 0, 0),
+        Instruction::new(Eq, 3, 0, 2),
+        Instruction::new(Clear, 2, 0, 0),
+        Instruction::new(Mul, 4, 0, 3),
+        Instruction::new(Clear, 0, 0, 0),
+    ]
+    .into_iter()
+    .map(|instruction| Operation { instruction, span })
+    .collect();
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    let clears: Vec<_> = function.blocks[0]
+        .operations
+        .iter()
+        .filter(|op| op.instruction.opcode == Clear as u16)
+        .map(|op| op.instruction.operands[0])
+        .collect();
+    assert_eq!(clears, [2, 0]);
+
+    // MemberGet -> BranchBool -> Clear in successor eliminates Clear.
+    function.blocks = vec![
+        Block {
+            operations: vec![Operation {
+                instruction: Instruction::new(MemberGet, 2, 0, 0),
+                span,
+            }],
+            terminator: Some((
+                Terminator::BranchBool {
+                    value: bc::Reg(2),
+                    yes: BlockId(1),
+                    no: BlockId(2),
+                },
+                span,
+            )),
+        },
+        Block {
+            operations: vec![Operation {
+                instruction: Instruction::new(Clear, 2, 0, 0),
+                span,
+            }],
+            terminator: Some((Terminator::Return(bc::Reg(0)), span)),
+        },
+        Block {
+            operations: vec![Operation {
+                instruction: Instruction::new(Clear, 2, 0, 0),
+                span,
+            }],
+            terminator: Some((Terminator::Return(bc::Reg(0)), span)),
+        },
+    ];
+    function.layout = vec![BlockId(0), BlockId(1), BlockId(2)];
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    assert!(function.blocks[1].operations.is_empty());
+    assert!(function.blocks[2].operations.is_empty());
+}
+
+#[test]
 fn lowered_immutable_parameter_roots_remain_initialized_across_all_blocks() {
     let source = r#"
         fn branches(value, flag: bool) {

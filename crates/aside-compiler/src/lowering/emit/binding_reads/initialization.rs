@@ -227,6 +227,18 @@ fn scalar_entries(
                     budget,
                 )?;
             }
+            let terminator = block.terminator.as_ref().map(|(term, _)| term);
+            if let Some(Terminator::BranchBool { value, .. }) = terminator {
+                let is_cell = bindings[value.index()].is_some_and(|index| {
+                    matches!(
+                        definition.bindings[index].storage,
+                        bc::BindingStorage::Cell(_)
+                    )
+                });
+                if !is_cell {
+                    current[value.index()] = true;
+                }
+            }
             let mut intersect = |target: BlockId| -> Result<(), Box<Error>> {
                 budget.work(width as u64)?;
                 let dst = &mut entries[target.0 as usize * width..(target.0 as usize + 1) * width];
@@ -239,7 +251,7 @@ fn scalar_entries(
                 }
                 Ok(())
             };
-            match block.terminator.as_ref().map(|(term, _)| term) {
+            match terminator {
                 Some(Terminator::Jump(target)) => intersect(*target)?,
                 Some(Terminator::BranchBool { yes, no, .. }) => {
                     intersect(*yes)?;
@@ -289,12 +301,19 @@ fn step_scalar_values(
         }
         _ => {
             let is_clear = opcode == bc::Opcode::Clear;
+            let proven = proven_scalar_reads(instruction, scalar);
+            let mut written = [false; 2];
             writes(
                 definition,
                 &instruction,
                 bindings,
                 budget,
                 |reg, binding| {
+                    for (slot, candidate) in proven.iter().enumerate() {
+                        if *candidate == Some(reg) {
+                            written[slot] = true;
+                        }
+                    }
                     let is_cell = binding.is_some_and(|index| {
                         matches!(
                             definition.bindings[index].storage,
@@ -308,6 +327,22 @@ fn step_scalar_values(
                     };
                 },
             )?;
+            for (reg, was_written) in proven.into_iter().zip(written) {
+                if let Some(reg) = reg
+                    && !was_written
+                {
+                    let index = reg.index();
+                    let is_cell = bindings[index].is_some_and(|binding| {
+                        matches!(
+                            definition.bindings[binding].storage,
+                            bc::BindingStorage::Cell(_)
+                        )
+                    });
+                    if !is_cell {
+                        scalar[index] = true;
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -367,12 +402,19 @@ fn discardable_entries(
                 }
                 _ => {
                     let is_clear = opcode == bc::Opcode::Clear;
+                    let proven = proven_scalar_reads(instruction, &local_scalar);
+                    let mut written = [false; 2];
                     writes(
                         definition,
                         &instruction,
                         bindings,
                         budget,
                         |reg, binding| {
+                            for (slot, candidate) in proven.iter().enumerate() {
+                                if *candidate == Some(reg) {
+                                    written[slot] = true;
+                                }
+                            }
                             let is_cell = binding.is_some_and(|index| {
                                 matches!(
                                     definition.bindings[index].storage,
@@ -387,8 +429,37 @@ fn discardable_entries(
                             local_scalar[reg.index()] = if is_cell { false } else { is_scalar };
                         },
                     )?;
+                    for (reg, was_written) in proven.into_iter().zip(written) {
+                        if let Some(reg) = reg
+                            && !was_written
+                        {
+                            let index = reg.index();
+                            match bindings[index] {
+                                None => {
+                                    generated[base + index] = true;
+                                    preserved[base + index] = false;
+                                    local_scalar[index] = true;
+                                }
+                                Some(binding)
+                                    if matches!(
+                                        definition.bindings[binding].storage,
+                                        bc::BindingStorage::Value(_)
+                                    ) =>
+                                {
+                                    local_scalar[index] = true;
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                    }
                 }
             }
+        }
+        if let Some((Terminator::BranchBool { value, .. }, _)) = block.terminator.as_ref()
+            && bindings[value.index()].is_none()
+        {
+            generated[base + value.index()] = true;
+            preserved[base + value.index()] = false;
         }
     }
     for (id, root) in cfg.roots.iter().copied().enumerate() {
