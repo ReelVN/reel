@@ -28,7 +28,7 @@ pub(super) fn write(ir: &mut IrModule) -> Result<(), Box<Error>> {
         b.span = f.span;
         let definition = &ir.package.functions[f.output.index()];
         direct_destinations(&mut f, definition, b)?;
-        binding_reads::eliminate(&mut f, definition, b)?;
+        binding_reads::eliminate(&mut f, definition, &ir.package.constants, b)?;
         pack_clears(&mut f, b)?;
         let mut pcs = b.filled(f.blocks.len(), None)?;
         let mut boundaries = Vec::new();

@@ -5,9 +5,12 @@ mod initialization;
 pub(super) fn eliminate(
     function: &mut Function,
     definition: &bc::FunctionDef,
+    constants: &[bc::Const],
     budget: &mut super::super::budget::Budget,
 ) -> Result<(), Box<Error>> {
-    let mut empty = budget.filled(definition.register_count as usize, false)?;
+    // A clear can be skipped for an empty slot or a private scalar temporary.
+    // Bindings also use Clear to reset their observable initialization state.
+    let mut discardable = budget.filled(definition.register_count as usize, false)?;
     let mut initialized = budget.filled(definition.bindings.len(), false)?;
     let mut bindings = budget.filled(definition.register_count as usize, None)?;
     for (index, binding) in definition.bindings.iter().enumerate() {
@@ -32,14 +35,14 @@ pub(super) fn eliminate(
         };
     }
     for (id, block) in function.blocks.iter_mut().enumerate() {
-        budget.work((empty.len() + initialized.len()) as u64)?;
-        empty.fill(fresh && entry == Some(BlockId(id as u32)));
+        budget.work((discardable.len() + initialized.len()) as u64)?;
+        discardable.fill(fresh && entry == Some(BlockId(id as u32)));
         initialized.copy_from_slice(
             &entries[id * definition.bindings.len()..(id + 1) * definition.bindings.len()],
         );
         for (index, binding) in definition.bindings.iter().enumerate() {
             if initialized[index] || matches!(binding.storage, bc::BindingStorage::Cell(_)) {
-                empty[binding.storage.reg().index()] = false;
+                discardable[binding.storage.reg().index()] = false;
             }
         }
         let mut removed = budget.filled(block.operations.len(), false)?;
@@ -52,11 +55,8 @@ pub(super) fn eliminate(
                 continue;
             }
             let instruction = block.operations[read].instruction;
-            // A new plain activation owns empty value registers. Cells are
-            // created during preparation; parameters and other block entries
-            // retain their existing roots. Later writes update this fact below.
             if instruction.opcode == bc::Opcode::Clear as u16
-                && empty[instruction.operands[0] as usize]
+                && discardable[instruction.operands[0] as usize]
             {
                 read += 1;
                 continue;
@@ -76,7 +76,7 @@ pub(super) fn eliminate(
                 } = replacement;
                 block.operations[read + consumer].instruction = consumer_instruction;
                 removed[read + clear] = true;
-                if !empty[temporary.index()] {
+                if !discardable[temporary.index()] {
                     // The old BindRead overwrote this root before its consumer.
                     // Retain that release point even when its contents are unknown.
                     let clear = bc::Instruction::new(bc::Opcode::Clear, temporary.0, 0, 0);
@@ -87,8 +87,9 @@ pub(super) fn eliminate(
                     state(
                         clear,
                         definition,
+                        constants,
                         &bindings,
-                        &mut empty,
+                        &mut discardable,
                         &mut initialized,
                         budget,
                     )?;
@@ -100,8 +101,9 @@ pub(super) fn eliminate(
                 state(
                     operation.instruction,
                     definition,
+                    constants,
                     &bindings,
-                    &mut empty,
+                    &mut discardable,
                     &mut initialized,
                     budget,
                 )?;
@@ -116,7 +118,7 @@ pub(super) fn eliminate(
         block.operations.truncate(write);
         budget.release(removed);
     }
-    budget.release(empty);
+    budget.release(discardable);
     budget.release(initialized);
     budget.release(bindings);
     budget.release(entries);
@@ -203,18 +205,21 @@ mod tests;
 fn state(
     instruction: bc::Instruction,
     definition: &bc::FunctionDef,
+    constants: &[bc::Const],
     bindings: &[Option<usize>],
-    empty: &mut [bool],
+    discardable: &mut [bool],
     initialized: &mut [bool],
     budget: &mut super::super::budget::Budget,
 ) -> Result<(), Box<Error>> {
+    let scalar = scalar_result(instruction, constants, discardable);
     writes(
         definition,
         &instruction,
         bindings,
         budget,
         |reg, binding| {
-            empty[reg.index()] = instruction.opcode == bc::Opcode::Clear as u16;
+            discardable[reg.index()] =
+                instruction.opcode == bc::Opcode::Clear as u16 || (binding.is_none() && scalar);
             if let Some(binding) = binding {
                 initialized[binding] = false;
             }
@@ -224,6 +229,33 @@ fn state(
         initialized[binding] = true;
     }
     Ok(())
+}
+
+// These instructions have one scalar result on successful fallthrough.
+// An empty source would fault, so a successful read of a discardable slot
+// yields a scalar. All other writes, including conditional outputs, kill the fact.
+fn scalar_result(
+    instruction: bc::Instruction,
+    constants: &[bc::Const],
+    discardable: &[bool],
+) -> bool {
+    use bc::Opcode::*;
+    let [_, left, right] = instruction.operands;
+    match bc::instruction_spec(instruction.opcode)
+        .expect("lowered opcode")
+        .opcode
+    {
+        LoadConst => matches!(
+            constants[left as usize],
+            bc::Const::Null | bc::Const::Bool(_) | bc::Const::Int(_) | bc::Const::FloatBits(_)
+        ),
+        Move => discardable[left as usize],
+        // Only two strings can take Add's heap-allocating concatenation path.
+        Add => discardable[left as usize] || discardable[right as usize],
+        Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Eq | Ne | Lt | Le | Gt
+        | Ge | Neg | Pos | Not | BitNot | Is | EqNumber => true,
+        _ => false,
+    }
 }
 
 fn initialized_by(instruction: bc::Instruction) -> Option<usize> {

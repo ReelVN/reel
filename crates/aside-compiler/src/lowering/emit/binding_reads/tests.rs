@@ -57,7 +57,7 @@ fn immutable_parameter_reads_reuse_the_original_root_and_consumer_span() {
     let (definition, mut function, mut budget) = setup();
     let span = crate::TextRange::new(10.into(), 17.into());
     function.blocks[0].operations[1].span = span;
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     let operations = &function.blocks[0].operations;
     assert_eq!(operations.len(), 1);
     assert_eq!(
@@ -80,7 +80,7 @@ fn unknown_old_temporary_roots_are_cleared_before_the_original_consumer() {
         body,
     ];
     function.layout.push(BlockId(1));
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     let ops = &function.blocks[1].operations;
     assert_eq!(ops.len(), 2);
     assert_eq!(
@@ -106,7 +106,7 @@ fn cell_uninitialized_and_source_overwriting_consumers_keep_the_binding_read() {
             }
             _ => unreachable!(),
         }
-        eliminate(&mut function, &definition, &mut budget).unwrap();
+        eliminate(&mut function, &definition, &[], &mut budget).unwrap();
         assert_eq!(function.blocks[0].operations.len(), 3, "case {case}");
         assert_eq!(
             function.blocks[0].operations[0].instruction.opcode,
@@ -119,7 +119,7 @@ fn cell_uninitialized_and_source_overwriting_consumers_keep_the_binding_read() {
 fn mutable_frame_local_reads_borrow_the_initialized_slot() {
     let (mut definition, mut function, mut budget) = setup();
     definition.bindings[0].mutable = true;
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(function.blocks[0].operations.len(), 1);
     assert_eq!(
         function.blocks[0].operations[0].instruction,
@@ -145,7 +145,7 @@ fn paired_reads_reuse_both_sources_before_their_separate_releases() {
     .into_iter()
     .map(|instruction| Operation { instruction, span })
     .collect();
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(function.blocks[0].operations.len(), 1);
     assert_eq!(
         function.blocks[0].operations[0].instruction,
@@ -165,7 +165,7 @@ fn a_source_write_before_the_consumer_preserves_the_earlier_value() {
             span,
         },
     );
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(function.blocks[0].operations.len(), 4);
     assert_eq!(
         function.blocks[0].operations[0].instruction.opcode,
@@ -203,7 +203,7 @@ fn initialized_locals_are_known_at_loop_entry_and_backedge() {
         },
     ];
     function.layout = vec![BlockId(0), BlockId(1), BlockId(2)];
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert!(
         function.blocks[1]
             .operations
@@ -244,7 +244,7 @@ fn a_join_requires_initialization_on_every_incoming_path() {
         body,
     ];
     function.layout = (0..4).map(BlockId).collect();
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(
         function.blocks[3].operations[0].instruction.opcode,
         bc::Opcode::BindRead as u16
@@ -292,7 +292,7 @@ fn exceptional_entries_and_leave_continuations_do_not_inherit_body_facts() {
         catch: Some((2..3, bc::Reg(4))),
         finally: Some(3..4),
     });
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     for block in &function.blocks[2..] {
         assert_eq!(
             block.operations[0].instruction.opcode,
@@ -304,12 +304,12 @@ fn exceptional_entries_and_leave_continuations_do_not_inherit_body_facts() {
 #[test]
 fn binding_flow_scratch_is_released_and_work_exhaustion_is_reported() {
     let (definition, mut function, mut budget) = setup();
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(budget.stats.capacity_bytes, 0);
     let work = budget.stats.work_units;
     let (definition, mut function, mut budget) = setup();
     budget.limits.max_work = work - 1;
-    let error = eliminate(&mut function, &definition, &mut budget).unwrap_err();
+    let error = eliminate(&mut function, &definition, &[], &mut budget).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit);
     assert!(error.stats.work_units < work);
 }
@@ -329,7 +329,7 @@ fn descriptor_argument_windows_keep_their_original_capture() {
             names: vec![],
         }));
     function.blocks[0].operations[1].instruction = bc::Instruction::new(bc::Opcode::Call, 3, 0, 0);
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     assert_eq!(function.blocks[0].operations.len(), 3);
 }
 
@@ -347,7 +347,7 @@ fn fresh_value_roots_skip_empty_clears_but_keep_releasing_written_values() {
     .into_iter()
     .map(|instruction| Operation { instruction, span })
     .collect();
-    eliminate(&mut function, &definition, &mut budget).unwrap();
+    eliminate(&mut function, &definition, &[], &mut budget).unwrap();
     let operations: Vec<_> = function.blocks[0]
         .operations
         .iter()
@@ -361,6 +361,41 @@ fn fresh_value_roots_skip_empty_clears_but_keep_releasing_written_values() {
             bc::Instruction::new(bc::Opcode::Clear, 0, 0, 0),
         ]
     );
+}
+
+#[test]
+fn private_scalar_releases_disappear_but_reused_object_slots_still_clear() {
+    use bc::{Instruction, Opcode::*};
+
+    let (definition, mut function, mut budget) = setup();
+    let constants = [bc::Const::Int(3), bc::Const::Utf8("s".into())];
+    let span = function.span;
+    let code = [
+        Instruction::new(LoadConst, 1, 0, 0),
+        Instruction::new(Mul, 2, 0, 1),
+        Instruction::new(Add, 3, 0, 2),
+        Instruction::new(Clear, 1, 0, 0),
+        Instruction::new(Clear, 2, 0, 0),
+        Instruction::new(Clear, 3, 0, 0),
+        Instruction::new(LoadConst, 1, 1, 0),
+        Instruction::new(Add, 2, 1, 1),
+        Instruction::new(Move, 3, 2, 0),
+        Instruction::new(Clear, 1, 0, 0),
+        Instruction::new(Clear, 2, 0, 0),
+        Instruction::new(Clear, 3, 0, 0),
+    ];
+    function.blocks[0].operations = code
+        .into_iter()
+        .map(|instruction| Operation { instruction, span })
+        .collect();
+    function.blocks[0].terminator = Some((Terminator::Return(bc::Reg(0)), span));
+    eliminate(&mut function, &definition, &constants, &mut budget).unwrap();
+    let emitted: Vec<_> = function.blocks[0]
+        .operations
+        .iter()
+        .map(|op| op.instruction)
+        .collect();
+    assert_eq!(emitted, [&code[..3], &code[6..]].concat());
 }
 
 #[test]
@@ -391,7 +426,7 @@ fn prepared_cells_and_reentered_blocks_keep_their_initial_clear() {
             }
             _ => unreachable!(),
         }
-        eliminate(&mut function, &definition, &mut budget).unwrap();
+        eliminate(&mut function, &definition, &[], &mut budget).unwrap();
         assert_eq!(
             function.blocks.last().unwrap().operations.len(),
             1,
