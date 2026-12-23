@@ -34,11 +34,22 @@ impl FrameSlots {
         registers: RootRangeToken,
         environment: Option<RootRangeToken>,
         globals: Option<RootRangeToken>,
-    ) -> Result<(RegisterWindow<'a>, EnvironmentWindow<'a>, EnvironmentWindow<'a>), HeapError> {
+    ) -> Result<
+        (
+            RegisterWindow<'a>,
+            EnvironmentWindow<'a>,
+            EnvironmentWindow<'a>,
+        ),
+        HeapError,
+    > {
         self.check_heap_in::<true>(heap)?;
         let registers = self.window_in::<true>(registers)?;
-        let environment = environment.map(|token| self.window_in::<true>(token)).transpose()?;
-        let globals = globals.map(|token| self.window_in::<true>(token)).transpose()?;
+        let environment = environment
+            .map(|token| self.window_in::<true>(token))
+            .transpose()?;
+        let globals = globals
+            .map(|token| self.window_in::<true>(token))
+            .transpose()?;
         let start = registers.base as usize;
         let end = start + registers.len as usize;
         let values = &mut self.values.as_mut().unwrap().data[..];

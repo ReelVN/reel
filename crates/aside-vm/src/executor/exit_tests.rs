@@ -634,9 +634,7 @@ fn fast_script_return_handles_normal_budget_clock_type_fault_and_regions() {
     let task = vm
         .start(FunctionId(0), &[], OWNER, Context::Ordinary)
         .unwrap();
-    let RunOutcome::Returned(delivery) = vm
-        .run_slice(task, SliceBudget::default(), || 0)
-        .unwrap()
+    let RunOutcome::Returned(delivery) = vm.run_slice(task, SliceBudget::default(), || 0).unwrap()
     else {
         panic!("expected fast return to complete");
     };

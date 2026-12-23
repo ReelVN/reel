@@ -142,8 +142,7 @@ impl Vm {
             }
         }
         let mut plan = InstructionPlan::None;
-        if op == Opcode::Return
-            && step_cost!(self, Execute, self.fast_script_return(s, Reg(a), m))?
+        if op == Opcode::Return && step_cost!(self, Execute, self.fast_script_return(s, Reg(a), m))?
         {
             return Ok(true);
         }

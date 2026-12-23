@@ -248,10 +248,24 @@ fn batched_script_windows_handle_contiguous_zero_fragmented_and_error_cases() {
     assert_eq!(slots.stats().active_values, 10);
     assert_eq!(slots.stats().active_ranges, 4);
     slots
-        .write_vm(&mut heap, RangePosition { range: windows[0], index: 0 }, Value::int(11))
+        .write_vm(
+            &mut heap,
+            RangePosition {
+                range: windows[0],
+                index: 0,
+            },
+            Value::int(11),
+        )
         .unwrap();
     slots
-        .write_vm(&mut heap, RangePosition { range: windows[0], index: 1 }, Value::int(22))
+        .write_vm(
+            &mut heap,
+            RangePosition {
+                range: windows[0],
+                index: 1,
+            },
+            Value::int(22),
+        )
         .unwrap();
     let borrowed = slots
         .borrow_initialized_window_vm(windows[0], 0, 2)

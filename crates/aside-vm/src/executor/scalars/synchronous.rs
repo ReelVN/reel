@@ -398,7 +398,10 @@ impl Block<'_> {
             };
             let lk = l.kind();
             let rk = r.kind();
-            if !matches!(lk, ObjectKind::Tuple | ObjectKind::String | ObjectKind::Bytes) {
+            if !matches!(
+                lk,
+                ObjectKind::Tuple | ObjectKind::String | ObjectKind::Bytes
+            ) {
                 (left.same_bits(right), 1u64, 0u8)
             } else if matches!(lk, ObjectKind::String | ObjectKind::Bytes) {
                 if lk != rk || l.len() != r.len() {
@@ -470,16 +473,18 @@ impl Block<'_> {
     ) -> Result<Exit, VmError> {
         let [dest, desc_index, _] = decoded.instruction.operands;
         let opcode = decoded.opcode;
-        let Descriptor::Global { module, global } =
-            self.program.package().functions[self.cursor.function.index()].descriptors
-                [desc_index as usize]
-        else {
+        let Descriptor::Global { module, global } = self.program.package().functions
+            [self.cursor.function.index()]
+        .descriptors[desc_index as usize] else {
             return Ok(Exit::General(opcode));
         };
         let Ok(binding) = self.program.global_binding(module, global) else {
             return Ok(Exit::General(opcode));
         };
-        let Ok(cell) = self.registers.peek_environment(&self.globals, binding.offset) else {
+        let Ok(cell) = self
+            .registers
+            .peek_environment(&self.globals, binding.offset)
+        else {
             return Ok(Exit::General(opcode));
         };
         let Ok(value) = self.registers.heap_read().cell_read(cell) else {
